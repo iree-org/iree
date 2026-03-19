@@ -4,12 +4,11 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-#include <list>
-
 #include "iree/compiler/Dialect/Stream/IR/StreamDialect.h"
 #include "iree/compiler/Dialect/Stream/IR/StreamOps.h"
 #include "iree/compiler/Dialect/Stream/IR/StreamTypes.h"
 #include "iree/compiler/Dialect/Stream/Transforms/Passes.h"
+#include "iree/compiler/Dialect/Stream/Transforms/Utils.h"
 #include "iree/compiler/Dialect/Util/IR/UtilDialect.h"
 #include "iree/compiler/Dialect/Util/IR/UtilOps.h"
 #include "iree/compiler/Dialect/Util/IR/UtilTypes.h"
@@ -52,78 +51,27 @@ using Slice = IREE::Stream::ResourcePackOp::Slice;
 // Slice packed offset SSA values will be updated and start at the given
 // |baseOffset|. Returns |baseOffset| + the total size of the allocation
 // aligned to the requirements of |resourceConfig|.
+//
+// NOTE: the algorithm is implemented by StaticSlicePacker so that other passes
+// (such as ScheduleAllocation) can predict the packed size before the pack op
+// is created.
 static Value
 packStaticSlicesGreedily(Location loc, Value baseOffset,
                          MutableArrayRef<Slice> slices,
                          IREE::Stream::ResourceConfigAttr resourceConfig,
                          IndexSet &indexSet, OpBuilder &builder) {
-  int64_t offsetAlignment = resourceConfig.getMinBufferOffsetAlignment();
-  int64_t rangeAlignment = resourceConfig.getMinBufferRangeAlignment();
-
-  struct Reservation {
-    const Slice *slice = nullptr;
-    int64_t staticOffset = 0;
-    int64_t staticSize = 0;
-  };
-  static constexpr int64_t UNASSIGNED = INT64_MAX;
-
-  std::list<Reservation> reservations;
-  int64_t highwaterMark = 0;
+  StaticSlicePacker packer(resourceConfig.getMinBufferOffsetAlignment(),
+                           resourceConfig.getMinBufferRangeAlignment());
   for (auto &slice : slices) {
-    int64_t bestOffset = UNASSIGNED;
-    int64_t bestOffsetFit = UNASSIGNED;
-    int64_t staticSize =
-        cast<arith::ConstantIndexOp>(slice.dynamicSize.getDefiningOp()).value();
-    int64_t alignedSize = IREE::Util::align(staticSize, rangeAlignment);
-
-    // Iterate through reservations (sorted by ascending offset) and identify
-    // gaps in which the slice will fit. To reduce wastage we want to find the
-    // smallest gap.
-    int64_t currentOffset = 0;
-    for (auto &reservation : reservations) {
-      if (!reservation.slice->intersects(slice)) {
-        // Non-overlapping - we can reuse the currentOffset (assuming we find
-        // no better place).
-        continue;
-      }
-
-      // If we found a gap >= the required size and smaller than
-      // previous best fit take it.
-      int64_t alignedOffset = IREE::Util::align(currentOffset, offsetAlignment);
-      if (alignedOffset + alignedSize <= reservation.staticOffset &&
-          reservation.staticOffset - alignedOffset < bestOffsetFit) {
-        bestOffset = alignedOffset;
-        bestOffsetFit = reservation.staticOffset - currentOffset;
-      }
-      currentOffset = std::max(currentOffset, reservation.staticOffset +
-                                                  reservation.staticSize);
-    }
-    if (bestOffset == UNASSIGNED) {
-      bestOffset = IREE::Util::align(currentOffset, offsetAlignment);
-    }
-
-    // Reserve the memory.
-    Reservation reservation;
-    reservation.slice = &slice;
-    reservation.staticOffset = bestOffset;
-    reservation.staticSize = alignedSize;
-    auto insertionIt = reservations.begin();
-    while (insertionIt != reservations.end() &&
-           insertionIt->staticOffset < reservation.staticOffset) {
-      ++insertionIt;
-    }
-    reservations.insert(insertionIt, reservation);
+    std::optional<int64_t> staticSize = getStaticSliceSize(slice.dynamicSize);
+    assert(staticSize && "expected only static slices");
+    int64_t offset =
+        packer.add(slice.lifetimeStart, slice.lifetimeEnd, *staticSize);
     slice.packedOffset.replaceAllUsesWith(builder.createOrFold<arith::AddIOp>(
-        loc, baseOffset, indexSet.get(bestOffset)));
-
-    // Update highwater mark indicating how much memory needs to be allocated
-    // for the entire slab.
-    highwaterMark = std::max(highwaterMark, bestOffset + alignedSize);
+        loc, baseOffset, indexSet.get(offset)));
   }
-
-  highwaterMark = IREE::Util::align(highwaterMark, rangeAlignment);
-  return builder.createOrFold<arith::AddIOp>(loc, baseOffset,
-                                             indexSet.get(highwaterMark));
+  return builder.createOrFold<arith::AddIOp>(
+      loc, baseOffset, indexSet.get(packer.getTotalSize()));
 }
 
 // Packs a set of dynamically-sized slices based on the structural information
@@ -242,8 +190,9 @@ struct LayoutSlicesPass
       staticSlices.reserve(allSlices.size());
       dynamicSlices.reserve(allSlices.size());
       for (auto &slice : allSlices) {
-        if (isa_and_nonnull<arith::ConstantOp>(
-                slice.dynamicSize.getDefiningOp())) {
+        // NOTE: ScheduleAllocation predicts the packed size of static slices
+        // using the same criterion; keep both in sync via getStaticSliceSize.
+        if (getStaticSliceSize(slice.dynamicSize)) {
           staticSlices.push_back(slice);
         } else {
           dynamicSlices.push_back(slice);
