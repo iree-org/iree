@@ -95,7 +95,7 @@ if(MSVC)
   # CMake + MASM does not work well and CMake ends up passing all our C/C++
   # flags confusing MASM. We invoke MASM directly (ml.exe/ml64.exe) to keep it
   # quiet.
-  if(MSVC_C_ARCHITECTURE_ID MATCHES 64 OR MSVC_CXX_ARCHITECTURE_ID MATCHES 64)
+  if(MSVC_C_ARCHITECTURE_ID STREQUAL "x64" OR MSVC_CXX_ARCHITECTURE_ID STREQUAL "x64")
     set_source_files_properties(
       arch/x86_64_msvc.asm
       PROPERTIES
