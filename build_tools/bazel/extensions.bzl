@@ -12,6 +12,7 @@ load("//build_tools/bazel:amdgpu_device_libs_repository.bzl", "amdgpu_device_lib
 load("//build_tools/bazel:amdgpu_device_toolchain_repo.bzl", "amdgpu_device_toolchain_repo")
 load("//build_tools/bazel:external_hal_drivers.bzl", "external_hal_driver_tag", "iree_external_hal_drivers_repo")
 load("//build_tools/bazel:workspace.bzl", "cuda_auto_configure")
+load("//build_tools/bazel/android:android_ndk_repo.bzl", "android_ndk_repo")
 load("//build_tools/wasm:wasi_sdk_repo.bzl", "wasi_sdk_repo")
 
 def _iree_extension_impl(module_ctx):
@@ -167,6 +168,12 @@ def _iree_extension_impl(module_ctx):
     # evaluated by source-mode AMDGPU device binary builds.
     amdgpu_device_toolchain_repo(
         name = "iree_amdgpu_device_toolchain",
+    )
+
+    # Android NDK detection for Android cross-compilation. A stub when no NDK
+    # is configured; see build_tools/bazel/android/android_ndk_repo.bzl.
+    android_ndk_repo(
+        name = "iree_android_ndk",
     )
 
     # wasi-sdk: clang + lld + wasi-libc + libc++ + compiler-rt for wasm targets.
