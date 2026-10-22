@@ -108,6 +108,14 @@ use_repo(
     "webgpu_headers",
 )
 
+# Experimental Qualcomm Hexagon DSP HAL driver. Only built and registered with
+# --config=hexagon, see experimental/runtime/src/iree/hal/drivers/hexagon.
+iree_ext.external_hal_driver(
+    enabled_by = "//experimental/runtime/src/iree/hal/drivers/hexagon/registration:enabled",
+    register_fn = "iree_hal_hexagon_driver_module_register",
+    target = "//experimental/runtime/src/iree/hal/drivers/hexagon/registration",
+)
+
 # The LLVM overlay imports @llvm-raw from its own llvm_repos_extension, which
 # only generates it when the overlay is the root module. IREE is the root
 # module here, so inject IREE's @llvm-raw (created by iree_extension) into the
