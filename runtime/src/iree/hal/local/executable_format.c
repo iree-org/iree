@@ -49,6 +49,7 @@ static iree_status_t iree_hal_executable_write_executable_format(
 
 typedef enum {
   IREE_ELF_EM_386 = 0x03,      // Intel 80386
+  IREE_ELF_EM_PPC64 = 0x15,    // PowerPC64
   IREE_ELF_EM_ARM = 0x28,      // ARM
   IREE_ELF_EM_X86_64 = 0x3E,   // AMD x86-64 architecture
   IREE_ELF_EM_AARCH64 = 0xB7,  // ARM AARCH64
@@ -67,7 +68,7 @@ static bool iree_hal_executable_is_elf_file(
   return iree_hal_elf_data_starts_with_magic(executable_data);
 }
 
-// Returns strings like "x86_64", "arm_64", "riscv_32", "unknown".
+// Returns strings like "x86_64", "arm_64", "ppc_64le", "riscv_32", "unknown".
 static const char* iree_hal_executable_infer_elf_format_arch(
     const iree_elf_ehdr_common_t* ehdr) {
   const uint16_t machine = ehdr->e_machine;
@@ -80,6 +81,11 @@ static const char* iree_hal_executable_infer_elf_format_arch(
       return "arm_64";
     case IREE_ELF_EM_ARM:
       return "arm_32";
+    case IREE_ELF_EM_PPC64:
+      // Only little-endian (ELFv2) is supported. A big-endian object never
+      // matches here: e_machine is read in host byte order, so its machine
+      // field decodes as 0x1500 on the little-endian hosts this runs on.
+      return "ppc_64le";
     case IREE_ELF_EM_RISCV:
       if (ehdr->e_ident[4] == 1) {  // ELFCLASS32
         return "riscv_32";

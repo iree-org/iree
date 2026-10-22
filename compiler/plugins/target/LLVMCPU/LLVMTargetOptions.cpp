@@ -59,6 +59,16 @@ LLVMTarget::create(std::string_view triple, std::string_view cpu,
                       ? llvm::sys::getProcessTriple()
                       : triple;
   llvm::Triple targetTriple(target.triple);
+  // Only little-endian PowerPC64 (ELFv2) is supported by the runtime and the
+  // embedded ELF loader; reject big-endian triples up front instead of
+  // producing executables that no IREE runtime can load.
+  if (targetTriple.getArch() == llvm::Triple::ppc64) {
+    status = ResolveCPUAndCPUFeaturesStatus::UnsupportedTriple;
+    target.triple = targetTriple.str();
+    target.cpu = cpu;
+    target.cpuFeatures = cpuFeatures;
+    return target;
+  }
   // Special casing if linkEmbedded.
   if (targetTriple.isWasm()) {
     // The embedded ELF loader is not supported on WebAssembly, so force it off.
@@ -297,6 +307,11 @@ LLVMTarget::loadFromConfigAttr(Location loc, DictionaryAttr config,
     std::optional<LLVMTarget> maybeTarget =
         LLVMTarget::create(*triple, cpu.value_or(""), cpuFeatures.value_or(""),
                            linkEmbedded, status);
+    if (status == ResolveCPUAndCPUFeaturesStatus::UnsupportedTriple) {
+      emitError(loc) << "while creating CPU target: "
+                     << getMessage(status, *triple);
+      return {};
+    }
     if (status != ResolveCPUAndCPUFeaturesStatus::OK) {
       // TODO(#18561): after people have had time to adapt, typically by adding
       // --iree-llvmcpu-target-cpu=generic (or another value) to their invokes,
