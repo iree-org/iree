@@ -132,6 +132,7 @@ llvm_configure(
         "AMDGPU",
         "ARM",
         "NVPTX",
+        "PowerPC",
         "RISCV",
         "SPIRV",
         "WebAssembly",
