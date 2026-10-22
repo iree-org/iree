@@ -722,6 +722,17 @@ function(iree_compile_flags_for_platform OUT_FLAGS IN_FLAGS)
     if(NOT IN_FLAGS MATCHES "--iree-llvmcpu-target-cpu-features=")
       list(APPEND _FLAGS ${RISCV32_TEST_DEFAULT_FEAT_FLAGS})
     endif()
+  elseif(IREE_ARCH STREQUAL "ppc_64le" AND
+         CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
+         NOT IN_FLAGS MATCHES "iree-llvmcpu-target-triple")
+    # ppc64le Linux crosscompile toolchain can support iree-compile with
+    # specific CPU flags. Add the llvm flags to target ppc64le codegen if
+    # llvm-target-triple is not specified. Skip the default CPU flag when the
+    # test already set one, so it cannot replace the test's CPU.
+    list(APPEND _FLAGS ${PPC64LE_TEST_DEFAULT_ABI_FLAGS})
+    if(NOT IN_FLAGS MATCHES "--iree-llvmcpu-target-cpu=")
+      list(APPEND _FLAGS ${PPC64LE_TEST_DEFAULT_CPU_FLAGS})
+    endif()
   endif()
 
   if(EMSCRIPTEN AND NOT IN_FLAGS MATCHES "iree-llvmcpu-target-triple")
