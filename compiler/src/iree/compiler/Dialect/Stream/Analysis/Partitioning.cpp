@@ -5,12 +5,14 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 #include "iree/compiler/Dialect/Stream/Analysis/Partitioning.h"
+#include "iree/compiler/Dialect/Stream/IR/StreamOps.h"
 
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/Support/Debug.h"
 #include "mlir/IR/AsmState.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/Interfaces/ControlFlowInterfaces.h"
+#include "mlir/Interfaces/SideEffectInterfaces.h"
 
 #define DEBUG_TYPE "iree-stream-partitioning"
 
@@ -19,6 +21,25 @@ namespace mlir::iree_compiler::IREE::Stream {
 //===----------------------------------------------------------------------===//
 // Utilities
 //===----------------------------------------------------------------------===//
+
+bool isHostBoundary(Operation *op) {
+  if (isa<IREE::Stream::StreamableOpInterface>(op)) {
+    return false;
+  }
+  if (op->hasTrait<OpTrait::IsTerminator>() ||
+      isa<IREE::Stream::AsyncExecuteOp>(op)) {
+    return true;
+  }
+  // Reads and allocations order nothing on the host; unknown effects might.
+  std::optional<SmallVector<MemoryEffects::EffectInstance>> effects =
+      getEffectsRecursively(op);
+  if (!effects) {
+    return true;
+  }
+  return llvm::any_of(*effects, [](const MemoryEffects::EffectInstance &e) {
+    return !isa<MemoryEffects::Read, MemoryEffects::Allocate>(e.getEffect());
+  });
+}
 
 // Collects all values consumed by an operation, including those used in nested
 // regions (e.g. scf.for bodies). This is a conservative analysis that walks all

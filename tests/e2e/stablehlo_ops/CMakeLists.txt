@@ -21,6 +21,7 @@ iree_check_single_backend_test_suite(
   SRCS
     "abs.mlir"
     "add.mlir"
+    "async_slice.mlir"
     "batch_norm_inference.mlir"
     "bitcast_convert.mlir"
     "broadcast.mlir"
@@ -105,6 +106,7 @@ iree_check_single_backend_test_suite(
   SRCS
     "abs.mlir"
     "add.mlir"
+    "async_slice.mlir"
     "batch_norm_inference.mlir"
     "bitcast_convert.mlir"
     "broadcast.mlir"
@@ -190,6 +192,7 @@ iree_check_single_backend_test_suite(
   SRCS
     "abs.mlir"
     "add.mlir"
+    "async_slice.mlir"
     "batch_norm_inference.mlir"
     "bitcast_convert.mlir"
     "broadcast.mlir"
@@ -325,6 +328,7 @@ iree_check_single_backend_test_suite(
   SRCS
     "abs.mlir"
     "add.mlir"
+    "async_slice.mlir"
     "batch_norm_inference.mlir"
     "bitcast_convert.mlir"
     "broadcast.mlir"
@@ -403,6 +407,7 @@ iree_check_single_backend_test_suite(
   SRCS
     "add.mlir"
     "scatter_dynamic.mlir"
+    "async_slice.mlir"
   TARGET_BACKEND
     "vulkan-spirv"
   DRIVER
@@ -424,6 +429,7 @@ iree_check_single_backend_test_suite(
   SRCS
     "abs.mlir"
     "add.mlir"
+    "async_slice.mlir"
     "batch_norm_inference.mlir"
     "bitcast_convert.mlir"
     "broadcast.mlir"
@@ -514,6 +520,7 @@ iree_check_single_backend_test_suite(
   SRCS
     "abs.mlir"
     "add.mlir"
+    "async_slice.mlir"
     "batch_norm_inference.mlir"
     "bitcast_convert.mlir"
     "broadcast.mlir"
@@ -603,6 +610,7 @@ iree_check_single_backend_test_suite(
   SRCS
     "abs.mlir"
     "add.mlir"
+    "async_slice.mlir"
     "batch_norm_inference.mlir"
     "bitcast_convert.mlir"
     "broadcast.mlir"
@@ -684,6 +692,7 @@ iree_check_single_backend_test_suite(
   SRCS
     "abs.mlir"
     "add.mlir"
+    "async_slice.mlir"
     "batch_norm_inference.mlir"
     "bitcast_convert.mlir"
     "broadcast.mlir"

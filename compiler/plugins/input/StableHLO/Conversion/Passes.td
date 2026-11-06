@@ -19,6 +19,11 @@ def ConvertStableHloToIreeInputDialects :
   let description = [{
     Converts StableHLO input to IREE input dialects. These include: Linalg,
     Arith, Tensor, Complex, Shape, ML Program, Flow, and Util.
+
+    Private futures become a payload and a completion fence. Slot attributes
+    and alias/tie indices on other values follow their converted slots on
+    functions and calls. Metadata on an expanded future slot, or references to
+    that slot, are unsupported and diagnosed before conversion.
   }];
 }
 

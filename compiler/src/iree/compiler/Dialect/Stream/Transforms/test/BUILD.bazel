@@ -72,6 +72,8 @@ iree_lit_test_suite(
             "schedule_allocation_subviews_transient.mlir",
             "schedule_concurrency.mlir",
             "schedule_execution.mlir",
+            "schedule_execution_boundaries.mlir",
+            "schedule_execution_boundaries_pipeline.mlir",
             "schedule_execution_invalid.mlir",
             "schedule_execution_scf.mlir",
             "schedule_execution_timeline_aware.mlir",

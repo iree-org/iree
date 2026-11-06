@@ -11,6 +11,15 @@
 
 namespace mlir::iree_compiler::stablehlo {
 
+struct DeviceValues {
+  Value device;
+  Value allocator;
+  Value queueAffinity;
+};
+
+// Resolves the device of the current affinity.
+DeviceValues resolveDevice(Operation *op, OpBuilder &builder);
+
 // Waits on `fence` and fails the invocation with `message` on error.
 void awaitFence(Location loc, Value fence, StringRef message,
                 OpBuilder &builder);

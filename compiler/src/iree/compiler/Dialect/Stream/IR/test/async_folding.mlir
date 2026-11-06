@@ -1033,3 +1033,24 @@ util.func private @KeepUnusedAsyncPeerTransfers(%target: !stream.resource<*>, %s
   } => !stream.timepoint
   util.return
 }
+
+// -----
+
+// The clone selects source result 1. Keep the original producer's result 0
+// live as well, and preserve result 1's size and requested lifetime.
+// CHECK-LABEL: @PropagateNonzeroResultCloneableOps
+util.func private @PropagateNonzeroResultCloneableOps()
+    -> (!stream.resource<external>, !stream.resource<variable>) {
+  %c1 = arith.constant 1 : index
+  %c2 = arith.constant 2 : index
+  %c3 = arith.constant 3 : index
+  %c4 = arith.constant 4 : index
+  %c8 = arith.constant 8 : index
+  // CHECK: %[[ORIGINAL:.*]]:2 = stream.async.dispatch @executable::@multi_result{{.*}} -> (!stream.resource<external>{%c4}, !stream.resource<transient>{%c8})
+  %multi:2 = stream.async.dispatch @executable::@multi_result[%c1, %c2, %c3]() : () -> (!stream.resource<external>{%c4}, !stream.resource<transient>{%c8})
+  %clone = stream.async.clone %multi#1 : !stream.resource<transient>{%c8} -> !stream.resource<variable>{%c8}
+  // CHECK: %[[CLONED:.*]]:2 = stream.async.dispatch @executable::@multi_result{{.*}} -> (!stream.resource<external>{%c4}, !stream.resource<variable>{%c8})
+  // CHECK-NOT: !stream.resource<variable>{%c4}
+  // CHECK: util.return %[[ORIGINAL]]#0, %[[CLONED]]#1 : !stream.resource<external>, !stream.resource<variable>
+  util.return %multi#0, %clone : !stream.resource<external>, !stream.resource<variable>
+}

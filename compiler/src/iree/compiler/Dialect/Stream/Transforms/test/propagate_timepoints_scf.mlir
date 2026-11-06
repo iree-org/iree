@@ -1051,3 +1051,49 @@ util.func public @parameter_write_then_load_in_scf_for(
   // CHECK: util.return %[[FINAL]]
   util.return %result : !stream.resource<external>
 }
+
+// -----
+
+// Tests that calls nested in region branch ops carrying no resources are
+// expanded, including a loop that rotation wrapped in a result-less scf.if.
+
+util.func private @callee(%arg0: !stream.resource<external>, %arg1: !stream.resource<transient>) -> (!stream.resource<external>, !stream.resource<transient>) {
+  util.return %arg0, %arg1 : !stream.resource<external>, !stream.resource<transient>
+}
+
+// CHECK-LABEL: @resourceless_region_branch_call
+// CHECK-SAME: (%[[ARG0:.+]]: !stream.resource<external>, %[[ARG1:.+]]: !stream.resource<transient>, %[[COND:.+]]: i1)
+util.func public @resourceless_region_branch_call(%arg0: !stream.resource<external>, %arg1: !stream.resource<transient>, %cond: i1) {
+  // CHECK: scf.if %[[COND]] {
+  scf.if %cond {
+    // CHECK-NEXT: %[[TP0:.+]] = stream.timepoint.immediate
+    // CHECK-NEXT: %[[TP1:.+]] = stream.timepoint.immediate
+    // CHECK-NEXT: util.call @callee(%[[ARG0]], %[[TP0]], %[[ARG1]], %[[TP1]]) : (!stream.resource<external>, !stream.timepoint, !stream.resource<transient>, !stream.timepoint) -> (!stream.resource<external>, !stream.timepoint, !stream.resource<transient>, !stream.timepoint)
+    %0:2 = util.call @callee(%arg0, %arg1) : (!stream.resource<external>, !stream.resource<transient>) -> (!stream.resource<external>, !stream.resource<transient>)
+    util.optimization_barrier %0#0 : !stream.resource<external>
+    util.optimization_barrier %0#1 : !stream.resource<transient>
+  }
+  util.return
+}
+
+// CHECK-LABEL: @resourceless_if_nested_while_call
+// CHECK-SAME: (%[[ARG0:.+]]: !stream.resource<external>, %[[ARG1:.+]]: !stream.resource<transient>, %[[COND:.+]]: i1)
+util.func public @resourceless_if_nested_while_call(%arg0: !stream.resource<external>, %arg1: !stream.resource<transient>, %cond: i1) {
+  // CHECK: scf.if %[[COND]] {
+  scf.if %cond {
+    // CHECK-NEXT: %[[TP0:.+]] = stream.timepoint.immediate
+    // CHECK-NEXT: %[[TP1:.+]] = stream.timepoint.immediate
+    // CHECK-NEXT: scf.while (%[[ITER0:.+]] = %[[ARG0]], %[[ITER0_TP:.+]] = %[[TP0]], %[[ITER1:.+]] = %[[ARG1]], %[[ITER1_TP:.+]] = %[[TP1]])
+    // CHECK-SAME: : (!stream.resource<external>, !stream.timepoint, !stream.resource<transient>, !stream.timepoint)
+    %0:2 = scf.while (%iter0 = %arg0, %iter1 = %arg1) : (!stream.resource<external>, !stream.resource<transient>) -> (!stream.resource<external>, !stream.resource<transient>) {
+      // CHECK: util.call @callee(%[[ITER0]], %[[ITER0_TP]], %[[ITER1]], %[[ITER1_TP]])
+      // CHECK-SAME: -> (!stream.resource<external>, !stream.timepoint, !stream.resource<transient>, !stream.timepoint)
+      %1:2 = util.call @callee(%iter0, %iter1) : (!stream.resource<external>, !stream.resource<transient>) -> (!stream.resource<external>, !stream.resource<transient>)
+      scf.condition(%cond) %1#0, %1#1 : !stream.resource<external>, !stream.resource<transient>
+    } do {
+    ^bb0(%body0: !stream.resource<external>, %body1: !stream.resource<transient>):
+      scf.yield %body0, %body1 : !stream.resource<external>, !stream.resource<transient>
+    }
+  }
+  util.return
+}

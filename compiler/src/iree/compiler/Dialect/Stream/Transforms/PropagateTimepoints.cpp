@@ -718,7 +718,11 @@ expandRegionBranchOp(IREE::Util::MutableRegionBranchOpInterface regionBranchOp,
                      IRMapping &resourceTimepointMap) {
   Operation *op = regionBranchOp;
   if (!usesResources(op)) {
-    // No resources to expand - early exit.
+    // No resources used, but still need to process nested regions.
+    for (Region &region : op->getRegions()) {
+      expandRegion(region, /*canModifyEntryBlock=*/false, symbolTable,
+                   globalMap, resourceTimepointMap);
+    }
     return;
   }
 

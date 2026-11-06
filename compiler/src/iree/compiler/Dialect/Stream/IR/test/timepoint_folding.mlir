@@ -53,6 +53,41 @@ util.func private @DontPassThroughChainExternal(%device: !hal.device, %arg_fence
 
 // -----
 
+// Tests that a fence observed before the chain is not replaced.
+
+// CHECK-LABEL: @DontPassThroughChainExternalObserved
+util.func private @DontPassThroughChainExternalObserved(%device: !hal.device, %arg_fence: !hal.fence) -> i32 {
+  %c-1_i32 = arith.constant -1 : i32
+  // CHECK: %[[CHAINED_FENCE:.+]] = hal.fence.create
+  %chained_fence = hal.fence.create device(%device : !hal.device) flags("None") : !hal.fence
+  // CHECK: hal.fence.await until([%[[CHAINED_FENCE]]])
+  %status = hal.fence.await until([%chained_fence]) timeout_millis(%c-1_i32) flags("None") : i32
+  %timepoint = stream.timepoint.import %arg_fence : (!hal.fence) => !stream.timepoint
+  // CHECK: stream.timepoint.chain_external %{{.+}} => (%[[CHAINED_FENCE]]
+  stream.timepoint.chain_external %timepoint => (%chained_fence : !hal.fence)
+  util.return %status : i32
+}
+
+// -----
+
+// Tests that a replacement defined in a region is not used outside it.
+
+// CHECK-LABEL: @DontPassThroughChainExternalLaterReplacement
+util.func private @DontPassThroughChainExternalLaterReplacement(%device: !hal.device, %cond: i1) -> !hal.fence {
+  // CHECK: %[[CHAINED_FENCE:.+]] = hal.fence.create
+  %chained_fence = hal.fence.create device(%device : !hal.device) flags("None") : !hal.fence
+  scf.if %cond {
+    %made_fence = "test.make_fence"() : () -> !hal.fence
+    %timepoint = stream.timepoint.import %made_fence : (!hal.fence) => !stream.timepoint
+    // CHECK: stream.timepoint.chain_external %{{.+}} => (%[[CHAINED_FENCE]]
+    stream.timepoint.chain_external %timepoint => (%chained_fence : !hal.fence)
+  }
+  // CHECK: util.return %[[CHAINED_FENCE]]
+  util.return %chained_fence : !hal.fence
+}
+
+// -----
+
 // CHECK-LABEL: @FoldTimepointJoinOp
 util.func private @FoldTimepointJoinOp(%arg0: !stream.timepoint) -> !stream.timepoint {
   // CHECK-NOT: stream.timepoint.join
@@ -350,4 +385,33 @@ util.func private @ElideUnusedTimepointAwaitOp(
   // CHECK-NOT: stream.timepoint.await
   %0:2 = stream.timepoint.await %arg0 => %arg1, %arg2 : !stream.resource<staging>{%c100}, !stream.resource<*>{%c200}
   util.return
+}
+
+// -----
+
+// Importing several fences does not establish a one-to-one replacement for a
+// single destination fence, even when their element types all match.
+// CHECK-LABEL: @DontPassThroughChainExternalDifferentArity
+util.func private @DontPassThroughChainExternalDifferentArity(%device: !hal.device, %first: !hal.fence, %second: !hal.fence) -> !hal.fence {
+  // CHECK: %[[DEST:.+]] = hal.fence.create
+  %dest = hal.fence.create device(%device : !hal.device) flags("None") : !hal.fence
+  %timepoint = stream.timepoint.import %first, %second : (!hal.fence, !hal.fence) => !stream.timepoint
+  // CHECK: stream.timepoint.chain_external %{{.+}} => (%[[DEST]]
+  stream.timepoint.chain_external %timepoint => (%dest : !hal.fence)
+  // CHECK: util.return %[[DEST]]
+  util.return %dest : !hal.fence
+}
+
+// -----
+
+// One destination waiting for two inputs cannot be replaced by either input.
+// CHECK-LABEL: @DontPassThroughChainExternalRepeatedDestination
+util.func private @DontPassThroughChainExternalRepeatedDestination(%device: !hal.device, %first: !hal.fence, %second: !hal.fence) -> !hal.fence {
+  // CHECK: %[[DEST:.+]] = hal.fence.create
+  %dest = hal.fence.create device(%device : !hal.device) flags("None") : !hal.fence
+  %timepoint = stream.timepoint.import %first, %second : (!hal.fence, !hal.fence) => !stream.timepoint
+  // CHECK: stream.timepoint.chain_external %{{.+}} => (%[[DEST]], %[[DEST]]
+  stream.timepoint.chain_external %timepoint => (%dest, %dest : !hal.fence, !hal.fence)
+  // CHECK: util.return %[[DEST]]
+  util.return %dest : !hal.fence
 }

@@ -116,3 +116,22 @@ util.func public @nonTimelineAwareCall(%resource: !stream.resource<external>) ->
 
   util.return %called : !stream.resource<external>
 }
+
+// -----
+
+// Tests that the input of a timeline-aware op waits on its producer, not on
+// the op's own signal fence.
+
+// CHECK-LABEL: @timelineAwareInputReadiness
+util.func public @timelineAwareInputReadiness(%arg0: !stream.resource<external>, %wait_fence: !stream.test.fence, %signal_fence: !stream.test.fence) -> !stream.resource<external> {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %c96 = arith.constant 96 : index
+  // CHECK: %[[RESULT:.+]], %[[TIMEPOINT:.+]] = stream.async.execute
+  // CHECK: %[[READY:.+]] = stream.timepoint.await %[[TIMEPOINT]] => %[[RESULT]]
+  // CHECK-NOT: stream.timepoint.import
+  // CHECK: stream.test.timeline_aware(%[[READY]])
+  %produced = stream.async.dispatch @ex::@produce[%c1, %c1, %c1](%arg0[%c0 to %c96 for %c96]) : (!stream.resource<external>{%c96}) -> !stream.resource<external>{%c96}
+  %computed = stream.test.timeline_aware(%produced) waits(%wait_fence) signals(%signal_fence) : (!stream.resource<external>) -> !stream.resource<external>
+  util.return %computed : !stream.resource<external>
+}

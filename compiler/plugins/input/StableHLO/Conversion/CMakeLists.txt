@@ -52,6 +52,7 @@ iree_cc_library(
     StableHLOLegalization
   SRCS
     "CheckVHLOStableHloMixUsage.cpp"
+    "ConvertAsync.cpp"
     "ConvertCollectives.cpp"
     "DynamicShapeOps.cpp"
     "InlineShapeAssertionHelpers.cpp"
@@ -79,7 +80,9 @@ iree_cc_library(
     MLIRBufferizationDialect
     MLIRComplexDialect
     MLIRControlFlowDialect
+    MLIRControlFlowTransforms
     MLIRFuncDialect
+    MLIRFuncTransforms
     MLIRFunctionInterfaces
     MLIRIR
     MLIRInferIntRangeCommon
@@ -304,6 +307,7 @@ iree_cc_library(
     MLIRArithDialect
     MLIRIR
     iree::compiler::Dialect::HAL::IR
+    iree::compiler::Dialect::Stream::IR
     iree::compiler::Dialect::Util::IR
   PUBLIC
 )

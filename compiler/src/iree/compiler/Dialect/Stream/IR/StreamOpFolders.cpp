@@ -11,6 +11,7 @@
 #include "iree/compiler/Dialect/Stream/IR/StreamOps.h"
 #include "iree/compiler/Dialect/Util/IR/ClosureOpUtils.h"
 #include "iree/compiler/Dialect/Util/IR/UtilTypes.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/Repeated.h"
 #include "llvm/ADT/STLExtras.h"
 #include "mlir/Dialect/Complex/IR/Complex.h"
@@ -406,12 +407,15 @@ struct PropagateCloneableOps : OpRewritePattern<Op> {
       // Only look at cloneable producer ops.
       return failure();
     }
+    // Clones have one result, but their source producer may have multiple
+    // results. Preserve the selected source result when cloning the producer.
+    auto sourceResult = cast<OpResult>(cloneOp.getSource());
+    auto sourceResultNumber = sourceResult.getResultNumber();
     for (auto &use :
          llvm::make_early_inc_range(cloneOp.getResult().getUses())) {
-      auto result = cast<OpResult>(use.get());
       rewriter.setInsertionPoint(use.getOwner());
       auto clonedOp = rewriter.clone(*sourceOp);
-      auto clonedResult = clonedOp->getResult(result.getResultNumber());
+      auto clonedResult = clonedOp->getResult(sourceResultNumber);
       clonedResult.setType(use.get().getType());
       use.set(clonedResult);
     }
@@ -4026,7 +4030,8 @@ struct PassThroughChainExternal : OpRewritePattern<TimepointChainExternalOp> {
 
     // The imported external values must match the types of the chained external
     // values as we'll be doing a SSA value replacement and can't change types.
-    if (!llvm::all_of_zip(importOp.getOperands(), op.getExternalValues(),
+    if (importOp.getOperands().size() != op.getExternalValues().size() ||
+        !llvm::all_of_zip(importOp.getOperands(), op.getExternalValues(),
                           [](Value importValue, Value chainValue) {
                             return importValue.getType() ==
                                    chainValue.getType();
@@ -4049,6 +4054,34 @@ struct PassThroughChainExternal : OpRewritePattern<TimepointChainExternalOp> {
       if (!definingOp || !definingOp.hasEffect<MemoryEffects::Allocate>()) {
         return rewriter.notifyMatchFailure(
             op, "external chained value is not locally allocated");
+      }
+    }
+
+    llvm::SmallDenseSet<Value> destinations;
+    for (Value destination : op.getExternalValues()) {
+      if (!destinations.insert(destination).second) {
+        return rewriter.notifyMatchFailure(
+            op, "destination is chained more than once");
+      }
+    }
+
+    // Every other use must follow the chain, which signals the fence, and see
+    // the replacement.
+    DominanceInfo dominanceInfo;
+    for (auto [externalValue, replacement] :
+         llvm::zip_equal(op.getExternalValues(), importOp.getOperands())) {
+      if (llvm::is_contained(op.getExternalValues(), replacement)) {
+        return rewriter.notifyMatchFailure(op, "replacement is chained");
+      }
+      for (Operation *user : externalValue.getUsers()) {
+        if (user == op) {
+          continue;
+        }
+        if (!dominanceInfo.properlyDominates(op, user) ||
+            !dominanceInfo.properlyDominates(replacement, user)) {
+          return rewriter.notifyMatchFailure(
+              op, "external value is used where the chain does not dominate");
+        }
       }
     }
 

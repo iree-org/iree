@@ -281,6 +281,17 @@ partitionStreamableOpsReference(IREE::Stream::PartitioningConfigAttr config,
     }
   }
 
+  // Counts the host boundaries before each op so that a sync op finds one
+  // after its producer without rescanning the block.
+  DenseSet<Operation *> hostBoundaries;
+  DenseMap<Operation *, unsigned> boundariesBefore;
+  for (Operation &op : *block) {
+    boundariesBefore[&op] = hostBoundaries.size();
+    if (isHostBoundary(&op)) {
+      hostBoundaries.insert(&op);
+    }
+  }
+
   llvm::DenseMap<Operation *, llvm::SmallVector<Operation *>> syncOps;
   for (auto &op : llvm::reverse(*block)) {
 
@@ -295,22 +306,15 @@ partitionStreamableOpsReference(IREE::Stream::PartitioningConfigAttr config,
     if (op.hasTrait<OpTrait::ConstantLike>()) {
       LLVM_DEBUG(llvm::dbgs() << "(ignoring constant)\n");
       continue;
-    } else if (isa<IREE::Util::GlobalStoreOpInterface>(op)) {
-      // We ignore global stores as they are unobservable within an execution
-      // region - we must still block on loads though.
-      LLVM_DEBUG(llvm::dbgs() << "(ignoring global store)\n");
-      continue;
-    } else if (!isa<IREE::Stream::StreamableOpInterface>(op)) {
-      // Not a streamable op. If it has side-effects then we force a hazard on
-      // all builders so that we don't move ops across it.
-      if (!mlir::wouldOpBeTriviallyDead(&op)) {
-        LLVM_DEBUG({
-          llvm::dbgs() << "Side-effecting op forcing flush and freeze:\n";
-          op.print(llvm::dbgs(), *asmState);
-          llvm::dbgs() << "\n";
-        });
-        usableBuilders.reset();
-      }
+    } else if (hostBoundaries.contains(&op)) {
+      // A host boundary forces a hazard on all builders so that we don't move
+      // ops across it.
+      LLVM_DEBUG({
+        llvm::dbgs() << "Host boundary forcing flush and freeze:\n";
+        op.print(llvm::dbgs(), *asmState);
+        llvm::dbgs() << "\n";
+      });
+      usableBuilders.reset();
       // Even though not a streamable op we still want to track it below.
     }
 
@@ -330,7 +334,12 @@ partitionStreamableOpsReference(IREE::Stream::PartitioningConfigAttr config,
                                     transferOp.getAffinityAttr(),
                                     producerAffinityOp.getAffinityAttr());
       }
-      if (streamable && hasCompatibleAffinity) {
+      // A sync op after a host boundary stays in its own interval.
+      // A streamable producer is not a boundary itself.
+      bool crossesBoundary =
+          streamable && producer->getBlock() == block &&
+          boundariesBefore.lookup(&op) > boundariesBefore.lookup(producer);
+      if (streamable && hasCompatibleAffinity && !crossesBoundary) {
         if (!syncOps.contains(producer)) {
           syncOps[producer] = llvm::SmallVector<Operation *>();
         }

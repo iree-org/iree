@@ -68,6 +68,12 @@ struct PartitionSet {
 // overflow on deeply nested regions.
 void collectConsumedValues(Operation *rootOp, SetVector<Value> &consumedValues);
 
+// Returns true if |op| is a host operation that streamable work may not cross:
+// a terminator, an existing execution region, or an op whose memory effects,
+// including those nested in its regions, are unknown or other than reads and
+// allocations.
+bool isHostBoundary(Operation *op);
+
 //===----------------------------------------------------------------------===//
 // Stream partitioning algorithms
 //===----------------------------------------------------------------------===//

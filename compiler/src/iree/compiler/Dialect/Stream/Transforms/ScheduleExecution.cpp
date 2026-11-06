@@ -267,41 +267,31 @@ static bool canPlaceInPartition(Operation *op) {
   return isa<IREE::Stream::StreamableOpInterface>(op);
 }
 
-// Tries to find a timeline-aware consumer of |value| that can provide a
-// timepoint for synchronization. This looks through stream.tensor.export ops
-// since timeline-aware ops (like util.call with fences) typically work with
-// HAL types rather than stream resources.
-// Returns the timepoint if found and otherwise returns null.
-static Value tryGetConsumerTimepoint(Value value) {
-  SmallVector<Operation *> usersToCheck;
-  usersToCheck.append(value.getUsers().begin(), value.getUsers().end());
-
-  // Look through tensor exports to find timeline-aware ops.
-  for (auto *user : value.getUsers()) {
-    if (auto exportOp = dyn_cast<IREE::Stream::TensorExportOp>(user)) {
-      usersToCheck.append(exportOp.getResult().getUsers().begin(),
-                          exportOp.getResult().getUsers().end());
-    }
-  }
-
-  for (auto *user : usersToCheck) {
-    if (auto awareOp = dyn_cast<IREE::Stream::TimelineAwareOpInterface>(user)) {
-      if (awareOp.participatesInTimeline()) {
-        // Let the timeline-aware op build its result timepoint.
-        OpBuilder awareBuilder(user);
-        awareBuilder.setInsertionPointAfter(user);
-        if (auto timepoint = awareOp.buildResultTimepoint(awareBuilder)) {
-          return timepoint;
-        }
+// Fails if an op in |block| consumes a value of the block defined after it, as
+// happens when a value would have to cross a host boundary.
+static LogicalResult verifyBlockOrder(Block *block) {
+  for (auto &op : *block) {
+    SetVector<Value> consumedValues;
+    collectConsumedValues(&op, consumedValues);
+    for (Value value : consumedValues) {
+      Operation *definingOp = value.getDefiningOp();
+      if (!definingOp) {
+        continue;
+      }
+      Operation *ancestor = block->findAncestorOpInBlock(*definingOp);
+      if (ancestor && ancestor != &op && !ancestor->isBeforeInBlock(&op)) {
+        return op.emitError()
+               << "failed to schedule execution partitions within host "
+                  "boundaries";
       }
     }
   }
-
-  return nullptr;
+  return success();
 }
 
-LogicalResult processRegion(Location loc, MLIRContext *context, Region &region,
-                            const PartitioningConfigAttr &configAttr) {
+static LogicalResult processRegion(Location loc, MLIRContext *context,
+                                   Region &region,
+                                   const PartitioningConfigAttr &configAttr) {
   for (auto *block : sortBlocksInDominanceOrder(region)) {
     // Compute a set of partitions covering all of the streamable ops in the
     // block.
@@ -312,6 +302,15 @@ LogicalResult processRegion(Location loc, MLIRContext *context, Region &region,
 
     if (failed(partitionSet.verify(loc))) {
       return failure();
+    }
+
+    // Record the host boundaries before outlining adds executes; work is only
+    // reordered between consecutive boundaries.
+    SmallVector<Operation *> boundaries;
+    for (auto &op : *block) {
+      if (isHostBoundary(&op) || op.hasTrait<OpTrait::IsTerminator>()) {
+        boundaries.push_back(&op);
+      }
     }
 
     // Create partition builders for each partition.
@@ -354,26 +353,13 @@ LogicalResult processRegion(Location loc, MLIRContext *context, Region &region,
       for (auto [oldResult, newResult, newResultSize] : llvm::zip_equal(
                partitionBuilder.partition->outs, executeOp.getResults(),
                executeOp.getResultSizes())) {
-        // Check if any consumer is timeline-aware and can provide its own
-        // timepoint - if so we reuse that to guarantee we don't ever wait.
-        Value deferredTimepoint = tryGetConsumerTimepoint(oldResult);
-        if (deferredTimepoint) {
-          // Timeline-aware op provided a timepoint - use it.
-          auto awaitOp = IREE::Stream::TimepointAwaitOp::create(
-              builder, executeOp.getLoc(), newResult, newResultSize,
-              deferredTimepoint);
-          deadOps.insert(oldResult.getDefiningOp());
-          Value toReplace = oldResult;
-          toReplace.replaceAllUsesWith(awaitOp.getResults().front());
-        } else {
-          // Normal case - immediate await on the execute's timepoint.
-          auto awaitOp = IREE::Stream::TimepointAwaitOp::create(
-              builder, executeOp.getLoc(), newResult, newResultSize,
-              executeOp.getResultTimepoint());
-          deadOps.insert(oldResult.getDefiningOp());
-          Value toReplace = oldResult;
-          toReplace.replaceAllUsesWith(awaitOp.getResults().front());
-        }
+        // A consumer's completion timepoint covers its results, not inputs.
+        auto awaitOp = IREE::Stream::TimepointAwaitOp::create(
+            builder, executeOp.getLoc(), newResult, newResultSize,
+            executeOp.getResultTimepoint());
+        deadOps.insert(oldResult.getDefiningOp());
+        Value toReplace = oldResult;
+        toReplace.replaceAllUsesWith(awaitOp.getResults().front());
       }
     }
     // Before erasing preferCloneToConsumers ops, re-materialize them in nested
@@ -414,14 +400,23 @@ LogicalResult processRegion(Location loc, MLIRContext *context, Region &region,
       deadOp->erase();
     }
 
-    // Sort the ops in the execution region. This is safe because we are
-    // still unaliased and SSA values imply ordering. If sorting cannot satisfy
-    // all dependencies then partitioning introduced a cycle and the outlined
-    // schedule would fail SSA dominance verification.
-    if (!mlir::sortTopologically(block)) {
-      return mlir::emitError(loc)
-             << "failed to schedule execution partitions without cyclic "
-                "dependencies";
+    // Sort the ops between each pair of host boundaries. This is safe because
+    // we are still unaliased and SSA values imply ordering. If sorting cannot
+    // satisfy all dependencies then partitioning introduced a cycle and the
+    // outlined schedule would fail SSA dominance verification.
+    Block::iterator intervalBegin = block->begin();
+    for (Operation *boundary : boundaries) {
+      if (!mlir::sortTopologically(
+              block,
+              llvm::make_range(intervalBegin, boundary->getIterator()))) {
+        return mlir::emitError(loc)
+               << "failed to schedule execution partitions without cyclic "
+                  "dependencies";
+      }
+      intervalBegin = std::next(boundary->getIterator());
+    }
+    if (failed(verifyBlockOrder(block))) {
+      return failure();
     }
 
     LLVM_DEBUG({
@@ -467,7 +462,7 @@ LogicalResult processRegion(Location loc, MLIRContext *context, Region &region,
 // --iree-stream-schedule-execution
 //===----------------------------------------------------------------------===//
 
-struct RemoveBarriers : OpRewritePattern<IREE::Stream::AsyncBarrierOp> {
+struct RemoveBarriers final : OpRewritePattern<IREE::Stream::AsyncBarrierOp> {
   using Base::Base;
   LogicalResult matchAndRewrite(IREE::Stream::AsyncBarrierOp op,
                                 PatternRewriter &rewriter) const override {
@@ -476,7 +471,7 @@ struct RemoveBarriers : OpRewritePattern<IREE::Stream::AsyncBarrierOp> {
   }
 };
 
-struct ScheduleExecutionPass
+struct ScheduleExecutionPass final
     : IREE::Stream::impl::ScheduleExecutionPassBase<ScheduleExecutionPass> {
   void runOnOperation() override {
     auto *context = &getContext();

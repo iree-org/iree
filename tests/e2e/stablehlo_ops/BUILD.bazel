@@ -17,6 +17,7 @@ ALL_SRCS = enforce_glob(
     [
         "abs.mlir",
         "add.mlir",
+        "async_slice.mlir",
         "batch_norm_inference.mlir",
         "bitcast_convert.mlir",
         "broadcast.mlir",
@@ -133,6 +134,7 @@ iree_check_single_backend_test_suite(
         [
             "abs.mlir",
             "add.mlir",
+            "async_slice.mlir",
             "batch_norm_inference.mlir",
             "bitcast_convert.mlir",
             "broadcast.mlir",
@@ -260,6 +262,7 @@ iree_check_single_backend_test_suite(
         [
             "abs.mlir",
             "add.mlir",
+            "async_slice.mlir",
             "batch_norm_inference.mlir",
             "bitcast_convert.mlir",
             "broadcast.mlir",
@@ -346,6 +349,7 @@ iree_check_single_backend_test_suite(
     srcs = [
         "add.mlir",
         "scatter_dynamic.mlir",
+        "async_slice.mlir",
     ],
     compiler_flags = [
         "--iree-input-demote-f64-to-f32",
@@ -420,6 +424,7 @@ iree_check_single_backend_test_suite(
         [
             "abs.mlir",
             "add.mlir",
+            "async_slice.mlir",
             "batch_norm_inference.mlir",
             "bitcast_convert.mlir",
             "broadcast.mlir",

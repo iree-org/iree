@@ -29,12 +29,15 @@
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Complex/IR/Complex.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
+#include "mlir/Dialect/ControlFlow/Transforms/StructuralTypeConversions.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/Func/Transforms/FuncConversions.h"
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
 #include "mlir/Dialect/Linalg/Transforms/Transforms.h"
 #include "mlir/Dialect/MLProgram/IR/MLProgram.h"
 #include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
+#include "mlir/Dialect/SCF/Transforms/Patterns.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/MLIRContext.h"
@@ -595,31 +598,65 @@ struct GenericTypeConvert final : ConversionPattern {
       : ConversionPattern(converter, T::getOperationName(), benefit, context) {}
 
   LogicalResult
-  matchAndRewrite(Operation *op, ArrayRef<Value> operands,
+  matchAndRewrite(Operation *op, ArrayRef<ValueRange> operands,
                   ConversionPatternRewriter &rewriter) const override {
     llvm::SmallVector<Type> newResults;
-    if (failed(getTypeConverter()->convertTypes(op->getResultTypes(),
-                                                newResults))) {
-      return rewriter.notifyMatchFailure(op, "result type conversion failed");
+    llvm::SmallVector<unsigned> resultCounts;
+    for (Type type : op->getResultTypes()) {
+      size_t before = newResults.size();
+      if (failed(getTypeConverter()->convertType(type, newResults))) {
+        return rewriter.notifyMatchFailure(op, "result type conversion failed");
+      }
+      resultCounts.push_back(newResults.size() - before);
+    }
+    // A value that converts to several, as a future does to its payload and
+    // fence, is left to the structural patterns.
+    if (llvm::any_of(resultCounts, [](unsigned count) { return count != 1; }) ||
+        llvm::any_of(operands,
+                     [](ValueRange range) { return range.size() != 1; })) {
+      return rewriter.notifyMatchFailure(op, "one-to-many conversion");
     }
 
     Operation *newOp = op->clone(
         Operation::CloneOptions().withResultTypes(llvm::to_vector(newResults)));
-    newOp->setOperands(operands);
-    rewriter.insert(newOp);
-    for (auto [r, newRegion] :
-         llvm::zip_equal(op->getRegions(), newOp->getRegions())) {
-      rewriter.inlineRegionBefore(r, newRegion, newRegion.begin());
-      TypeConverter::SignatureConversion result(newRegion.getNumArguments());
-      if (failed(getTypeConverter()->convertSignatureArgs(
-              newRegion.getArgumentTypes(), result))) {
-        return rewriter.notifyMatchFailure(op,
-                                           "argument type conversion failed");
-      }
-      rewriter.applySignatureConversion(&newRegion.front(), result);
+    SmallVector<Value> flatOperands;
+    for (ValueRange range : operands) {
+      llvm::append_range(flatOperands, range);
     }
+    newOp->setOperands(flatOperands);
+    rewriter.insert(newOp);
+    SmallVector<SmallVector<Value>> replacements;
+    unsigned offset = 0;
+    for (unsigned count : resultCounts) {
+      replacements.emplace_back(
+          ValueRange(newOp->getResults().slice(offset, count)));
+      offset += count;
+    }
+    rewriter.replaceOpWithMultiple(op, std::move(replacements));
+    return success();
+  }
+};
 
-    rewriter.replaceOp(op, newOp->getResults());
+// Selects each part of values converted one-to-many, such as futures.
+struct SelectPartsPattern final : OpConversionPattern<arith::SelectOp> {
+  using Base::Base;
+
+  LogicalResult
+  matchAndRewrite(arith::SelectOp op, OneToNOpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    ValueRange condition = adaptor.getCondition();
+    ValueRange onTrue = adaptor.getTrueValue();
+    ValueRange onFalse = adaptor.getFalseValue();
+    if (condition.size() != 1 || onTrue.size() < 2 ||
+        onTrue.size() != onFalse.size()) {
+      return rewriter.notifyMatchFailure(op, "not a one-to-many select");
+    }
+    SmallVector<Value> parts;
+    for (auto [lhs, rhs] : llvm::zip_equal(onTrue, onFalse)) {
+      parts.push_back(arith::SelectOp::create(rewriter, op.getLoc(),
+                                              condition.front(), lhs, rhs));
+    }
+    rewriter.replaceOpWithMultiple(op, {parts});
     return success();
   }
 };
@@ -754,6 +791,24 @@ static void awaitDroppedTransfers(Operation *root) {
   }
 }
 
+// Validate function boundaries and metadata before completion threading or type
+// conversion changes the signature.
+static LogicalResult validateInputFunction(func::FuncOp function,
+                                           const TypeConverter &converter) {
+  FunctionType type = function.getFunctionType();
+  if ((function.isPublic() || function.isExternal()) &&
+      llvm::any_of(
+          llvm::concat<const Type>(type.getInputs(), type.getResults()),
+          llvm::IsaPred<mlir::stablehlo::FutureType>)) {
+    return function.emitOpError(
+        "futures cannot cross a public function boundary");
+  }
+  return success(succeeded(remapSignatureMetadata(
+      function, type,
+      {function.getAllArgAttrs(), function.getAllResultAttrs(), {}},
+      converter)));
+}
+
 struct ConvertStableHloToIreeInputDialects final
     : impl::ConvertStableHloToIreeInputDialectsBase<
           ConvertStableHloToIreeInputDialects> {
@@ -799,6 +854,37 @@ struct ConvertStableHloToIreeInputDialects final
     typeConverter->addConversion([](mlir::stablehlo::TokenType type) {
       return IREE::HAL::FenceType::get(type.getContext());
     });
+    TypeConverter *converter = typeConverter.get();
+    typeConverter->addConversion([converter](mlir::stablehlo::FutureType type,
+                                             SmallVectorImpl<Type> &results)
+                                     -> std::optional<LogicalResult> {
+      if (failed(converter->convertTypes(type.getTypes(), results))) {
+        return failure();
+      }
+      results.push_back(IREE::HAL::FenceType::get(type.getContext()));
+      return success();
+    });
+    WalkResult signatureValidation = getOperation()->walk([&typeConverter](
+                                                              Operation *op) {
+      if (auto function = dyn_cast<func::FuncOp>(op)) {
+        return failed(validateInputFunction(function, *typeConverter))
+                   ? WalkResult::interrupt()
+                   : WalkResult::advance();
+      }
+      if (auto call = dyn_cast<func::CallOp>(op)) {
+        return failed(remapSignatureMetadata(
+                   call, call.getCalleeType(),
+                   {call.getArgAttrsAttr(), call.getResAttrsAttr(),
+                    call->getAttrOfType<ArrayAttr>("iree.abi.tied_operands")},
+                   *typeConverter))
+                   ? WalkResult::interrupt()
+                   : WalkResult::advance();
+      }
+      return WalkResult::advance();
+    });
+    if (signatureValidation.wasInterrupted()) {
+      return signalPassFailure();
+    }
     // A required transfer must fail before any conversion changes its payload
     // or signature. Host transfers have a separate lowering contract.
     WalkResult transferValidation = getOperation()->walk([](Operation *op) {
@@ -843,6 +929,8 @@ struct ConvertStableHloToIreeInputDialects final
     // like linalg, scf, arith, etc.).
     populateStableHloCollectivesConversionPatterns(context, *typeConverter,
                                                    &patterns);
+    populateStableHloAsyncConversionPatterns(context, *typeConverter,
+                                             &patterns);
     // TODO(#12678): Handle remaining complex ops.
     // TODO(*): expose patterns that do this much better from
     //          iree/compiler/Dialect/Util/Transforms/ConvertPrimitiveType.cpp
@@ -851,23 +939,22 @@ struct ConvertStableHloToIreeInputDialects final
                                                              context);
     patterns.add<GlobalOpPattern, TensorEmptyPattern>(*typeConverter, context);
 
-    patterns.add<
-        GenericTypeConvert<cf::CondBranchOp>, GenericTypeConvert<cf::BranchOp>,
-        GenericTypeConvert<func::ReturnOp>, GenericTypeConvert<func::ReturnOp>,
-        GenericTypeConvert<ml_program::GlobalLoadOp>,
-        GenericTypeConvert<ml_program::GlobalLoadConstOp>,
-        GenericTypeConvert<ml_program::GlobalStoreOp>,
-        GenericTypeConvert<scf::ForOp>, GenericTypeConvert<scf::IfOp>,
-        GenericTypeConvert<scf::YieldOp>, GenericTypeConvert<scf::ConditionOp>,
-        GenericTypeConvert<scf::WhileOp>,
-        GenericTypeConvert<IREE::Flow::TensorTieShapeOp>,
+    patterns.add<GenericTypeConvert<ml_program::GlobalLoadOp>,
+                 GenericTypeConvert<ml_program::GlobalLoadConstOp>,
+                 GenericTypeConvert<ml_program::GlobalStoreOp>,
+                 GenericTypeConvert<IREE::Flow::TensorTieShapeOp>,
         GenericTypeConvert<tensor::DimOp>,
         GenericTypeConvert<tensor::FromElementsOp>,
-        GenericTypeConvert<tensor::ExtractOp>,
-        GenericTypeConvert<tensor::CollapseShapeOp>,
-        GenericTypeConvert<tensor::ExpandShapeOp>,
-        GenericTypeConvert<arith::IndexCastUIOp>,
-        GenericTypeConvert<arith::SelectOp>>(*typeConverter, context);
+                  GenericTypeConvert<tensor::ExtractOp>,
+                 GenericTypeConvert<tensor::CollapseShapeOp>,
+                 GenericTypeConvert<tensor::ExpandShapeOp>,
+                 GenericTypeConvert<arith::IndexCastUIOp>,
+                 GenericTypeConvert<arith::SelectOp>>(*typeConverter, context,
+                                                      PatternBenefit(1));
+    cf::populateCFStructuralTypeConversions(*typeConverter, patterns);
+    scf::populateSCFStructuralTypeConversions(*typeConverter, patterns);
+    populateReturnOpTypeConversionPattern(patterns, *typeConverter);
+    patterns.add<SelectPartsPattern>(*typeConverter, context);
 
     ConversionTarget target(*context);
     auto isIllegalType = [&](Type t) { return !typeConverter->isLegal(t); };

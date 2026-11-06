@@ -14,6 +14,7 @@ iree_lit_test_suite(
   NAME
     lit
   SRCS
+    "async_start_done.mlir"
     "auto_input_conversion.mlir"
     "auto_input_conversion_vhlo.mlir"
     "canonicalize_dynamism.mlir"
