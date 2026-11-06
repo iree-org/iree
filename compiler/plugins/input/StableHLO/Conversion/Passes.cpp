@@ -56,7 +56,6 @@ void buildStableHLOInputConversionPassPipelineImpl(
   }
   passManager.addPass(
       createRewriteRegisteredCustomCallsAndCompositesPass(torchTargets));
-  passManager.addPass(createSpecializeCompositeAffinities());
   // Composite ops carry a symbol reference to a function implementing their
   // decomposition. Replace them with a call to that function so that the
   // conversions below only have to handle the decomposed form; the inliner
@@ -102,6 +101,10 @@ void buildStableHLOInputConversionPassPipelineImpl(
   passManager.addPass(createConvertShapeToStandardPass());
   passManager.addNestedPass<func::FuncOp>(mlir::createCanonicalizerPass());
   passManager.addNestedPass<func::FuncOp>(createStableHLOCanonicalize());
+
+  // Preserve placed helper closures once composites and tuples expose direct
+  // calls.
+  passManager.addPass(createSpecializeCompositeAffinities());
 
   // We also don't handle calls well on the old codepath; until we remove the
   // use of the CFG we can continue inlining.
