@@ -139,7 +139,8 @@ struct iree_hal_task_queue_op_t {
 
   // Outstanding semaphore wait count. Atomically decremented by semaphore
   // timepoint callbacks. When this reaches zero, the operation is pushed
-  // to the ready list. Initialized to the number of unsatisfied waits.
+  // to the ready list or destroyed on failure. Includes a sentinel until
+  // registration is complete.
   iree_atomic_int32_t wait_count;
 
   // Back-pointer to the owning queue. Used by semaphore wait callbacks to

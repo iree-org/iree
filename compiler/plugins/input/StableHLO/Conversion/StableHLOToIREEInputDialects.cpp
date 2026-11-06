@@ -1001,7 +1001,7 @@ struct ConvertStableHloToIreeInputDialects final
                  GenericTypeConvert<IREE::Flow::TensorTieShapeOp>,
         GenericTypeConvert<tensor::DimOp>,
         GenericTypeConvert<tensor::FromElementsOp>,
-                  GenericTypeConvert<tensor::ExtractOp>,
+                 GenericTypeConvert<tensor::ExtractOp>,
                  GenericTypeConvert<tensor::CollapseShapeOp>,
                  GenericTypeConvert<tensor::ExpandShapeOp>,
                  GenericTypeConvert<arith::IndexCastUIOp>,

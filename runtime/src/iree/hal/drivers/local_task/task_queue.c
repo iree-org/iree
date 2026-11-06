@@ -859,17 +859,26 @@ static iree_status_t iree_hal_task_queue_op_allocate(
 // Semaphore wait integration
 //===----------------------------------------------------------------------===//
 
-// Arena-allocated wrapper for a semaphore timepoint that feeds completed waits
-// into the queue's ready list. When all waits on an operation are satisfied,
-// the operation is pushed to the ready list and the queue process is woken.
+typedef struct iree_hal_task_queue_wait_group_t
+    iree_hal_task_queue_wait_group_t;
+
+// Arena storage remains alive until registration and every callback or
+// cancellation have relinquished their outstanding wait counts.
 typedef struct iree_hal_task_queue_wait_entry_t {
-  // Timepoint registered with the async semaphore.
   iree_async_semaphore_timepoint_t timepoint;
-  // The operation waiting on this semaphore.
-  iree_hal_task_queue_op_t* operation;
-  // Retained reference to the HAL semaphore.
+  iree_hal_task_queue_wait_group_t* group;
+  // Retained until the entire group retires, including cancellation scans.
   iree_hal_semaphore_t* semaphore;
 } iree_hal_task_queue_wait_entry_t;
+
+struct iree_hal_task_queue_wait_group_t {
+  iree_hal_task_queue_op_t* operation;
+  // Written by registration, then published by registration_complete.
+  iree_host_size_t registered_count;
+  iree_atomic_int32_t registration_complete;
+  iree_atomic_int32_t cancellation_started;
+  iree_hal_task_queue_wait_entry_t entries[];
+};
 
 static bool iree_hal_task_queue_is_shutting_down(iree_hal_task_queue_t* queue) {
   return iree_atomic_load(&queue->shutting_down, iree_memory_order_acquire) !=
@@ -880,59 +889,87 @@ static iree_status_t iree_hal_task_queue_make_shutdown_status(void) {
   return iree_make_status(IREE_STATUS_CANCELLED, "queue shutting down");
 }
 
-// Callback fired when a semaphore timepoint is resolved (value reached or
-// semaphore failed). Decrements the operation's wait_count and, if this was
-// the last outstanding wait, either pushes the operation to the ready list
-// (success) or destroys it (failure).
+// Retires one callback, cancelled timepoint, or the registration sentinel.
+// The last reference publishes readiness or destroys the failed operation.
+static void iree_hal_task_queue_wait_group_release(
+    iree_hal_task_queue_wait_group_t* group) {
+  iree_hal_task_queue_op_t* operation = group->operation;
+  if (iree_atomic_fetch_sub(&operation->wait_count, 1,
+                            iree_memory_order_acq_rel) != 1) {
+    return;
+  }
+  for (iree_host_size_t i = 0; i < group->registered_count; ++i) {
+    iree_hal_semaphore_release(group->entries[i].semaphore);
+  }
+  iree_status_t error = (iree_status_t)iree_atomic_exchange(
+      &operation->error_status, 0, iree_memory_order_acquire);
+  if (!iree_status_is_ok(error)) {
+    iree_hal_task_queue_profile_record_failed_before_ready(operation);
+    iree_hal_task_queue_op_destroy(operation, error);
+  } else if (iree_hal_task_queue_is_shutting_down(operation->queue)) {
+    iree_hal_task_queue_profile_record_failed_before_ready(operation);
+    iree_hal_task_queue_op_destroy(operation,
+                                   iree_hal_task_queue_make_shutdown_status());
+  } else {
+    iree_hal_task_queue_t* queue = operation->queue;
+    iree_hal_task_queue_profile_record_ready(operation);
+    iree_hal_task_queue_op_slist_push(&queue->ready_list, operation);
+    iree_task_executor_schedule_process(queue->executor, &queue->process);
+  }
+}
+
+static void iree_hal_task_queue_record_wait_failure(
+    iree_hal_task_queue_op_t* operation, iree_status_t status) {
+  intptr_t expected = 0;
+  if (!iree_atomic_compare_exchange_strong(
+          &operation->error_status, &expected, (intptr_t)status,
+          iree_memory_order_seq_cst, iree_memory_order_relaxed)) {
+    iree_status_free(status);
+  }
+}
+
+// A failed dependency makes the submission impossible. Cancel other pending
+// waits instead of requiring the application to signal them during teardown.
+// The caller holds a callback or registration count throughout this scan.
+// Sequential consistency pairs failure publication with registration completion
+// so neither thread can miss the other and leave cancellation unscheduled.
+static void iree_hal_task_queue_cancel_failed_waits(
+    iree_hal_task_queue_wait_group_t* group) {
+  if (!iree_atomic_load(&group->registration_complete,
+                        iree_memory_order_seq_cst) ||
+      !iree_atomic_load(&group->operation->error_status,
+                        iree_memory_order_seq_cst)) {
+    return;
+  }
+  int32_t expected = 0;
+  if (!iree_atomic_compare_exchange_strong(
+          &group->cancellation_started, &expected, 1, iree_memory_order_acq_rel,
+          iree_memory_order_relaxed)) {
+    return;
+  }
+  for (iree_host_size_t i = 0; i < group->registered_count; ++i) {
+    iree_hal_task_queue_wait_entry_t* entry = &group->entries[i];
+    if (iree_async_semaphore_cancel_timepoint(
+            (iree_async_semaphore_t*)entry->semaphore, &entry->timepoint)) {
+      iree_hal_task_queue_wait_group_release(group);
+    }
+  }
+}
+
+// Callbacks never release the group until registration has finished publishing
+// its entries. Cancellation keeps in-flight callbacks' counts intact.
 static void iree_hal_task_queue_wait_resolved(
     void* user_data, iree_async_semaphore_timepoint_t* timepoint,
     iree_status_t status) {
+  (void)timepoint;
   iree_hal_task_queue_wait_entry_t* entry =
       (iree_hal_task_queue_wait_entry_t*)user_data;
-  iree_hal_task_queue_op_t* operation = entry->operation;
-  iree_hal_task_queue_t* queue = operation->queue;
-  iree_hal_semaphore_t* semaphore = entry->semaphore;
-
-  // Record the first failure via CAS.
+  iree_hal_task_queue_wait_group_t* group = entry->group;
   if (!iree_status_is_ok(status)) {
-    intptr_t expected = 0;
-    if (!iree_atomic_compare_exchange_strong(
-            &operation->error_status, &expected, (intptr_t)status,
-            iree_memory_order_acq_rel, iree_memory_order_relaxed)) {
-      // Another wait already recorded an error; free ours.
-      iree_status_free(status);
-    }
+    iree_hal_task_queue_record_wait_failure(group->operation, status);
+    iree_hal_task_queue_cancel_failed_waits(group);
   }
-
-  // Decrement wait count regardless of success/failure.
-  int32_t previous_count = iree_atomic_fetch_sub(&operation->wait_count, 1,
-                                                 iree_memory_order_acq_rel);
-  if (previous_count == 1) {
-    // Last wait resolved. Check for errors.
-    iree_status_t error = (iree_status_t)iree_atomic_exchange(
-        &operation->error_status, 0, iree_memory_order_acquire);
-    if (!iree_status_is_ok(error)) {
-      // At least one wait failed. Fail signals and destroy.
-      iree_hal_task_queue_profile_record_failed_before_ready(operation);
-      iree_hal_task_queue_op_destroy(operation, error);
-    } else if (iree_hal_task_queue_is_shutting_down(operation->queue)) {
-      // Shutdown owns all remaining unresolved work. Late wait callbacks must
-      // resolve the operation inline instead of scheduling a terminal process.
-      iree_hal_task_queue_profile_record_failed_before_ready(operation);
-      iree_hal_task_queue_op_destroy(
-          operation, iree_hal_task_queue_make_shutdown_status());
-    } else {
-      // All waits satisfied. Push to ready list and wake queue.
-      iree_hal_task_queue_profile_record_ready(operation);
-      iree_hal_task_queue_op_slist_push(&queue->ready_list, operation);
-      iree_task_executor_schedule_process(queue->executor, &queue->process);
-    }
-  }
-
-  // Release retained semaphore reference. Must happen after all operation
-  // access — the semaphore does not depend on the operation, but we should
-  // not access the entry (arena memory) after the operation might be freed.
-  iree_hal_semaphore_release(semaphore);
+  iree_hal_task_queue_wait_group_release(group);
 }
 
 // Queries wait semaphores front-to-back, removing already-satisfied entries.
@@ -959,13 +996,9 @@ static iree_status_t iree_hal_task_queue_try_satisfy_waits(
   return iree_ok_status();
 }
 
-// Registers semaphore timepoints for each unsatisfied wait. The operation's
-// wait_count is set to the number of unsatisfied waits. Each timepoint callback
-// decrements wait_count; the last one to fire pushes the operation to the
-// ready list.
-//
-// If all waits are already satisfied (count == 0), the operation is pushed
-// directly to the ready list.
+// Registers all unsatisfied waits. A sentinel keeps the arena alive while
+// synchronous callbacks fire, and prevents cancellation before every entry is
+// registered. The final release publishes readiness or propagates failure.
 static iree_status_t iree_hal_task_queue_enqueue_waits(
     iree_hal_task_queue_op_t* operation,
     iree_hal_semaphore_list_t wait_semaphores) {
@@ -973,75 +1006,56 @@ static iree_status_t iree_hal_task_queue_enqueue_waits(
     if (iree_hal_task_queue_is_shutting_down(operation->queue)) {
       return iree_hal_task_queue_make_shutdown_status();
     }
-
-    // All waits already satisfied — push directly.
     iree_hal_task_queue_profile_record_ready(operation);
     iree_hal_task_queue_op_slist_push(&operation->queue->ready_list, operation);
     iree_task_executor_schedule_process(operation->queue->executor,
                                         &operation->queue->process);
     return iree_ok_status();
   }
-
-  // Set the wait count before registering any timepoints. A timepoint callback
-  // may fire synchronously during acquire_timepoint if the semaphore value
-  // was reached between try_satisfy_waits and here.
-  iree_atomic_store(&operation->wait_count, (int32_t)wait_semaphores.count,
+  if (wait_semaphores.count >= INT32_MAX ||
+      wait_semaphores.count >
+          (SIZE_MAX - sizeof(iree_hal_task_queue_wait_group_t)) /
+              sizeof(iree_hal_task_queue_wait_entry_t)) {
+    return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                            "too many submission wait semaphores");
+  }
+  iree_host_size_t group_size =
+      sizeof(iree_hal_task_queue_wait_group_t) +
+      wait_semaphores.count * sizeof(iree_hal_task_queue_wait_entry_t);
+  iree_hal_task_queue_wait_group_t* group = NULL;
+  IREE_RETURN_IF_ERROR(
+      iree_arena_allocate(&operation->arena, group_size, (void**)&group));
+  memset(group, 0, group_size);
+  group->operation = operation;
+  iree_atomic_store(&operation->wait_count, (int32_t)wait_semaphores.count + 1,
                     iree_memory_order_release);
 
   for (iree_host_size_t i = 0; i < wait_semaphores.count; ++i) {
-    iree_hal_semaphore_t* semaphore = wait_semaphores.semaphores[i];
-    uint64_t minimum_value = wait_semaphores.payload_values[i];
-
-    // Allocate the wait entry from the operation's arena.
-    iree_hal_task_queue_wait_entry_t* entry = NULL;
-    iree_status_t status =
-        iree_arena_allocate(&operation->arena, sizeof(*entry), (void**)&entry);
-
-    // Register the timepoint. The callback may fire synchronously.
-    if (iree_status_is_ok(status)) {
-      entry->operation = operation;
-      entry->semaphore = semaphore;
-      iree_hal_semaphore_retain(semaphore);
-      entry->timepoint.callback = iree_hal_task_queue_wait_resolved;
-      entry->timepoint.user_data = entry;
-      status = iree_async_semaphore_acquire_timepoint(
-          (iree_async_semaphore_t*)semaphore, minimum_value, &entry->timepoint);
-      if (!iree_status_is_ok(status)) {
-        iree_hal_semaphore_release(semaphore);
-      }
-    }
-
+    iree_hal_task_queue_wait_entry_t* entry = &group->entries[i];
+    entry->group = group;
+    entry->semaphore = wait_semaphores.semaphores[i];
+    iree_hal_semaphore_retain(entry->semaphore);
+    entry->timepoint.callback = iree_hal_task_queue_wait_resolved;
+    entry->timepoint.user_data = entry;
+    iree_status_t status = iree_async_semaphore_acquire_timepoint(
+        (iree_async_semaphore_t*)entry->semaphore,
+        wait_semaphores.payload_values[i], &entry->timepoint);
     if (!iree_status_is_ok(status)) {
-      // Registration failed at index i. Timepoints 0..i-1 are already
-      // registered and their callbacks will fire asynchronously. We cannot
-      // destroy the operation here — the callbacks would access freed arena
-      // memory. Instead, record the error and subtract the unregistered
-      // count from wait_count so the existing callbacks can drain and
-      // destroy the operation when the last one completes.
-      intptr_t expected = 0;
-      if (!iree_atomic_compare_exchange_strong(
-              &operation->error_status, &expected, (intptr_t)status,
-              iree_memory_order_acq_rel, iree_memory_order_relaxed)) {
-        iree_status_free(status);
-      }
-      // Subtract count for this entry and all remaining unregistered ones.
-      int32_t unregistered = (int32_t)(wait_semaphores.count - i);
-      int32_t previous_count = iree_atomic_fetch_sub(
-          &operation->wait_count, unregistered, iree_memory_order_acq_rel);
-      if (previous_count == unregistered) {
-        // All registered timepoints already fired. We are the last
-        // decrement — destroy the operation with the recorded error.
-        iree_status_t error = (iree_status_t)iree_atomic_exchange(
-            &operation->error_status, 0, iree_memory_order_acquire);
-        iree_hal_task_queue_profile_record_failed_before_ready(operation);
-        iree_hal_task_queue_op_destroy(operation, error);
-      }
-      // Return OK: the operation is owned by the timepoint callbacks (or
-      // already destroyed above). The caller must not touch it.
-      return iree_ok_status();
+      iree_hal_semaphore_release(entry->semaphore);
+      iree_hal_task_queue_record_wait_failure(operation, status);
+      // No callbacks own these entries; the sentinel still owns the arena.
+      iree_atomic_fetch_sub(&operation->wait_count,
+                            (int32_t)(wait_semaphores.count - i),
+                            iree_memory_order_acq_rel);
+      break;
     }
+    ++group->registered_count;
   }
-
+  iree_atomic_store(&group->registration_complete, 1,
+                    iree_memory_order_seq_cst);
+  iree_hal_task_queue_cancel_failed_waits(group);
+  iree_hal_task_queue_wait_group_release(group);
+  // Ownership has transferred, and the operation may already be destroyed.
   return iree_ok_status();
 }
 

@@ -1003,6 +1003,37 @@ TEST_P(FailedWaitSubmissionTest, FailedWaitSuppressesBufferWrite) {
   }
 }
 
+// Failure must retire a submission even if another prerequisite never becomes
+// ready. Signal that prerequisite after observing the result so a broken driver
+// can still tear down without hanging the test process.
+TEST_P(FailedWaitSubmissionTest, FailedWaitCancelsOtherPendingWaits) {
+  for (bool fail_before_submit : {false, true}) {
+    SCOPED_TRACE(fail_before_submit);
+    SemaphoreList wait(device_, {0, 0}, {1, 1});
+    SemaphoreList signal(device_, {0}, {1});
+    if (fail_before_submit) {
+      iree_hal_semaphore_fail(
+          wait.semaphores[1],
+          iree_make_status(IREE_STATUS_CANCELLED, "failed prerequisite"));
+    }
+    iree_status_t submitted =
+        iree_hal_device_queue_barrier(device_, IREE_HAL_QUEUE_AFFINITY_ANY,
+                                      wait, signal, IREE_HAL_EXECUTE_FLAG_NONE);
+    if (!fail_before_submit) {
+      iree_hal_semaphore_fail(
+          wait.semaphores[1],
+          iree_make_status(IREE_STATUS_CANCELLED, "failed prerequisite"));
+    }
+    if (!iree_status_is_ok(submitted)) {
+      IREE_EXPECT_STATUS_IS(IREE_STATUS_CANCELLED, submitted);
+    }
+    iree_status_t completed = iree_hal_semaphore_list_wait(
+        signal, iree_make_timeout_ms(1000), IREE_ASYNC_WAIT_FLAG_NONE);
+    IREE_ASSERT_OK(iree_hal_semaphore_signal(wait.semaphores[0], 1, nullptr));
+    IREE_EXPECT_STATUS_IS(IREE_STATUS_CANCELLED, completed);
+  }
+}
+
 CTS_REGISTER_TEST_SUITE_WITH_TAGS(FailedWaitSubmissionTest, {"async_queue"},
                                   {});
 

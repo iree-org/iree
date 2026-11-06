@@ -612,11 +612,13 @@ static void iree_hal_metal_submission_commit(iree_hal_metal_submission_t* submis
 // Defer driver calls and cancellation to the notification queue: semaphore
 // callbacks must not take driver locks. Registration keeps its own reference
 // and publishes completion before a worker can cancel any timepoint.
+// Sequential consistency prevents registration and the final callback from
+// both missing the other thread's readiness publication.
 static void iree_hal_metal_submission_schedule(iree_hal_metal_submission_t* submission) {
-  if (!iree_atomic_load(&submission->registration_complete, iree_memory_order_acquire)) return;
+  if (!iree_atomic_load(&submission->registration_complete, iree_memory_order_seq_cst)) return;
   if (iree_status_is_ok((iree_status_t)iree_atomic_load(&submission->failure_status,
-                                                        iree_memory_order_acquire)) &&
-      iree_atomic_load(&submission->remaining_waits, iree_memory_order_acquire) != 0) {
+                                                        iree_memory_order_seq_cst)) &&
+      iree_atomic_load(&submission->remaining_waits, iree_memory_order_seq_cst) != 0) {
     return;
   }
   int32_t expected = 0;
@@ -637,12 +639,12 @@ static void iree_hal_metal_submission_wait_resolved(void* user_data,
   if (!iree_status_is_ok(status)) {
     intptr_t expected = 0;
     if (!iree_atomic_compare_exchange_strong(&submission->failure_status, &expected,
-                                             (intptr_t)status, iree_memory_order_acq_rel,
+                                             (intptr_t)status, iree_memory_order_seq_cst,
                                              iree_memory_order_relaxed)) {
       iree_status_free(status);
     }
   }
-  iree_atomic_fetch_sub(&submission->remaining_waits, 1, iree_memory_order_acq_rel);
+  iree_atomic_fetch_sub(&submission->remaining_waits, 1, iree_memory_order_seq_cst);
   iree_hal_metal_submission_schedule(submission);
   iree_hal_metal_submission_release(submission);
 }
@@ -759,7 +761,7 @@ static iree_status_t iree_hal_metal_device_queue_execute(
         iree_hal_metal_submission_wait_resolved(submission, wait, wait_status);
       }
     }
-    iree_atomic_store(&submission->registration_complete, 1, iree_memory_order_release);
+    iree_atomic_store(&submission->registration_complete, 1, iree_memory_order_seq_cst);
     iree_hal_metal_submission_schedule(submission);
     iree_hal_metal_submission_release(submission);
   }
