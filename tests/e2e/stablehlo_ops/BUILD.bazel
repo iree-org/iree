@@ -18,6 +18,7 @@ ALL_SRCS = enforce_glob(
         "abs.mlir",
         "add.mlir",
         "async_slice.mlir",
+        "batch_norm_grad.mlir",
         "batch_norm_inference.mlir",
         "bitcast_convert.mlir",
         "broadcast.mlir",
@@ -137,6 +138,7 @@ iree_check_single_backend_test_suite(
             "abs.mlir",
             "add.mlir",
             "async_slice.mlir",
+            "batch_norm_grad.mlir",
             "batch_norm_inference.mlir",
             "bitcast_convert.mlir",
             "broadcast.mlir",
@@ -267,6 +269,7 @@ iree_check_single_backend_test_suite(
             "abs.mlir",
             "add.mlir",
             "async_slice.mlir",
+            "batch_norm_grad.mlir",
             "batch_norm_inference.mlir",
             "bitcast_convert.mlir",
             "broadcast.mlir",
@@ -431,6 +434,7 @@ iree_check_single_backend_test_suite(
             "abs.mlir",
             "add.mlir",
             "async_slice.mlir",
+            "batch_norm_grad.mlir",
             "batch_norm_inference.mlir",
             "bitcast_convert.mlir",
             "broadcast.mlir",
@@ -509,6 +513,22 @@ iree_check_single_backend_test_suite(
     ),
     driver = "metal",
     target_backend = "metal-spirv",
+)
+
+iree_check_single_backend_test_suite(
+    name = "check_llvm-cpu_local-task_batch_norm_native_f64",
+    srcs = ["batch_norm_grad.mlir"],
+    compiler_flags = ["--iree-input-demote-f64-to-f32=false"],
+    driver = "local-task",
+    target_backend = "llvm-cpu",
+)
+
+iree_check_single_backend_test_suite(
+    name = "check_vmvx_local-task_batch_norm_native_f64",
+    srcs = ["batch_norm_grad.mlir"],
+    compiler_flags = ["--iree-input-demote-f64-to-f32=false"],
+    driver = "local-task",
+    target_backend = "vmvx",
 )
 
 iree_check_single_backend_test_suite(

@@ -340,6 +340,108 @@ struct UnfuseBatchNormTrainingPattern final
   }
 };
 
+struct UnfuseBatchNormGradPattern final
+    : OpRewritePattern<mlir::stablehlo::BatchNormGradOp> {
+  using Base::Base;
+
+  LogicalResult matchAndRewrite(mlir::stablehlo::BatchNormGradOp op,
+                                PatternRewriter &rewriter) const override {
+    auto type = cast<RankedTensorType>(op.getOperand().getType());
+    auto fpType = dyn_cast<FloatType>(type.getElementType());
+    if (!fpType) {
+      return rewriter.notifyMatchFailure(op,
+                                         "requires floating-point operands");
+    }
+    // Keep the specification's gradient expression intact, including supplied
+    // statistics for rank-one inputs. They need not equal recomputed
+    // statistics.
+    ImplicitLocOpBuilder b(op.getLoc(), rewriter);
+    auto scalarType = RankedTensorType::get({}, fpType);
+    int64_t featureIndex = op.getFeatureIndex();
+    SmallVector<int64_t> reductionDims;
+    Value count = arith::ConstantIntOp::create(b, 1, 64);
+    for (int64_t dim = 0; dim < type.getRank(); ++dim) {
+      if (dim == featureIndex) {
+        continue;
+      }
+      reductionDims.push_back(dim);
+      Value extent = tensor::DimOp::create(b, op.getOperand(), dim);
+      extent = arith::IndexCastOp::create(b, b.getI64Type(), extent);
+      count = arith::MulIOp::create(b, count, extent);
+    }
+    // The product also works for empty feature dimensions, without dividing
+    // the total element count by zero.
+    count = tensor::FromElementsOp::create(b, count);
+    count = mlir::stablehlo::ConvertOp::create(
+        b, RankedTensorType::get({1}, fpType), count);
+    count = mlir::stablehlo::ReshapeOp::create(b, scalarType, count);
+
+    Value shape;
+    if (!type.hasStaticShape()) {
+      shape = getShapeValue(op.getLoc(), op.getOperand(), rewriter);
+    }
+    auto broadcastScalar = [type, shape, &b](Value value) -> Value {
+      auto dims = b.getDenseI64ArrayAttr({});
+      if (shape) {
+        return mlir::stablehlo::DynamicBroadcastInDimOp::create(b, type, value,
+                                                                shape, dims);
+      }
+      return mlir::stablehlo::BroadcastInDimOp::create(b, type, value, dims);
+    };
+    auto broadcastFeature = [loc = op.getLoc(), type, shape, featureIndex,
+                             &rewriter](Value value) {
+      return broadcastToFeatureDim(loc, type, value, shape, featureIndex,
+                                   rewriter);
+    };
+    Value zero = mlir::stablehlo::ConstantOp::create(
+        b, DenseFPElementsAttr::get(
+               scalarType, APFloat::getZero(fpType.getFloatSemantics())));
+    auto createFeatureSum = [loc = op.getLoc(), zero, &reductionDims,
+                             featureIndex, &rewriter](Value value) {
+      return createReduce(loc, value, zero, reductionDims, featureIndex,
+                          rewriter);
+    };
+    // Epsilon follows the operand type's ordinary rounding, including
+    // underflow and overflow; conversion status flags do not reject the input.
+    APFloat epsilon = op.getEpsilonAttr().getValue();
+    bool losesInfo;
+    epsilon.convert(fpType.getFloatSemantics(), APFloat::rmNearestTiesToEven,
+                    &losesInfo);
+    Value epsilonValue = mlir::stablehlo::ConstantOp::create(
+        b, DenseFPElementsAttr::get(scalarType, epsilon));
+    Value variance = mlir::stablehlo::AddOp::create(
+        b, broadcastFeature(op.getVariance()), broadcastScalar(epsilonValue));
+    Value stddev = mlir::stablehlo::SqrtOp::create(b, variance);
+    Value centered = mlir::stablehlo::SubtractOp::create(
+        b, op.getOperand(), broadcastFeature(op.getMean()));
+    Value normalized = mlir::stablehlo::DivOp::create(b, centered, stddev);
+    Value elementsPerFeature = broadcastScalar(count);
+    Value gradOffset = createFeatureSum(op.getGradOutput());
+    Value gradScale = createFeatureSum(
+        mlir::stablehlo::MulOp::create(b, op.getGradOutput(), normalized));
+    Value scaledOutputGradient = mlir::stablehlo::MulOp::create(
+        b, op.getGradOutput(), elementsPerFeature);
+    Value centeredGradientSum = broadcastFeature(createFeatureSum(
+        mlir::stablehlo::MulOp::create(b, op.getGradOutput(), centered)));
+    Value centeredGradientCorrection =
+        mlir::stablehlo::MulOp::create(b, centeredGradientSum, centered);
+    Value varianceCorrection =
+        mlir::stablehlo::DivOp::create(b, centeredGradientCorrection, variance);
+    Value gradientResidual = mlir::stablehlo::SubtractOp::create(
+        b,
+        mlir::stablehlo::SubtractOp::create(b, scaledOutputGradient,
+                                            broadcastFeature(gradOffset)),
+        varianceCorrection);
+    Value factor = mlir::stablehlo::DivOp::create(
+        b, broadcastFeature(op.getScale()), stddev);
+    factor = mlir::stablehlo::DivOp::create(b, factor, elementsPerFeature);
+    Value gradOperand =
+        mlir::stablehlo::MulOp::create(b, factor, gradientResidual);
+    rewriter.replaceOp(op, {gradOperand, gradScale, gradOffset});
+    return success();
+  }
+};
+
 struct UnfuseBatchNorm final : impl::UnfuseBatchNormBase<UnfuseBatchNorm> {
   void getDependentDialects(DialectRegistry &registry) const override {
     registry.insert<arith::ArithDialect, shape::ShapeDialect,
@@ -358,9 +460,8 @@ struct UnfuseBatchNorm final : impl::UnfuseBatchNormBase<UnfuseBatchNorm> {
 
 void populatePreprocessingUnfuseBatchNormPatterns(mlir::MLIRContext *context,
                                                   RewritePatternSet *patterns) {
-  patterns
-      ->add<UnfuseBatchNormInferencePattern, UnfuseBatchNormTrainingPattern>(
-          context);
+  patterns->add<UnfuseBatchNormInferencePattern, UnfuseBatchNormTrainingPattern,
+                UnfuseBatchNormGradPattern>(context);
 }
 
 } // namespace mlir::iree_compiler::stablehlo

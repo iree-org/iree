@@ -22,6 +22,7 @@ iree_check_single_backend_test_suite(
     "abs.mlir"
     "add.mlir"
     "async_slice.mlir"
+    "batch_norm_grad.mlir"
     "batch_norm_inference.mlir"
     "bitcast_convert.mlir"
     "broadcast.mlir"
@@ -108,6 +109,7 @@ iree_check_single_backend_test_suite(
     "abs.mlir"
     "add.mlir"
     "async_slice.mlir"
+    "batch_norm_grad.mlir"
     "batch_norm_inference.mlir"
     "bitcast_convert.mlir"
     "broadcast.mlir"
@@ -195,6 +197,7 @@ iree_check_single_backend_test_suite(
     "abs.mlir"
     "add.mlir"
     "async_slice.mlir"
+    "batch_norm_grad.mlir"
     "batch_norm_inference.mlir"
     "bitcast_convert.mlir"
     "broadcast.mlir"
@@ -332,6 +335,7 @@ iree_check_single_backend_test_suite(
     "abs.mlir"
     "add.mlir"
     "async_slice.mlir"
+    "batch_norm_grad.mlir"
     "batch_norm_inference.mlir"
     "bitcast_convert.mlir"
     "broadcast.mlir"
@@ -434,6 +438,7 @@ iree_check_single_backend_test_suite(
     "abs.mlir"
     "add.mlir"
     "async_slice.mlir"
+    "batch_norm_grad.mlir"
     "batch_norm_inference.mlir"
     "bitcast_convert.mlir"
     "broadcast.mlir"
@@ -526,6 +531,7 @@ iree_check_single_backend_test_suite(
     "abs.mlir"
     "add.mlir"
     "async_slice.mlir"
+    "batch_norm_grad.mlir"
     "batch_norm_inference.mlir"
     "bitcast_convert.mlir"
     "broadcast.mlir"
@@ -617,6 +623,7 @@ iree_check_single_backend_test_suite(
     "abs.mlir"
     "add.mlir"
     "async_slice.mlir"
+    "batch_norm_grad.mlir"
     "batch_norm_inference.mlir"
     "bitcast_convert.mlir"
     "broadcast.mlir"
@@ -700,6 +707,7 @@ iree_check_single_backend_test_suite(
     "abs.mlir"
     "add.mlir"
     "async_slice.mlir"
+    "batch_norm_grad.mlir"
     "batch_norm_inference.mlir"
     "bitcast_convert.mlir"
     "broadcast.mlir"
@@ -771,6 +779,32 @@ iree_check_single_backend_test_suite(
     "metal-spirv"
   DRIVER
     "metal"
+)
+
+iree_check_single_backend_test_suite(
+  NAME
+    check_llvm-cpu_local-task_batch_norm_native_f64
+  SRCS
+    "batch_norm_grad.mlir"
+  TARGET_BACKEND
+    "llvm-cpu"
+  DRIVER
+    "local-task"
+  COMPILER_FLAGS
+    "--iree-input-demote-f64-to-f32=false"
+)
+
+iree_check_single_backend_test_suite(
+  NAME
+    check_vmvx_local-task_batch_norm_native_f64
+  SRCS
+    "batch_norm_grad.mlir"
+  TARGET_BACKEND
+    "vmvx"
+  DRIVER
+    "local-task"
+  COMPILER_FLAGS
+    "--iree-input-demote-f64-to-f32=false"
 )
 
 iree_check_single_backend_test_suite(

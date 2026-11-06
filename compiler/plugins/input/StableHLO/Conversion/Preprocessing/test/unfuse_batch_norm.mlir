@@ -282,3 +282,25 @@ func.func @batchNormTraining_dynamic_shape(
       (tensor<?x?x?x?xf32>, tensor<?xf32>, tensor<?xf32>) -> (tensor<?x?x?x?xf32>, tensor<?xf32>, tensor<?xf32>)
   func.return %0#0, %0#1, %0#2 : tensor<?x?x?x?xf32>, tensor<?xf32>, tensor<?xf32>
 }
+
+// -----
+// CHECK-LABEL: func.func @batchNormGrad_dynamic_shape
+// CHECK: %[[D0:.+]] = tensor.dim %arg0, %c0 : tensor<?x?x?xf32>
+// CHECK: %[[D0_I64:.+]] = arith.index_cast %[[D0]] : index to i64
+// CHECK: %[[D2:.+]] = tensor.dim %arg0, %c2 : tensor<?x?x?xf32>
+// CHECK: %[[D2_I64:.+]] = arith.index_cast %[[D2]] : index to i64
+// CHECK: %[[COUNT:.+]] = arith.muli %[[D0_I64]], %[[D2_I64]] : i64
+// CHECK: stablehlo.sqrt
+// CHECK: stablehlo.reduce
+// CHECK-SAME: dimensions = [0, 2]
+// CHECK: return %[[GRAD_OPERAND:.+]], %[[GRAD_SCALE:.+]], %[[GRAD_OFFSET:.+]] : tensor<?x?x?xf32>, tensor<?xf32>, tensor<?xf32>
+func.func @batchNormGrad_dynamic_shape(
+    %operand: tensor<?x?x?xf32>, %scale: tensor<?xf32>, %mean: tensor<?xf32>,
+    %variance: tensor<?xf32>, %grad_output: tensor<?x?x?xf32>)
+    -> (tensor<?x?x?xf32>, tensor<?xf32>, tensor<?xf32>) {
+  %0:3 = "stablehlo.batch_norm_grad"(%operand, %scale, %mean, %variance, %grad_output)
+      {epsilon = 3.0 : f32, feature_index = 1 : i64} :
+      (tensor<?x?x?xf32>, tensor<?xf32>, tensor<?xf32>, tensor<?xf32>,
+        tensor<?x?x?xf32>) -> (tensor<?x?x?xf32>, tensor<?xf32>, tensor<?xf32>)
+  func.return %0#0, %0#1, %0#2 : tensor<?x?x?xf32>, tensor<?xf32>, tensor<?xf32>
+}
