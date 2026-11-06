@@ -317,6 +317,7 @@ iree_compiler_cc_library(
     deps = [
         ":CustomCallMetadata",
         ":PrivateTuples",
+        ":SignatureMetadata",
         "@llvm-project//llvm:Support",
         "@llvm-project//mlir:FuncDialect",
         "@llvm-project//mlir:FuncTransforms",

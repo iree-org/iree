@@ -155,7 +155,8 @@ TEST_F(PrivateTokenCustomCallTest,
   auto module = parseModule(R"mlir(
     module {
       func.func public @run(%token: !stablehlo.token,
-          %data: tensor<4xi32> {frontend.arg = "data"})
+          %data: tensor<4xi32> {frontend.arg = "data",
+                                iree.abi.output = 1 : index})
           -> (!stablehlo.token,
               tensor<4xi32> {iree.abi.tied = 1 : i64,
                              frontend.result = "data"}) {
@@ -191,6 +192,10 @@ TEST_F(PrivateTokenCustomCallTest,
       "data");
   EXPECT_EQ(body.getResultAttrOfType<IntegerAttr>(0, "iree.abi.tied").getInt(),
             0);
+  EXPECT_EQ(entry.getArgAttrOfType<IntegerAttr>(1, "iree.abi.output").getInt(),
+            1);
+  EXPECT_EQ(body.getArgAttrOfType<IntegerAttr>(0, "iree.abi.output").getInt(),
+            0);
   EXPECT_EQ(trace, (CallbackTrace{"test.effect.first"}));
 }
 
@@ -199,7 +204,8 @@ TEST_F(PrivateTokenCustomCallTest,
   auto module = parseModule(R"mlir(
     module {
       func.func private @leaf(
-          %prefix: tensor<2xi32> {frontend.arg = "prefix"},
+          %prefix: tensor<2xi32> {frontend.arg = "prefix",
+                                  iree.abi.output = 2 : index},
           %token: !stablehlo.token,
           %payload: tensor<4xi32> {frontend.arg = "payload"},
           %scale: i32)
@@ -303,6 +309,16 @@ TEST_F(PrivateTokenCustomCallTest,
   originalMiddleCall.setResAttrsAttr(builder.getArrayAttr(
       {taggedResult("middle"), builder.getDictionaryAttr({}),
        builder.getDictionaryAttr({}), builder.getDictionaryAttr({})}));
+  auto callArgAttrs = llvm::to_vector(originalLeafCall.getArgAttrsAttr());
+  NamedAttrList prefixAttrs(cast<DictionaryAttr>(callArgAttrs[0]));
+  prefixAttrs.set("iree.abi.output", builder.getIndexAttr(2));
+  callArgAttrs[0] = prefixAttrs.getDictionary(&context);
+  originalLeafCall.setArgAttrsAttr(builder.getArrayAttr(callArgAttrs));
+  auto callResultAttrs = llvm::to_vector(originalLeafCall.getResAttrsAttr());
+  NamedAttrList payloadAttrs(cast<DictionaryAttr>(callResultAttrs[0]));
+  payloadAttrs.set("iree.abi.tied", builder.getI64IntegerAttr(2));
+  callResultAttrs[0] = payloadAttrs.getDictionary(&context);
+  originalLeafCall.setResAttrsAttr(builder.getArrayAttr(callResultAttrs));
   CallbackTrace trace;
   TargetRegistry registry;
   registerHandlers(registry, trace);
@@ -353,6 +369,8 @@ TEST_F(PrivateTokenCustomCallTest,
   ASSERT_TRUE(prefixAttr);
   ASSERT_TRUE(payloadAttr);
   ASSERT_TRUE(payloadResultAttr);
+  EXPECT_EQ(leaf.getArgAttrOfType<IntegerAttr>(0, "iree.abi.output").getInt(),
+            1);
   EXPECT_EQ(prefixAttr.getValue(), "prefix");
   EXPECT_EQ(payloadAttr.getValue(), "payload");
   EXPECT_EQ(payloadResultAttr.getValue(), "payload");
@@ -391,12 +409,21 @@ TEST_F(PrivateTokenCustomCallTest,
                 .getAs<StringAttr>("frontend.call_arg")
                 .getValue(),
             "leaf");
+  EXPECT_EQ(cast<DictionaryAttr>(leafCall.getArgAttrsAttr()[0])
+                .getAs<IntegerAttr>("iree.abi.output")
+                .getInt(),
+            1);
   ASSERT_TRUE(leafCall.getResAttrsAttr());
   ASSERT_EQ(leafCall.getResAttrsAttr().size(), 3u);
   EXPECT_EQ(cast<DictionaryAttr>(leafCall.getResAttrsAttr()[0])
                 .getAs<StringAttr>("frontend.call_result")
                 .getValue(),
             "leaf");
+
+  EXPECT_EQ(cast<DictionaryAttr>(leafCall.getResAttrsAttr()[0])
+                .getAs<IntegerAttr>("iree.abi.tied")
+                .getInt(),
+            1);
 
   func::CallOp middleCall;
   main.walk([&](func::CallOp op) {

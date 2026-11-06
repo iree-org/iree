@@ -328,6 +328,7 @@ iree_cc_library(
   DEPS
     ::CustomCallMetadata
     ::PrivateTuples
+    ::SignatureMetadata
     LLVMSupport
     MLIRFuncDialect
     MLIRFuncTransforms

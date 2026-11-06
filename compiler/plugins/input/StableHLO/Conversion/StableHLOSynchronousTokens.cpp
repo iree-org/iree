@@ -7,6 +7,7 @@
 #include "compiler/plugins/input/StableHLO/Conversion/StableHLOSynchronousTokens.h"
 #include "compiler/plugins/input/StableHLO/Conversion/StableHLOCustomCallMetadata.h"
 #include "compiler/plugins/input/StableHLO/Conversion/StableHLOPrivateTuples.h"
+#include "compiler/plugins/input/StableHLO/Conversion/StableHLOSignatureMetadata.h"
 
 #include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseMap.h"
@@ -348,6 +349,27 @@ outlinePublicTokenEntries(ModuleOp module,
           "data result ties must reference retained data arguments");
     }
 
+    SmallVector<Attribute> argumentAttrs;
+    for (auto [index, argType] : llvm::enumerate(type.getInputs())) {
+      auto attrs = entry.getArgAttrDict(index);
+      argumentAttrs.push_back(isTokenType(argType) || !attrs
+                                  ? DictionaryAttr::get(entry.getContext())
+                                  : attrs);
+    }
+    TypeConverter converter;
+    converter.addConversion([](Type type, SmallVectorImpl<Type> &types) {
+      if (!isTokenType(type)) {
+        types.push_back(type);
+      }
+      return success();
+    });
+    auto metadata = remapSignatureMetadata(
+        entry, type,
+        {ArrayAttr::get(entry.getContext(), argumentAttrs), {}, {}}, converter);
+    if (failed(metadata)) {
+      return failure();
+    }
+
     // The private body orders its effects from tokens it creates itself.
     func::FuncOp impl = entry.clone();
     impl.setPrivate();
@@ -366,6 +388,7 @@ outlinePublicTokenEntries(ModuleOp module,
         failed(impl.eraseResults(tokenResults))) {
       return entry->emitError("cannot outline public token slots");
     }
+    impl.setAllArgAttrs(metadata->argAttrs);
 
     Region &body = entry.getBody();
     body.dropAllReferences();
@@ -1032,39 +1055,6 @@ isSelectedFunction(Operation *op,
   return funcOp && selected.contains(funcOp.getOperation());
 }
 
-static FailureOr<ArrayAttr>
-filterTokenSlotAttrs(ArrayAttr attrs, TypeRange types,
-                     const TypeConverter &converter) {
-  if (!attrs) {
-    return ArrayAttr{};
-  }
-  if (attrs.size() != types.size()) {
-    return failure();
-  }
-  SmallVector<Attribute> filtered;
-  for (auto [type, attr] : llvm::zip_equal(types, attrs)) {
-    SmallVector<Type> converted;
-    if (failed(converter.convertType(type, converted))) {
-      return failure();
-    }
-    auto dictionary = dyn_cast<DictionaryAttr>(attr);
-    if (!dictionary) {
-      return failure();
-    }
-    if (converted.empty()) {
-      if (!dictionary.empty()) {
-        return failure();
-      }
-      continue;
-    }
-    if (converted.size() > 1 && !dictionary.empty()) {
-      return failure();
-    }
-    filtered.append(converted.size(), dictionary);
-  }
-  return ArrayAttr::get(attrs.getContext(), filtered);
-}
-
 // Converts |types| into |converted| and records how many types each one
 // becomes in |counts|.
 static LogicalResult convertResultTypes(const TypeConverter &converter,
@@ -1224,11 +1214,10 @@ struct TokenCallOpConversion final : OpConversionPattern<func::CallOp> {
       operandOffsets.push_back(operands.size());
       llvm::append_range(operands, values);
     }
-    auto argAttrs = filterTokenSlotAttrs(op.getArgAttrsAttr(),
-                                         op.getOperandTypes(), converter);
-    auto resAttrs = filterTokenSlotAttrs(op.getResAttrsAttr(),
-                                         op.getResultTypes(), converter);
-    if (failed(argAttrs) || failed(resAttrs)) {
+    auto metadata = remapSignatureMetadata(
+        op, rewriter.getFunctionType(op.getOperandTypes(), op.getResultTypes()),
+        {op.getArgAttrsAttr(), op.getResAttrsAttr(), {}}, converter);
+    if (failed(metadata)) {
       return failure();
     }
 
@@ -1265,11 +1254,11 @@ struct TokenCallOpConversion final : OpConversionPattern<func::CallOp> {
     auto newOp = func::CallOp::create(rewriter, op.getLoc(), op.getCallee(),
                                       resultTypes, operands);
     newOp->setDiscardableAttrs(op->getDiscardableAttrDictionary());
-    if (*argAttrs) {
-      newOp.setArgAttrsAttr(*argAttrs);
+    if (metadata->argAttrs) {
+      newOp.setArgAttrsAttr(metadata->argAttrs);
     }
-    if (*resAttrs) {
-      newOp.setResAttrsAttr(*resAttrs);
+    if (metadata->resultAttrs) {
+      newOp.setResAttrsAttr(metadata->resultAttrs);
     }
     if (auto noInline = op.getNoInlineAttr()) {
       newOp.setNoInlineAttr(noInline);
@@ -1418,9 +1407,14 @@ LogicalResult normalizeSynchronousTokenFunctions(
   RewritePatternSet patterns(context);
   populateTupleFlatteningPatterns(
       converter, patterns, [](Type) { return true; },
-      [](func::FuncOp op, const TypeConverter &converter) {
-        return filterTokenSlotAttrs(
-            op.getAllArgAttrs(), op.getFunctionType().getInputs(), converter);
+      [](func::FuncOp op,
+         const TypeConverter &converter) -> FailureOr<ArrayAttr> {
+        auto metadata = remapSignatureMetadata(
+            op, op.getFunctionType(), {op.getAllArgAttrs(), {}, {}}, converter);
+        if (failed(metadata)) {
+          return failure();
+        }
+        return metadata->argAttrs;
       },
       [](func::FuncOp op, const TypeConverter &converter) {
         return filterFunctionResultAttrs(op, converter);
