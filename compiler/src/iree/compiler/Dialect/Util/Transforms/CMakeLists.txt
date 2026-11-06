@@ -55,6 +55,7 @@ iree_cc_library(
     MLIRArithDialect
     MLIRArithTransforms
     MLIRBytecodeWriter
+    MLIRComplexDialect
     MLIRControlFlowDialect
     MLIRControlFlowInterfaces
     MLIRFuncDialect

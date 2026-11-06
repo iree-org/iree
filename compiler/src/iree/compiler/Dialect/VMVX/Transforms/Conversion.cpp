@@ -13,10 +13,13 @@
 #include "iree/compiler/Dialect/VMVX/Conversion/StandardToVMVX/ConvertStandardToVMVX.h"
 #include "iree/compiler/Dialect/VMVX/IR/VMVXDialect.h"
 #include "iree/compiler/Dialect/VMVX/IR/VMVXTypes.h"
+#include "iree/compiler/Dialect/VMVX/Transforms/DecomposeComplex.h"
 #include "iree/compiler/Dialect/VMVX/Transforms/Passes.h"
 #include "llvm/ADT/STLExtras.h"
 #include "mlir/Conversion/TosaToArith/TosaToArith.h"
 #include "mlir/Dialect/Affine/IR/AffineOps.h"
+#include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/Complex/IR/Complex.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
@@ -42,7 +45,8 @@ public:
   void getDependentDialects(DialectRegistry &registry) const override {
     registry.insert<IREE::Util::UtilDialect, IREE::HAL::HALDialect,
                     IREE::VM::VMDialect, IREE::VMVX::VMVXDialect,
-                    memref::MemRefDialect>();
+                    memref::MemRefDialect, complex::ComplexDialect,
+                    arith::ArithDialect>();
   }
 
   void runOnOperation() override {
@@ -70,7 +74,8 @@ public:
         .addLegalDialect<mlir::func::FuncDialect, mlir::scf::SCFDialect,
                          mlir::arith::ArithDialect>();
     conversionTarget.addLegalDialect<mlir::affine::AffineDialect>();
-    conversionTarget.addLegalDialect<memref::MemRefDialect>();
+    conversionTarget
+        .addLegalDialect<memref::MemRefDialect, complex::ComplexDialect>();
     conversionTarget.addIllegalOp<mlir::UnrealizedConversionCastOp>();
 
     RewritePatternSet patterns(&getContext());
@@ -96,6 +101,9 @@ public:
     if (failed(applyPartialConversion(getOperation(), conversionTarget,
                                       std::move(patterns)))) {
       getOperation().emitError() << "conversion to the VMVX dialect failed";
+      return signalPassFailure();
+    }
+    if (failed(decomposeComplexTypes(getOperation()))) {
       return signalPassFailure();
     }
   }

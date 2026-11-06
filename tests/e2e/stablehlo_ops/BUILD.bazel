@@ -23,6 +23,7 @@ ALL_SRCS = enforce_glob(
         "broadcast.mlir",
         "broadcast_add.mlir",
         "broadcast_in_dim.mlir",
+        "buffer_custom_calls.mlir",
         "clamp.mlir",
         "compare.mlir",
         "complex.mlir",
@@ -90,6 +91,7 @@ ALL_SRCS = enforce_glob(
     exclude = [
         "scatter_general.mlir",
         "scatter_general_complex.mlir",
+        "buffer_custom_calls_f64_precision.mlir",
     ],
 )
 
@@ -140,6 +142,7 @@ iree_check_single_backend_test_suite(
             "broadcast.mlir",
             "broadcast_add.mlir",
             "broadcast_in_dim.mlir",
+            "buffer_custom_calls.mlir",
             "clamp.mlir",
             "compare.mlir",
             "complex.mlir",
@@ -203,6 +206,7 @@ iree_check_single_backend_test_suite(
         ],
         include = ["*.mlir"],
         exclude = [
+            "buffer_custom_calls_f64_precision.mlir",
             "exponential_fp16.mlir",
             "fft_complex.mlir",
             "scatter_general.mlir",
@@ -268,6 +272,7 @@ iree_check_single_backend_test_suite(
             "broadcast.mlir",
             "broadcast_add.mlir",
             "broadcast_in_dim.mlir",
+            "buffer_custom_calls.mlir",
             "clamp.mlir",
             "compare.mlir",
             "complex.mlir",
@@ -330,6 +335,7 @@ iree_check_single_backend_test_suite(
         ],
         include = ["*.mlir"],
         exclude = [
+            "buffer_custom_calls_f64_precision.mlir",
             "exponential_fp16.mlir",
             "fft.mlir",  # TODO(#9583)
             "fft_complex.mlir",
@@ -430,6 +436,7 @@ iree_check_single_backend_test_suite(
             "broadcast.mlir",
             "broadcast_add.mlir",
             "broadcast_in_dim.mlir",
+            "buffer_custom_calls.mlir",
             "clamp.mlir",
             "compare.mlir",
             "complex.mlir",
@@ -494,6 +501,7 @@ iree_check_single_backend_test_suite(
         ],
         include = ["*.mlir"],
         exclude = [
+            "buffer_custom_calls_f64_precision.mlir",
             "reduce_window.mlir",  # TODO(#15012): fix test crash
             "scatter_general.mlir",
             "scatter_general_complex.mlir",
@@ -501,4 +509,27 @@ iree_check_single_backend_test_suite(
     ),
     driver = "metal",
     target_backend = "metal-spirv",
+)
+
+iree_check_single_backend_test_suite(
+    name = "check_llvm-cpu_local-task_buffer_custom_calls",
+    srcs = [
+        "buffer_custom_calls_f64_precision.mlir",
+    ],
+    compiler_flags = [
+        "--iree-llvmcpu-target-cpu=generic",
+        "--iree-input-demote-f64-to-f32=false",
+    ],
+    driver = "local-task",
+    target_backend = "llvm-cpu",
+)
+
+iree_check_single_backend_test_suite(
+    name = "check_vmvx_local-task_buffer_custom_calls",
+    srcs = [
+        "buffer_custom_calls_f64_precision.mlir",
+    ],
+    compiler_flags = ["--iree-input-demote-f64-to-f32=false"],
+    driver = "local-task",
+    target_backend = "vmvx",
 )

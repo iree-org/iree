@@ -19,6 +19,8 @@ iree_lit_test_suite(
     "auto_input_conversion_vhlo.mlir"
     "await_token_arguments.mlir"
     "await_token_arguments_invalid.mlir"
+    "buffer_placement.mlir"
+    "buffer_target_effects_invalid.mlir"
     "canonicalize_dynamism.mlir"
     "composite_placement_configuration.mlir"
     "composite_placement_devices.mlir"
@@ -27,6 +29,8 @@ iree_lit_test_suite(
     "composite_placement_surroundings.mlir"
     "composite_placement_unsupported.mlir"
     "composite_provenance.mlir"
+    "convert_buffers_to_hal.mlir"
+    "convert_buffers_to_hal_invalid.mlir"
     "convert_collectives.mlir"
     "convert_collectives_mesh_axes.mlir"
     "convert_collectives_mesh_axes_partial.mlir"
@@ -50,6 +54,7 @@ iree_lit_test_suite(
     "legalize_shape_computations.mlir"
     "lower_bounds_pipeline.mlir"
     "lower_bounds_tuple.mlir"
+    "reject_unsized_create_buffer.mlir"
     "scatter_region_captures.mlir"
     "send_recv_device_to_device.mlir"
     "shape_assertion_dispatch.mlir"
@@ -61,6 +66,10 @@ iree_lit_test_suite(
     "stablehlo_to_linalg_ext_invalid.mlir"
     "torch_attention_composites.mlir"
     "torch_attention_cpu_tiling.mlir"
+    "unresolved_aliases.mlir"
+    "unresolved_aliases_buffer.mlir"
+    "unresolved_aliases_dead_pure.mlir"
+    "unresolved_aliases_tensor.mlir"
     "unsupported_custom_call.mlir"
     "unsupported_custom_call_shape_assertion.mlir"
     "verify_compiler_input_legality.mlir"
@@ -303,6 +312,33 @@ iree_cc_test(
     gtest
     iree::compiler::plugins::input::StableHLO::Conversion::StableHLOSynchronousTokens
     iree::compiler::plugins::input::StableHLO::Conversion::TargetRegistry
+    iree::testing::gtest_main
+)
+
+iree_cc_test(
+  NAME
+    StableHLOBufferComplexTest
+  SRCS
+    "StableHLOBufferComplexTest.cpp"
+  DEPS
+    MLIRArithDialect
+    MLIRComplexDialect
+    MLIRControlFlowDialect
+    MLIRFuncDialect
+    MLIRIR
+    MLIRMathDialect
+    MLIRMemRefDialect
+    MLIRParser
+    MLIRPass
+    MLIRSCFDialect
+    MLIRTensorDialect
+    StablehloOps
+    gmock
+    gtest
+    iree::compiler::Dialect::HAL::IR::HALDialect
+    iree::compiler::Utils::ComplexScalarProjection
+    iree::compiler::plugins::input::StableHLO::Conversion::BufferTargets
+    iree::compiler::plugins::input::StableHLO::Conversion::PassHeaders
     iree::testing::gtest_main
 )
 

@@ -21,6 +21,7 @@ iree_cc_library(
     MLIRAffineDialect
     MLIRArithDialect
     MLIRBufferizationDialect
+    MLIRComplexDialect
     MLIRFuncDialect
     MLIRFunctionInterfaces
     MLIRIR

@@ -14,6 +14,8 @@ iree_lit_test_suite(
   NAME
     lit
   SRCS
+    "complex_abi_invalid.mlir"
+    "complex_values.mlir"
     "half_arithmetic.mlir"
     "materialize_constants.mlir"
     "resolve_buffer_descriptors.mlir"

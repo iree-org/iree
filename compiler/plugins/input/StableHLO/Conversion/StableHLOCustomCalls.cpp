@@ -11,6 +11,8 @@
 #include "compiler/plugins/input/StableHLO/Conversion/Passes.h"
 #include "compiler/plugins/input/StableHLO/Conversion/Preprocessing/Rewriters.h"
 #include "compiler/plugins/input/StableHLO/Conversion/Rewriters.h"
+#include "compiler/plugins/input/StableHLO/Conversion/StableHLOBufferTargets.h"
+#include "compiler/plugins/input/StableHLO/Conversion/TargetRegistry.h"
 #include "iree/compiler/Dialect/Flow/IR/FlowDialect.h"
 #include "iree/compiler/Dialect/Flow/IR/FlowOps.h"
 #include "iree/compiler/Dialect/Util/IR/UtilDialect.h"
@@ -19,6 +21,7 @@
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/Support/CheckedArithmetic.h"
+#include "llvm/Support/ErrorHandling.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
@@ -1560,6 +1563,7 @@ struct LegalizeStableHLOCustomCalls final
     registry.insert<arith::ArithDialect, linalg::LinalgDialect, scf::SCFDialect,
                     mlir::stablehlo::StablehloDialect, tensor::TensorDialect,
                     IREE::Flow::FlowDialect, IREE::Util::UtilDialect>();
+    bufferTargets.registerDependentDialects(registry);
   }
 
   void runOnOperation() override {
@@ -1570,10 +1574,20 @@ struct LegalizeStableHLOCustomCalls final
 
     RewritePatternSet patterns(ctx);
     patterns.add<HouseholderReflectorRewriter, ShapeAssertionDrop>(ctx);
+    populateTargetRewritePatterns(patterns, bufferTargets);
     if (failed(applyPatternsGreedily(f, std::move(patterns)))) {
       signalPassFailure();
     }
   }
+
+private:
+  TargetRegistry bufferTargets = [] {
+    TargetRegistry registry;
+    if (failed(populateBufferTargetRegistry(registry))) {
+      llvm::report_fatal_error("buffer target registration failed");
+    }
+    return registry;
+  }();
 };
 } // namespace
 } // namespace mlir::iree_compiler::stablehlo

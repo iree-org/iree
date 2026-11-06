@@ -180,3 +180,36 @@ util.func public @sizeofFloat() -> index {
   %0 = util.sizeof f32
   util.return %0 : index
 }
+
+// -----
+
+// Complex storage consists of consecutive real and imaginary components.
+// CHECK-LABEL: @sizeof_complex_f32
+// CHECK: %[[SIZE:.+]] = arith.constant 8 : index
+// CHECK: util.return %[[SIZE]]
+util.func public @sizeof_complex_f32() -> index {
+  %size = util.sizeof complex<f32>
+  util.return %size : index
+}
+
+// -----
+
+// CHECK-LABEL: @sizeof_complex_f64
+// CHECK: %[[SIZE:.+]] = arith.constant 16 : index
+// CHECK: util.return %[[SIZE]]
+util.func public @sizeof_complex_f64() -> index {
+  %size = util.sizeof complex<f64>
+  util.return %size : index
+}
+
+// -----
+
+// The physical buffer allocation limit needs this target-dependent query to
+// survive until VM conversion knows the index width.
+// CHECK-LABEL: @sizeof_index_remains_unresolved
+// CHECK: %[[SIZE:.+]] = util.sizeof index
+// CHECK: util.return %[[SIZE]]
+util.func public @sizeof_index_remains_unresolved() -> index {
+  %size = util.sizeof index
+  util.return %size : index
+}

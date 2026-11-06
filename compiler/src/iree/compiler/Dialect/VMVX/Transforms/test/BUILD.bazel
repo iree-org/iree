@@ -17,6 +17,8 @@ iree_lit_test_suite(
     srcs = enforce_glob(
         # keep sorted
         [
+            "complex_abi_invalid.mlir",
+            "complex_values.mlir",
             "half_arithmetic.mlir",
             "materialize_constants.mlir",
             "resolve_buffer_descriptors.mlir",

@@ -65,12 +65,15 @@ iree_cc_library(
     "StableHLOToIREEInputDialects.cpp"
     "StableHLOToLinalgExt.cpp"
     "VerifyCompilerInputLegality.cpp"
+    "VerifyUnresolvedAliases.cpp"
   DEPS
+    ::BufferTargets
     ::HALUtils
     ::PaddingUtils
     ::PassHeaders
     ::SignatureMetadata
     ::StableHLOSynchronousTokens
+    ::TargetRegistry
     ChloOps
     LLVMSupport
     MLIRAffineDialect
@@ -152,6 +155,7 @@ iree_cc_library(
   SRCS
     "Passes.cpp"
   DEPS
+    ::BufferTargets
     ::PassHeaders
     ::StableHLOLegalization
     ::TargetRegistry
@@ -337,6 +341,49 @@ iree_cc_library(
     MLIRTransformUtils
     MLIRTransforms
     StablehloOps
+  PUBLIC
+)
+
+iree_cc_library(
+  NAME
+    BufferTargets
+  HDRS
+    "StableHLOBufferComplex.h"
+    "StableHLOBufferTargets.h"
+  SRCS
+    "StableHLOBufferComplex.cpp"
+    "StableHLOBufferTargetPatterns.cpp"
+    "StableHLOBufferTargets.cpp"
+  DEPS
+    ::CustomCallMetadata
+    ::HALUtils
+    ::PassHeaders
+    ::PrivateTuples
+    ::TargetRegistry
+    LLVMSupport
+    MLIRArithDialect
+    MLIRBufferizationDialect
+    MLIRComplexDialect
+    MLIRComplexToStandard
+    MLIRControlFlowDialect
+    MLIRControlFlowTransforms
+    MLIRFuncDialect
+    MLIRFuncTransforms
+    MLIRIR
+    MLIRMathDialect
+    MLIRMemRefDialect
+    MLIRPass
+    MLIRSCFDialect
+    MLIRSCFTransforms
+    MLIRSupport
+    MLIRTensorDialect
+    MLIRTransformUtils
+    MLIRTransforms
+    StablehloOps
+    iree::compiler::Dialect::HAL::IR
+    iree::compiler::Dialect::HAL::IR::HALDialect
+    iree::compiler::Dialect::Util::IR
+    iree::compiler::Utils::ComplexScalarProjection
   PUBLIC
 )
 

@@ -91,6 +91,51 @@ def CheckVHLOStableHloMixUsage :
       "Check and report an error when VHLO and StableHLO are used in the same module";
 }
 
+
+def ConvertStableHLOBuffersToHALPass :
+    Pass<"iree-stablehlo-convert-buffers-to-hal", "ModuleOp"> {
+  let summary =
+      "Lowers the memrefs of registered StableHLO buffer targets to HAL buffer views";
+  let description = [{
+    Validates buffer types, function ABI metadata and direct-call users, and
+    marked snapshot ownership before physical conversion. Validation uses one
+    ordered walk without mutating IR; tuple folding and complex-type checks
+    precede that walk. An immutable snapshot exposes a marked fresh allocation
+    with one preceding initializing copy and only permitted observing users.
+
+    CreateBuffer, Pin and Unpin require has_side_effect = true: allocation,
+    snapshots and release of mutable storage cannot be treated as pure calls.
+    Buffer-bearing tuple signatures admit only empty expanded slot attributes;
+    indexed ABI metadata on those signatures is unsupported. Complex scalar
+    signatures must be private and directly called; advisory attributes are
+    projected to both components, while indexed ABI metadata is diagnosed.
+    Dimensions and byte counts must fit the eventual target index width before
+    allocation. Negative dimensions are rejected even for empty shapes.
+  }];
+  let dependentDialects = [
+    "::mlir::arith::ArithDialect",
+    "::mlir::bufferization::BufferizationDialect",
+    "::mlir::cf::ControlFlowDialect",
+    "::mlir::complex::ComplexDialect",
+    "::mlir::func::FuncDialect",
+    "::mlir::iree_compiler::IREE::HAL::HALDialect",
+    "::mlir::iree_compiler::IREE::Util::UtilDialect",
+    "::mlir::math::MathDialect",
+    "::mlir::memref::MemRefDialect",
+    "::mlir::scf::SCFDialect",
+    "::mlir::stablehlo::StablehloDialect",
+    "::mlir::tensor::TensorDialect",
+  ];
+}
+
+
+def VerifyUnresolvedAliasesPass :
+    Pass<"iree-stablehlo-verify-unresolved-aliases", "ModuleOp"> {
+  let summary =
+      "Diagnoses custom calls whose output_operand_aliases no lowering accepted";
+}
+
+
 def InlineShapeAssertionHelpers :
     Pass<"iree-stablehlo-inline-shape-assertion-helpers", "ModuleOp"> {
   let summary =

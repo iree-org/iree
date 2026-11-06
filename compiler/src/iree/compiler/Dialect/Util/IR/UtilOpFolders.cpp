@@ -794,7 +794,7 @@ OpFoldResult AlignOp::fold(FoldAdaptor operands) {
 
 OpFoldResult SizeOfOp::fold(FoldAdaptor operands) {
   Type t = getSizedType();
-  if (isa<IntegerType>(t) || isa<FloatType>(t)) {
+  if (isa<IntegerType, FloatType, ComplexType>(t)) {
     return IntegerAttr::get(IndexType::get(getContext()),
                             getRoundedElementByteWidth(t));
   }

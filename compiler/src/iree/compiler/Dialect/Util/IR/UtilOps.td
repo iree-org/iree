@@ -370,7 +370,8 @@ def Util_SizeOfOp : Util_PureOp<"sizeof"> {
 
     Returns the size in bytes, rounded up to the next whole byte of the
     specified type. This op will fold to a constant index value for IntegerType
-    and FloatType. All others are not folded.
+    and FloatType, and to twice the component storage size for ComplexType.
+    All others, including IndexType, remain unresolved.
   }];
 
   let arguments = (ins

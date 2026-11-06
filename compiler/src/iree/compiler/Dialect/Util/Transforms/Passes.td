@@ -328,6 +328,7 @@ def TestConversionPass : Pass<"iree-util-test-conversion", "mlir::ModuleOp"> {
   let dependentDialects = [
     "::mlir::iree_compiler::IREE::Util::UtilDialect",
     "::mlir::arith::ArithDialect",
+    "::mlir::complex::ComplexDialect",
     "::mlir::math::MathDialect",
     "::mlir::affine::AffineDialect",
     "::mlir::memref::MemRefDialect"

@@ -37,9 +37,11 @@ iree_cc_library(
   NAME
     Transforms
   HDRS
+    "DecomposeComplex.h"
     "Passes.h"
   SRCS
     "Conversion.cpp"
+    "DecomposeComplex.cpp"
     "MaterializeConstants.cpp"
     "Passes.cpp"
     "ResolveBufferDescriptors.cpp"
@@ -53,6 +55,8 @@ iree_cc_library(
     MLIRArithTransforms
     MLIRArithUtils
     MLIRBufferizationDialect
+    MLIRComplexDialect
+    MLIRControlFlowTransforms
     MLIRFuncDialect
     MLIRFuncTransforms
     MLIRFunctionInterfaces
@@ -66,6 +70,7 @@ iree_cc_library(
     MLIRPass
     MLIRSCFDialect
     MLIRSCFToControlFlow
+    MLIRSCFTransforms
     MLIRSupport
     MLIRTensorDialect
     MLIRTosaToArith
@@ -92,6 +97,7 @@ iree_cc_library(
     iree::compiler::Dialect::VMVX::IR::VMVXDialect
     iree::compiler::Transforms
     iree::compiler::Utils
+    iree::compiler::Utils::ComplexScalarProjection
   PUBLIC
 )
 

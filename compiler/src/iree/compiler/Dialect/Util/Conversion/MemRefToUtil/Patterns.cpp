@@ -11,6 +11,7 @@
 #include "mlir/Dialect/Affine/IR/AffineOps.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Bufferization/IR/Bufferization.h"
+#include "mlir/Dialect/Complex/IR/Complex.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/IR/Attributes.h"
 #include "mlir/IR/Builders.h"
@@ -225,9 +226,26 @@ struct ConvertMemRefLoadOp : OpConversionPattern<memref::LoadOp> {
     auto byteOffset =
         getByteOffsetForIndices(rewriter, loc, loadOp.getMemref(),
                                 loadOp.getIndices(), elementTypeByteSize);
-    Value loaded = IREE::Util::BufferLoadOp::create(
-        rewriter, loc, oldType, adaptor.getMemref(), memRefSize, byteOffset,
-        elementTypeByteSize);
+    Value loaded;
+    if (auto complexType = dyn_cast<ComplexType>(oldType)) {
+      Type componentType = complexType.getElementType();
+      Value componentSize =
+          rewriter.createOrFold<IREE::Util::SizeOfOp>(loc, componentType);
+      Value imagOffset =
+          rewriter.createOrFold<arith::AddIOp>(loc, byteOffset, componentSize);
+      Value real = IREE::Util::BufferLoadOp::create(
+          rewriter, loc, componentType, adaptor.getMemref(), memRefSize,
+          byteOffset, componentSize);
+      Value imag = IREE::Util::BufferLoadOp::create(
+          rewriter, loc, componentType, adaptor.getMemref(), memRefSize,
+          imagOffset, componentSize);
+      loaded =
+          complex::CreateOp::create(rewriter, loc, complexType, real, imag);
+    } else {
+      loaded = IREE::Util::BufferLoadOp::create(
+          rewriter, loc, oldType, adaptor.getMemref(), memRefSize, byteOffset,
+          elementTypeByteSize);
+    }
     if (newType != oldType) {
       // Since the BufferLoadOp semantics include its result type (i.e. a load
       // of an i8 is different than a load of an i32), in the presence of type
@@ -273,6 +291,23 @@ struct ConvertMemRefStoreOp : OpConversionPattern<memref::StoreOp> {
       newValue = UnrealizedConversionCastOp::create(
                      rewriter, loc, storeOp.getValue().getType(), newValue)
                      .getResult(0);
+    }
+    if (auto complexType = dyn_cast<ComplexType>(newValue.getType())) {
+      Type componentType = complexType.getElementType();
+      Value componentSize =
+          rewriter.createOrFold<IREE::Util::SizeOfOp>(loc, componentType);
+      Value imagOffset =
+          rewriter.createOrFold<arith::AddIOp>(loc, byteOffset, componentSize);
+      Value real = complex::ReOp::create(rewriter, loc, newValue);
+      Value imag = complex::ImOp::create(rewriter, loc, newValue);
+      IREE::Util::BufferStoreOp::create(rewriter, loc, real,
+                                        adaptor.getMemref(), memRefSize,
+                                        byteOffset, componentSize);
+      IREE::Util::BufferStoreOp::create(rewriter, loc, imag,
+                                        adaptor.getMemref(), memRefSize,
+                                        imagOffset, componentSize);
+      rewriter.eraseOp(storeOp);
+      return success();
     }
     rewriter.replaceOpWithNewOp<IREE::Util::BufferStoreOp>(
         storeOp, newValue, adaptor.getMemref(), memRefSize, byteOffset,

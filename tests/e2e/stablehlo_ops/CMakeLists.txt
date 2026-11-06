@@ -27,6 +27,7 @@ iree_check_single_backend_test_suite(
     "broadcast.mlir"
     "broadcast_add.mlir"
     "broadcast_in_dim.mlir"
+    "buffer_custom_calls.mlir"
     "clamp.mlir"
     "compare.mlir"
     "complex.mlir"
@@ -112,6 +113,7 @@ iree_check_single_backend_test_suite(
     "broadcast.mlir"
     "broadcast_add.mlir"
     "broadcast_in_dim.mlir"
+    "buffer_custom_calls.mlir"
     "clamp.mlir"
     "compare.mlir"
     "complex.mlir"
@@ -198,6 +200,7 @@ iree_check_single_backend_test_suite(
     "broadcast.mlir"
     "broadcast_add.mlir"
     "broadcast_in_dim.mlir"
+    "buffer_custom_calls.mlir"
     "clamp.mlir"
     "compare.mlir"
     "complex.mlir"
@@ -334,6 +337,7 @@ iree_check_single_backend_test_suite(
     "broadcast.mlir"
     "broadcast_add.mlir"
     "broadcast_in_dim.mlir"
+    "buffer_custom_calls.mlir"
     "clamp.mlir"
     "compare.mlir"
     "complex.mlir"
@@ -406,8 +410,8 @@ iree_check_single_backend_test_suite(
     check_vulkan-spirv-bda_vulkan
   SRCS
     "add.mlir"
-    "scatter_dynamic.mlir"
     "async_slice.mlir"
+    "scatter_dynamic.mlir"
   TARGET_BACKEND
     "vulkan-spirv"
   DRIVER
@@ -435,6 +439,7 @@ iree_check_single_backend_test_suite(
     "broadcast.mlir"
     "broadcast_add.mlir"
     "broadcast_in_dim.mlir"
+    "buffer_custom_calls.mlir"
     "clamp.mlir"
     "compare.mlir"
     "complex.mlir"
@@ -526,6 +531,7 @@ iree_check_single_backend_test_suite(
     "broadcast.mlir"
     "broadcast_add.mlir"
     "broadcast_in_dim.mlir"
+    "buffer_custom_calls.mlir"
     "clamp.mlir"
     "compare.mlir"
     "complex.mlir"
@@ -616,6 +622,7 @@ iree_check_single_backend_test_suite(
     "broadcast.mlir"
     "broadcast_add.mlir"
     "broadcast_in_dim.mlir"
+    "buffer_custom_calls.mlir"
     "clamp.mlir"
     "compare.mlir"
     "complex.mlir"
@@ -698,6 +705,7 @@ iree_check_single_backend_test_suite(
     "broadcast.mlir"
     "broadcast_add.mlir"
     "broadcast_in_dim.mlir"
+    "buffer_custom_calls.mlir"
     "clamp.mlir"
     "compare.mlir"
     "complex.mlir"
@@ -763,6 +771,33 @@ iree_check_single_backend_test_suite(
     "metal-spirv"
   DRIVER
     "metal"
+)
+
+iree_check_single_backend_test_suite(
+  NAME
+    check_llvm-cpu_local-task_buffer_custom_calls
+  SRCS
+    "buffer_custom_calls_f64_precision.mlir"
+  TARGET_BACKEND
+    "llvm-cpu"
+  DRIVER
+    "local-task"
+  COMPILER_FLAGS
+    "--iree-llvmcpu-target-cpu=generic"
+    "--iree-input-demote-f64-to-f32=false"
+)
+
+iree_check_single_backend_test_suite(
+  NAME
+    check_vmvx_local-task_buffer_custom_calls
+  SRCS
+    "buffer_custom_calls_f64_precision.mlir"
+  TARGET_BACKEND
+    "vmvx"
+  DRIVER
+    "local-task"
+  COMPILER_FLAGS
+    "--iree-input-demote-f64-to-f32=false"
 )
 
 ### BAZEL_TO_CMAKE_PRESERVES_ALL_CONTENT_BELOW_THIS_LINE ###

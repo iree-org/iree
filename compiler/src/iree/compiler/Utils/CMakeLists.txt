@@ -69,6 +69,23 @@ iree_cc_library(
   PUBLIC
 )
 
+iree_cc_library(
+  NAME
+    ComplexScalarProjection
+  HDRS
+    "ComplexScalarProjection.h"
+  SRCS
+    "ComplexScalarProjection.cpp"
+  DEPS
+    LLVMSupport
+    MLIRArithDialect
+    MLIRComplexDialect
+    MLIRFuncDialect
+    MLIRIR
+    MLIRTransformUtils
+  PUBLIC
+)
+
 ### BAZEL_TO_CMAKE_PRESERVES_ALL_CONTENT_BELOW_THIS_LINE ###
 
 if(IREE_ENABLE_COMPILER_TRACING)
