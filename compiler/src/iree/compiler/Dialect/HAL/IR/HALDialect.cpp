@@ -84,13 +84,12 @@ public:
         getDialect()->getContext());
   }
 
-  void
-  populateVMConversionPatterns(SymbolTable &importSymbols,
-                               RewritePatternSet &patterns,
-                               ConversionTarget &conversionTarget,
-                               TypeConverter &typeConverter) const override {
+  void populateVMConversionPatterns(
+      SymbolTable &importSymbols, RewritePatternSet &patterns,
+      ConversionTarget &conversionTarget, TypeConverter &typeConverter,
+      const VMConversionOptions &options) const override {
     populateHALToVMPatterns(getDialect()->getContext(), importSymbols, patterns,
-                            typeConverter);
+                            typeConverter, options.cooperativeChannelSplit);
   }
 
   LogicalResult walkAttributeStorage(

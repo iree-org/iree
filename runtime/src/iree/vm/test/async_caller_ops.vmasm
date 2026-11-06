@@ -1,0 +1,11 @@
+vm.module @async_caller_ops version 0
+vm.import @async_ops.test_call_yieldable_import_waits cconv "0v_v"
+
+// Calls a function of another bytecode module that waits in a native import.
+vm.export @test_call_yieldable_bytecode_import_waits
+vm.func @test_call_yieldable_bytecode_import_waits() -> () {
+^bb0:
+  vm.call.yieldable @async_ops.test_call_yieldable_import_waits() -> ^bb1()
+^bb1:
+  vm.return
+}

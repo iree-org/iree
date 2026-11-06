@@ -5278,6 +5278,20 @@ public:
     // the register allocation analysis.
     moduleOp.walk([](IREE::VM::DiscardRefsOp op) { op.erase(); });
 
+    // EmitC calls yieldable imports synchronously, which would block one
+    // rank's thread on the others in a cooperative channel split.
+    WalkResult cooperative = moduleOp.walk([](IREE::VM::CallYieldableOp op) {
+      if (op.getCallee() != "hal.channel.split.yieldable") {
+        return WalkResult::advance();
+      }
+      op.emitError() << "the cooperative channel split needs a resumable VM; "
+                        "EmitC calls yieldable imports synchronously";
+      return WalkResult::interrupt();
+    });
+    if (cooperative.wasInterrupted()) {
+      return signalPassFailure();
+    }
+
     ConversionTarget target(getContext());
     EmitCTypeConverter typeConverter(moduleOp);
 

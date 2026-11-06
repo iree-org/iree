@@ -32,12 +32,28 @@ iree_bytecode_module(
   PUBLIC
 )
 
+iree_bytecode_module(
+  NAME
+    cooperative_split_module
+  SRC
+    "cooperative_split.mlir"
+  C_IDENTIFIER
+    "iree_tests_e2e_native_bindings_cooperative_split"
+  FLAGS
+    "--iree-hal-target-backends=llvm-cpu"
+    "--iree-llvmcpu-target-cpu=generic"
+    "--iree-hal-cooperative-channel-split"
+  TESTONLY
+  PUBLIC
+)
+
 iree_cc_binary(
   NAME
     multirank_collectives_test
   SRCS
     "multirank_collectives_test.cc"
   DEPS
+    ::cooperative_split_module_c
     ::multirank_collectives_module_c
     iree::async::util::proactor_pool
     iree::base

@@ -34,6 +34,12 @@ void TargetOptions::bindOptions(OptionsBinder &binder) {
       llvm::cl::desc(
           "Prefer optimizations that reduce VM stack usage over performance."),
       llvm::cl::cat(vmTargetOptionsCategory));
+  binder.opt<bool>(
+      "iree-hal-cooperative-channel-split", cooperativeChannelSplit,
+      llvm::cl::desc("Split collective channels with a yielding call so ranks "
+                     "can share one host loop. Requires runtime HAL module "
+                     "version 8 and the bytecode VM; unsupported by EmitC."),
+      llvm::cl::cat(vmTargetOptionsCategory));
 }
 
 } // namespace mlir::iree_compiler::IREE::VM

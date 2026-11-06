@@ -17,7 +17,8 @@ namespace mlir::iree_compiler {
 // Populates conversion patterns from the HAL dialect to the VM dialect.
 void populateHALToVMPatterns(MLIRContext *context, SymbolTable &importSymbols,
                              RewritePatternSet &patterns,
-                             TypeConverter &typeConverter);
+                             TypeConverter &typeConverter,
+                             bool cooperativeChannelSplit);
 
 // Creates a !vm.buffer containing all of the |constantValues|.
 Value createPackedConstantBuffer(Location loc, ValueRange constantValues,

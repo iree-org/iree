@@ -13,6 +13,7 @@
 
 #include "iree/base/api.h"
 #include "iree/vm/module.h"
+#include "iree/vm/stack_internal.h"
 
 //===----------------------------------------------------------------------===//
 // Stack implementation
@@ -320,6 +321,15 @@ IREE_API_EXPORT iree_vm_stack_frame_t* iree_vm_stack_parent_frame(
   return parent_header ? &parent_header->frame : NULL;
 }
 
+iree_vm_stack_frame_t* iree_vm_stack_frame_parent(
+    iree_vm_stack_frame_t* frame) {
+  iree_vm_stack_frame_header_t* header =
+      (iree_vm_stack_frame_header_t*)((uint8_t*)frame -
+                                      offsetof(iree_vm_stack_frame_header_t,
+                                               frame));
+  return header->parent ? &header->parent->frame : NULL;
+}
+
 IREE_API_EXPORT iree_status_t iree_vm_stack_query_module_state(
     iree_vm_stack_t* stack, iree_vm_module_t* module,
     iree_vm_module_state_t** out_module_state) {
@@ -458,9 +468,6 @@ IREE_API_EXPORT iree_status_t iree_vm_stack_wait_enter(
   frame_header->frame_size = header_size + frame_size;
   frame_header->parent = stack->top;
   frame_header->data_size = frame_size;
-  // TODO(benvanik): allow a custom cleanup function so callers can be notified
-  // of aborted waits on the stack? Today normal stack cleanup will take care of
-  // things but we may want to support cancellation.
   frame_header->frame_cleanup_fn = NULL;
 
   iree_vm_stack_frame_t* callee_frame = &frame_header->frame;
@@ -483,6 +490,12 @@ IREE_API_EXPORT iree_status_t iree_vm_stack_wait_enter(
   wait_frame->count = wait_count;
   *out_wait_frame = wait_frame;
   return iree_ok_status();
+}
+
+IREE_API_EXPORT void iree_vm_stack_wait_set_cleanup(
+    iree_vm_stack_t* stack, iree_vm_stack_frame_cleanup_fn_t cleanup_fn) {
+  IREE_ASSERT(stack->top && stack->top->frame.type == IREE_VM_STACK_FRAME_WAIT);
+  stack->top->frame_cleanup_fn = cleanup_fn;
 }
 
 IREE_API_EXPORT iree_status_t iree_vm_stack_wait_leave(

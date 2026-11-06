@@ -107,6 +107,20 @@ iree_vmasm_module(
     src = "async_ops.vmasm",
 )
 
+# Imports async_ops, so the runner over all_bytecode_modules cannot load it.
+iree_vmasm_module(
+    name = "async_caller_ops",
+    src = "async_caller_ops.vmasm",
+)
+
+iree_c_embed_data(
+    name = "async_caller_ops_c",
+    srcs = [":async_caller_ops.vmfb"],
+    c_file_output = "async_caller_ops_c.c",
+    flatten = True,
+    h_file_output = "async_caller_ops_c.h",
+)
+
 iree_vmasm_module(
     name = "buffer_ops",
     src = "buffer_ops.vmasm",

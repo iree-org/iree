@@ -30,11 +30,10 @@ public:
         getDialect()->getContext());
   }
 
-  void
-  populateVMConversionPatterns(SymbolTable &importSymbols,
-                               RewritePatternSet &patterns,
-                               ConversionTarget &conversionTarget,
-                               TypeConverter &typeConverter) const override {
+  void populateVMConversionPatterns(
+      SymbolTable &importSymbols, RewritePatternSet &patterns,
+      ConversionTarget &conversionTarget, TypeConverter &typeConverter,
+      const VMConversionOptions &) const override {
     populateCheckToVMPatterns(getDialect()->getContext(), importSymbols,
                               patterns, typeConverter);
   }

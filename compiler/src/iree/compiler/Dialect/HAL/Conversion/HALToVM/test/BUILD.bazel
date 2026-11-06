@@ -4,6 +4,7 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+load("//build_tools/bazel:build_defs.oss.bzl", "iree_compiler_cc_test")
 load("//build_tools/bazel:enforce_glob.bzl", "enforce_glob")
 load("//build_tools/bazel:iree_lit_test.bzl", "iree_lit_test_suite")
 
@@ -21,6 +22,7 @@ iree_lit_test_suite(
             "buffer_ops.mlir",
             "buffer_view_ops.mlir",
             "channel_ops.mlir",
+            "channel_split_cooperative.mlir",
             "command_buffer_ops.mlir",
             "device_ops.mlir",
             "devices_ops.mlir",
@@ -33,5 +35,23 @@ iree_lit_test_suite(
     tools = [
         "//tools:iree-opt",
         "@llvm-project//llvm:FileCheck",
+    ],
+)
+
+iree_compiler_cc_test(
+    name = "ConversionOptionsTest",
+    testonly = True,
+    srcs = ["ConversionOptionsTest.cpp"],
+    deps = [
+        "//compiler/src/iree/compiler/Dialect/HAL/IR:HALDialect",
+        "//compiler/src/iree/compiler/Dialect/Util/IR",
+        "//compiler/src/iree/compiler/Dialect/VM/Conversion",
+        "//compiler/src/iree/compiler/Dialect/VM/Transforms",
+        "//compiler/src/iree/testing:gtest_main",
+        "@com_google_googletest//:gtest",
+        "@llvm-project//llvm:Support",
+        "@llvm-project//mlir:IR",
+        "@llvm-project//mlir:Parser",
+        "@llvm-project//mlir:Pass",
     ],
 )

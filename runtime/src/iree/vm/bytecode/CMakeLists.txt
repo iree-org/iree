@@ -34,6 +34,7 @@ iree_cc_library(
     iree::vm::bytecode::isa
     iree::vm::bytecode::utils
     iree::vm::ops
+    iree::vm::stack_internal
   PUBLIC
 )
 

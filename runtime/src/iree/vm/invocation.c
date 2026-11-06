@@ -14,6 +14,7 @@
 #include "iree/base/internal/debugging.h"
 #include "iree/vm/ref.h"
 #include "iree/vm/stack.h"
+#include "iree/vm/stack_internal.h"
 #include "iree/vm/value.h"
 
 //===----------------------------------------------------------------------===//
@@ -547,10 +548,14 @@ iree_vm_resume_invoke(iree_vm_invoke_state_t* state) {
   // return to the scheduler.
   do {
     if (iree_status_is_deferred(state->status)) {
-      // Wait required; top of the stack should be a wait frame.
-      IREE_ASSERT_EQ(iree_vm_stack_current_frame(state->stack)->type,
-                     IREE_VM_STACK_FRAME_WAIT);
-      return iree_status_from_code(IREE_STATUS_DEFERRED);
+      if (iree_vm_stack_current_frame(state->stack)->type ==
+          IREE_VM_STACK_FRAME_WAIT) {
+        // Wait required before the invocation can resume.
+        return iree_status_from_code(IREE_STATUS_DEFERRED);
+      }
+      // A yield without a wait resumes at once.
+      iree_status_free(state->status);
+      state->status = iree_ok_status();
     } else if (!iree_status_is_ok(state->status)) {
       // Invocation previously failed so return immediately. The user should
       // then call end() to get the result. By returning OK here we are telling
@@ -563,6 +568,14 @@ iree_vm_resume_invoke(iree_vm_invoke_state_t* state) {
     if (IREE_UNLIKELY(!resume_frame)) {
       return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
                               "resume called with no parent frame");
+    }
+    // A frame over bytecode was entered by a yieldable call: the outermost
+    // bytecode caller re-enters each callee with its own result buffer.
+    for (iree_vm_stack_frame_t* caller_frame =
+             iree_vm_stack_frame_parent(resume_frame);
+         caller_frame && caller_frame->type == IREE_VM_STACK_FRAME_BYTECODE;
+         caller_frame = iree_vm_stack_frame_parent(caller_frame)) {
+      resume_frame = caller_frame;
     }
 
     // Call into the VM to resume the function. It may complete (returning OK),

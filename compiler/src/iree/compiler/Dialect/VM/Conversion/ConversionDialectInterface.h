@@ -15,6 +15,13 @@
 
 namespace mlir::iree_compiler {
 
+// Immutable invocation policy passed to dialect conversion pattern providers.
+// It is borrowed during pattern population and must not be stored on a dialect
+// interface, which is shared by every conversion using the MLIRContext.
+struct VMConversionOptions {
+  bool cooperativeChannelSplit = false;
+};
+
 // An interface for dialects to expose VM conversion functionality.
 // The VM conversion pass will query used dialects via this interface to find
 // import definitions and conversion patterns that map from the source dialect
@@ -39,11 +46,10 @@ public:
   //
   // |importSymbols| contains all vm.imports that have been queried from all
   // used dialects, not just this dialect.
-  virtual void
-  populateVMConversionPatterns(SymbolTable &importSymbols,
-                               RewritePatternSet &patterns,
-                               ConversionTarget &conversionTarget,
-                               TypeConverter &typeConverter) const = 0;
+  virtual void populateVMConversionPatterns(
+      SymbolTable &importSymbols, RewritePatternSet &patterns,
+      ConversionTarget &conversionTarget, TypeConverter &typeConverter,
+      const VMConversionOptions &options) const = 0;
 
   // Walks all child attributes defined within a custom dialect attribute;
   // returns false on unknown attributes.

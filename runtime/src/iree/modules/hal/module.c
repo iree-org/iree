@@ -46,11 +46,16 @@ iree_hal_module_device_policy_default(void) {
 
 #define IREE_HAL_MODULE_VERSION_0_6 0x00000006u
 #define IREE_HAL_MODULE_VERSION_0_7 0x00000007u
-#define IREE_HAL_MODULE_VERSION_LATEST IREE_HAL_MODULE_VERSION_0_7
+// Adds channel.split.yieldable.
+#define IREE_HAL_MODULE_VERSION_0_8 0x00000008u
+#define IREE_HAL_MODULE_VERSION_LATEST IREE_HAL_MODULE_VERSION_0_8
 
 typedef struct iree_hal_module_t {
   iree_allocator_t host_allocator;
   iree_hal_module_flags_t flags;
+  // The flags the hosting application passed, before the forced
+  // IREE_HAL_MODULE_FLAG_SYNCHRONOUS in |flags|.
+  iree_hal_module_flags_t requested_flags;
   iree_hal_module_debug_sink_t debug_sink;
   iree_hal_module_device_policy_t device_policy;
   // Retained topology domains of |devices|, kept for drivers that do not
@@ -94,6 +99,9 @@ typedef struct iree_hal_module_state_t {
   // Flags controlling HAL module behavior passed in from the hosting
   // application. All instantiations of a module share the same flags.
   iree_hal_module_flags_t flags;
+  // The flags the hosting application passed; |flags| also forces
+  // IREE_HAL_MODULE_FLAG_SYNCHRONOUS on the older yielding methods.
+  iree_hal_module_flags_t requested_flags;
 
   // Debug sink for routing debug events.
   iree_hal_module_debug_sink_t debug_sink;
@@ -130,6 +138,7 @@ iree_hal_module_alloc_state(void* self, iree_allocator_t host_allocator,
   memset(state, 0, total_size);
   state->host_allocator = host_allocator;
   state->flags = module->flags;
+  state->requested_flags = module->requested_flags;
   state->debug_sink = module->debug_sink;
   state->device_policy = module->device_policy;
   state->device_count = module->device_count;
@@ -202,6 +211,7 @@ static iree_status_t IREE_API_PTR iree_hal_module_fork_state(
   memset(child_state, 0, total_size);
   child_state->host_allocator = host_allocator;
   child_state->flags = module->flags;
+  child_state->requested_flags = module->requested_flags;
   child_state->device_count = module->device_count;
   child_state->devices = module->devices;
 
@@ -826,6 +836,107 @@ IREE_VM_ABI_EXPORT(iree_hal_module_channel_split,  //
 
   rets->r0 = iree_hal_channel_move_ref(split_channel);
   return iree_ok_status();
+}
+
+// PCs of iree_hal_module_channel_split_yieldable.
+enum iree_hal_module_channel_split_pc_e {
+  // Posts the split and either completes it or yields until it completes.
+  IREE_HAL_MODULE_CHANNEL_SPLIT_PC_BEGIN = 0,
+  // Takes the subgroup once every rank has posted.
+  IREE_HAL_MODULE_CHANNEL_SPLIT_PC_RESUME,
+};
+
+// Releases the split request a yielded split keeps in its wait frame.
+static void iree_hal_module_channel_split_cleanup(
+    iree_vm_stack_frame_t* frame) {
+  iree_vm_wait_frame_t* wait_frame =
+      (iree_vm_wait_frame_t*)iree_vm_stack_frame_storage(frame);
+  iree_hal_channel_split_request_release(
+      (iree_hal_channel_split_request_t*)wait_frame->wait_sources[0].self);
+}
+
+// Takes the subgroup of a completed |request| into |rets|.
+static iree_status_t iree_hal_module_channel_split_end(
+    iree_hal_channel_split_request_t* request, iree_vm_abi_r_t* rets) {
+  iree_hal_channel_t* split_channel = NULL;
+  IREE_RETURN_IF_ERROR(
+      iree_hal_channel_split_request_end(request, &split_channel));
+  rets->r0 = iree_hal_channel_move_ref(split_channel);
+  return iree_ok_status();
+}
+
+// Splits like channel.split but yields, rather than blocking the thread, until
+// every rank has posted, so ranks may share one host loop. RESUME reads only
+// the request kept in the wait frame; the call arguments are gone by then.
+IREE_VM_ABI_EXPORT(iree_hal_module_channel_split_yieldable,  //
+                   iree_hal_module_state_t,                  //
+                   riiI, r) {
+  iree_vm_stack_frame_t* current_frame = iree_vm_stack_top(stack);
+  if (current_frame->pc == IREE_HAL_MODULE_CHANNEL_SPLIT_PC_RESUME) {
+    iree_vm_wait_frame_t* wait_frame =
+        (iree_vm_wait_frame_t*)iree_vm_stack_frame_storage(
+            iree_vm_stack_current_frame(stack));
+    iree_hal_channel_split_request_t* request =
+        (iree_hal_channel_split_request_t*)wait_frame->wait_sources[0].self;
+    iree_status_t status = iree_ok_status();
+    if (iree_status_is_ok(wait_frame->wait_status)) {
+      status = iree_hal_module_channel_split_end(request, rets);
+    }
+    // Leaving the wait frame releases the request.
+    iree_vm_wait_result_t wait_result;
+    iree_status_t leave_status = iree_vm_stack_wait_leave(stack, &wait_result);
+    if (!iree_status_is_ok(leave_status)) {
+      iree_status_ignore(status);
+      iree_status_ignore(wait_result.status);
+      return leave_status;
+    }
+    if (!iree_status_is_ok(wait_result.status)) {
+      iree_status_ignore(status);
+      return wait_result.status;
+    }
+    return status;
+  }
+
+  iree_hal_channel_t* base_channel = NULL;
+  IREE_RETURN_IF_ERROR(iree_hal_channel_check_deref(args->r0, &base_channel));
+  int32_t color = args->i1;
+  int32_t key = args->i2;
+  iree_hal_channel_flags_t flags = (iree_hal_channel_flags_t)args->i3;
+  iree_hal_channel_split_request_t* request = NULL;
+  IREE_RETURN_IF_ERROR(iree_hal_channel_split_begin(
+      base_channel, color, key, flags, state->host_allocator, &request));
+  iree_wait_source_t wait_source =
+      iree_hal_channel_split_request_await(request);
+  iree_status_t status = iree_ok_status();
+  // Only the hosting application's request makes the split block; the forced
+  // flag predates this method.
+  if (iree_all_bits_set(state->requested_flags,
+                        IREE_HAL_MODULE_FLAG_SYNCHRONOUS)) {
+    status = iree_wait_source_wait_one(wait_source, iree_infinite_timeout());
+  } else {
+    iree_status_code_t code = IREE_STATUS_OK;
+    status = iree_wait_source_query(wait_source, &code);
+    if (iree_status_is_ok(status) && code == IREE_STATUS_DEFERRED) {
+      iree_vm_wait_frame_t* wait_frame = NULL;
+      status = iree_vm_stack_wait_enter(stack, IREE_VM_WAIT_ALL, 1,
+                                        iree_infinite_timeout(),
+                                        /*trace_zone=*/0, &wait_frame);
+      if (iree_status_is_ok(status)) {
+        wait_frame->wait_sources[0] = wait_source;
+        iree_vm_stack_wait_set_cleanup(stack,
+                                       iree_hal_module_channel_split_cleanup);
+        // Entering the wait may have moved the frame.
+        iree_vm_stack_top(stack)->pc = IREE_HAL_MODULE_CHANNEL_SPLIT_PC_RESUME;
+        return iree_status_from_code(IREE_STATUS_DEFERRED);
+      }
+    }
+  }
+  // The split failed or completed without yielding.
+  if (iree_status_is_ok(status)) {
+    status = iree_hal_module_channel_split_end(request, rets);
+  }
+  iree_hal_channel_split_request_release(request);
+  return status;
 }
 
 IREE_VM_ABI_EXPORT(iree_hal_module_channel_rank_and_count,  //
@@ -2216,6 +2327,7 @@ IREE_API_EXPORT iree_status_t iree_hal_module_create_with_devices(
   module->host_allocator = host_allocator;
   // TODO(benvanik): fix vm yield with result storage.
   module->flags = flags | IREE_HAL_MODULE_FLAG_SYNCHRONOUS;
+  module->requested_flags = flags;
   module->debug_sink = debug_sink;
   module->device_policy = device_policy;
   module->device_count = device_count;

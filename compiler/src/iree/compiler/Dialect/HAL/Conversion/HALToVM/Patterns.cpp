@@ -32,7 +32,8 @@ extern void populateHALBufferViewToVMPatterns(MLIRContext *context,
 extern void populateHALChannelToVMPatterns(MLIRContext *context,
                                            SymbolTable &importSymbols,
                                            TypeConverter &typeConverter,
-                                           RewritePatternSet &patterns);
+                                           RewritePatternSet &patterns,
+                                           bool cooperativeChannelSplit);
 extern void populateHALCommandBufferToVMPatterns(MLIRContext *context,
                                                  SymbolTable &importSymbols,
                                                  TypeConverter &typeConverter,
@@ -60,7 +61,8 @@ extern void populateHALFenceToVMPatterns(MLIRContext *context,
 
 void populateHALToVMPatterns(MLIRContext *context, SymbolTable &importSymbols,
                              RewritePatternSet &patterns,
-                             TypeConverter &typeConverter) {
+                             TypeConverter &typeConverter,
+                             bool cooperativeChannelSplit) {
   populateHALAllocatorToVMPatterns(context, importSymbols, typeConverter,
                                    patterns);
   populateHALBufferToVMPatterns(context, importSymbols, typeConverter,
@@ -68,7 +70,7 @@ void populateHALToVMPatterns(MLIRContext *context, SymbolTable &importSymbols,
   populateHALBufferViewToVMPatterns(context, importSymbols, typeConverter,
                                     patterns);
   populateHALChannelToVMPatterns(context, importSymbols, typeConverter,
-                                 patterns);
+                                 patterns, cooperativeChannelSplit);
   populateHALCommandBufferToVMPatterns(context, importSymbols, typeConverter,
                                        patterns);
   populateHALDeviceToVMPatterns(context, importSymbols, typeConverter,

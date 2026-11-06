@@ -67,10 +67,21 @@ iree_cc_library(
     "ref_cc.h"
     "shims.c"
     "stack.c"
+    "stack_internal.h"
   DEPS
     iree::base
     iree::base::internal
     iree::base::threading
+  PUBLIC
+)
+
+iree_cc_library(
+  NAME
+    stack_internal
+  HDRS
+    "stack_internal.h"
+  DEPS
+    ::impl
   PUBLIC
 )
 

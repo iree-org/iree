@@ -49,6 +49,7 @@ EXPORT_FN("buffer_view.trace", iree_hal_module_buffer_view_trace, rCrD, v)
 EXPORT_FN("channel.create", iree_hal_module_channel_create, rIIrrii, r)
 EXPORT_FN("channel.rank_and_count", iree_hal_module_channel_rank_and_count, r, ii)
 EXPORT_FN("channel.split", iree_hal_module_channel_split, riiI, r)
+EXPORT_FN("channel.split.yieldable", iree_hal_module_channel_split_yieldable, riiI, r)
 
 EXPORT_FN("command_buffer.advise_buffer", iree_hal_module_command_buffer_advise_buffer, rrIIIi, v)
 EXPORT_FN("command_buffer.begin_debug_group", iree_hal_module_command_buffer_begin_debug_group, rr, v)

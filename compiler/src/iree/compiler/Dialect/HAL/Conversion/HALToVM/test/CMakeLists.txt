@@ -18,6 +18,7 @@ iree_lit_test_suite(
     "buffer_ops.mlir"
     "buffer_view_ops.mlir"
     "channel_ops.mlir"
+    "channel_split_cooperative.mlir"
     "command_buffer_ops.mlir"
     "device_ops.mlir"
     "devices_ops.mlir"
@@ -26,6 +27,25 @@ iree_lit_test_suite(
   TOOLS
     FileCheck
     iree-opt
+)
+
+iree_cc_test(
+  NAME
+    ConversionOptionsTest
+  SRCS
+    "ConversionOptionsTest.cpp"
+  DEPS
+    LLVMSupport
+    MLIRIR
+    MLIRParser
+    MLIRPass
+    gmock
+    gtest
+    iree::compiler::Dialect::HAL::IR::HALDialect
+    iree::compiler::Dialect::Util::IR
+    iree::compiler::Dialect::VM::Conversion
+    iree::compiler::Dialect::VM::Transforms
+    iree::testing::gtest_main
 )
 
 ### BAZEL_TO_CMAKE_PRESERVES_ALL_CONTENT_BELOW_THIS_LINE ###

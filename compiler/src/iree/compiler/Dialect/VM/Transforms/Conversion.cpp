@@ -96,7 +96,7 @@ gatherUsedDialectInterfaces(mlir::ModuleOp moduleOp) {
 }
 
 // Runs conversion with registered input dialects.
-class ConversionPass
+class ConversionPass final
     : public IREE::VM::impl::ConversionPassBase<ConversionPass> {
   using Base::Base;
   void runOnOperation() override {
@@ -170,9 +170,12 @@ class ConversionPass
     // Populate patterns from all used dialects, providing the imports they
     // registered earlier.
     SymbolTable importSymbols(innerModuleOp);
+    const VMConversionOptions conversionOptions{
+        targetOptions.cooperativeChannelSplit};
     for (auto *dialectInterface : usedDialects) {
       dialectInterface->populateVMConversionPatterns(
-          importSymbols, patterns, conversionTarget, typeConverter);
+          importSymbols, patterns, conversionTarget, typeConverter,
+          conversionOptions);
     }
 
     // Build an import table so that we can quickly look up import information
@@ -202,6 +205,7 @@ class ConversionPass
     targetOptions.f64Extension = f64Extension;
     targetOptions.truncateUnsupportedFloats = truncateUnsupportedFloats;
     targetOptions.optimizeForStackSize = optimizeForStackSize;
+    targetOptions.cooperativeChannelSplit = cooperativeChannelSplit;
     return targetOptions;
   }
 };

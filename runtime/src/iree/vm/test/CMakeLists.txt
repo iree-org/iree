@@ -130,6 +130,27 @@ iree_vmasm_module(
 
 iree_vmasm_module(
   NAME
+    async_caller_ops
+  SRC
+    "async_caller_ops.vmasm"
+  PUBLIC
+)
+
+iree_c_embed_data(
+  NAME
+    async_caller_ops_c
+  SRCS
+    "async_caller_ops.vmfb"
+  C_FILE_OUTPUT
+    "async_caller_ops_c.c"
+  H_FILE_OUTPUT
+    "async_caller_ops_c.h"
+  FLATTEN
+  PUBLIC
+)
+
+iree_vmasm_module(
+  NAME
     buffer_ops
   SRC
     "buffer_ops.vmasm"

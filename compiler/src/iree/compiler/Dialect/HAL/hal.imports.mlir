@@ -208,6 +208,16 @@ vm.import private @channel.split(
 ) -> !vm.ref<!hal.channel>
 attributes {nosideeffects}
 
+// Splits a collective communication channel, yielding the caller until every
+// rank of the channel has posted, so ranks can share one host loop.
+vm.import private @channel.split.yieldable(
+  %channel : !vm.ref<!hal.channel>,
+  %color : i32,
+  %key : i32,
+  %flags : i64
+) -> !vm.ref<!hal.channel>
+attributes {minimum_version = 8 : i32, vm.yield}
+
 // Returns the rank of the local participant in the group and the group count.
 vm.import private @channel.rank_and_count(
   %channel : !vm.ref<!hal.channel>

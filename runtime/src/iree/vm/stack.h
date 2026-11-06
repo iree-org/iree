@@ -284,6 +284,12 @@ IREE_API_EXPORT iree_status_t iree_vm_stack_wait_enter(
     iree_host_size_t wait_count, iree_timeout_t timeout,
     iree_zone_id_t trace_zone, iree_vm_wait_frame_t** out_wait_frame);
 
+// Sets |cleanup_fn| on the wait frame at the top of |stack|. It runs when the
+// frame is left, normally or because the stack unwinds, so state a yielding
+// function keeps in its wait sources is released exactly once.
+IREE_API_EXPORT void iree_vm_stack_wait_set_cleanup(
+    iree_vm_stack_t* stack, iree_vm_stack_frame_cleanup_fn_t cleanup_fn);
+
 // Leaves the current wait frame on the top of the stack.
 // |out_wait_result| will be populated with the results of the wait, such as
 // IREE_STATUS_DEADLINE_EXCEEDED or IREE_STATUS_ABORTED if it failed.

@@ -29,6 +29,10 @@ struct TargetOptions {
   // Prefer optimizations that reduce VM stack usage over performance.
   bool optimizeForStackSize = false;
 
+  // Use yielding channel splits so ranks can share a host loop. Requires the
+  // bytecode VM and runtime HAL module version 8; unsupported by EmitC.
+  bool cooperativeChannelSplit = false;
+
   void bindOptions(OptionsBinder &binder);
   using FromFlags = OptionsFromFlags<TargetOptions>;
 };

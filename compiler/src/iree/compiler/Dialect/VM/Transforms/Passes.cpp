@@ -67,6 +67,7 @@ conversionPassOptionsFromTarget(IREE::VM::TargetOptions targetOptions) {
   passOptions.truncateUnsupportedFloats =
       targetOptions.truncateUnsupportedFloats;
   passOptions.optimizeForStackSize = targetOptions.optimizeForStackSize;
+  passOptions.cooperativeChannelSplit = targetOptions.cooperativeChannelSplit;
   return passOptions;
 }
 

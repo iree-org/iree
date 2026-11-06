@@ -43,11 +43,24 @@ iree_bytecode_module(
     ],
 )
 
+iree_bytecode_module(
+    name = "cooperative_split_module",
+    testonly = True,
+    src = "cooperative_split.mlir",
+    c_identifier = "iree_tests_e2e_native_bindings_cooperative_split",
+    flags = [
+        "--iree-hal-target-backends=llvm-cpu",
+        "--iree-llvmcpu-target-cpu=generic",
+        "--iree-hal-cooperative-channel-split",
+    ],
+)
+
 iree_runtime_cc_binary(
     name = "multirank_collectives_test",
     testonly = True,
     srcs = ["multirank_collectives_test.cc"],
     deps = [
+        ":cooperative_split_module_c",
         ":multirank_collectives_module_c",
         "//runtime/src/iree/async/util:proactor_pool",
         "//runtime/src/iree/base",

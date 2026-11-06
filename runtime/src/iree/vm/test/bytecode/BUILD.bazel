@@ -32,6 +32,7 @@ iree_runtime_cc_test(
         "//runtime/src/iree/vm/bytecode:module",
         "//runtime/src/iree/vm/bytecode/utils",
         "//runtime/src/iree/vm/test:all_bytecode_modules_c",
+        "//runtime/src/iree/vm/test:async_caller_ops_c",
         "//runtime/src/iree/vm/testing:test_runner",
         "//runtime/src/iree/vm/testing:yieldable_test_module",
     ],

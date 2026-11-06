@@ -13,11 +13,14 @@ namespace mlir::iree_compiler {
 void populateHALChannelToVMPatterns(MLIRContext *context,
                                     SymbolTable &importSymbols,
                                     TypeConverter &typeConverter,
-                                    RewritePatternSet &patterns) {
+                                    RewritePatternSet &patterns,
+                                    bool cooperativeChannelSplit) {
   patterns.insert<VMImportOpConversion<IREE::HAL::ChannelCreateOp>>(
       context, importSymbols, typeConverter, "hal.channel.create");
   patterns.insert<VMImportOpConversion<IREE::HAL::ChannelSplitOp>>(
-      context, importSymbols, typeConverter, "hal.channel.split");
+      context, importSymbols, typeConverter,
+      cooperativeChannelSplit ? "hal.channel.split.yieldable"
+                              : "hal.channel.split");
   patterns.insert<VMImportOpConversion<IREE::HAL::ChannelRankAndCountOp>>(
       context, importSymbols, typeConverter, "hal.channel.rank_and_count");
 }

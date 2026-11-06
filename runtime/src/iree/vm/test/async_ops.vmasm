@@ -2,6 +2,8 @@ vm.module @async_ops version 0
 vm.type i32
 vm.import @yieldable_test.yield_n cconv "0ii_i"
 vm.import @yieldable_test.yield_variadic_sum cconv "0CiDi_i"
+vm.import @yieldable_test.wait_once cconv "0i_i"
+vm.import @yieldable_test.yield_void cconv "0v_v"
 
 vm.export @test_yield_sequence
 vm.func @test_yield_sequence() -> () {
@@ -321,4 +323,28 @@ vm.func @test_call_variadic_yieldable_sequential() -> () {
   vm.return
 ^bb4:
   vm.fail %i0, "((10+20)+2)+((32+5)+1)=38"
+}
+
+vm.export @test_call_yieldable_import_waits
+vm.func @test_call_yieldable_import_waits() -> () {
+^bb0:
+  %i0 = vm.const.i32 9  // 0x00000009
+  %i1 = vm.const.i32 101  // 0x00000065
+  %i2 = vm.const.i32 100  // 0x00000064
+  vm.call.yieldable @yieldable_test.wait_once(%i2) -> ^bb1(%i2)
+^bb1:
+  %i1 = vm.cmp.ne.i32 %i2, %i1
+  vm.cond_br %i1, ^bb3(), ^bb2()
+^bb2:
+  vm.return
+^bb3:
+  vm.fail %i0, "100+1=101"
+}
+
+// A yielding import reached by a plain call cannot be resumed.
+vm.export @fail_plain_call_to_yielding_import
+vm.func @fail_plain_call_to_yielding_import() -> () {
+^bb0:
+  vm.call @yieldable_test.yield_void()
+  vm.return
 }

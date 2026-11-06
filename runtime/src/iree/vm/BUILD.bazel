@@ -62,6 +62,7 @@ iree_runtime_cc_library(
         "ref_cc.h",
         "shims.c",
         "stack.c",
+        "stack_internal.h",
     ],
     hdrs = [
         "buffer.h",
@@ -85,6 +86,14 @@ iree_runtime_cc_library(
         "//runtime/src/iree/base/internal",
         "//runtime/src/iree/base/threading",
     ],
+)
+
+# Private to the VM implementation and its bytecode module.
+iree_runtime_cc_library(
+    name = "stack_internal",
+    hdrs = ["stack_internal.h"],
+    visibility = [":__subpackages__"],
+    deps = [":impl"],
 )
 
 iree_runtime_cc_library(

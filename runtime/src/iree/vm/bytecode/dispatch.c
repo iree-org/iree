@@ -15,6 +15,7 @@
 #include "iree/vm/bytecode/dispatch_util.h"
 #include "iree/vm/bytecode/module_impl.h"
 #include "iree/vm/ops.h"
+#include "iree/vm/stack_internal.h"
 
 //===----------------------------------------------------------------------===//
 // Ref register debug checking
@@ -1164,7 +1165,7 @@ iree_status_t iree_vm_bytecode_dispatch_resume(
 
   // Walk up the stack to find our bytecode frame.
   while (current_frame && current_frame->function.module->self != module) {
-    current_frame = iree_vm_stack_parent_frame(stack);
+    current_frame = iree_vm_stack_frame_parent(current_frame);
   }
   if (IREE_UNLIKELY(!current_frame)) {
     return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
@@ -2149,8 +2150,11 @@ static iree_status_t iree_vm_bytecode_dispatch(
         iree_status_t call_status = iree_vm_bytecode_call_import(
             stack, module_state, function_ordinal, regs, src_reg_list,
             dst_reg_list, &current_frame, &regs);
-        IREE_ASSERT(!iree_status_is_deferred(call_status),
-                    "deferred calls must use vm.call.yieldable");
+        if (IREE_UNLIKELY(iree_status_is_deferred(call_status))) {
+          iree_status_ignore(call_status);
+          return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
+                                  "deferred calls must use vm.call.yieldable");
+        }
         IREE_RETURN_IF_ERROR(call_status);
       } else {
         // Switch execution to the target function and continue running in the
@@ -2195,8 +2199,11 @@ static iree_status_t iree_vm_bytecode_dispatch(
       iree_status_t call_status = iree_vm_bytecode_call_import_variadic(
           stack, module_state, function_ordinal, regs, segment_size_list,
           src_reg_list, dst_reg_list, &current_frame, &regs);
-      IREE_ASSERT(!iree_status_is_deferred(call_status),
-                  "deferred calls must use vm.call.yieldable");
+      if (IREE_UNLIKELY(iree_status_is_deferred(call_status))) {
+        iree_status_ignore(call_status);
+        return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
+                                "deferred calls must use vm.call.yieldable");
+      }
       IREE_RETURN_IF_ERROR(call_status);
 
       // Restore the local dispatch variables that may have changed during the
