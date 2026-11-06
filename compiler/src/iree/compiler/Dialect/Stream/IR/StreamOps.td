@@ -2152,6 +2152,48 @@ def Stream_AsyncCloneOp : Stream_Op<"async.clone", [
   let hasFolder = 1;
 }
 
+def Stream_AsyncPrepareWriteOp : Stream_Op<"async.prepare_write", [
+  Stream_AffinityOp,
+  Stream_AsyncPhaseOp,
+  DeclareOpInterfaceMethods<Stream_StreamableOp, [
+    "preferCloneToConsumers",
+  ]>,
+  DeclareOpInterfaceMethods<Stream_AsyncAccessOp, [
+    "getAsyncAccessRanges",
+  ]>,
+  Util_SizeAwareOp,
+]> {
+  let summary = [{Copies a resource into independently writable storage.}];
+  let description = [{
+    Copies the source into a fresh allocation before an external operation may
+    mutate the result. Unlike a snapshot clone, this operation is not elidable:
+    the distinct result allocation is part of its write-isolation contract.
+  }];
+
+  let arguments = (ins
+    Stream_AnyStreamResource:$source,
+    Stream_Size:$source_size,
+    Stream_Size:$result_size,
+    OptionalAttr<Stream_AffinityAttr>:$affinity
+  );
+  let results = (outs
+    Stream_AnyStreamResource:$result
+  );
+
+  let assemblyFormat = [{
+    (`on` `(` $affinity^ `)`)?
+    $source `:` type($source) `` `{` $source_size `}` `->`
+    type($result) `` `{` $result_size `}` attr-dict-with-keyword
+  }];
+
+  let extraClassDeclaration = [{
+    Value getOperandSize(unsigned idx) { return getSourceSize(); }
+    Value getResultSize(unsigned idx) { return getResultSize(); }
+  }];
+
+  let hasVerifier = 1;
+}
+
 def Stream_AsyncSliceOp : Stream_PureOp<"async.slice", [
   AllTypesMatch<["source", "result"]>,
   Stream_AffinityOp,

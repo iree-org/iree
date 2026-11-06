@@ -93,6 +93,11 @@ struct FuncFuncOpPattern final : OpConversionPattern<func::FuncOp> {
         // Native ABI invocation contract.
         "iree.abi.declaration",
         "iree.abi.model",
+        "iree.abi.await_completion",
+        "iree.abi.stub",
+        // Preserved for the Native ABI streamable-call conversion.
+        "iree.abi.streamable",
+        "iree.abi.result_dims",
         // Overrides.
         // TODO(benvanik): add a util.func structured attr ala inlining policy.
         "nosideeffects",

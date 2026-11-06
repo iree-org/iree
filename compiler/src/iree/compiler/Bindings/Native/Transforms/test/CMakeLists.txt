@@ -15,12 +15,36 @@ iree_lit_test_suite(
     lit
   SRCS
     "convert_streamable_ops.mlir"
+    "convert_streamable_ops_invalid.mlir"
     "wrap_entry_points.mlir"
     "wrap_entry_points_coarse_fences.mlir"
+    "wrap_entry_points_dynamic_tied.mlir"
     "wrap_entry_points_tied_export.mlir"
+    "wrap_entry_points_tied_func.mlir"
   TOOLS
     FileCheck
     iree-opt
+)
+
+iree_cc_test(
+  NAME
+    ResultDimsHelpersTest
+  SRCS
+    "ResultDimsHelpersTest.cpp"
+  DEPS
+    LLVMSupport
+    MLIRArithDialect
+    MLIRFuncDialect
+    MLIRIR
+    MLIRParser
+    MLIRPass
+    MLIRTensorDialect
+    gmock
+    gtest
+    iree::compiler::Bindings::Native::Transforms
+    iree::compiler::Dialect::Flow::IR
+    iree::compiler::Dialect::Util::IR
+    iree::testing::gtest_main
 )
 
 ### BAZEL_TO_CMAKE_PRESERVES_ALL_CONTENT_BELOW_THIS_LINE ###

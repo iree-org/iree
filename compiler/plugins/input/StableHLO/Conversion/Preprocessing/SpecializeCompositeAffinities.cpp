@@ -54,7 +54,8 @@ struct SpecializeCompositeAffinities final
         bool tensors =
             llvm::any_of(call->getOperandTypes(), llvm::IsaPred<TensorType>) ||
             llvm::any_of(call->getResultTypes(), llvm::IsaPred<TensorType>);
-        if (tensors) {
+        if (tensors &&
+            !callee->getAttrOfType<UnitAttr>("iree.abi.streamable")) {
           call.emitOpError("opaque tensor call in placed computation");
           failedAny = true;
         }

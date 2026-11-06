@@ -1728,3 +1728,64 @@ util.func public @crossLifetimeClonePreserved_multipleReadOnly(%input: !stream.r
   // CHECK: util.return
   util.return %d0, %d1 : !stream.resource<*>, !stream.resource<*>
 }
+
+// -----
+
+// The clone has a single-use lifetime cast as source, but a later use observes
+// the original allocation. Eliding this copy would mutate that original value.
+// CHECK-LABEL: @clone_through_lifetime_cast_preserves_source
+// CHECK: %[[SOURCE:.+]] = stream.async.splat
+// CHECK: %[[CAST:.+]] = stream.async.cast %[[SOURCE]]
+// CHECK: %[[COPY:.+]] = stream.async.clone %[[CAST]]
+// CHECK: %[[FILL:.+]] = stream.async.fill %{{.+}}, %[[COPY]]
+// CHECK: util.return %[[SOURCE]], %[[FILL]]
+util.func public @clone_through_lifetime_cast_preserves_source(%size: index) -> (!stream.resource<*>, !stream.resource<external>) {
+  %zero = arith.constant 0 : index
+  %initial = arith.constant 42 : i32
+  %updated = arith.constant 99 : i32
+  %source = stream.async.splat %initial : i32 -> !stream.resource<*>{%size}
+  %cast = stream.async.cast %source : !stream.resource<*>{%size} -> !stream.resource<external>{%size}
+  %copy = stream.async.clone %cast : !stream.resource<external>{%size} -> !stream.resource<external>{%size}
+  %result = stream.async.fill %updated, %copy[%zero to %size for %size] : i32 -> %copy as !stream.resource<external>{%size}
+  util.return %source, %result : !stream.resource<*>, !stream.resource<external>
+}
+
+// -----
+
+// Readiness waits preserve the allocation identity of their resource operand.
+// CHECK-LABEL: @clone_through_await_preserves_source
+// CHECK: %[[SOURCE:.+]] = stream.async.splat
+// CHECK: %[[READY:.+]] = stream.timepoint.await
+// CHECK: %[[COPY:.+]] = stream.async.clone %[[READY]]
+// CHECK: %[[FILL:.+]] = stream.async.fill %{{.+}}, %[[COPY]]
+// CHECK: util.return %[[SOURCE]], %[[FILL]]
+util.func public @clone_through_await_preserves_source(%timepoint: !stream.timepoint, %size: index) -> (!stream.resource<*>, !stream.resource<*>) {
+  %zero = arith.constant 0 : index
+  %initial = arith.constant 42 : i32
+  %updated = arith.constant 99 : i32
+  %source = stream.async.splat %initial : i32 -> !stream.resource<*>{%size}
+  %ready = stream.timepoint.await %timepoint => %source : !stream.resource<*>{%size}
+  %copy = stream.async.clone %ready : !stream.resource<*>{%size} -> !stream.resource<*>{%size}
+  %result = stream.async.fill %updated, %copy[%zero to %size for %size] : i32 -> %copy as !stream.resource<*>{%size}
+  util.return %source, %result : !stream.resource<*>, !stream.resource<*>
+}
+
+// -----
+
+// A sibling view is created before the clone but observed after the mutation.
+// CHECK-LABEL: @clone_preserves_earlier_sibling_view
+// CHECK: %[[SOURCE:.+]] = stream.async.splat
+// CHECK: %[[VIEW:.+]] = stream.async.cast %[[SOURCE]]
+// CHECK: %[[COPY:.+]] = stream.async.clone %[[SOURCE]]
+// CHECK: %[[FILL:.+]] = stream.async.fill %{{.+}}, %[[COPY]]
+// CHECK: util.return %[[VIEW]], %[[FILL]]
+util.func public @clone_preserves_earlier_sibling_view(%size: index) -> (!stream.resource<external>, !stream.resource<*>) {
+  %zero = arith.constant 0 : index
+  %initial = arith.constant 42 : i32
+  %updated = arith.constant 99 : i32
+  %source = stream.async.splat %initial : i32 -> !stream.resource<*>{%size}
+  %view = stream.async.cast %source : !stream.resource<*>{%size} -> !stream.resource<external>{%size}
+  %copy = stream.async.clone %source : !stream.resource<*>{%size} -> !stream.resource<*>{%size}
+  %result = stream.async.fill %updated, %copy[%zero to %size for %size] : i32 -> %copy as !stream.resource<*>{%size}
+  util.return %view, %result : !stream.resource<external>, !stream.resource<*>
+}

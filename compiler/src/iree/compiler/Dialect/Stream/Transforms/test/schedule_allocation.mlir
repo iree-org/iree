@@ -984,3 +984,20 @@ util.func public @multiAffinityLotsOfDevices(%wait_timepoint: !stream.timepoint)
 
   util.return
 }
+
+// -----
+
+// CHECK-LABEL: @prepareWritableAllocation
+// CHECK-SAME: %[[SOURCE:.+]]: !stream.resource<external>, %[[SIZE:.+]]: index
+util.func public @prepareWritableAllocation(%source: !stream.resource<external>, %size: index) -> !stream.resource<external> {
+  // CHECK: %[[TARGET:.+]], {{.*}} = stream.resource.alloca
+  // CHECK: stream.cmd.execute
+  // CHECK: stream.cmd.copy
+  // CHECK-NOT: stream.async.prepare_write
+  %prepared, %timepoint = stream.async.execute with(%source as %capture: !stream.resource<external>{%size}) -> !stream.resource<external>{%size} {
+    %copy = stream.async.prepare_write %capture : !stream.resource<external>{%size} -> !stream.resource<external>{%size}
+    stream.yield %copy : !stream.resource<external>{%size}
+  } => !stream.timepoint
+  util.optimization_barrier %timepoint : !stream.timepoint
+  util.return %prepared : !stream.resource<external>
+}

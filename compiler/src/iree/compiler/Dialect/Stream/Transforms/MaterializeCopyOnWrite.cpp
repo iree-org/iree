@@ -38,37 +38,35 @@ namespace {
 // many cases that otherwise don't need a copy. The
 // --iree-stream-elide-async-copies pass will do a whole-program analysis and
 // remove the copies we insert here when possible.
-static bool isSafeToElideCOW(Value operand, IREE::Stream::ResourceType type) {
-  // Can't do anything with block args without analysis - we don't know if the
-  // value they carry is the last user (move semantics).
-  if (isa<BlockArgument>(operand)) {
-    return false;
-  }
-
-  // If our value is a constant then we need to ensure that we aren't
-  // tied to a constant operand. If we are we need to clone to a
-  // non-constant value. We could make this work in cases where constants are
-  // being initialized, however those are best modeled as transfer operations
-  // where no mutations will occur on the constant transfer target.
-  if (type.getLifetime() == IREE::Stream::Lifetime::Constant) {
-    return false;
-  }
-
-  // If there's more than one user we can't make a local decision. It's
-  // expensive to query relative operation order within a block and within a
-  // region the lifetime of values may vary - all things we can't tell here.
-  Operation *firstUser = nullptr;
-  for (Operation *user : operand.getUsers()) {
-    if (firstUser == nullptr) {
-      firstUser = user;
-    } else if (firstUser != user) {
+static bool isSafeToElideCOW(Value operand) {
+  // A view or lifetime cast can hide other uses of the same storage. Follow
+  // tied producers as well as checking this value's users. Bound this local
+  // proof so long update chains cannot make copy insertion quadratic; the
+  // whole-program copy-elision pass can remove a conservative extra clone.
+  constexpr int maxAliasDepth = 16;
+  for (int depth = 0; depth < maxAliasDepth; ++depth) {
+    auto type = dyn_cast<IREE::Stream::ResourceType>(operand.getType());
+    if (!type || isa<BlockArgument>(operand) ||
+        type.getLifetime() == IREE::Stream::Lifetime::Constant) {
       return false;
     }
+    Operation *firstUser = nullptr;
+    for (Operation *user : operand.getUsers()) {
+      if (!firstUser) {
+        firstUser = user;
+      } else if (firstUser != user) {
+        return false;
+      }
+    }
+    auto tied = dyn_cast_if_present<IREE::Util::TiedOpInterface>(
+        operand.getDefiningOp());
+    Value source = tied ? tied.getTiedResultOperand(operand) : Value{};
+    if (!source) {
+      return true;
+    }
+    operand = source;
   }
-
-  // We are the only user and the value is contained entirely within the
-  // current region. We by construction know we do not need to worry.
-  return true;
+  return false;
 }
 
 // Materializes a copy for a mutated |operand| on |affinity| if required.
@@ -86,7 +84,7 @@ static Value materializeOperandCOW(Location loc, OpOperand &operand,
   if (!resourceType) {
     return nullptr;
   }
-  if (isSafeToElideCOW(operand.get(), resourceType)) {
+  if (isSafeToElideCOW(operand.get())) {
     return nullptr;
   }
 
@@ -161,7 +159,7 @@ materializeGlobalStoreCOW(IREE::Util::GlobalStoreOpInterface storeOp) {
   if (!globalOp || !globalOp.isGlobalMutable()) {
     return false;
   }
-  if (isSafeToElideCOW(value, resourceType)) {
+  if (isSafeToElideCOW(value)) {
     return false;
   }
   IREE::Stream::AffinityAttr affinity;

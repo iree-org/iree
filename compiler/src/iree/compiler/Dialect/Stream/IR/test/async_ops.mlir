@@ -430,3 +430,36 @@ util.func private @asyncExecuteNoResults(%arg0: !stream.resource<*>, %arg1: inde
   } => !stream.timepoint
   util.return %0#0 : !stream.timepoint
 }
+
+// -----
+
+// CHECK-LABEL: @prepareWrite
+util.func public @prepareWrite(%source: !stream.resource<external>, %size: index) -> !stream.resource<external> {
+  // CHECK: stream.async.prepare_write
+  %prepared = stream.async.prepare_write %source : !stream.resource<external>{%size} -> !stream.resource<external>{%size}
+  util.return %prepared : !stream.resource<external>
+}
+
+// -----
+
+util.func public @prepareWriteMismatchedSizes(%source: !stream.resource<external>, %source_size: index, %result_size: index) -> !stream.resource<external> {
+  // expected-error @+1 {{source and result sizes must match}}
+  %prepared = stream.async.prepare_write %source : !stream.resource<external>{%source_size} -> !stream.resource<external>{%result_size}
+  util.return %prepared : !stream.resource<external>
+}
+
+// -----
+
+util.func public @prepareWriteUnranked(%source: tensor<*xi32>) -> tensor<*xi32> {
+  // expected-error @+1 {{requires a ranked tensor}}
+  %prepared = hal.tensor.prepare_write %source : tensor<*xi32> to tensor<*xi32>
+  util.return %prepared : tensor<*xi32>
+}
+
+// -----
+
+util.func public @prepareWriteMissingDimensions(%source: tensor<?xi32>) -> tensor<?xi32> {
+  // expected-error @+1 {{number of source_dims must match the operand type}}
+  %prepared = hal.tensor.prepare_write %source : tensor<?xi32> to tensor<?xi32>
+  util.return %prepared : tensor<?xi32>
+}

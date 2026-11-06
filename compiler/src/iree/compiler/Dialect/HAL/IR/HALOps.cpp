@@ -738,6 +738,19 @@ LogicalResult TensorExportOp::verify() {
                                         op.getSource().getType());
 }
 
+LogicalResult TensorPrepareWriteOp::verify() {
+  TensorPrepareWriteOp op = *this;
+  auto sourceType = cast<TensorType>(op.getSource().getType());
+  if (!sourceType.hasRank()) {
+    return op->emitOpError("requires a ranked tensor");
+  }
+  if (sourceType.getNumDynamicDims() != op.getSourceDims().size()) {
+    return op->emitOpError()
+           << "number of source_dims must match the operand type";
+  }
+  return success();
+}
+
 //===----------------------------------------------------------------------===//
 // hal.tensor.alias
 //===----------------------------------------------------------------------===//

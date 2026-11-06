@@ -89,3 +89,66 @@ endif()
 """,
     inline = True,
 )
+
+iree_bytecode_module(
+    name = "coarse_fence_completion_module",
+    testonly = True,
+    src = "coarse_fence_completion.mlir",
+    c_identifier = "iree_tests_e2e_native_bindings_coarse_fence_completion",
+    flags = [
+        "--iree-hal-target-backends=llvm-cpu",
+        "--iree-llvmcpu-target-cpu=generic",
+    ],
+)
+
+iree_runtime_cc_binary(
+    name = "coarse_fence_completion_test",
+    testonly = True,
+    srcs = ["coarse_fence_completion_test.cc"],
+    deps = [
+        ":coarse_fence_completion_module_c",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/hal",
+        "//runtime/src/iree/hal/drivers",
+        "//runtime/src/iree/modules/hal:types",
+        "//runtime/src/iree/runtime",
+        "//runtime/src/iree/vm:cc",
+    ],
+)
+
+native_test(
+    name = "coarse_fence_completion_test_run",
+    src = ":coarse_fence_completion_test",
+)
+
+iree_bytecode_module(
+    name = "owned_alias_module",
+    testonly = True,
+    src = "owned_alias.mlir",
+    c_identifier = "iree_tests_e2e_native_bindings_owned_alias",
+    flags = [
+        "--iree-hal-target-backends=llvm-cpu",
+        "--iree-llvmcpu-target-cpu=generic",
+    ],
+)
+
+iree_runtime_cc_binary(
+    name = "owned_alias_test",
+    testonly = True,
+    srcs = ["owned_alias_test.cc"],
+    deps = [
+        ":owned_alias_module_c",
+        "//runtime/src/iree/async",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/hal",
+        "//runtime/src/iree/hal/drivers",
+        "//runtime/src/iree/modules/hal:types",
+        "//runtime/src/iree/runtime",
+        "//runtime/src/iree/vm:cc",
+    ],
+)
+
+native_test(
+    name = "owned_alias_test_run",
+    src = ":owned_alias_test",
+)

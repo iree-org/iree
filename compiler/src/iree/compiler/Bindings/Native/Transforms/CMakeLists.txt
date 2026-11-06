@@ -24,6 +24,8 @@ iree_cc_library(
     ::PassesIncGen
     LLVMSupport
     MLIRAffineUtils
+    MLIRArithDialect
+    MLIRFuncDialect
     MLIRFunctionInterfaces
     MLIRIR
     MLIRPass
@@ -35,6 +37,7 @@ iree_cc_library(
     MLIRTransforms
     iree::compiler::Dialect::Flow::IR
     iree::compiler::Dialect::HAL::IR
+    iree::compiler::Dialect::Util::Conversion::FuncToUtil
     iree::compiler::Dialect::Util::IR
     iree::compiler::Utils
   PUBLIC

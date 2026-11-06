@@ -372,3 +372,191 @@ util.func private @externalUnrankedTensorArgument(tensor<*xf32>)
 
 // expected-error@below {{unranked tensor types are not supported in native ABI function signatures}}
 util.func private @externalUnrankedTensorResult(tensor<1xf32>) -> tensor<*xf32>
+
+// -----
+
+// Completion opt-in must be a unit attr and is valid only for imports under
+// the effective coarse-fences invocation model.
+
+// expected-error@below {{iree.abi.await_completion must be a unit attribute}}
+util.func private @awaitWrongType(tensor<4xf32>) -> tensor<4xf32> attributes {
+  iree.abi.model = "coarse-fences",
+  iree.abi.await_completion = "yes"
+}
+
+// -----
+
+// expected-error@below {{iree.abi.await_completion requires coarse-fences invocation model}}
+util.func private @awaitWrongModel(tensor<4xf32>) -> tensor<4xf32> attributes {
+  iree.abi.model = "sync",
+  iree.abi.await_completion
+}
+
+// -----
+
+// expected-error@below {{iree.abi.model must be a string attribute}}
+util.func private @awaitWrongModelType(tensor<4xf32>) -> tensor<4xf32> attributes {
+  iree.abi.model = 1 : i32,
+  iree.abi.await_completion
+}
+
+// -----
+
+// expected-error@below {{iree.abi.await_completion is only valid on imports}}
+util.func public @awaitOnExport() attributes {
+  iree.abi.model = "coarse-fences",
+  iree.abi.await_completion
+} {
+  util.return
+}
+
+// -----
+
+// Validate every import before rewriting any of them.
+util.func private @validBeforeInvalid(tensor<4xf32>) -> tensor<4xf32>
+// expected-error@below {{iree.abi.await_completion requires coarse-fences invocation model}}
+util.func private @invalidModel(tensor<4xf32>) -> tensor<4xf32> attributes {
+  iree.abi.model = "sync",
+  iree.abi.await_completion
+}
+
+// -----
+
+// Unknown models keep the legacy default-to-sync behavior without the new
+// explicit completion contract.
+// CHECK-LABEL: util.func private @_legacyUnknownModel
+util.func private @legacyUnknownModel() attributes {iree.abi.model = "async"}
+
+// -----
+
+// An internal completion result is awaited before a synchronous entry returns
+// and is not part of the public signature.
+
+// CHECK-LABEL: util.func public @completionOnly(
+// CHECK-SAME:    %[[ARG0:.+]]: !hal.buffer_view) -> !hal.buffer_view
+// CHECK-SAME:    iree.abi.declaration = "sync func @completionOnly(%input0: tensor<4x3xf32>) -> (%output0: tensor<4x3xf32>)"
+// CHECK:         %[[ARG0_TENSOR:.+]] = hal.tensor.import %[[ARG0]]
+// CHECK:         %[[RESULTS:.+]]:2 = util.call @_completionOnly(%[[ARG0_TENSOR]])
+// CHECK:         %[[STATUS:.+]] = hal.fence.await until([%[[RESULTS]]#1])
+// CHECK:         util.status.check_ok %[[STATUS]]
+// CHECK:         %[[RESULT_VIEW:.+]] = hal.tensor.export %[[RESULTS]]#0
+// CHECK:         util.return %[[RESULT_VIEW]] : !hal.buffer_view
+util.func public @completionOnly(%arg0: tensor<4x3xf32>) -> (tensor<4x3xf32>, !hal.fence {iree.abi.completion}) {
+  %fence = util.null : !hal.fence
+  util.return %arg0, %fence : tensor<4x3xf32>, !hal.fence
+}
+
+// -----
+
+// A synchronous entry has no incoming dependency, so its internal invocation
+// wait is null.
+
+// CHECK-LABEL: util.func public @effectOnly() attributes
+// CHECK:         %[[NULL:.+]] = util.null : !hal.fence
+// CHECK:         %[[COMPLETION:.+]] = util.call @_effectOnly(%[[NULL]])
+// CHECK:         hal.fence.await until([%[[COMPLETION]]])
+// CHECK:         util.return
+util.func public @effectOnly(%wait: !hal.fence {iree.abi.invocation_wait}) -> (!hal.fence {iree.abi.completion}) {
+  util.return %wait : !hal.fence
+}
+
+// -----
+
+// expected-error@below {{only one result may carry iree.abi.completion}}
+util.func public @twoCompletions(%a: !hal.fence, %b: !hal.fence) -> (!hal.fence {iree.abi.completion}, !hal.fence {iree.abi.completion}) {
+  util.return %a, %b : !hal.fence, !hal.fence
+}
+
+// -----
+
+// expected-error@below {{iree.abi.completion requires a !hal.fence result}}
+util.func public @completionNotFence(%a: i32) -> (i32 {iree.abi.completion}) {
+  util.return %a : i32
+}
+
+// -----
+
+// expected-error@below {{iree.abi.completion and iree.abi.invocation_wait are only valid on exports}}
+util.func private @completionOnImport() -> (!hal.fence {iree.abi.completion})
+
+// -----
+
+// expected-error@below {{iree.abi.completion and iree.abi.invocation_wait are only valid on exports}}
+util.func private @waitOnPrivate(%wait: !hal.fence {iree.abi.invocation_wait}) {
+  util.return
+}
+
+// -----
+
+// expected-error@below {{iree.abi.invocation_wait requires a !hal.fence argument}}
+util.func public @waitNotFence(%wait: i32 {iree.abi.invocation_wait}) {
+  util.return
+}
+
+// -----
+
+// expected-error@below {{iree.abi.invocation_wait must be a unit attribute}}
+util.func public @waitNotUnit(%wait: !hal.fence {iree.abi.invocation_wait = 1 : i32}) {
+  util.return
+}
+
+// -----
+
+// expected-error@below {{iree.abi.completion must be a unit attribute}}
+util.func public @completionNotUnit(%a: !hal.fence) -> (!hal.fence {iree.abi.completion = "done"}) {
+  util.return %a : !hal.fence
+}
+
+// -----
+
+// expected-error@below {{iree.abi.invocation_wait must mark the last argument}}
+util.func public @waitNotTrailing(%wait: !hal.fence {iree.abi.invocation_wait}, %arg0: tensor<4x3xf32>) -> tensor<4x3xf32> {
+  util.return %arg0 : tensor<4x3xf32>
+}
+
+// -----
+
+// expected-error@below {{iree.abi.completion must mark the last result}}
+util.func public @completionNotTrailing(%arg0: tensor<5x2xf32>, %a: !hal.fence) -> (!hal.fence {iree.abi.completion}, tensor<5x2xf32>) {
+  util.return %a, %arg0 : !hal.fence, tensor<5x2xf32>
+}
+
+// -----
+
+// expected-error@below {{the iree.abi.invocation_wait argument cannot carry iree.abi.output}}
+util.func public @waitWithOutput(%arg0: tensor<4x3xf32>, %wait: !hal.fence {iree.abi.invocation_wait, iree.abi.output = 0 : index}) -> tensor<4x3xf32> {
+  util.return %arg0 : tensor<4x3xf32>
+}
+
+// -----
+
+// expected-error@below {{the iree.abi.invocation_wait argument cannot carry iree.abi.transients}}
+util.func public @waitWithTransients(%arg0: tensor<4x3xf32>, %wait: !hal.fence {iree.abi.invocation_wait, iree.abi.transients}) -> tensor<4x3xf32> {
+  util.return %arg0 : tensor<4x3xf32>
+}
+
+// -----
+
+// expected-error@below {{the iree.abi.invocation_wait argument cannot carry iree.abi.encoding}}
+util.func public @waitWithEncoding(%arg0: tensor<4x3xf32>, %wait: !hal.fence {iree.abi.invocation_wait, iree.abi.encoding = tensor<4x3xf32>}) -> tensor<4x3xf32> {
+  util.return %arg0 : tensor<4x3xf32>
+}
+
+// -----
+
+// expected-error@below {{the iree.abi.completion result cannot carry iree.abi.encoding}}
+util.func public @completionWithEncoding(%arg0: tensor<4x3xf32>, %a: !hal.fence) -> (tensor<4x3xf32>, !hal.fence {iree.abi.completion, iree.abi.encoding = tensor<4x3xf32>}) {
+  util.return %arg0, %a : tensor<4x3xf32>, !hal.fence
+}
+
+// -----
+
+// expected-error@below {{iree.abi.output of argument 1 names the iree.abi.completion result}}
+util.func public @outputIntoCompletion(%arg0: tensor<4x3xf32>, %storage: !hal.buffer {iree.abi.output = 1 : index}, %a: !hal.fence) -> (tensor<4x3xf32>, !hal.fence {iree.abi.completion}) {
+  util.return %arg0, %a : tensor<4x3xf32>, !hal.fence
+}
+
+// -----
+
+// expected-error @+1 {{iree.abi.wait must be a unit attribute}}
+util.func private @malformed_wait(%fence: !hal.fence {iree.abi.wait = "yes"}) attributes {iree.abi.model = "coarse-fences"}

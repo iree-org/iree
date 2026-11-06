@@ -1,4 +1,10 @@
-// RUN: iree-opt --pass-pipeline='builtin.module(iree-abi-wrap-entry-points{invocation-model=coarse-fences})' --split-input-file %s | FileCheck %s
+// RUN: iree-opt --pass-pipeline='builtin.module(iree-abi-wrap-entry-points{invocation-model=coarse-fences})' --split-input-file --verify-diagnostics %s | FileCheck %s
+// RUN: not iree-opt --pass-pipeline='builtin.module(iree-abi-wrap-entry-points{invocation-model=coarse-fences})' --split-input-file --mlir-print-ir-after-failure %s 2>&1 | FileCheck %s --check-prefix=ATOMIC
+
+// ATOMIC: util.func private @importValidBeforeMalformed
+// ATOMIC-NOT: util.func private @_importValidBeforeMalformed
+// ATOMIC: util.func private @importMalformedAfterValid
+// ATOMIC-NOT: util.func private @_importMalformedAfterValid
 
 // CHECK-LABEL: util.func public @asyncEntry(
 //  CHECK-SAME:   %[[ARG0:.+]]: !hal.buffer_view, %[[ARG1:.+]]: !hal.buffer_view, %[[WAIT:.+]]: !hal.fence, %[[SIGNAL:.+]]: !hal.fence
@@ -264,6 +270,7 @@ util.func private @importI32Effects(tensor<4xf32>) -> i32 attributes {
 
 // Perform host-side wait.
 // CHECK:   hal.fence.await until([%[[SIGNAL_FENCE]]])
+// CHECK-NEXT:   util.status.check_ok %{{.+}}, "failed to await native import"
 
 // CHECK:   util.return %[[RET0]] : i32
 // CHECK: }
@@ -316,6 +323,122 @@ util.func private @callerTensorEffects(%arg0: tensor<4xf32>) -> tensor<4xf32> {
   // CHECK-NEXT: util.return %[[RESULT]]
   util.return %result : tensor<4xf32>
 }
+
+// -----
+
+// An explicit completion contract forces a checked host wait even when the
+// imported tensor result is unused and the import is otherwise side-effect
+// free.
+
+// CHECK-LABEL: util.func private @importTensorAwait(%arg0: !hal.buffer_view, %arg1: !hal.fence, %arg2: !hal.fence) -> !hal.buffer_view
+util.func private @importTensorAwait(tensor<4xf32>) -> tensor<4xf32> attributes {
+  iree.abi.model = "coarse-fences",
+  iree.abi.await_completion,
+  nosideeffects
+}
+
+// CHECK-LABEL: util.func private @_importTensorAwait(
+// CHECK-SAME: hal.abi.convention = #hal.abi.convention<synchronous>
+// CHECK: hal.tensor.barrier join({{.+}}) => %[[AWAIT_WAIT:.+]]
+// CHECK: %[[AWAIT_SIGNAL:.+]] = hal.fence.create
+// CHECK: %[[AWAIT_VIEW:.+]] = util.call @importTensorAwait({{.+}}%[[AWAIT_SIGNAL]])
+// CHECK: hal.fence.await until([%[[AWAIT_SIGNAL]]])
+// CHECK-NEXT: util.status.check_ok %{{.+}}, "failed to await native import"
+// CHECK: %[[AWAIT_RESULT:.+]] = hal.tensor.import wait(%[[AWAIT_SIGNAL]]) => %[[AWAIT_VIEW]]
+// CHECK: util.return %[[AWAIT_RESULT]] : tensor<4xf32>
+// CHECK: }
+
+// CHECK-LABEL: util.func private @callerTensorAwait(%arg0: tensor<4xf32>)
+util.func private @callerTensorAwait(%arg0: tensor<4xf32>) {
+  %unused = util.call @importTensorAwait(%arg0) : (tensor<4xf32>) -> tensor<4xf32>
+  util.return
+}
+
+// -----
+
+// A tied import result may alias a nonzero tensor operand. Its wrapper prepares
+// that operand once before establishing the import wait fence, while retaining
+// untied tensor and scalar sibling results.
+// CHECK-LABEL: util.func private @importTiedNonzero(
+// CHECK-SAME: -> (%arg1, !hal.buffer_view, i32)
+// CHECK-LABEL: util.func private @_importTiedNonzero(
+// CHECK-SAME: -> (%arg1, tensor<2xi32>, i32)
+// CHECK: %[[TIED_PREPARED:.+]] = hal.tensor.prepare_write %arg1 : tensor<4xi32> to tensor<4xi32>
+// CHECK: %[[TIED_WAIT:.+]] = hal.fence.create
+// CHECK: %[[TIED_BARRIER:.+]] = hal.tensor.barrier join(%[[TIED_PREPARED]] : tensor<4xi32>) => %[[TIED_WAIT]]
+// CHECK: %[[TIED_SIGNAL:.+]] = hal.fence.create
+// CHECK: %[[TIED_VIEW:.+]] = hal.tensor.export %[[TIED_BARRIER]] : tensor<4xi32> -> !hal.buffer_view
+// CHECK: %[[TIED_RESULTS:.+]]:3 = util.call @importTiedNonzero(%arg0, %[[TIED_VIEW]], %[[TIED_WAIT]], %[[TIED_SIGNAL]])
+// CHECK: hal.fence.await until([%[[TIED_SIGNAL]]])
+// CHECK-NEXT: util.status.check_ok %{{.+}}, "failed to await native import"
+// CHECK: hal.tensor.import wait(%[[TIED_SIGNAL]]) => consume %[[TIED_RESULTS]]#0 : !hal.buffer_view -> tensor<4xi32>
+// CHECK: hal.tensor.import wait(%[[TIED_SIGNAL]]) => %[[TIED_RESULTS]]#1 : !hal.buffer_view -> tensor<2xi32>
+util.func private @importTiedNonzero(%prefix: i32, %input: tensor<4xi32>)
+    -> (%input, tensor<2xi32>, i32)
+    attributes {iree.abi.model = "coarse-fences", iree.abi.await_completion}
+
+// Repeated result ties to one input share a single prepared copy.
+// CHECK-LABEL: util.func private @importTiedRepeated(
+// CHECK-SAME: -> (%arg0, %arg0)
+// CHECK-LABEL: util.func private @_importTiedRepeated(
+// CHECK-SAME: -> (%arg0, %arg0)
+// CHECK-COUNT-1: hal.tensor.prepare_write %arg0 : tensor<4xi32> to tensor<4xi32>
+// CHECK: hal.tensor.barrier join({{.+}} : tensor<4xi32>)
+// CHECK: util.call @importTiedRepeated
+// CHECK: hal.fence.await until([{{.+}}])
+util.func private @importTiedRepeated(%input: tensor<4xi32>)
+    -> (%input, %input)
+    attributes {iree.abi.model = "coarse-fences", iree.abi.await_completion}
+
+// Untied read-only imports keep their existing path without write preparation.
+// CHECK-LABEL: util.func private @_importTensorReadonly(%arg0: tensor<4xi32>)
+// CHECK-NOT: hal.tensor.prepare_write
+// CHECK: hal.tensor.barrier join(%arg0 : tensor<4xi32>)
+// CHECK-NOT: hal.tensor.prepare_write
+util.func private @importTensorReadonly(tensor<4xi32>) -> tensor<4xi32>
+    attributes {iree.abi.model = "coarse-fences", nosideeffects}
+
+// -----
+
+// Tied results require exact ranked tensor types and private native imports
+// with no explicit encoding override.
+
+// expected-error@below {{prepare_write requires tied ranked unencoded tensors with the exact input type}}
+util.func private @importTiedMismatched(%input: tensor<4xi32>)
+    -> (%input as tensor<2xi32>)
+    attributes {iree.abi.model = "coarse-fences", iree.abi.await_completion}
+
+// -----
+
+// expected-error@below {{prepare_write requires tied ranked unencoded tensors with the exact input type}}
+util.func private @importTiedScalar(%input: tensor<4xi32>)
+    -> (%input as i32)
+    attributes {iree.abi.model = "coarse-fences", iree.abi.await_completion}
+
+// -----
+
+// expected-error@below {{prepare_write requires private imports with unencoded tied tensors}}
+util.func private @importTiedEncoding(%input: tensor<4xi32> {iree.abi.encoding = tensor<4xi32>})
+    -> (%input)
+    attributes {iree.abi.model = "coarse-fences", iree.abi.await_completion}
+
+// -----
+
+// expected-error@below {{tied result metadata must match tied_operands before native wrapping}}
+util.func private @importTiedMalformed(%input: tensor<4xi32>)
+    -> (tensor<4xi32> {iree.abi.tied = "bad"})
+    attributes {iree.abi.model = "coarse-fences", iree.abi.await_completion}
+
+// -----
+
+// A valid import before an invalid tie remains unwrapped if pass-wide
+// preflight fails.
+util.func private @importValidBeforeMalformed(tensor<4xi32>)
+    attributes {iree.abi.model = "coarse-fences", iree.abi.await_completion}
+// expected-error@below {{prepare_write requires tied ranked unencoded tensors with the exact input type}}
+util.func private @importMalformedAfterValid(%input: tensor<4xi32>)
+    -> (%input as tensor<2xi32>)
+    attributes {iree.abi.model = "coarse-fences", iree.abi.await_completion}
 
 // -----
 
@@ -423,3 +546,158 @@ util.func public @transientsMultipleResults(%arg0: tensor<4xf32>, %storage: !hal
   %1 = arith.mulf %arg0, %arg0 : tensor<4xf32>
   util.return %0, %1 : tensor<4xf32>, tensor<4xf32>
 }
+
+// -----
+
+// An import already in native form keeps its signature and its callers.
+
+// CHECK-LABEL: util.func private @native.submit
+// CHECK-SAME:    (%{{.+}}: !util.buffer, %{{.+}}: !hal.fence, %{{.+}}: !hal.fence) -> !util.list<?>
+// CHECK-NOT:   util.func private @_native.submit
+// CHECK-LABEL: util.func private @caller
+// CHECK:         util.call @native.submit(%{{.+}}, %{{.+}}, %{{.+}}) : (!util.buffer, !hal.fence, !hal.fence) -> !util.list<?>
+util.func private @native.submit(!util.buffer, !hal.fence, !hal.fence) -> !util.list<?> attributes {iree.abi.stub}
+util.func private @caller(%config: !util.buffer, %wait: !hal.fence, %signal: !hal.fence) -> !util.list<?> {
+  %0 = util.call @native.submit(%config, %wait, %signal) : (!util.buffer, !hal.fence, !hal.fence) -> !util.list<?>
+  util.return %0 : !util.list<?>
+}
+
+// -----
+
+// An effect-only entry passes the caller's wait fence to its body and signals
+// the caller only once the body's effects complete, without a host wait.
+
+// CHECK-LABEL: util.func public @effectOnlyAsync(
+// CHECK-SAME:    %[[WAIT:.+]]: !hal.fence, %[[SIGNAL:.+]]: !hal.fence)
+// CHECK-NOT:     hal.fence.await
+// CHECK:         %[[COMPLETION:.+]] = util.call @_effectOnlyAsync(%[[WAIT]])
+// CHECK:         hal.device.queue.barrier<%{{.+}} : !hal.device> affinity(%{{.+}}) wait(%[[COMPLETION]]) signal(%[[SIGNAL]])
+// CHECK-NOT:     hal.fence.signal
+// CHECK-NOT:     hal.fence.await
+// CHECK:         util.return
+util.func public @effectOnlyAsync(%wait: !hal.fence {iree.abi.invocation_wait}) -> (!hal.fence {iree.abi.completion}) {
+  util.return %wait : !hal.fence
+}
+
+// -----
+
+// Tensor results and effects both complete before the caller's signal; the
+// scalar and token results stay public.
+
+// CHECK-LABEL: util.func public @mixedResults(
+// CHECK-SAME:    %[[ARG0:[a-z0-9]+]]: !hal.buffer_view, %[[TOKEN:[a-z0-9]+]]: !hal.fence, %[[WAIT:[a-z0-9]+]]: !hal.fence, %[[SIGNAL:[a-z0-9]+]]: !hal.fence) -> (!hal.buffer_view, i32, !hal.fence)
+// CHECK-SAME:    iree.abi.declaration = "async func @mixedResults(%input0: tensor<4x3xf32>, %input1: !hal.fence) -> (%output0: tensor<4x3xf32>, %output1: i32, %output2: !hal.fence)"
+// CHECK:         %[[ARG0_TENSOR:.+]] = hal.tensor.import wait(%[[WAIT]]) => %[[ARG0]]
+// CHECK:         %[[RESULTS:.+]]:4 = util.call @_mixedResults(%[[ARG0_TENSOR]], %[[TOKEN]], %[[WAIT]])
+// CHECK:         %[[READY:.+]] = hal.fence.create
+// CHECK:         %[[BARRIER:.+]] = hal.tensor.barrier join(%[[RESULTS]]#0 : tensor<4x3xf32>) => %[[READY]] : !hal.fence
+// CHECK:         %[[JOINED:.+]] = hal.fence.join at([%[[READY]], %[[RESULTS]]#3])
+// CHECK:         hal.device.queue.barrier<%{{.+}} : !hal.device> affinity(%{{.+}}) wait(%[[JOINED]]) signal(%[[SIGNAL]])
+// CHECK:         %[[VIEW:.+]] = hal.tensor.export %[[BARRIER]]
+// CHECK:         util.return %[[VIEW]], %[[RESULTS]]#1, %[[RESULTS]]#2 : !hal.buffer_view, i32, !hal.fence
+util.func public @mixedResults(%arg0: tensor<4x3xf32>, %token: !hal.fence, %wait: !hal.fence {iree.abi.invocation_wait}) -> (tensor<4x3xf32>, i32, !hal.fence, !hal.fence {iree.abi.completion}) {
+  %c1 = arith.constant 1 : i32
+  util.return %arg0, %c1, %token, %wait : tensor<4x3xf32>, i32, !hal.fence, !hal.fence
+}
+
+// -----
+
+// A fence argument marked iree.abi.wait joins the wait fence the import is
+// called with, together with the readiness of its tensor arguments; the import
+// itself does not take it. The completion is still awaited after the call.
+
+// CHECK-LABEL: util.func private @importWaitWithTensor(%arg0: !hal.buffer_view, %arg1: !hal.fence, %arg2: !hal.fence)
+util.func private @importWaitWithTensor(!hal.fence {iree.abi.wait}, tensor<4xf32>) attributes {
+  iree.abi.model = "coarse-fences",
+  iree.abi.await_completion
+}
+
+// CHECK-LABEL: util.func private @_importWaitWithTensor(
+// CHECK-SAME:    %[[DEPENDENCY:[^:]+]]: !hal.fence, %[[TENSOR:[^:]+]]: tensor<4xf32>)
+// CHECK-NOT:     hal.fence.await
+// CHECK:         %[[READY:.+]] = hal.fence.create
+// CHECK:         %[[BARRIER:.+]] = hal.tensor.barrier join(%[[TENSOR]] : tensor<4xf32>) => %[[READY]]
+// CHECK:         %[[WAIT:.+]] = hal.fence.join at([%[[DEPENDENCY]], %[[READY]]])
+// CHECK:         %[[SIGNAL:.+]] = hal.fence.create
+// CHECK-NOT:     hal.fence.await
+// CHECK:         util.call @importWaitWithTensor(%{{.+}}, %[[WAIT]], %[[SIGNAL]]) : (!hal.buffer_view, !hal.fence, !hal.fence) -> ()
+// CHECK:         hal.fence.await until([%[[SIGNAL]]])
+
+util.func private @callerWaitWithTensor(%fence: !hal.fence, %arg0: tensor<4xf32>) {
+  util.call @importWaitWithTensor(%fence, %arg0) : (!hal.fence, tensor<4xf32>) -> ()
+  util.return
+}
+
+// -----
+
+// Without tensor arguments the marked fence is the wait fence.
+
+// CHECK-LABEL: util.func private @importWaitOnly(%arg0: !hal.fence, %arg1: !hal.fence)
+util.func private @importWaitOnly(!hal.fence {iree.abi.wait}) attributes {
+  iree.abi.model = "coarse-fences",
+  iree.abi.await_completion
+}
+
+// CHECK-LABEL: util.func private @_importWaitOnly(
+// CHECK-SAME:    %[[DEPENDENCY:[^:]+]]: !hal.fence)
+// CHECK-NOT:     hal.fence.await
+// CHECK:         %[[SIGNAL:.+]] = hal.fence.create
+// CHECK:         util.call @importWaitOnly(%[[DEPENDENCY]], %[[SIGNAL]]) : (!hal.fence, !hal.fence) -> ()
+// CHECK:         hal.fence.await until([%[[SIGNAL]]])
+
+util.func private @callerWaitOnly(%fence: !hal.fence) {
+  util.call @importWaitOnly(%fence) : (!hal.fence) -> ()
+  util.return
+}
+
+// -----
+
+// A tie past a marked fence counts only the arguments the native import takes.
+
+// CHECK-LABEL: util.func private @importWaitTied(
+// CHECK-SAME:    %arg0: !hal.buffer_view, %arg1: !hal.fence, %arg2: !hal.fence) -> %arg0
+util.func private @importWaitTied(%dependency: !hal.fence {iree.abi.wait}, %input: tensor<4xf32>)
+    -> %input
+    attributes {iree.abi.model = "coarse-fences"}
+// CHECK-LABEL: util.func private @_importWaitTied(
+// CHECK:         util.call @importWaitTied(%{{.+}}, %{{.+}}, %{{.+}}) : (!hal.buffer_view, !hal.fence, !hal.fence) -> %{{.+}}
+
+util.func private @callerWaitTied(%fence: !hal.fence, %arg0: tensor<4xf32>) -> tensor<4xf32> {
+  %0 = util.call @importWaitTied(%fence, %arg0) : (!hal.fence, tensor<4xf32>) -> %arg0
+  util.return %0 : tensor<4xf32>
+}
+
+// -----
+
+// expected-error@below {{iree.abi.wait is only valid on !hal.fence arguments}}
+util.func private @importWaitOnTensor(tensor<4xf32> {iree.abi.wait}) attributes {
+  iree.abi.model = "coarse-fences"
+}
+
+// -----
+
+// expected-error@below {{iree.abi.wait requires a coarse-fences import}}
+util.func private @importWaitSync(!hal.fence {iree.abi.wait}) attributes {
+  iree.abi.model = "sync"
+}
+
+// -----
+
+// expected-error@below {{iree.abi.wait is only valid on imports}}
+util.func public @exportWait(%fence: !hal.fence {iree.abi.wait}) {
+  util.return
+}
+
+// -----
+
+// Removing a wait argument before a tied tensor shifts the native tie while
+// the private result still returns the prepared allocation without copying.
+// CHECK-LABEL: util.func private @wait_before_tied(
+// CHECK-SAME: -> (%arg0 {iree.abi.tied = 0 : i64})
+// CHECK-LABEL: util.func private @_wait_before_tied(%arg0: !hal.fence, %arg1: tensor<4xi32>)
+// CHECK: hal.tensor.prepare_write %arg1
+// CHECK: hal.tensor.import wait({{.+}}) => consume
+util.func private @wait_before_tied(
+    %wait: !hal.fence {iree.abi.wait}, %input: tensor<4xi32>)
+    -> (%input {iree.abi.tied = 1 : i64})
+    attributes {iree.abi.model = "coarse-fences", iree.abi.await_completion}

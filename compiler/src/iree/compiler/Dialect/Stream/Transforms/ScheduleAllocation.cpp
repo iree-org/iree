@@ -584,15 +584,30 @@ static LogicalResult applyAsyncSplatOp(IREE::Stream::AsyncSplatOp asyncOp,
   return success();
 }
 
+static void emitResourceCopy(Location loc, Value source, Value result,
+                             AllocationScope &scope, OpBuilder builder) {
+  auto sourceRange = scope.lookupResourceRange(source);
+  auto targetRange = scope.lookupResourceRange(result);
+  IREE::Stream::CmdCopyOp::create(
+      builder, loc, sourceRange.resource, sourceRange.resourceSize,
+      sourceRange.offset, targetRange.resource, targetRange.resourceSize,
+      targetRange.offset, targetRange.length);
+}
+
 static LogicalResult applyAsyncCloneOp(IREE::Stream::AsyncCloneOp asyncOp,
                                        AllocationScope &scope,
                                        OpBuilder builder) {
-  auto sourceRange = scope.lookupResourceRange(asyncOp.getSource());
-  auto targetRange = scope.lookupResourceRange(asyncOp.getResult());
-  IREE::Stream::CmdCopyOp::create(
-      builder, asyncOp.getLoc(), sourceRange.resource, sourceRange.resourceSize,
-      sourceRange.offset, targetRange.resource, targetRange.resourceSize,
-      targetRange.offset, targetRange.length);
+  emitResourceCopy(asyncOp.getLoc(), asyncOp.getSource(), asyncOp.getResult(),
+                   scope, builder);
+  asyncOp.erase();
+  return success();
+}
+
+static LogicalResult
+applyAsyncPrepareWriteOp(IREE::Stream::AsyncPrepareWriteOp asyncOp,
+                         AllocationScope &scope, OpBuilder builder) {
+  emitResourceCopy(asyncOp.getLoc(), asyncOp.getSource(), asyncOp.getResult(),
+                   scope, builder);
   asyncOp.erase();
   return success();
 }
@@ -1035,6 +1050,9 @@ applyAsyncAllocations(IREE::Stream::AffinityAttr executionAffinityAttr,
                    })
                    .Case([&](IREE::Stream::AsyncCloneOp op) {
                      return applyAsyncCloneOp(op, scope, OpBuilder(op));
+                   })
+                   .Case([&](IREE::Stream::AsyncPrepareWriteOp op) {
+                     return applyAsyncPrepareWriteOp(op, scope, OpBuilder(op));
                    })
                    .Case([&](IREE::Stream::AsyncSliceOp op) {
                      return applyAsyncSliceOp(op, scope, OpBuilder(op));

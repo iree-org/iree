@@ -223,3 +223,41 @@ util.func public @storeSharedValueToGlobals(%size: index) {
   util.global.store %unique, @mutableC : !stream.resource<variable>
   util.return
 }
+
+// -----
+
+// A lifetime cast has one user, but its source remains visible after the fill.
+// CHECK-LABEL: @lifetime_cast_preserves_source
+// CHECK: %[[SOURCE:.+]] = stream.async.splat
+// CHECK: %[[CAST:.+]] = stream.async.cast %[[SOURCE]]
+// CHECK: %[[COPY:.+]] = stream.async.clone %[[CAST]]
+// CHECK: %[[FILL:.+]] = stream.async.fill %{{.+}}, %[[COPY]]
+// CHECK: util.return %[[SOURCE]], %[[FILL]]
+util.func public @lifetime_cast_preserves_source(%size: index) -> (!stream.resource<external>, !stream.resource<*>) {
+  %zero = arith.constant 0 : index
+  %initial = arith.constant 42 : i32
+  %updated = arith.constant 99 : i32
+  %source = stream.async.splat %initial : i32 -> !stream.resource<external>{%size}
+  %cast = stream.async.cast %source : !stream.resource<external>{%size} -> !stream.resource<*>{%size}
+  %result = stream.async.fill %updated, %cast[%zero to %size for %size] : i32 -> %cast as !stream.resource<*>{%size}
+  util.return %source, %result : !stream.resource<external>, !stream.resource<*>
+}
+
+// -----
+
+// Awaiting readiness retains the resource's alias to its original value.
+// CHECK-LABEL: @await_preserves_source
+// CHECK: %[[SOURCE:.+]] = stream.async.splat
+// CHECK: %[[READY:.+]] = stream.timepoint.await
+// CHECK: %[[COPY:.+]] = stream.async.clone %[[READY]]
+// CHECK: %[[FILL:.+]] = stream.async.fill %{{.+}}, %[[COPY]]
+// CHECK: util.return %[[SOURCE]], %[[FILL]]
+util.func public @await_preserves_source(%timepoint: !stream.timepoint, %size: index) -> (!stream.resource<*>, !stream.resource<*>) {
+  %zero = arith.constant 0 : index
+  %initial = arith.constant 42 : i32
+  %updated = arith.constant 99 : i32
+  %source = stream.async.splat %initial : i32 -> !stream.resource<*>{%size}
+  %ready = stream.timepoint.await %timepoint => %source : !stream.resource<*>{%size}
+  %result = stream.async.fill %updated, %ready[%zero to %size for %size] : i32 -> %ready as !stream.resource<*>{%size}
+  util.return %source, %result : !stream.resource<*>, !stream.resource<*>
+}

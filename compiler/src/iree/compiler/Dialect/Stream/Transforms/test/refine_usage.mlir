@@ -883,3 +883,15 @@ util.func private @clone_variadic_independent_resources(%constant: !stream.resou
   %filled = stream.async.fill %c1_i32, %values#0[%c0 to %size for %size] : i32 -> %values#0 as !stream.resource<*>{%size}
   util.return %filled, %values#1 : !stream.resource<*>, !stream.resource<*>
 }
+
+// -----
+
+// CHECK-LABEL: @prepareWriteKeepsFreshResult
+// CHECK-SAME: %[[SOURCE:.+]]: !stream.resource<external>, %[[SIZE:.+]]: index
+util.func public @prepareWriteKeepsFreshResult(%source: !stream.resource<external>, %size: index) -> !stream.resource<*> {
+  // CHECK: %[[PREPARED:.+]] = stream.async.prepare_write %[[SOURCE]]
+  // CHECK-SAME: !stream.resource<external>{%[[SIZE]]} -> !stream.resource<external>{%[[SIZE]]}
+  %prepared = stream.async.prepare_write %source : !stream.resource<external>{%size} -> !stream.resource<*>{%size}
+  // CHECK: util.return %[[PREPARED]] : !stream.resource<external>
+  util.return %prepared : !stream.resource<*>
+}

@@ -705,6 +705,81 @@ public:
     return lastUsers.isAssumedLastUser(userOp);
   }
 
+  // Checks current uses of tied storage, including sibling views created
+  // before the candidate. Both walks are bounded so long update chains do not
+  // make this local proof quadratic; an incomplete proof keeps the copy.
+  bool isLastUserOfAliasedStorage(Value value, Operation *userOp) {
+    constexpr int maxAliasCount = 16;
+    int remaining = maxAliasCount;
+    while (true) {
+      if (--remaining < 0) {
+        return false;
+      }
+      if (auto argument = dyn_cast<BlockArgument>(value)) {
+        if (!isArgMoved(argument)) {
+          return false;
+        }
+        break;
+      }
+      auto type = dyn_cast<IREE::Stream::ResourceType>(value.getType());
+      if (!type || type.getLifetime() == IREE::Stream::Lifetime::Constant) {
+        return false;
+      }
+      // Consuming imports establish ownership of their resource result. Their
+      // external buffer operand need not itself have move semantics.
+      if (auto importOp = value.getDefiningOp<IREE::Stream::TensorImportOp>()) {
+        if (!importOp.getConsume()) {
+          return false;
+        }
+        break;
+      }
+      auto tied = dyn_cast_if_present<IREE::Util::TiedOpInterface>(
+          value.getDefiningOp());
+      Value source = tied ? tied.getTiedResultOperand(value) : Value{};
+      if (!source) {
+        break;
+      }
+      value = source;
+    }
+
+    SmallVector<Value> worklist{value};
+    llvm::SmallPtrSet<Value, 16> visited;
+    while (!worklist.empty()) {
+      value = worklist.pop_back_val();
+      if (!visited.insert(value).second) {
+        continue;
+      }
+      if (visited.size() > maxAliasCount ||
+          !isEffectivelyLastUser(value, userOp)) {
+        return false;
+      }
+      for (Operation *user : value.getUsers()) {
+        if (user == userOp) {
+          continue;
+        }
+        // Mutually exclusive branches cannot observe this invocation's
+        // mutation, including through their tied results.
+        Region *region = value.getParentRegion();
+        Operation *candidatePos = projectToRegion(userOp, region);
+        Operation *userPos = projectToRegion(user, region);
+        if (candidatePos == userPos && userPos &&
+            areInExclusiveRegions(userOp, user, userPos)) {
+          continue;
+        }
+        auto tied = dyn_cast<IREE::Util::TiedOpInterface>(user);
+        if (!tied) {
+          continue;
+        }
+        for (Value result : user->getResults()) {
+          if (tied.getTiedResultOperand(result) == value) {
+            worklist.push_back(result);
+          }
+        }
+      }
+    }
+    return true;
+  }
+
   // Returns true if |value| is never mutated anywhere in the program.
   // This uses whole-program transitive use analysis.
   bool isNeverMutated(Value value) {
@@ -947,19 +1022,13 @@ static bool isSafeToElideCloneOp(IREE::Stream::AsyncCloneOp cloneOp,
     return true;
   }
 
-  // If there's only one user of the source we know it's this clone and can
-  // bypass all the more expensive liveness analysis. This is safe even with
-  // mutation because no other code can observe the source.
-  if (cloneOp.getSource().hasOneUse()) {
-    LLVM_DEBUG(llvm::dbgs()
-               << "  + clone source SSA value has one use; can elide\n");
-    return true;
-  }
-
-  // If this is the last user of the source SSA value then we can elide the
-  // clone knowing that any mutations won't impact the source.
-  if (analysis.isLastUser(cloneOp.getSource(), cloneOp)) {
-    LLVM_DEBUG(llvm::dbgs() << "  + clone source use is the last; can elide\n");
+  // A clone may be the last use of a cast or view while an earlier value
+  // still exposes the same allocation. Check the entire tied chain before
+  // allowing a mutation to reuse that storage.
+  if (analysis.isLastUserOfAliasedStorage(cloneOp.getSource(), cloneOp)) {
+    LLVM_DEBUG(
+        llvm::dbgs()
+        << "  + clone is the last use of its aliased storage; can elide\n");
     return true;
   }
 

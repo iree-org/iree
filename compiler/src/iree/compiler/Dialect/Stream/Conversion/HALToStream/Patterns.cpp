@@ -168,6 +168,27 @@ struct ConvertTensorImportOp
   }
 };
 
+// Makes storage writable by copying the source into a new stream resource.
+struct ConvertTensorPrepareWriteOp final
+    : AffinityOpConversionPattern<IREE::HAL::TensorPrepareWriteOp> {
+  using AffinityOpConversionPattern::AffinityOpConversionPattern;
+  LogicalResult matchAndRewriteOnAffinity(
+      IREE::HAL::TensorPrepareWriteOp op, OneToNOpAdaptor adaptor,
+      IREE::Stream::AffinityAttr executionAffinityAttr,
+      ConversionPatternRewriter &rewriter) const override {
+    auto source =
+        transferTensorOperands(op.getLoc(), op.getSource(), adaptor.getSource(),
+                               executionAffinityAttr, rewriter);
+    auto resultType = rewriter.getType<IREE::Stream::ResourceType>(
+        IREE::Stream::Lifetime::Unknown);
+    auto prepared = IREE::Stream::AsyncPrepareWriteOp::create(
+        rewriter, op.getLoc(), resultType, source.resource, source.resourceSize,
+        source.resourceSize, executionAffinityAttr);
+    rewriter.replaceOpWithMultiple(op, {{prepared, source.resourceSize}});
+    return success();
+  }
+};
+
 // %1 = hal.tensor.export %0 : tensor<4xf32> -> !hal.buffer_view
 // ->
 // %1 = stream.tensor.export %0 : tensor<4xf32> in !stream.resource<*> ->
@@ -434,6 +455,8 @@ void populateHALToStreamConversionPatterns(
       [](IREE::HAL::BufferViewType type) { return type; });
   patterns.insert<ConvertTensorImportOp>(typeConverter, context,
                                          affinityAnalysis);
+  patterns.insert<ConvertTensorPrepareWriteOp>(typeConverter, context,
+                                               affinityAnalysis);
   patterns.insert<ConvertTensorExportOp>(typeConverter, context,
                                          affinityAnalysis);
   patterns.insert<ConvertTensorAliasOp>(typeConverter, context,
@@ -457,6 +480,11 @@ void populateHALToStreamConversionPatterns(
       [&](IREE::HAL::TensorImportOp op) {
         return typeConverter.isLegal(op.getSource().getType()) &&
                typeConverter.isLegal(op.getTarget().getType());
+      });
+  conversionTarget.addDynamicallyLegalOp<IREE::HAL::TensorPrepareWriteOp>(
+      [&](IREE::HAL::TensorPrepareWriteOp op) {
+        return typeConverter.isLegal(op.getSource().getType()) &&
+               typeConverter.isLegal(op.getResult().getType());
       });
   conversionTarget.addDynamicallyLegalOp<IREE::HAL::TensorExportOp>(
       [&](IREE::HAL::TensorExportOp op) {

@@ -17,12 +17,18 @@ def ConvertStreamableOpsPass :
     Pass<"iree-abi-convert-streamable-ops", "mlir::ModuleOp"> {
   let summary = "Converts streamable ops in input dialects into their IREE dialect forms.";
   let description = [{
-    Converts streamable operations from input dialects (like `tensor` and other
-    upstream dialects) into their equivalent IREE dialect representations. This
-    transformation prepares operations for use with the IREE native ABI
-    bindings.
+    Converts external util.func declarations marked iree.abi.streamable to
+    flow.func and their util.call users to flow.call with explicit dynamic
+    dimensions and ties. Payload call slot metadata stays on the flow.call.
+
+    A custom iree.abi.result_dims helper computes result dimensions before the
+    asynchronous payload call. Nested helpers and their private defined call
+    dependencies are validated and cloned into the host symbol scope, with
+    recursive references remapped. Original helper definitions remain intact.
+    Dimension calls do not inherit payload result-slot metadata.
   }];
   let dependentDialects = [
+    "mlir::arith::ArithDialect",
     "mlir::tensor::TensorDialect",
     "IREE::Flow::FlowDialect",
     "IREE::Util::UtilDialect",
@@ -44,6 +50,22 @@ def WrapEntryPointsPass :
 
     The original functions are made private and renamed with a leading
     underscore.
+
+    Imports may tie a result to an argument (iree.abi.tied or tied_operands).
+    Exports may not, and a tied export is diagnosed: a caller provides result
+    storage with iree.abi.output on an argument instead.
+
+    When a wrapper waits on an import's signal fence, it checks the wait's
+    status, so a failed import fails the invocation whatever the frontend.
+    Imports the wrapper does not wait on gain no wait.
+
+    A tied result of an import with explicit await_completion returns the
+    private writable storage prepared for its operand. The native import must
+    preserve the allocation and byte range, allowing reshaped views of the
+    same elements, and finish all access before signalling completion;
+    the wrapper consumes the returned storage without copying it again.
+    Results sharing a prepared operand share one imported tensor value, with
+    reshapes for distinct dynamic views and transfers for explicit placement.
   }];
   let options = [
     Option<"invocationModel", "invocation-model",
@@ -62,6 +84,7 @@ def WrapEntryPointsPass :
   let dependentDialects = [
     "mlir::arith::ArithDialect",
     "mlir::tensor::TensorDialect",
+    "IREE::Flow::FlowDialect",
     "IREE::HAL::HALDialect",
     "IREE::Util::UtilDialect",
   ];

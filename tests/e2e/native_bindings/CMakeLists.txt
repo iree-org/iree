@@ -80,4 +80,79 @@ iree_native_test(
 
 endif()
 
+iree_bytecode_module(
+  NAME
+    coarse_fence_completion_module
+  SRC
+    "coarse_fence_completion.mlir"
+  C_IDENTIFIER
+    "iree_tests_e2e_native_bindings_coarse_fence_completion"
+  FLAGS
+    "--iree-hal-target-backends=llvm-cpu"
+    "--iree-llvmcpu-target-cpu=generic"
+  TESTONLY
+  PUBLIC
+)
+
+iree_cc_binary(
+  NAME
+    coarse_fence_completion_test
+  SRCS
+    "coarse_fence_completion_test.cc"
+  DEPS
+    ::coarse_fence_completion_module_c
+    iree::base
+    iree::hal
+    iree::hal::drivers
+    iree::modules::hal::types
+    iree::runtime
+    iree::vm::cc
+  TESTONLY
+)
+
+iree_native_test(
+  NAME
+    "coarse_fence_completion_test_run"
+  SRC
+    ::coarse_fence_completion_test
+)
+
+iree_bytecode_module(
+  NAME
+    owned_alias_module
+  SRC
+    "owned_alias.mlir"
+  C_IDENTIFIER
+    "iree_tests_e2e_native_bindings_owned_alias"
+  FLAGS
+    "--iree-hal-target-backends=llvm-cpu"
+    "--iree-llvmcpu-target-cpu=generic"
+  TESTONLY
+  PUBLIC
+)
+
+iree_cc_binary(
+  NAME
+    owned_alias_test
+  SRCS
+    "owned_alias_test.cc"
+  DEPS
+    ::owned_alias_module_c
+    iree::async
+    iree::base
+    iree::hal
+    iree::hal::drivers
+    iree::modules::hal::types
+    iree::runtime
+    iree::vm::cc
+  TESTONLY
+)
+
+iree_native_test(
+  NAME
+    "owned_alias_test_run"
+  SRC
+    ::owned_alias_test
+)
+
 ### BAZEL_TO_CMAKE_PRESERVES_ALL_CONTENT_BELOW_THIS_LINE ###

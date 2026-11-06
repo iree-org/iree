@@ -2710,6 +2710,32 @@ void AsyncCloneOp::getAsyncAccessRanges(
 }
 
 //===----------------------------------------------------------------------===//
+// stream.async.prepare_write
+//===----------------------------------------------------------------------===//
+
+LogicalResult AsyncPrepareWriteOp::verify() {
+  AsyncPrepareWriteOp op = *this;
+  if (op.getSourceSize() != op.getResultSize()) {
+    return op.emitOpError("source and result sizes must match");
+  }
+  if (failed(verifyOpValueSizes(op, op.getSource(), op.getSourceSize())) ||
+      failed(verifyOpValueSizes(op, op.getResult(), op.getResultSize()))) {
+    return failure();
+  }
+  return success();
+}
+
+bool AsyncPrepareWriteOp::preferCloneToConsumers() { return false; }
+
+void AsyncPrepareWriteOp::getAsyncAccessRanges(
+    SmallVectorImpl<AsyncAccessRange> &ranges) {
+  ranges.push_back({ResourceAccessBitfield::Read, getSource(), Value{},
+                    getSourceSize(), getSourceSize()});
+  ranges.push_back({ResourceAccessBitfield::Write, getResult(), Value{},
+                    getResultSize(), getResultSize()});
+}
+
+//===----------------------------------------------------------------------===//
 // stream.async.slice
 //===----------------------------------------------------------------------===//
 

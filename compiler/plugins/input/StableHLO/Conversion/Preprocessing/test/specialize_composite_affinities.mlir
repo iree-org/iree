@@ -91,28 +91,22 @@ func.func private @helper(%arg0: tensor<2x3xf32>, %arg1: i1) -> tensor<2x3xf32> 
 
 // -----
 
-// Scalar imports do not carry device-resident values.
+// Streamable imports and scalar calls run where they are; only tensor helpers
+// are copied.
 // CHECK-LABEL: func.func private @imports
+// CHECK: call @streamable({{.+}}) :
 // CHECK: call @scalar({{.+}}) :
+// CHECK: func.func private @streamable(tensor<2x3xf32>) -> tensor<2x3xf32> attributes {iree.abi.streamable}
 // CHECK: func.func private @scalar(i32) -> i32{{$}}
-func.func private @imports(%arg0: i32) -> i32
+func.func private @imports(%arg0: tensor<2x3xf32>, %arg1: i32) -> (tensor<2x3xf32>, i32)
     attributes {stream.affinity = #hal.device.affinity<@cpu>} {
-  %0 = call @scalar(%arg0) : (i32) -> i32
-  return %0 : i32
-}
-func.func private @scalar(i32) -> i32
-
-// -----
-
-// Tensor native imports need a streamable ABI contract as well as placement.
-func.func private @native_tensor(%arg0: tensor<2x3xf32>) -> tensor<2x3xf32>
-    attributes {stream.affinity = #hal.device.affinity<@cpu>} {
-  // expected-error @+1 {{opaque tensor call in placed computation}}
   %0 = call @streamable(%arg0) : (tensor<2x3xf32>) -> tensor<2x3xf32>
-  return %0 : tensor<2x3xf32>
+  %1 = call @scalar(%arg1) : (i32) -> i32
+  return %0, %1 : tensor<2x3xf32>, i32
 }
 func.func private @streamable(tensor<2x3xf32>) -> tensor<2x3xf32>
     attributes {iree.abi.streamable}
+func.func private @scalar(i32) -> i32
 
 // -----
 

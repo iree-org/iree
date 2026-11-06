@@ -243,6 +243,42 @@ def HAL_TensorExportOp : HAL_PureOp<"tensor.export", [
   let hasFolder = 1;
 }
 
+// A write-intent boundary for operations that may mutate tensor storage via an
+// external effect. Unlike tensor.clone, this must produce independently
+// writable storage even when the result has a single use.
+def HAL_TensorPrepareWriteOp : HAL_Op<"tensor.prepare_write", [
+  AllTypesMatch<["source", "result"]>,
+  MemoryEffects<[MemRead, MemAlloc]>,
+  Util_ShapeAwareOp,
+]> {
+  let summary = [{Copies a tensor into storage that is safe to mutate.}];
+  let description = [{
+    Creates a private writable copy of the source tensor. The result has the
+    same encoding and shape as the source, but uses independent storage so
+    mutations through external effects cannot modify the source tensor.
+  }];
+
+  let arguments = (ins
+    AnyTensor:$source,
+    HAL_ShapeDynamicDims:$source_dims
+  );
+  let results = (outs
+    AnyTensor:$result
+  );
+
+  let assemblyFormat = [{
+    $source `:` type($source) (`{` $source_dims^ `}`)? `to` type($result)
+    attr-dict
+  }];
+
+  let extraClassDeclaration = [{
+    ValueRange getOperandDynamicDims(unsigned idx) { return getSourceDims(); }
+    ValueRange getResultDynamicDims(unsigned idx) { return getSourceDims(); }
+  }];
+
+  let hasVerifier = 1;
+}
+
 // TODO(#17328): specify an allocation policy to control behavior.
 def HAL_TensorAliasOp : HAL_PureOp<"tensor.alias", [
   AllTypesMatch<["source", "result"]>,

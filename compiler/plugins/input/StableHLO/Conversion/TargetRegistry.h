@@ -68,6 +68,7 @@ public:
   // streamable native import. Tensor tuple leaves are flattened in depth-first
   // order; aliased results are tied to their corresponding input leaves.
   // Private tensor-tuple helper boundaries are normalized before rewrites.
+  // Aliased results must retain the input leaf's runtime dimensions.
   // Untied results must have static shapes so their dimensions need no ABI
   // metadata.
   LogicalResult addPureStreamableCustomCall(StringRef name, StringRef callee);

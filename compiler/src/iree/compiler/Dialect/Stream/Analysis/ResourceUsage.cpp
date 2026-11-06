@@ -454,6 +454,15 @@ private:
               DFX::Resolution::REQUIRED);
           getState() ^= resultUsage.getState();
         })
+        .Case([&](IREE::Stream::AsyncPrepareWriteOp op) {
+          // This operation always creates storage independent from its source.
+          // Do not propagate source ownership/lifetime into the writable copy.
+          removeAssumedBits(NOT_TRANSFER_WRITE);
+          auto &resultUsage = solver.getElementFor<ValueResourceUsage>(
+              *this, Position::forValue(op.getResult()),
+              DFX::Resolution::REQUIRED);
+          getState() ^= resultUsage.getState();
+        })
         .Case([&](IREE::Stream::AsyncSliceOp op) {
           removeAssumedBits(NOT_TRANSFER_WRITE);
           auto &sourceUsage = solver.getElementFor<ValueResourceUsage>(
@@ -835,6 +844,12 @@ private:
               *this, Position::forValue(op.getResult()),
               DFX::Resolution::OPTIONAL);
           getState() ^= resultUsage.getState();
+        })
+        .Case([&](IREE::Stream::AsyncPrepareWriteOp op) {
+          // The copy reads the original resource, but its output has separate
+          // ownership and usage state.
+          (void)op;
+          removeAssumedBits(NOT_TRANSFER_READ);
         })
         .Case([&](IREE::Stream::AsyncSliceOp op) {
           removeAssumedBits(NOT_TRANSFER_READ);
