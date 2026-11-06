@@ -9,9 +9,11 @@
 #include "iree/compiler/Dialect/Util/IR/UtilTypes.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/Attributes.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinAttributes.h"
+#include "mlir/IR/Dominance.h"
 #include "mlir/IR/Matchers.h"
 #include "mlir/IR/OpDefinition.h"
 #include "mlir/IR/PatternMatch.h"
@@ -247,6 +249,58 @@ struct FoldConsecutiveTransientsOps : OpRewritePattern<TensorTransientsOp> {
 void TensorTransientsOp::getCanonicalizationPatterns(RewritePatternSet &results,
                                                      MLIRContext *context) {
   results.add<FoldConsecutiveTransientsOps>(context);
+}
+
+//===----------------------------------------------------------------------===//
+// hal.tensor.alias
+//===----------------------------------------------------------------------===//
+
+namespace {
+
+///   %result = scf.if ... { scf.yield %a } else { scf.yield %b }
+///   %alias = hal.tensor.alias %result to %storage
+/// becomes aliases of %a and %b immediately before their respective yields.
+///
+/// Moves an alias of an scf.if result into both branches. A branch that
+/// updates the storage in place then produces directly into it, where the
+/// alias after the merge would copy the merged value onto itself.
+struct SinkTensorAliasIntoIf final : OpRewritePattern<TensorAliasOp> {
+  using Base::Base;
+  LogicalResult matchAndRewrite(TensorAliasOp op,
+                                PatternRewriter &rewriter) const override {
+    auto result = dyn_cast<OpResult>(op.getSource());
+    auto ifOp = result ? dyn_cast<scf::IfOp>(result.getOwner()) : nullptr;
+    if (!ifOp || ifOp.getElseRegion().empty()) {
+      return failure();
+    }
+    DominanceInfo dominance(ifOp->getParentOp());
+    for (Value operand : op->getOperands().drop_front()) {
+      if (!dominance.properlyDominates(operand, ifOp)) {
+        return rewriter.notifyMatchFailure(op, "operand defined after the if");
+      }
+    }
+    OpBuilder::InsertionGuard guard(rewriter);
+    unsigned index = result.getResultNumber();
+    for (scf::YieldOp yieldOp : {ifOp.thenYield(), ifOp.elseYield()}) {
+      rewriter.setInsertionPoint(yieldOp);
+      auto branchAlias = cast<TensorAliasOp>(rewriter.clone(*op));
+      rewriter.modifyOpInPlace(branchAlias, [&] {
+        branchAlias.getSourceMutable().assign(yieldOp.getOperand(index));
+      });
+      rewriter.modifyOpInPlace(yieldOp, [&] {
+        yieldOp->setOperand(index, branchAlias.getResult());
+      });
+    }
+    rewriter.replaceOp(op, result);
+    return success();
+  }
+};
+
+} // namespace
+
+void TensorAliasOp::getCanonicalizationPatterns(RewritePatternSet &results,
+                                                MLIRContext *context) {
+  results.add<SinkTensorAliasIntoIf>(context);
 }
 
 //===----------------------------------------------------------------------===//

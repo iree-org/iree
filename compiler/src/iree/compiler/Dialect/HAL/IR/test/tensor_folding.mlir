@@ -231,3 +231,139 @@ util.func public @DeduplicateTensorBarrierSources(%arg0: tensor<5xi32>, %arg1: t
   // CHECK: util.return %[[RESULTS]]#0, %[[RESULTS]]#1, %[[RESULTS]]#0 : tensor<5xi32>, tensor<6xi32>, tensor<5xi32>
   util.return %0#0, %0#1, %0#2 : tensor<5xi32>, tensor<6xi32>, tensor<5xi32>
 }
+
+// -----
+
+// An alias of an scf.if result moves into both branches, so a branch that
+// updates the storage in place produces directly into it.
+// CHECK-LABEL: @sinkTensorAliasIntoIf
+// CHECK-SAME: (%[[COND:.+]]: i1, %[[A:.+]]: tensor<3x5xf32>, %[[B:.+]]: tensor<3x5xf32>, %[[VALUE:.+]]: f32, %[[STORAGE:.+]]: !hal.buffer_view)
+util.func public @sinkTensorAliasIntoIf(%cond: i1, %a: tensor<3x5xf32>, %b: tensor<3x5xf32>, %value: f32, %storage: !hal.buffer_view) -> tensor<3x5xf32> {
+  %c0 = arith.constant 0 : index
+  %c4 = arith.constant 4 : index
+  // CHECK: %[[IF:.+]] = scf.if %[[COND]] -> (tensor<3x5xf32>) {
+  %0 = scf.if %cond -> (tensor<3x5xf32>) {
+    // CHECK: %[[THEN:.+]] = tensor.insert %[[VALUE]] into %[[A]]
+    // CHECK: %[[THEN_ALIAS:.+]] = hal.tensor.alias %[[THEN]] : tensor<3x5xf32> to %[[STORAGE]] : !hal.buffer_view
+    // CHECK: scf.yield %[[THEN_ALIAS]]
+    %1 = tensor.insert %value into %a[%c0, %c4] : tensor<3x5xf32>
+    scf.yield %1 : tensor<3x5xf32>
+  } else {
+    // CHECK: %[[ELSE:.+]] = tensor.insert %[[VALUE]] into %[[B]]
+    // CHECK: %[[ELSE_ALIAS:.+]] = hal.tensor.alias %[[ELSE]] : tensor<3x5xf32> to %[[STORAGE]] : !hal.buffer_view
+    // CHECK: scf.yield %[[ELSE_ALIAS]]
+    %2 = tensor.insert %value into %b[%c0, %c0] : tensor<3x5xf32>
+    scf.yield %2 : tensor<3x5xf32>
+  }
+  // CHECK-NOT: hal.tensor.alias
+  // CHECK: util.return %[[IF]]
+  %3 = hal.tensor.alias %0 : tensor<3x5xf32> to %storage : !hal.buffer_view
+  util.return %3 : tensor<3x5xf32>
+}
+
+// -----
+
+// Dims computed after the scf.if do not dominate its branches, so the alias
+// stays.
+// CHECK-LABEL: @keepTensorAliasWithLaterDims
+util.func public @keepTensorAliasWithLaterDims(%cond: i1, %a: tensor<?x5xf32>, %b: tensor<?x5xf32>, %value: f32, %storage: !hal.buffer_view) -> tensor<?x5xf32> {
+  %c0 = arith.constant 0 : index
+  %c4 = arith.constant 4 : index
+  %0 = scf.if %cond -> (tensor<?x5xf32>) {
+    %1 = tensor.insert %value into %a[%c0, %c4] : tensor<?x5xf32>
+    scf.yield %1 : tensor<?x5xf32>
+  } else {
+    %2 = tensor.insert %value into %b[%c0, %c0] : tensor<?x5xf32>
+    scf.yield %2 : tensor<?x5xf32>
+  }
+  // CHECK: %[[IF:.+]] = scf.if
+  // CHECK: %[[ROWS:.+]] = tensor.dim %[[IF]]
+  // CHECK: hal.tensor.alias %[[IF]] : tensor<?x5xf32>{%[[ROWS]]}
+  %rows = tensor.dim %0, %c0 : tensor<?x5xf32>
+  %3 = hal.tensor.alias %0 : tensor<?x5xf32>{%rows} to %storage : !hal.buffer_view
+  util.return %3 : tensor<?x5xf32>
+}
+
+// -----
+
+// The storage is a block argument of a block after the scf.if, so the alias
+// stays after the merge.
+// CHECK-LABEL: @keepTensorAliasWithLaterBlockStorage
+util.func public @keepTensorAliasWithLaterBlockStorage(%cond: i1, %c2: i1, %a: tensor<3x5xf32>, %b: tensor<3x5xf32>, %value: f32, %s0: !hal.buffer_view, %s1: !hal.buffer_view) -> tensor<3x5xf32> {
+  %c0 = arith.constant 0 : index
+  %c4 = arith.constant 4 : index
+  // CHECK: %[[IF:.+]] = scf.if
+  // CHECK-NOT: hal.tensor.alias
+  // CHECK: } else {
+  // CHECK-NOT: hal.tensor.alias
+  // CHECK: }
+  %0 = scf.if %cond -> (tensor<3x5xf32>) {
+    %1 = tensor.insert %value into %a[%c0, %c4] : tensor<3x5xf32>
+    scf.yield %1 : tensor<3x5xf32>
+  } else {
+    %2 = tensor.insert %value into %b[%c0, %c0] : tensor<3x5xf32>
+    scf.yield %2 : tensor<3x5xf32>
+  }
+  cf.cond_br %c2, ^bb1, ^bb2
+^bb1:
+  %x = util.optimization_barrier %s0 : !hal.buffer_view
+  cf.br ^bb3(%x : !hal.buffer_view)
+^bb2:
+  %y = util.optimization_barrier %s1 : !hal.buffer_view
+  cf.br ^bb3(%y : !hal.buffer_view)
+// CHECK: ^bb3(%[[STORAGE:.+]]: !hal.buffer_view):
+// CHECK: hal.tensor.alias %[[IF]] : tensor<3x5xf32> to %[[STORAGE]]
+^bb3(%storage: !hal.buffer_view):
+  %3 = hal.tensor.alias %0 : tensor<3x5xf32> to %storage : !hal.buffer_view
+  util.return %3 : tensor<3x5xf32>
+}
+
+// -----
+
+// Clone the wait fence, dimensions and affinity into each branch, and select
+// the second result without changing the first result's yield.
+// CHECK-LABEL: @sinkSecondTensorAliasWithWait
+// CHECK-SAME: %[[WAIT:[^:]+]]: !hal.fence, %[[ROWS:[^:]+]]: index
+util.func public @sinkSecondTensorAliasWithWait(%cond: i1, %a: tensor<?xf32>, %b: tensor<?xf32>, %value: f32, %storage: !hal.buffer_view, %wait: !hal.fence, %rows: index) -> (tensor<?xf32>, tensor<?xf32>) {
+  %c0 = arith.constant 0 : index
+  // CHECK: %[[RESULT:.+]]:2 = scf.if
+  %first, %second = scf.if %cond -> (tensor<?xf32>, tensor<?xf32>) {
+    %updated = tensor.insert %value into %a[%c0] : tensor<?xf32>
+    // CHECK: %[[THEN_ALIAS:.+]] = hal.tensor.alias on(#hal.device.affinity<@device, [0]>) wait(%[[WAIT]]) => {{.*}} : tensor<?xf32>{%[[ROWS]]}
+    // CHECK: scf.yield {{.*}}, %[[THEN_ALIAS]]
+    %first = tensor.insert %value into %b[%c0] : tensor<?xf32>
+    scf.yield %first, %updated : tensor<?xf32>, tensor<?xf32>
+  } else {
+    %updated = tensor.insert %value into %b[%c0] : tensor<?xf32>
+    // CHECK: %[[ELSE_ALIAS:.+]] = hal.tensor.alias on(#hal.device.affinity<@device, [0]>) wait(%[[WAIT]]) => {{.*}} : tensor<?xf32>{%[[ROWS]]}
+    // CHECK: scf.yield {{.*}}, %[[ELSE_ALIAS]]
+    %first = tensor.insert %value into %a[%c0] : tensor<?xf32>
+    scf.yield %first, %updated : tensor<?xf32>, tensor<?xf32>
+  }
+  // CHECK-NOT: hal.tensor.alias
+  // CHECK: util.return %[[RESULT]]#0, %[[RESULT]]#1
+  %aliased = hal.tensor.alias on(#hal.device.affinity<@device, [0]>) wait(%wait) => %second : tensor<?xf32>{%rows} to %storage : !hal.buffer_view
+  util.return %first, %aliased : tensor<?xf32>, tensor<?xf32>
+}
+
+// -----
+
+// A wait fence defined after the branches cannot be moved into them.
+// CHECK-LABEL: @keepTensorAliasWithLaterWait
+util.func public @keepTensorAliasWithLaterWait(%cond: i1, %a: tensor<4xf32>, %b: tensor<4xf32>, %value: f32, %storage: !hal.buffer_view, %wait: !hal.fence) -> tensor<4xf32> {
+  %c0 = arith.constant 0 : index
+  // CHECK: %[[IF:.+]] = scf.if
+  // CHECK-NOT: hal.tensor.alias
+  %result = scf.if %cond -> tensor<4xf32> {
+    %updated = tensor.insert %value into %a[%c0] : tensor<4xf32>
+    scf.yield %updated : tensor<4xf32>
+  } else {
+    %updated = tensor.insert %value into %b[%c0] : tensor<4xf32>
+    scf.yield %updated : tensor<4xf32>
+  }
+  // CHECK: %[[WAIT:.+]] = util.optimization_barrier
+  // CHECK: hal.tensor.alias wait(%[[WAIT]]) => %[[IF]]
+  %later = util.optimization_barrier %wait : !hal.fence
+  %aliased = hal.tensor.alias wait(%later) => %result : tensor<4xf32> to %storage : !hal.buffer_view
+  util.return %aliased : tensor<4xf32>
+}

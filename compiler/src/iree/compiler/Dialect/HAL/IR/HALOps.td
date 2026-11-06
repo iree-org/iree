@@ -348,6 +348,7 @@ def HAL_TensorAliasOp : HAL_PureOp<"tensor.alias", [
     ValueRange getResultDynamicDims(unsigned idx) { return getSourceDims(); }
   }];
 
+  let hasCanonicalizer = 1;
   let hasVerifier = 1;
 }
 
