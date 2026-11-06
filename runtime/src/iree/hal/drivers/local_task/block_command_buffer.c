@@ -383,10 +383,12 @@ static void iree_hal_block_command_buffer_profile_append_dispatch(
 // Returns true when |buffer| must be mapped at queue-execute time instead of
 // command-buffer record time. Transient buffers are queue-owned memory with a
 // dealloca operation, so their mappings must be scoped to queue execution even
-// if the backing is already committed while the command buffer records.
+// if the backing is already committed while the command buffer records. A
+// subspan has the same backing lifetime and must follow the same rule.
 static bool iree_hal_block_command_buffer_needs_late_binding(
     iree_hal_buffer_t* buffer) {
-  return iree_hal_local_transient_buffer_isa(buffer);
+  return iree_hal_local_transient_buffer_isa(
+      iree_hal_buffer_allocated_buffer(buffer));
 }
 
 // Finds or appends a late direct binding for a transient buffer. Late slots are

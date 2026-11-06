@@ -452,6 +452,70 @@ TEST_P(AsyncTransientBufferTest, StaticRefRecordedBeforeAllocaCommitExecutes) {
   IREE_ASSERT_OK(DeallocateTransient(transient));
 }
 
+// A subspan retains its transient allocation. Recording must retain the view
+// and defer mapping until allocation completes, including both view and command
+// offsets when the same view is used as a destination and a source.
+TEST_P(AsyncTransientBufferTest, SubspanRefRecordedBeforeAllocaCommitExecutes) {
+  constexpr iree_device_size_t allocation_size = 256;
+  constexpr iree_device_size_t view_size = 128;
+  constexpr iree_device_size_t command_offset = sizeof(uint32_t);
+  constexpr iree_device_size_t transfer_size = view_size - command_offset;
+  Ref<iree_hal_buffer_t> output;
+  IREE_ASSERT_OK(CreateZeroedDeviceBuffer(transfer_size, output.out()));
+
+  SemaphoreList alloca_wait(device_, {0}, {1});
+  SemaphoreList alloca_signal(device_, {0}, {1});
+  Ref<iree_hal_buffer_t> transient;
+  IREE_ASSERT_OK(QueueAllocaTransient(alloca_wait, alloca_signal,
+                                      allocation_size, transient.out()));
+  DeferredSemaphoreSignal release_alloca_wait(alloca_wait.semaphores[0], 1);
+  Ref<iree_hal_buffer_t> view;
+  IREE_ASSERT_OK(iree_hal_buffer_subspan(transient, /*byte_offset=*/16,
+                                         view_size, iree_allocator_system(),
+                                         view.out()));
+  uint64_t alloca_value = 0;
+  IREE_ASSERT_OK(
+      iree_hal_semaphore_query(alloca_signal.semaphores[0], &alloca_value));
+  EXPECT_EQ(alloca_value, 0u);
+
+  Ref<iree_hal_command_buffer_t> command_buffer;
+  IREE_ASSERT_OK(iree_hal_command_buffer_create(
+      device_, IREE_HAL_COMMAND_BUFFER_MODE_ONE_SHOT,
+      IREE_HAL_COMMAND_CATEGORY_TRANSFER, IREE_HAL_QUEUE_AFFINITY_ANY,
+      /*binding_capacity=*/0, command_buffer.out()));
+  IREE_ASSERT_OK(iree_hal_command_buffer_begin(command_buffer));
+  uint32_t pattern = 0xA55A1337u;
+  IREE_ASSERT_OK(iree_hal_command_buffer_fill_buffer(
+      command_buffer,
+      iree_hal_make_buffer_ref(view, command_offset, transfer_size), &pattern,
+      sizeof(pattern), IREE_HAL_FILL_FLAG_NONE));
+  IREE_ASSERT_OK(iree_hal_command_buffer_execution_barrier(
+      command_buffer,
+      IREE_HAL_EXECUTION_STAGE_TRANSFER |
+          IREE_HAL_EXECUTION_STAGE_COMMAND_RETIRE,
+      IREE_HAL_EXECUTION_STAGE_COMMAND_ISSUE |
+          IREE_HAL_EXECUTION_STAGE_TRANSFER,
+      IREE_HAL_EXECUTION_BARRIER_FLAG_NONE, 0, nullptr, 0, nullptr));
+  IREE_ASSERT_OK(iree_hal_command_buffer_copy_buffer(
+      command_buffer,
+      iree_hal_make_buffer_ref(view, command_offset, transfer_size),
+      iree_hal_make_buffer_ref(output, 0, transfer_size),
+      IREE_HAL_COPY_FLAG_NONE));
+  IREE_ASSERT_OK(iree_hal_command_buffer_end(command_buffer));
+  view.reset();
+
+  SemaphoreList execute_signal(device_, {0}, {1});
+  IREE_ASSERT_OK(iree_hal_device_queue_execute(
+      device_, IREE_HAL_QUEUE_AFFINITY_ANY, alloca_signal, execute_signal,
+      command_buffer, iree_hal_buffer_binding_table_empty(),
+      IREE_HAL_EXECUTE_FLAG_NONE));
+  IREE_ASSERT_OK(release_alloca_wait.SignalNow());
+  IREE_ASSERT_OK(iree_hal_semaphore_list_wait(
+      execute_signal, iree_infinite_timeout(), IREE_ASYNC_WAIT_FLAG_NONE));
+  EXPECT_THAT(ReadBufferData<uint32_t>(output), Each(pattern));
+  IREE_ASSERT_OK(DeallocateTransient(transient));
+}
+
 // Records an indirect command-buffer reference with no concrete buffer, then
 // binds a transient buffer whose alloca is still parked. This exercises the
 // queue_execute binding-table path that resolves transient wrappers only after
