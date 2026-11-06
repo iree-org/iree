@@ -21,6 +21,8 @@ iree_lit_test_suite(
             "async_start_done.mlir",
             "auto_input_conversion.mlir",
             "auto_input_conversion_vhlo.mlir",
+            "await_token_arguments.mlir",
+            "await_token_arguments_invalid.mlir",
             "canonicalize_dynamism.mlir",
             "composite_placement_configuration.mlir",
             "composite_placement_devices.mlir",
@@ -105,6 +107,7 @@ iree_compiler_cc_test(
     srcs = ["TargetRegistryTest.cpp"],
     deps = [
         "//compiler/plugins/input/StableHLO/Conversion:CompositePlacement",
+        "//compiler/plugins/input/StableHLO/Conversion:StableHLOSynchronousTokens",
         "//compiler/plugins/input/StableHLO/Conversion:TargetRegistry",
         "//compiler/src/iree/compiler/Dialect/HAL/IR:HALDialect",
         "//compiler/src/iree/compiler/Dialect/Util/IR",
@@ -205,6 +208,94 @@ iree_compiler_cc_test(
         "//compiler/src/iree/testing:gtest_main",
         "@com_google_googletest//:gtest",
         "@llvm-project//mlir:ArithDialect",
+        "@llvm-project//mlir:FuncDialect",
+        "@llvm-project//mlir:IR",
+        "@llvm-project//mlir:Parser",
+        "@llvm-project//mlir:Pass",
+        "@stablehlo//:stablehlo_ops",
+    ],
+)
+
+iree_compiler_cc_test(
+    name = "TokenCustomCallTest",
+    testonly = True,
+    srcs = ["TokenCustomCallTest.cpp"],
+    deps = [
+        "//compiler/plugins/input/StableHLO/Conversion:TargetRegistry",
+        "//compiler/src/iree/testing:gtest_main",
+        "@com_google_googletest//:gtest",
+        "@llvm-project//mlir:FuncDialect",
+        "@llvm-project//mlir:IR",
+        "@llvm-project//mlir:Parser",
+        "@llvm-project//mlir:Pass",
+        "@llvm-project//mlir:SCFDialect",
+        "@llvm-project//mlir:TransformUtils",
+        "@stablehlo//:stablehlo_ops",
+    ],
+)
+
+iree_compiler_cc_test(
+    name = "PrivateTokenCustomCallTest",
+    testonly = True,
+    srcs = ["PrivateTokenCustomCallTest.cpp"],
+    deps = [
+        "//compiler/plugins/input/StableHLO/Conversion:TargetRegistry",
+        "//compiler/src/iree/testing:gtest_main",
+        "@com_google_googletest//:gtest",
+        "@llvm-project//mlir:ArithDialect",
+        "@llvm-project//mlir:FuncDialect",
+        "@llvm-project//mlir:IR",
+        "@llvm-project//mlir:Parser",
+        "@llvm-project//mlir:Pass",
+        "@llvm-project//mlir:TensorDialect",
+        "@stablehlo//:stablehlo_ops",
+    ],
+)
+
+iree_compiler_cc_test(
+    name = "MixedTokenTensorCustomCallTest",
+    testonly = True,
+    srcs = ["MixedTokenTensorCustomCallTest.cpp"],
+    deps = [
+        "//compiler/plugins/input/StableHLO/Conversion:StableHLOSynchronousTokens",
+        "//compiler/plugins/input/StableHLO/Conversion:TargetRegistry",
+        "//compiler/src/iree/testing:gtest_main",
+        "@com_google_googletest//:gtest",
+        "@llvm-project//llvm:Support",
+        "@llvm-project//mlir:FuncDialect",
+        "@llvm-project//mlir:IR",
+        "@llvm-project//mlir:Parser",
+        "@llvm-project//mlir:Pass",
+        "@stablehlo//:stablehlo_ops",
+    ],
+)
+
+iree_compiler_cc_test(
+    name = "NestedTokenCustomCallTest",
+    testonly = True,
+    srcs = ["NestedTokenCustomCallTest.cpp"],
+    deps = [
+        "//compiler/plugins/input/StableHLO/Conversion:StableHLOSynchronousTokens",
+        "//compiler/plugins/input/StableHLO/Conversion:TargetRegistry",
+        "//compiler/src/iree/testing:gtest_main",
+        "@com_google_googletest//:gtest",
+        "@llvm-project//mlir:FuncDialect",
+        "@llvm-project//mlir:IR",
+        "@llvm-project//mlir:Parser",
+        "@llvm-project//mlir:Pass",
+        "@stablehlo//:stablehlo_ops",
+    ],
+)
+
+iree_compiler_cc_test(
+    name = "TokenStructuredControlFlowTest",
+    testonly = True,
+    srcs = ["TokenStructuredControlFlowTest.cpp"],
+    deps = [
+        "//compiler/plugins/input/StableHLO/Conversion:StableHLOSynchronousTokens",
+        "//compiler/plugins/input/StableHLO/Conversion:TargetRegistry",
+        "//compiler/src/iree/testing:gtest_main",
+        "@com_google_googletest//:gtest",
         "@llvm-project//mlir:FuncDialect",
         "@llvm-project//mlir:IR",
         "@llvm-project//mlir:Parser",

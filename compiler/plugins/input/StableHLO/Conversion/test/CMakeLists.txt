@@ -17,6 +17,8 @@ iree_lit_test_suite(
     "async_start_done.mlir"
     "auto_input_conversion.mlir"
     "auto_input_conversion_vhlo.mlir"
+    "await_token_arguments.mlir"
+    "await_token_arguments_invalid.mlir"
     "canonicalize_dynamism.mlir"
     "composite_placement_configuration.mlir"
     "composite_placement_devices.mlir"
@@ -113,6 +115,7 @@ iree_cc_test(
     iree::compiler::Dialect::HAL::IR::HALDialect
     iree::compiler::Dialect::Util::IR
     iree::compiler::plugins::input::StableHLO::Conversion::CompositePlacement
+    iree::compiler::plugins::input::StableHLO::Conversion::StableHLOSynchronousTokens
     iree::compiler::plugins::input::StableHLO::Conversion::TargetRegistry
     iree::testing::gtest_main
 )
@@ -206,6 +209,99 @@ iree_cc_test(
     gmock
     gtest
     iree::compiler::plugins::input::StableHLO::Conversion::PrivateTuples
+    iree::compiler::plugins::input::StableHLO::Conversion::TargetRegistry
+    iree::testing::gtest_main
+)
+
+iree_cc_test(
+  NAME
+    TokenCustomCallTest
+  SRCS
+    "TokenCustomCallTest.cpp"
+  DEPS
+    MLIRFuncDialect
+    MLIRIR
+    MLIRParser
+    MLIRPass
+    MLIRSCFDialect
+    MLIRTransformUtils
+    StablehloOps
+    gmock
+    gtest
+    iree::compiler::plugins::input::StableHLO::Conversion::TargetRegistry
+    iree::testing::gtest_main
+)
+
+iree_cc_test(
+  NAME
+    PrivateTokenCustomCallTest
+  SRCS
+    "PrivateTokenCustomCallTest.cpp"
+  DEPS
+    MLIRArithDialect
+    MLIRFuncDialect
+    MLIRIR
+    MLIRParser
+    MLIRPass
+    MLIRTensorDialect
+    StablehloOps
+    gmock
+    gtest
+    iree::compiler::plugins::input::StableHLO::Conversion::TargetRegistry
+    iree::testing::gtest_main
+)
+
+iree_cc_test(
+  NAME
+    MixedTokenTensorCustomCallTest
+  SRCS
+    "MixedTokenTensorCustomCallTest.cpp"
+  DEPS
+    LLVMSupport
+    MLIRFuncDialect
+    MLIRIR
+    MLIRParser
+    MLIRPass
+    StablehloOps
+    gmock
+    gtest
+    iree::compiler::plugins::input::StableHLO::Conversion::StableHLOSynchronousTokens
+    iree::compiler::plugins::input::StableHLO::Conversion::TargetRegistry
+    iree::testing::gtest_main
+)
+
+iree_cc_test(
+  NAME
+    NestedTokenCustomCallTest
+  SRCS
+    "NestedTokenCustomCallTest.cpp"
+  DEPS
+    MLIRFuncDialect
+    MLIRIR
+    MLIRParser
+    MLIRPass
+    StablehloOps
+    gmock
+    gtest
+    iree::compiler::plugins::input::StableHLO::Conversion::StableHLOSynchronousTokens
+    iree::compiler::plugins::input::StableHLO::Conversion::TargetRegistry
+    iree::testing::gtest_main
+)
+
+iree_cc_test(
+  NAME
+    TokenStructuredControlFlowTest
+  SRCS
+    "TokenStructuredControlFlowTest.cpp"
+  DEPS
+    MLIRFuncDialect
+    MLIRIR
+    MLIRParser
+    MLIRPass
+    StablehloOps
+    gmock
+    gtest
+    iree::compiler::plugins::input::StableHLO::Conversion::StableHLOSynchronousTokens
     iree::compiler::plugins::input::StableHLO::Conversion::TargetRegistry
     iree::testing::gtest_main
 )

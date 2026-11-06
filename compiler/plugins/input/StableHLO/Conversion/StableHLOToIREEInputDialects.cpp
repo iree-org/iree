@@ -16,6 +16,7 @@
 #include "compiler/plugins/input/StableHLO/Conversion/Rewriters.h"
 #include "compiler/plugins/input/StableHLO/Conversion/StableHLOHALUtils.h"
 #include "compiler/plugins/input/StableHLO/Conversion/StableHLOSignatureMetadata.h"
+#include "compiler/plugins/input/StableHLO/Conversion/StableHLOSynchronousTokens.h"
 #include "iree/compiler/Dialect/Flow/IR/FlowOps.h"
 #include "iree/compiler/Dialect/HAL/IR/HALDialect.h"
 #include "iree/compiler/Dialect/HAL/IR/HALOps.h"
@@ -791,10 +792,65 @@ static void awaitDroppedTransfers(Operation *root) {
   }
 }
 
+// Await only the projected token arguments. Other fence arguments are data
+// values and may remain pending while this invocation runs.
+static void awaitTokenArguments(ModuleOp module) {
+  module.walk([](func::FuncOp function) {
+    auto indices =
+        function->getAttrOfType<DenseI64ArrayAttr>(kAwaitTokenArgumentsAttr);
+    if (!indices) {
+      return;
+    }
+    function->removeAttr(kAwaitTokenArgumentsAttr);
+    if (indices.empty()) {
+      return;
+    }
+    SmallVector<Value> fences;
+    for (int64_t index : indices.asArrayRef()) {
+      fences.push_back(function.getArgument(index));
+    }
+    auto builder = OpBuilder::atBlockBegin(&function.getBody().front());
+    Value fence = fences.front();
+    if (fences.size() > 1) {
+      fence = IREE::HAL::FenceJoinOp::create(
+          builder, function.getLoc(), builder.getType<IREE::HAL::FenceType>(),
+          IREE::HAL::FenceFlagBitfield::None, fences);
+    }
+    awaitFence(function.getLoc(), fence, "failed to wait on token arguments",
+               builder);
+  });
+}
+
+static LogicalResult verifyTokenArgumentWaits(func::FuncOp function) {
+  Attribute marker = function->getAttr(kAwaitTokenArgumentsAttr);
+  if (!marker) {
+    return success();
+  }
+  auto indices = dyn_cast<DenseI64ArrayAttr>(marker);
+  if (!indices || !function.isPublic() || function.isExternal()) {
+    return function.emitError(
+        "await_token_arguments requires token argument indices on a public "
+        "defined function");
+  }
+  llvm::SmallDenseSet<int64_t> seen;
+  for (int64_t index : indices.asArrayRef()) {
+    if (index < 0 || index >= function.getNumArguments() ||
+        !isa<mlir::stablehlo::TokenType>(function.getArgumentTypes()[index]) ||
+        !seen.insert(index).second) {
+      return function.emitError(
+          "await_token_arguments must name distinct direct token arguments");
+    }
+  }
+  return success();
+}
+
 // Validate function boundaries and metadata before completion threading or type
 // conversion changes the signature.
 static LogicalResult validateInputFunction(func::FuncOp function,
                                            const TypeConverter &converter) {
+  if (failed(verifyTokenArgumentWaits(function))) {
+    return failure();
+  }
   FunctionType type = function.getFunctionType();
   if ((function.isPublic() || function.isExternal()) &&
       llvm::any_of(
@@ -1010,6 +1066,7 @@ struct ConvertStableHloToIreeInputDialects final
       }
     }
 
+    awaitTokenArguments(getOperation());
     awaitDroppedTransfers(getOperation());
 
     // Drop module/function attributes now that they are no longer required.

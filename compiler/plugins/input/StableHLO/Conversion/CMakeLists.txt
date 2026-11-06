@@ -70,6 +70,7 @@ iree_cc_library(
     ::PaddingUtils
     ::PassHeaders
     ::SignatureMetadata
+    ::StableHLOSynchronousTokens
     ChloOps
     LLVMSupport
     MLIRAffineDialect
@@ -208,11 +209,16 @@ iree_cc_library(
     "TargetRegistry.cpp"
   DEPS
     ::CompositePlacement
+    ::CustomCallMetadata
+    ::PrivateTuples
+    ::StableHLOSynchronousTokens
     ::TargetRegistryPassesIncGen
     LLVMSupport
+    MLIRControlFlowDialect
     MLIRFuncDialect
     MLIRIR
     MLIRPass
+    MLIRSCFDialect
     MLIRTransformUtils
     MLIRTransforms
     StablehloOps
@@ -309,6 +315,27 @@ iree_cc_library(
     iree::compiler::Dialect::HAL::IR
     iree::compiler::Dialect::Stream::IR
     iree::compiler::Dialect::Util::IR
+  PUBLIC
+)
+
+iree_cc_library(
+  NAME
+    StableHLOSynchronousTokens
+  HDRS
+    "StableHLOSynchronousTokens.h"
+  SRCS
+    "StableHLOSynchronousTokens.cpp"
+  DEPS
+    ::CustomCallMetadata
+    ::PrivateTuples
+    LLVMSupport
+    MLIRFuncDialect
+    MLIRFuncTransforms
+    MLIRFunctionInterfaces
+    MLIRIR
+    MLIRTransformUtils
+    MLIRTransforms
+    StablehloOps
   PUBLIC
 )
 

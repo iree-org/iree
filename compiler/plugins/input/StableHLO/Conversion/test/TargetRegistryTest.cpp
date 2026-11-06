@@ -6,14 +6,12 @@
 
 #include "compiler/plugins/input/StableHLO/Conversion/TargetRegistry.h"
 
-#include "compiler/plugins/input/StableHLO/Conversion/CompositePlacement.h"
-
-#include "iree/compiler/Dialect/HAL/IR/HALDialect.h"
-
-#include "iree/compiler/Dialect/Util/IR/UtilDialect.h"
-
 #include <gtest/gtest.h>
 
+#include "compiler/plugins/input/StableHLO/Conversion/CompositePlacement.h"
+#include "compiler/plugins/input/StableHLO/Conversion/StableHLOSynchronousTokens.h"
+#include "iree/compiler/Dialect/HAL/IR/HALDialect.h"
+#include "iree/compiler/Dialect/Util/IR/UtilDialect.h"
 #include "llvm/ADT/StringSet.h"
 #include "mlir/AsmParser/AsmParser.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -71,6 +69,17 @@ protected:
     return result;
   }
 
+  std::optional<std::string> tensorAliasReason(StringRef source) {
+    auto module = parseModule(source);
+    if (!module) {
+      return "parse failure";
+    }
+    mlir::stablehlo::CustomCallOp call;
+    module->walk([&](mlir::stablehlo::CustomCallOp op) { call = op; });
+    return getUnsupportedAliasReason(call, /*allowTensorAliases=*/true,
+                                     /*allowBufferAliases=*/false);
+  }
+
   MLIRContext context;
 };
 
@@ -100,7 +109,7 @@ TEST_F(TargetRegistryTest, ExternalPatternsDeclineAliasesByDefault) {
       func.func @run(%buffer: memref<4xi32>) -> memref<4xi32> {
         %r = stablehlo.custom_call @test.alias(%buffer) {
           api_version = 4 : i32, backend_config = {},
-          has_side_effect = false,
+          has_side_effect = true,
           output_operand_aliases = [#stablehlo.output_operand_alias<
             output_tuple_indices = [], operand_index = 0,
             operand_tuple_indices = []>]
@@ -117,30 +126,243 @@ TEST_F(TargetRegistryTest, ExternalPatternsDeclineAliasesByDefault) {
   EXPECT_NE(print(*module).find("test.alias"), std::string::npos);
 }
 
-TEST_F(TargetRegistryTest, PureHandlersDeclineEffectsAndTokens) {
+TEST_F(TargetRegistryTest, BufferAliasesRequireExplicitOptIn) {
   TargetRegistry registry;
   int calls = 0;
   ASSERT_TRUE(succeeded(registry.addCustomCall(
-      "test.identity",
+      "test.alias",
       [&calls](mlir::stablehlo::CustomCallOp op, PatternRewriter &rewriter) {
         ++calls;
         rewriter.replaceOp(op, op.getOperand(0));
         return success();
-      })));
+      },
+      {}, TargetRegistry::AliasSupport::Buffer)));
   auto module = parseModule(R"mlir(
     module {
-      func.func @effect(%input: tensor<i32>) -> tensor<i32> {
-        %result = stablehlo.custom_call @test.identity(%input) {
-          has_side_effect = true
-        } : (tensor<i32>) -> tensor<i32>
-        return %result : tensor<i32>
+      func.func @run(%buffer: memref<4xi32>) -> memref<4xi32> {
+        %r = stablehlo.custom_call @test.alias(%buffer) {
+          api_version = 4 : i32, backend_config = {},
+          has_side_effect = true,
+          output_operand_aliases = [#stablehlo.output_operand_alias<
+            output_tuple_indices = [], operand_index = 0,
+            operand_tuple_indices = []>]
+        } : (memref<4xi32>) -> memref<4xi32>
+        return %r : memref<4xi32>
       }
-      func.func @token(%input: !stablehlo.token) -> !stablehlo.token {
-        %result = stablehlo.custom_call @test.identity(%input) {
-          has_side_effect = false
-        } : (!stablehlo.token) -> !stablehlo.token
-        return %result : !stablehlo.token
+    }
+  )mlir");
+  ASSERT_TRUE(module);
+  ASSERT_TRUE(runRewritePass(*module, registry));
+  EXPECT_EQ(calls, 1);
+  EXPECT_EQ(print(*module).find("test.alias"), std::string::npos);
+  auto function = module->lookupSymbol<func::FuncOp>("run");
+  auto returnOp =
+      cast<func::ReturnOp>(function.getBody().front().getTerminator());
+  EXPECT_EQ(returnOp.getOperand(0), function.getArgument(0));
+}
+
+TEST_F(TargetRegistryTest, TensorAliasesRequireTensorOptIn) {
+  TargetRegistry registry;
+  int calls = 0;
+  ASSERT_TRUE(succeeded(registry.addCustomCall(
+      "test.tensor_alias",
+      [&calls](mlir::stablehlo::CustomCallOp op, PatternRewriter &rewriter) {
+        ++calls;
+        rewriter.replaceOp(op, op.getOperand(0));
+        return success();
+      },
+      {}, TargetRegistry::AliasSupport::Tensor)));
+  auto module = parseModule(R"mlir(
+    module {
+      func.func @run(%input: tensor<4xi32>) -> tensor<4xi32> {
+        %result = stablehlo.custom_call @test.tensor_alias(%input) {
+          api_version = 4 : i32, backend_config = {}, has_side_effect = true,
+          output_operand_aliases = [#stablehlo.output_operand_alias<
+            output_tuple_indices = [], operand_index = 0,
+            operand_tuple_indices = []>]
+        } : (tensor<4xi32>) -> tensor<4xi32>
+        return %result : tensor<4xi32>
       }
+    }
+  )mlir");
+  ASSERT_TRUE(module);
+  ASSERT_TRUE(runRewritePass(*module, registry));
+  EXPECT_EQ(calls, 1);
+  EXPECT_EQ(print(*module).find("test.tensor_alias"), std::string::npos);
+  auto function = module->lookupSymbol<func::FuncOp>("run");
+  auto returnOp =
+      cast<func::ReturnOp>(function.getBody().front().getTerminator());
+  EXPECT_EQ(returnOp.getOperand(0), function.getArgument(0));
+}
+
+TEST_F(TargetRegistryTest, TensorAliasTypeMismatchDeclinesWithoutMutation) {
+  TargetRegistry registry;
+  int calls = 0;
+  ASSERT_TRUE(succeeded(registry.addCustomCall(
+      "test.tensor_alias",
+      [&calls](mlir::stablehlo::CustomCallOp op, PatternRewriter &rewriter) {
+        ++calls;
+        rewriter.replaceOp(op, op.getOperand(0));
+        return success();
+      },
+      {}, TargetRegistry::AliasSupport::Tensor)));
+  auto module = parseSourceString<ModuleOp>(R"mlir(
+    module {
+      func.func @run(%input: tensor<4xi32>) -> tensor<4xi32> {
+        %result = stablehlo.custom_call @test.tensor_alias(%input) {
+          api_version = 4 : i32, backend_config = {}, has_side_effect = true,
+          output_operand_aliases = [#stablehlo.output_operand_alias<
+            output_tuple_indices = [], operand_index = 0,
+            operand_tuple_indices = []>]
+        } : (tensor<4xi32>) -> tensor<4xi32>
+        return %result : tensor<4xi32>
+      }
+    }
+  )mlir",
+                                            &context);
+  ASSERT_TRUE(module);
+  auto function = module->lookupSymbol<func::FuncOp>("run");
+  ASSERT_TRUE(function);
+  auto returnOp =
+      cast<func::ReturnOp>(function.getBody().front().getTerminator());
+  auto customCall =
+      returnOp.getOperand(0).getDefiningOp<mlir::stablehlo::CustomCallOp>();
+  ASSERT_TRUE(customCall);
+  // The StableHLO verifier rejects mismatched alias types. Mutate the result
+  // after parsing so this directly exercises the registry's defensive guard.
+  customCall.getResult(0).setType(
+      RankedTensorType::get({2}, IntegerType::get(&context, 32)));
+  auto before = print(*module);
+  const auto *handler = registry.lookupCustomCall("test.tensor_alias");
+  ASSERT_NE(handler, nullptr);
+  PatternRewriter rewriter(&context);
+  rewriter.setInsertionPoint(customCall);
+  EXPECT_FALSE(succeeded((*handler)(customCall, rewriter)));
+  EXPECT_EQ(calls, 0);
+  EXPECT_EQ(print(*module), before);
+}
+
+TEST_F(TargetRegistryTest, TensorAliasEncodedLeafDeclines) {
+  EXPECT_EQ(tensorAliasReason(R"mlir(
+    func.func @run(%input: tensor<4x3xi32, "enc">) -> tensor<4x3xi32, "enc"> {
+      %result = stablehlo.custom_call @test.tensor_alias(%input) {
+        api_version = 4 : i32, backend_config = {}, has_side_effect = true,
+        output_operand_aliases = [#stablehlo.output_operand_alias<
+          output_tuple_indices = [], operand_index = 0,
+          operand_tuple_indices = []>]
+      } : (tensor<4x3xi32, "enc">) -> tensor<4x3xi32, "enc">
+      return %result : tensor<4x3xi32, "enc">
+    }
+  )mlir"),
+            "tensor leaf has an encoding");
+}
+
+TEST_F(TargetRegistryTest, TensorAliasWholeTupleDeclines) {
+  EXPECT_EQ(tensorAliasReason(R"mlir(
+    func.func @run(%input: tuple<tensor<4x3xi32>, tensor<2x5xf32>>)
+        -> tuple<tensor<4x3xi32>, tensor<2x5xf32>> {
+      %result = stablehlo.custom_call @test.tensor_alias(%input) {
+        api_version = 4 : i32, backend_config = {}, has_side_effect = true,
+        output_operand_aliases = [#stablehlo.output_operand_alias<
+          output_tuple_indices = [], operand_index = 0,
+          operand_tuple_indices = []>]
+      } : (tuple<tensor<4x3xi32>, tensor<2x5xf32>>)
+          -> tuple<tensor<4x3xi32>, tensor<2x5xf32>>
+      return %result : tuple<tensor<4x3xi32>, tensor<2x5xf32>>
+    }
+  )mlir"),
+            "alias names a whole tuple");
+}
+
+TEST_F(TargetRegistryTest, TensorAliasTokenLeafDeclines) {
+  EXPECT_EQ(tensorAliasReason(R"mlir(
+    func.func @run(%token: !stablehlo.token) -> !stablehlo.token {
+      %result = stablehlo.custom_call @test.tensor_alias(%token) {
+        api_version = 4 : i32, backend_config = {}, has_side_effect = true,
+        output_operand_aliases = [#stablehlo.output_operand_alias<
+          output_tuple_indices = [], operand_index = 0,
+          operand_tuple_indices = []>]
+      } : (!stablehlo.token) -> !stablehlo.token
+      return %result : !stablehlo.token
+    }
+  )mlir"),
+            "alias leaf is a token");
+}
+
+TEST_F(TargetRegistryTest, TensorAliasConflictingOutputDeclines) {
+  EXPECT_EQ(tensorAliasReason(R"mlir(
+    func.func @run(%lhs: tensor<4x3xi32>, %rhs: tensor<4x3xi32>)
+        -> tensor<4x3xi32> {
+      %result = stablehlo.custom_call @test.tensor_alias(%lhs, %rhs) {
+        api_version = 4 : i32, backend_config = {}, has_side_effect = true,
+        output_operand_aliases = [
+          #stablehlo.output_operand_alias<output_tuple_indices = [],
+            operand_index = 0, operand_tuple_indices = []>,
+          #stablehlo.output_operand_alias<output_tuple_indices = [],
+            operand_index = 1, operand_tuple_indices = []>]
+      } : (tensor<4x3xi32>, tensor<4x3xi32>) -> tensor<4x3xi32>
+      return %result : tensor<4x3xi32>
+    }
+  )mlir"),
+            "output leaf is aliased to different operands");
+}
+
+TEST_F(TargetRegistryTest, TensorAliasRepeatedOperandAndDuplicatePairAccepted) {
+  EXPECT_EQ(tensorAliasReason(R"mlir(
+    func.func @run(%input: tensor<4x3xi32>)
+        -> (tensor<4x3xi32>, tensor<4x3xi32>) {
+      %result:2 = stablehlo.custom_call @test.tensor_alias(%input, %input) {
+        api_version = 4 : i32, backend_config = {}, has_side_effect = true,
+        output_operand_aliases = [
+          #stablehlo.output_operand_alias<output_tuple_indices = [0],
+            operand_index = 0, operand_tuple_indices = []>,
+          #stablehlo.output_operand_alias<output_tuple_indices = [1],
+            operand_index = 0, operand_tuple_indices = []>,
+          #stablehlo.output_operand_alias<output_tuple_indices = [0],
+            operand_index = 0, operand_tuple_indices = []>]
+      } : (tensor<4x3xi32>, tensor<4x3xi32>)
+          -> (tensor<4x3xi32>, tensor<4x3xi32>)
+      return %result#0, %result#1 : tensor<4x3xi32>, tensor<4x3xi32>
+    }
+  )mlir"),
+            std::nullopt);
+}
+
+TEST_F(TargetRegistryTest, TensorAliasDynamicShapeAccepted) {
+  EXPECT_EQ(tensorAliasReason(R"mlir(
+    func.func @run(%input: tensor<?x3xi32>) -> tensor<?x3xi32> {
+      %result = stablehlo.custom_call @test.tensor_alias(%input) {
+        api_version = 4 : i32, backend_config = {}, has_side_effect = true,
+        output_operand_aliases = [#stablehlo.output_operand_alias<
+          output_tuple_indices = [], operand_index = 0,
+          operand_tuple_indices = []>]
+      } : (tensor<?x3xi32>) -> tensor<?x3xi32>
+      return %result : tensor<?x3xi32>
+    }
+  )mlir"),
+            std::nullopt);
+}
+
+TEST_F(TargetRegistryTest, TensorAliasEncodedLeafDeclinesWithoutMutation) {
+  TargetRegistry registry;
+  int calls = 0;
+  ASSERT_TRUE(succeeded(registry.addCustomCall(
+      "test.tensor_alias",
+      [&calls](mlir::stablehlo::CustomCallOp op, PatternRewriter &rewriter) {
+        ++calls;
+        rewriter.replaceOp(op, op.getOperand(0));
+        return success();
+      },
+      {}, TargetRegistry::AliasSupport::Tensor)));
+  auto module = parseModule(R"mlir(
+    func.func @run(%input: tensor<4x3xi32, "enc">) -> tensor<4x3xi32, "enc"> {
+      %result = stablehlo.custom_call @test.tensor_alias(%input) {
+        api_version = 4 : i32, backend_config = {}, has_side_effect = true,
+        output_operand_aliases = [#stablehlo.output_operand_alias<
+          output_tuple_indices = [], operand_index = 0,
+          operand_tuple_indices = []>]
+      } : (tensor<4x3xi32, "enc">) -> tensor<4x3xi32, "enc">
+      return %result : tensor<4x3xi32, "enc">
     }
   )mlir");
   ASSERT_TRUE(module);
@@ -148,6 +370,577 @@ TEST_F(TargetRegistryTest, PureHandlersDeclineEffectsAndTokens) {
   ASSERT_TRUE(runRewritePass(*module, registry));
   EXPECT_EQ(calls, 0);
   EXPECT_EQ(print(*module), before);
+}
+
+TEST_F(TargetRegistryTest, LaterTensorAliasHookSeesOriginalAliases) {
+  TargetRegistry unable;
+  int unableCalls = 0;
+  ASSERT_TRUE(succeeded(unable.addCustomCall(
+      "test.tensor_alias", [&unableCalls](mlir::stablehlo::CustomCallOp op,
+                                          PatternRewriter &rewriter) {
+        ++unableCalls;
+        rewriter.replaceOp(op, op.getOperand(0));
+        return success();
+      })));
+  TargetRegistry able;
+  int ableCalls = 0;
+  ArrayAttr seenAliases;
+  ASSERT_TRUE(succeeded(able.addCustomCall(
+      "test.tensor_alias",
+      [&](mlir::stablehlo::CustomCallOp op, PatternRewriter &rewriter) {
+        ++ableCalls;
+        seenAliases = op.getOutputOperandAliases();
+        rewriter.replaceOp(op, op.getOperand(1));
+        return success();
+      },
+      {}, TargetRegistry::AliasSupport::Tensor)));
+  auto module = parseModule(R"mlir(
+    func.func @run(%scale: tensor<2x5xf32>, %input: tensor<4x3xi32>)
+        -> tensor<4x3xi32> {
+      %result = stablehlo.custom_call @test.tensor_alias(%scale, %input) {
+        api_version = 4 : i32, backend_config = {}, has_side_effect = true,
+        output_operand_aliases = [#stablehlo.output_operand_alias<
+          output_tuple_indices = [], operand_index = 1,
+          operand_tuple_indices = []>]
+      } : (tensor<2x5xf32>, tensor<4x3xi32>) -> tensor<4x3xi32>
+      return %result : tensor<4x3xi32>
+    }
+  )mlir");
+  ASSERT_TRUE(module);
+  ArrayAttr original;
+  module->walk([&](mlir::stablehlo::CustomCallOp op) {
+    original = op.getOutputOperandAliases();
+  });
+  PassManager manager(&context);
+  manager.addPass(createRewriteRegisteredCustomCallsAndCompositesPass(unable));
+  manager.addPass(createRewriteRegisteredCustomCallsAndCompositesPass(able));
+  ASSERT_TRUE(succeeded(manager.run(*module)));
+  EXPECT_EQ(unableCalls, 0);
+  EXPECT_EQ(ableCalls, 1);
+  EXPECT_EQ(seenAliases, original);
+}
+
+TEST_F(TargetRegistryTest, PureStreamableTensorAliasCreatesTiedImport) {
+  auto module = parseModule(R"mlir(
+    module {
+      func.func @run(%input: tensor<4xi32>) -> tensor<4xi32> {
+        %result = stablehlo.custom_call @test.alias(%input) {
+          api_version = 4 : i32, backend_config = {},
+          has_side_effect = false,
+          output_operand_aliases = [#stablehlo.output_operand_alias<
+            output_tuple_indices = [], operand_index = 0,
+            operand_tuple_indices = []>]
+        } : (tensor<4xi32>) -> tensor<4xi32>
+        return %result : tensor<4xi32>
+      }
+    }
+  )mlir");
+  ASSERT_TRUE(module);
+
+  TargetRegistry registry;
+  ASSERT_TRUE(succeeded(registry.addPureStreamableCustomCall(
+      "test.alias", "native_alias.write")));
+  ASSERT_TRUE(runRewritePass(*module, registry));
+  ASSERT_TRUE(succeeded(verify(*module)));
+
+  auto declaration = module->lookupSymbol<func::FuncOp>("native_alias.write");
+  ASSERT_TRUE(declaration);
+  EXPECT_TRUE(declaration.isExternal());
+  EXPECT_TRUE(declaration.isPrivate());
+  EXPECT_TRUE(declaration->hasAttr("iree.abi.streamable"));
+  auto tied = declaration.getResultAttrOfType<IntegerAttr>(0, "iree.abi.tied");
+  ASSERT_TRUE(tied);
+  EXPECT_EQ(tied.getInt(), 0);
+  func::CallOp call;
+  module->walk([&](func::CallOp op) { call = op; });
+  ASSERT_TRUE(call);
+  auto callTied = call->getAttrOfType<ArrayAttr>("iree.abi.tied_operands");
+  ASSERT_TRUE(callTied);
+  ASSERT_EQ(callTied.size(), 1);
+  auto tiedOperand = cast<IntegerAttr>(callTied[0]);
+  EXPECT_TRUE(tiedOperand.getType().isIndex());
+  EXPECT_EQ(tiedOperand.getInt(), 0);
+  unsigned customCallCount = 0;
+  unsigned callCount = 0;
+  module->walk([&](mlir::stablehlo::CustomCallOp) { ++customCallCount; });
+  module->walk([&](func::CallOp) { ++callCount; });
+  EXPECT_EQ(customCallCount, 0);
+  EXPECT_EQ(callCount, 1);
+}
+
+TEST_F(TargetRegistryTest, PureStreamableAcceptsAbsentBackendConfig) {
+  auto module = parseModule(R"mlir(
+    module {
+      func.func @run(%input: tensor<3x5xf32>) -> tensor<3x5xf32> {
+        %result = stablehlo.custom_call @test.alias(%input) {
+          api_version = 4 : i32, has_side_effect = false,
+          output_operand_aliases = [#stablehlo.output_operand_alias<
+            output_tuple_indices = [], operand_index = 0,
+            operand_tuple_indices = []>]
+        } : (tensor<3x5xf32>) -> tensor<3x5xf32>
+        return %result : tensor<3x5xf32>
+      }
+    }
+  )mlir");
+  ASSERT_TRUE(module);
+
+  TargetRegistry registry;
+  ASSERT_TRUE(succeeded(registry.addPureStreamableCustomCall(
+      "test.alias", "native_alias.write")));
+  ASSERT_TRUE(runRewritePass(*module, registry));
+  ASSERT_TRUE(succeeded(verify(*module)));
+  unsigned customCallCount = 0;
+  module->walk([&](mlir::stablehlo::CustomCallOp) { ++customCallCount; });
+  EXPECT_EQ(customCallCount, 0);
+  EXPECT_TRUE(module->lookupSymbol<func::FuncOp>("native_alias.write"));
+}
+
+TEST_F(TargetRegistryTest, PureStreamableTensorAliasFlattensNonzeroOperands) {
+  auto module = parseModule(R"mlir(
+    module {
+      func.func @run(%unused: tensor<1xi32>, %a: tensor<4xi32>,
+                     %b: tensor<2xi32>)
+          -> tuple<tensor<4xi32>, tensor<2xi32>> {
+        %result = stablehlo.custom_call @test.alias(%unused, %a, %b) {
+          api_version = 4 : i32, backend_config = {},
+          has_side_effect = false,
+          output_operand_aliases = [
+            #stablehlo.output_operand_alias<output_tuple_indices = [0], operand_index = 1, operand_tuple_indices = []>,
+            #stablehlo.output_operand_alias<output_tuple_indices = [1], operand_index = 2, operand_tuple_indices = []>]
+        } : (tensor<1xi32>, tensor<4xi32>, tensor<2xi32>) ->
+            tuple<tensor<4xi32>, tensor<2xi32>>
+        return %result : tuple<tensor<4xi32>, tensor<2xi32>>
+      }
+    }
+  )mlir");
+  ASSERT_TRUE(module);
+  TargetRegistry registry;
+  ASSERT_TRUE(succeeded(registry.addPureStreamableCustomCall(
+      "test.alias", "native_alias.write")));
+  ASSERT_TRUE(runRewritePass(*module, registry));
+  ASSERT_TRUE(succeeded(verify(*module)));
+
+  auto declaration = module->lookupSymbol<func::FuncOp>("native_alias.write");
+  ASSERT_TRUE(declaration);
+  ASSERT_EQ(declaration.getNumArguments(), 3u);
+  ASSERT_EQ(declaration.getNumResults(), 2u);
+  EXPECT_EQ(declaration.getArgumentTypes()[0],
+            RankedTensorType::get({1}, IntegerType::get(&context, 32)));
+  for (unsigned i = 0; i < 2; ++i) {
+    auto tied =
+        declaration.getResultAttrOfType<IntegerAttr>(i, "iree.abi.tied");
+    ASSERT_TRUE(tied);
+    EXPECT_EQ(tied.getInt(), i + 1);
+  }
+  func::CallOp call;
+  module->walk([&](func::CallOp op) { call = op; });
+  ASSERT_TRUE(call);
+  ASSERT_EQ(call.getNumOperands(), 3u);
+  auto ties = call->getAttrOfType<ArrayAttr>("iree.abi.tied_operands");
+  ASSERT_TRUE(ties);
+  ASSERT_EQ(ties.size(), 2u);
+  EXPECT_EQ(cast<IntegerAttr>(ties[0]).getInt(), 1);
+  EXPECT_EQ(cast<IntegerAttr>(ties[1]).getInt(), 2);
+}
+
+TEST_F(TargetRegistryTest, PureStreamableTensorAliasFlattensNestedTupleLeaves) {
+  auto module = parseModule(R"mlir(
+    module {
+      func.func @run(%unused: tensor<1xi32>, %sibling: tensor<3xi32>,
+          %a: tensor<4xi32>, %b: tensor<2xi32>)
+          -> (tensor<3xi32>, tensor<4xi32>, tensor<2xi32>) {
+        %inner = stablehlo.tuple %a, %b : tuple<tensor<4xi32>, tensor<2xi32>>
+        %input = stablehlo.tuple %sibling, %inner :
+            tuple<tensor<3xi32>, tuple<tensor<4xi32>, tensor<2xi32>>>
+        %result = stablehlo.custom_call @test.alias(%unused, %input) {
+          api_version = 4 : i32, backend_config = {},
+          has_side_effect = false,
+          output_operand_aliases = [
+            #stablehlo.output_operand_alias<output_tuple_indices = [1, 0], operand_index = 1, operand_tuple_indices = [1, 0]>,
+            #stablehlo.output_operand_alias<output_tuple_indices = [1, 1], operand_index = 1, operand_tuple_indices = [1, 1]>]
+        } : (tensor<1xi32>, tuple<tensor<3xi32>, tuple<tensor<4xi32>, tensor<2xi32>>>) ->
+            tuple<tensor<3xi32>, tuple<tensor<4xi32>, tensor<2xi32>>>
+        %head = stablehlo.get_tuple_element %result[0] :
+            (tuple<tensor<3xi32>, tuple<tensor<4xi32>, tensor<2xi32>>>) -> tensor<3xi32>
+        %tail = stablehlo.get_tuple_element %result[1] :
+            (tuple<tensor<3xi32>, tuple<tensor<4xi32>, tensor<2xi32>>>) -> tuple<tensor<4xi32>, tensor<2xi32>>
+        %aout = stablehlo.get_tuple_element %tail[0] :
+            (tuple<tensor<4xi32>, tensor<2xi32>>) -> tensor<4xi32>
+        %bout = stablehlo.get_tuple_element %tail[1] :
+            (tuple<tensor<4xi32>, tensor<2xi32>>) -> tensor<2xi32>
+        return %head, %aout, %bout : tensor<3xi32>, tensor<4xi32>, tensor<2xi32>
+      }
+    }
+  )mlir");
+  ASSERT_TRUE(module);
+  TargetRegistry registry;
+  ASSERT_TRUE(succeeded(registry.addPureStreamableCustomCall(
+      "test.alias", "native_alias.write")));
+  ASSERT_TRUE(runRewritePass(*module, registry));
+  ASSERT_TRUE(succeeded(verify(*module)));
+
+  auto declaration = module->lookupSymbol<func::FuncOp>("native_alias.write");
+  ASSERT_TRUE(declaration);
+  ASSERT_EQ(declaration.getNumArguments(), 4u);
+  ASSERT_EQ(declaration.getNumResults(), 3u);
+  EXPECT_EQ(declaration.getResultAttrDict(0).size(), 0u);
+  for (unsigned i = 1; i < 3; ++i) {
+    auto tied =
+        declaration.getResultAttrOfType<IntegerAttr>(i, "iree.abi.tied");
+    ASSERT_TRUE(tied);
+    EXPECT_EQ(tied.getInt(), i + 1);
+  }
+  func::CallOp call;
+  module->walk([&](func::CallOp op) { call = op; });
+  ASSERT_TRUE(call);
+  ASSERT_EQ(call.getNumOperands(), 4u);
+  auto ties = call->getAttrOfType<ArrayAttr>("iree.abi.tied_operands");
+  ASSERT_TRUE(ties);
+  ASSERT_EQ(ties.size(), 3u);
+  EXPECT_EQ(cast<IntegerAttr>(ties[0]).getInt(), -1);
+  EXPECT_EQ(cast<IntegerAttr>(ties[1]).getInt(), 2);
+  EXPECT_EQ(cast<IntegerAttr>(ties[2]).getInt(), 3);
+}
+
+TEST_F(TargetRegistryTest, PureStreamableTensorAliasAllowsRepeatedInput) {
+  auto module = parseModule(R"mlir(
+    module {
+      func.func @run(%input: tensor<4xi32>)
+          -> (tensor<4xi32>, tensor<4xi32>, tensor<4xi32>) {
+        %result = stablehlo.custom_call @test.alias(%input) {
+          api_version = 4 : i32, backend_config = {},
+          has_side_effect = false,
+          output_operand_aliases = [
+            #stablehlo.output_operand_alias<output_tuple_indices = [0], operand_index = 0, operand_tuple_indices = []>,
+            #stablehlo.output_operand_alias<output_tuple_indices = [1], operand_index = 0, operand_tuple_indices = []>]
+        } : (tensor<4xi32>) -> tuple<tensor<4xi32>, tensor<4xi32>>
+        %first = stablehlo.get_tuple_element %result[0] :
+            (tuple<tensor<4xi32>, tensor<4xi32>>) -> tensor<4xi32>
+        %second = stablehlo.get_tuple_element %result[1] :
+            (tuple<tensor<4xi32>, tensor<4xi32>>) -> tensor<4xi32>
+        return %input, %first, %second : tensor<4xi32>, tensor<4xi32>, tensor<4xi32>
+      }
+    }
+  )mlir");
+  ASSERT_TRUE(module);
+  TargetRegistry registry;
+  ASSERT_TRUE(succeeded(registry.addPureStreamableCustomCall(
+      "test.alias", "native_alias.write")));
+  ASSERT_TRUE(runRewritePass(*module, registry));
+  ASSERT_TRUE(succeeded(verify(*module)));
+
+  auto declaration = module->lookupSymbol<func::FuncOp>("native_alias.write");
+  ASSERT_TRUE(declaration);
+  ASSERT_EQ(declaration.getNumArguments(), 1u);
+  ASSERT_EQ(declaration.getNumResults(), 2u);
+  for (unsigned i = 0; i < 2; ++i) {
+    auto tied =
+        declaration.getResultAttrOfType<IntegerAttr>(i, "iree.abi.tied");
+    ASSERT_TRUE(tied);
+    EXPECT_EQ(tied.getInt(), 0);
+  }
+  func::CallOp call;
+  module->walk([&](func::CallOp op) { call = op; });
+  ASSERT_TRUE(call);
+  auto ties = call->getAttrOfType<ArrayAttr>("iree.abi.tied_operands");
+  ASSERT_TRUE(ties);
+  ASSERT_EQ(ties.size(), 2u);
+  EXPECT_EQ(cast<IntegerAttr>(ties[0]).getInt(), 0);
+  EXPECT_EQ(cast<IntegerAttr>(ties[1]).getInt(), 0);
+}
+
+TEST_F(TargetRegistryTest, PureStreamableTensorAliasDeduplicatesExactPair) {
+  auto module = parseModule(R"mlir(
+    module {
+      func.func @run(%input: tensor<4xi32>) -> tensor<4xi32> {
+        %result = stablehlo.custom_call @test.alias(%input) {
+          api_version = 4 : i32, backend_config = {},
+          has_side_effect = false,
+          output_operand_aliases = [
+            #stablehlo.output_operand_alias<output_tuple_indices = [], operand_index = 0, operand_tuple_indices = []>,
+            #stablehlo.output_operand_alias<output_tuple_indices = [], operand_index = 0, operand_tuple_indices = []>]
+        } : (tensor<4xi32>) -> tensor<4xi32>
+        return %result : tensor<4xi32>
+      }
+    }
+  )mlir");
+  ASSERT_TRUE(module);
+  TargetRegistry registry;
+  ASSERT_TRUE(succeeded(registry.addPureStreamableCustomCall(
+      "test.alias", "native_alias.write")));
+  ASSERT_TRUE(runRewritePass(*module, registry));
+  ASSERT_TRUE(succeeded(verify(*module)));
+  auto declaration = module->lookupSymbol<func::FuncOp>("native_alias.write");
+  ASSERT_TRUE(declaration);
+  ASSERT_EQ(declaration.getNumResults(), 1u);
+  func::CallOp call;
+  module->walk([&](func::CallOp op) { call = op; });
+  ASSERT_TRUE(call);
+  auto ties = call->getAttrOfType<ArrayAttr>("iree.abi.tied_operands");
+  ASSERT_TRUE(ties);
+  ASSERT_EQ(ties.size(), 1u);
+  EXPECT_EQ(cast<IntegerAttr>(ties[0]).getInt(), 0);
+}
+
+TEST_F(TargetRegistryTest,
+       PureStreamableTensorAliasDeclinesConflictingOutputs) {
+  auto module = parseModule(R"mlir(
+    module {
+      func.func @run(%a: tensor<4xi32>, %b: tensor<4xi32>) -> tensor<4xi32> {
+        %result = stablehlo.custom_call @test.alias(%a, %b) {
+          api_version = 4 : i32, backend_config = {},
+          has_side_effect = false,
+          output_operand_aliases = [
+            #stablehlo.output_operand_alias<output_tuple_indices = [], operand_index = 0, operand_tuple_indices = []>,
+            #stablehlo.output_operand_alias<output_tuple_indices = [], operand_index = 1, operand_tuple_indices = []>]
+        } : (tensor<4xi32>, tensor<4xi32>) -> tensor<4xi32>
+        return %result : tensor<4xi32>
+      }
+    }
+  )mlir");
+  ASSERT_TRUE(module);
+  TargetRegistry registry;
+  ASSERT_TRUE(succeeded(registry.addPureStreamableCustomCall(
+      "test.alias", "native_alias.write")));
+  mlir::stablehlo::CustomCallOp op;
+  module->walk(
+      [&](mlir::stablehlo::CustomCallOp candidate) { op = candidate; });
+  ASSERT_TRUE(op);
+  auto before = print(*module);
+  const auto *handler = registry.lookupCustomCall("test.alias");
+  ASSERT_NE(handler, nullptr);
+  PatternRewriter rewriter(&context);
+  rewriter.setInsertionPoint(op);
+  EXPECT_FALSE(succeeded((*handler)(op, rewriter)));
+  EXPECT_EQ(print(*module), before);
+  EXPECT_FALSE(module->lookupSymbol<func::FuncOp>("native_alias.write"));
+}
+
+TEST_F(TargetRegistryTest, PureStreamableAliasPathCannotCrossOperandRoots) {
+  auto module = parseModule(R"mlir(
+    module {
+      func.func @run(%a: tensor<4xi32>, %b: tuple<tensor<4xi32>>)
+          -> tensor<4xi32> {
+        %result = stablehlo.custom_call @test.alias(%a, %b) {
+          api_version = 4 : i32, backend_config = {},
+          has_side_effect = false,
+          output_operand_aliases = [#stablehlo.output_operand_alias<
+            output_tuple_indices = [], operand_index = 0,
+            operand_tuple_indices = []>]
+        } : (tensor<4xi32>, tuple<tensor<4xi32>>) -> tensor<4xi32>
+        return %result : tensor<4xi32>
+      }
+    }
+  )mlir");
+  ASSERT_TRUE(module);
+  TargetRegistry registry;
+  ASSERT_TRUE(succeeded(registry.addPureStreamableCustomCall(
+      "test.alias", "native_alias.write")));
+  mlir::stablehlo::CustomCallOp op;
+  module->walk(
+      [&](mlir::stablehlo::CustomCallOp candidate) { op = candidate; });
+  ASSERT_TRUE(op);
+
+  auto malformedAlias = mlir::stablehlo::OutputOperandAliasAttr::get(
+      &context, ArrayRef<int64_t>{}, 0, ArrayRef<int64_t>{0});
+  op->setAttr("output_operand_aliases",
+              ArrayAttr::get(&context, {malformedAlias}));
+  auto before = print(*module);
+  const auto *handler = registry.lookupCustomCall("test.alias");
+  ASSERT_NE(handler, nullptr);
+  PatternRewriter rewriter(&context);
+  rewriter.setInsertionPoint(op);
+  EXPECT_FALSE(succeeded((*handler)(op, rewriter)));
+  EXPECT_EQ(print(*module), before);
+  EXPECT_FALSE(module->lookupSymbol<func::FuncOp>("native_alias.write"));
+}
+
+TEST_F(TargetRegistryTest, PureStreamableTensorAliasDeclinesUnsupportedCalls) {
+  TargetRegistry registry;
+  ASSERT_TRUE(succeeded(registry.addPureStreamableCustomCall(
+      "test.alias", "native_alias.write")));
+  const auto expectDeclined = [&](StringRef body) {
+    std::string source = (Twine(R"mlir(
+      module {
+        func.func @run(%a: tensor<4xi32>, %b: tensor<4xi32>)
+            -> tensor<4xi32> {
+    )mlir") + body + R"mlir(
+        }
+      }
+    )mlir")
+                             .str();
+    auto module = parseSourceString<ModuleOp>(source, &context);
+    ASSERT_TRUE(module);
+    mlir::stablehlo::CustomCallOp customCall;
+    module->walk([&](mlir::stablehlo::CustomCallOp op) { customCall = op; });
+    ASSERT_TRUE(customCall);
+    const auto *handler = registry.lookupCustomCall("test.alias");
+    ASSERT_NE(handler, nullptr);
+    std::string before = print(*module);
+    PatternRewriter rewriter(&context);
+    rewriter.setInsertionPoint(customCall);
+    EXPECT_FALSE(succeeded((*handler)(customCall, rewriter)));
+    EXPECT_EQ(print(*module), before);
+    EXPECT_FALSE(module->lookupSymbol<func::FuncOp>("native_alias.write"));
+  };
+
+  expectDeclined(R"mlir(
+    %r = stablehlo.custom_call @test.alias(%a) {
+      api_version = 4 : i32, backend_config = {}, has_side_effect = true,
+      output_operand_aliases = [#stablehlo.output_operand_alias<
+        output_tuple_indices = [], operand_index = 0,
+        operand_tuple_indices = []>]
+    } : (tensor<4xi32>) -> tensor<4xi32>
+    return %r : tensor<4xi32>
+  )mlir");
+  expectDeclined(R"mlir(
+    %r = stablehlo.custom_call @test.alias(%a) {
+      api_version = 4 : i32, backend_config = {key = 1 : i32},
+      has_side_effect = false,
+      output_operand_aliases = [#stablehlo.output_operand_alias<
+        output_tuple_indices = [], operand_index = 0,
+        operand_tuple_indices = []>]
+    } : (tensor<4xi32>) -> tensor<4xi32>
+    return %r : tensor<4xi32>
+  )mlir");
+  expectDeclined(R"mlir(
+    %r = stablehlo.custom_call @test.alias(%a) {
+      api_version = 4 : i32, backend_config = {}, has_side_effect = false,
+      is_stable = true,
+      output_operand_aliases = [#stablehlo.output_operand_alias<
+        output_tuple_indices = [], operand_index = 0,
+        operand_tuple_indices = []>]
+    } : (tensor<4xi32>) -> tensor<4xi32>
+    return %r : tensor<4xi32>
+  )mlir");
+}
+
+TEST_F(TargetRegistryTest, PureStreamableTensorAliasDeclinesShapeMismatch) {
+  TargetRegistry registry;
+  ASSERT_TRUE(succeeded(registry.addPureStreamableCustomCall(
+      "test.alias", "native_alias.write")));
+  auto module = parseSourceString<ModuleOp>(R"mlir(
+    module {
+      func.func @run(%input: tensor<4xi32>) -> tensor<4xi32> {
+        %result = stablehlo.custom_call @test.alias(%input) {
+          api_version = 4 : i32, backend_config = {},
+          has_side_effect = false,
+          output_operand_aliases = [#stablehlo.output_operand_alias<
+            output_tuple_indices = [], operand_index = 0,
+            operand_tuple_indices = []>]
+        } : (tensor<4xi32>) -> tensor<4xi32>
+        return %result : tensor<4xi32>
+      }
+    }
+  )mlir",
+                                            &context);
+  ASSERT_TRUE(module);
+  mlir::stablehlo::CustomCallOp customCall;
+  module->walk([&](mlir::stablehlo::CustomCallOp op) { customCall = op; });
+  ASSERT_TRUE(customCall);
+  customCall.getResult(0).setType(
+      RankedTensorType::get({3}, IntegerType::get(&context, 32)));
+  const auto *handler = registry.lookupCustomCall("test.alias");
+  ASSERT_NE(handler, nullptr);
+  std::string before = print(*module);
+  PatternRewriter rewriter(&context);
+  rewriter.setInsertionPoint(customCall);
+  EXPECT_FALSE(succeeded((*handler)(customCall, rewriter)));
+  EXPECT_EQ(print(*module), before);
+  EXPECT_FALSE(module->lookupSymbol<func::FuncOp>("native_alias.write"));
+}
+
+TEST_F(TargetRegistryTest, PureStreamableTensorAliasDeclinesConflictingSymbol) {
+  auto module = parseModule(R"mlir(
+    module {
+      func.func private @native_alias.write()
+      func.func @run(%input: tensor<4xi32>) -> tensor<4xi32> {
+        %result = stablehlo.custom_call @test.alias(%input) {
+          api_version = 4 : i32, backend_config = {},
+          has_side_effect = false,
+          output_operand_aliases = [#stablehlo.output_operand_alias<
+            output_tuple_indices = [], operand_index = 0,
+            operand_tuple_indices = []>]
+        } : (tensor<4xi32>) -> tensor<4xi32>
+        return %result : tensor<4xi32>
+      }
+    }
+  )mlir");
+  ASSERT_TRUE(module);
+  TargetRegistry registry;
+  ASSERT_TRUE(succeeded(registry.addPureStreamableCustomCall(
+      "test.alias", "native_alias.write")));
+  mlir::stablehlo::CustomCallOp customCall;
+  module->walk([&](mlir::stablehlo::CustomCallOp op) { customCall = op; });
+  ASSERT_TRUE(customCall);
+  const auto *handler = registry.lookupCustomCall("test.alias");
+  ASSERT_NE(handler, nullptr);
+  std::string before = print(*module);
+  PatternRewriter rewriter(&context);
+  rewriter.setInsertionPoint(customCall);
+  EXPECT_FALSE(succeeded((*handler)(customCall, rewriter)));
+  EXPECT_EQ(print(*module), before);
+}
+
+TEST_F(TargetRegistryTest, BufferOptInResolvesNestedMemrefLeaves) {
+  TargetRegistry registry;
+  int calls = 0;
+  ASSERT_TRUE(succeeded(registry.addCustomCall(
+      "test.alias",
+      [&calls](mlir::stablehlo::CustomCallOp, PatternRewriter &) {
+        ++calls;
+        return failure();
+      },
+      {}, TargetRegistry::AliasSupport::Buffer)));
+  auto module = parseModule(R"mlir(
+    module {
+      func.func @nested(
+          %input: tuple<tensor<2xi32>, tuple<memref<4xi32>>>)
+          -> tuple<tensor<2xi32>, tuple<memref<4xi32>>> {
+        %r = stablehlo.custom_call @test.alias(%input) {
+          api_version = 4 : i32, backend_config = {},
+          has_side_effect = true,
+          output_operand_aliases = [#stablehlo.output_operand_alias<
+            output_tuple_indices = [1, 0], operand_index = 0,
+            operand_tuple_indices = [1, 0]>]
+        } : (tuple<tensor<2xi32>, tuple<memref<4xi32>>>) ->
+            tuple<tensor<2xi32>, tuple<memref<4xi32>>>
+        return %r : tuple<tensor<2xi32>, tuple<memref<4xi32>>>
+      }
+      func.func @mixed(
+          %input: tuple<tensor<2xi32>, tuple<memref<4xi32>>>)
+          -> tuple<tensor<2xi32>, tuple<memref<4xi32>>> {
+        %r = stablehlo.custom_call @test.alias(%input) {
+          api_version = 4 : i32, backend_config = {},
+          has_side_effect = true,
+          output_operand_aliases = [#stablehlo.output_operand_alias<
+            output_tuple_indices = [0], operand_index = 0,
+            operand_tuple_indices = [0]>, #stablehlo.output_operand_alias<
+            output_tuple_indices = [1, 0], operand_index = 0,
+            operand_tuple_indices = [1, 0]>]
+        } : (tuple<tensor<2xi32>, tuple<memref<4xi32>>>) ->
+            tuple<tensor<2xi32>, tuple<memref<4xi32>>>
+        return %r : tuple<tensor<2xi32>, tuple<memref<4xi32>>>
+      }
+      func.func @multiple(%input: memref<4xi32>)
+          -> (tensor<2xi32>, memref<4xi32>) {
+        %r:2 = stablehlo.custom_call @test.alias(%input) {
+          api_version = 4 : i32, backend_config = {},
+          has_side_effect = true,
+          output_operand_aliases = [#stablehlo.output_operand_alias<
+            output_tuple_indices = [1], operand_index = 0,
+            operand_tuple_indices = []>]
+        } : (memref<4xi32>) -> (tensor<2xi32>, memref<4xi32>)
+        return %r#0, %r#1 : tensor<2xi32>, memref<4xi32>
+      }
+    }
+  )mlir");
+  ASSERT_TRUE(module);
+  ASSERT_TRUE(runRewritePass(*module, registry));
+  EXPECT_EQ(calls, 2);
+  unsigned remaining = 0;
+  module->walk([&](mlir::stablehlo::CustomCallOp) { ++remaining; });
+  EXPECT_EQ(remaining, 3u);
 }
 
 TEST_F(TargetRegistryTest, DuplicateCustomCallDoesNotReplaceHandler) {
@@ -161,7 +954,7 @@ TEST_F(TargetRegistryTest, DuplicateCustomCallDoesNotReplaceHandler) {
   auto module = parseModule(R"mlir(
     module {
       func.func @run() -> tensor<i32> {
-        %0 = stablehlo.custom_call @target() {has_side_effect = false}
+        %0 = stablehlo.custom_call @target() {has_side_effect = true}
             : () -> tensor<i32>
         return %0 : tensor<i32>
       }
@@ -206,7 +999,7 @@ TEST_F(TargetRegistryTest, PassSnapshotsRegistryBeforeLaterRegistration) {
   auto module = parseModule(R"mlir(
     module {
       func.func @run() -> tensor<i32> {
-        %0 = stablehlo.custom_call @late_target() {has_side_effect = false}
+        %0 = stablehlo.custom_call @late_target() {has_side_effect = true}
             : () -> tensor<i32>
         return %0 : tensor<i32>
       }
@@ -233,7 +1026,7 @@ TEST_F(TargetRegistryTest, ClonedPassOutlivesRegistry) {
   auto module = parseModule(R"mlir(
     module {
       func.func @run() -> tensor<i32> {
-        %0 = stablehlo.custom_call @owned_target() {has_side_effect = false}
+        %0 = stablehlo.custom_call @owned_target() {has_side_effect = true}
             : () -> tensor<i32>
         return %0 : tensor<i32>
       }
@@ -268,7 +1061,7 @@ TEST_F(TargetRegistryTest, HandlerCanUseDependentDialect) {
   auto module = parseSourceString<ModuleOp>(R"mlir(
     module {
       func.func @run() -> tensor<i32> {
-        %0 = stablehlo.custom_call @arith_target() {has_side_effect = false}
+        %0 = stablehlo.custom_call @arith_target() {has_side_effect = true}
             : () -> tensor<i32>
         return %0 : tensor<i32>
       }
@@ -432,128 +1225,6 @@ TEST_F(TargetRegistryTest,
   ASSERT_EQ(remaining.size(), 1u);
   EXPECT_EQ(remaining.front().getInputs().size(), 2u);
   EXPECT_EQ(returned.getOperand(2), remaining.front().getResult(0));
-}
-
-TEST_F(TargetRegistryTest, ChainedDeclinesPreserveDecompositionFallback) {
-  auto module = parseModule(R"mlir(
-    module {
-      func.func @run(%s: tensor<i64>, %x: tensor<?x7xf32>) -> tensor<?x7xf32> {
-        %a = stablehlo.composite "test.identity" %s, %x {
-          decomposition = @reference, version = 1 : i32
-        } : (tensor<i64>, tensor<?x7xf32>) -> tensor<?x7xf32>
-        %b = stablehlo.composite "test.identity" %s, %a {
-          decomposition = @reference, version = 1 : i32
-        } : (tensor<i64>, tensor<?x7xf32>) -> tensor<?x7xf32>
-        return %b : tensor<?x7xf32>
-      }
-      func.func private @reference(
-          %s: tensor<i64> {jax.global_constant = "s"},
-          %x: tensor<?x7xf32>) -> tensor<?x7xf32> {
-        return %x : tensor<?x7xf32>
-      }
-    }
-  )mlir");
-  ASSERT_TRUE(module);
-  std::string before = print(*module);
-  TargetRegistry registry;
-  unsigned calls = 0;
-  ASSERT_TRUE(succeeded(
-      registry.addComposite("test.identity", 1,
-                            [&calls](mlir::stablehlo::CompositeOp op,
-                                     PatternRewriter &) -> LogicalResult {
-                              ++calls;
-                              EXPECT_EQ(op.getInputs().size(), 2u);
-                              EXPECT_TRUE(succeeded(verify(op)));
-                              return failure();
-                            })));
-  ASSERT_TRUE(runRewritePass(*module, registry));
-  EXPECT_GE(calls, 2u);
-  EXPECT_EQ(print(*module), before);
-
-  PassManager fallback(&context);
-  fallback.addNestedPass<func::FuncOp>(
-      mlir::stablehlo::createStablehloLegalizeCompositeToCallPass(
-          mlir::stablehlo::StablehloLegalizeCompositeToCallPassOptions{
-              /*exceptListOption=*/{}}));
-  ASSERT_TRUE(succeeded(fallback.run(*module)));
-  EXPECT_TRUE(succeeded(verify(*module)));
-  unsigned referenceCalls = 0;
-  module->walk([&](func::CallOp call) {
-    EXPECT_EQ(call.getCallee(), "reference");
-    EXPECT_EQ(call.getNumOperands(), 2u);
-    ++referenceCalls;
-  });
-  EXPECT_EQ(referenceCalls, 2u);
-  module->walk([](mlir::stablehlo::CompositeOp) {
-    ADD_FAILURE() << "Composite did not decompose";
-  });
-}
-
-TEST_F(TargetRegistryTest, DeclinedRegionsRemainAvailableToLaterHandlers) {
-  auto module = parseModule(R"mlir(
-    module {
-      func.func @run(%s: tensor<i64>, %x: tensor<f32>) -> tensor<f32> {
-        %r = "stablehlo.composite"(%s, %x) ({
-          ^bb0(%value: tensor<f32>):
-            "stablehlo.return"(%value) : (tensor<f32>) -> ()
-        }) {name = "test.region", decomposition = @reference,
-            version = 1 : i32} : (tensor<i64>, tensor<f32>) -> tensor<f32>
-        return %r : tensor<f32>
-      }
-      func.func private @reference(
-          %s: tensor<i64> {jax.global_constant = "s"},
-          %x: tensor<f32>) -> tensor<f32> {
-        return %x : tensor<f32>
-      }
-    }
-  )mlir");
-  ASSERT_TRUE(module);
-  auto run = module->lookupSymbol<func::FuncOp>("run");
-  auto original = *run.getOps<mlir::stablehlo::CompositeOp>().begin();
-  Block *originalBody = &original->getRegion(0).front();
-  std::string before = print(*module);
-  TargetRegistry declining;
-  unsigned declines = 0;
-  ASSERT_TRUE(succeeded(declining.addComposite(
-      "test.region", 1,
-      [original, originalBody, &declines](mlir::stablehlo::CompositeOp op,
-                                          PatternRewriter &) -> LogicalResult {
-        ++declines;
-        EXPECT_EQ(op, original);
-        EXPECT_EQ(op.getInputs().size(), 2u);
-        EXPECT_TRUE(succeeded(verify(op)));
-        EXPECT_EQ(op->getNumRegions(), 1u);
-        if (op->getNumRegions() == 1) {
-          EXPECT_EQ(&op->getRegion(0).front(), originalBody);
-        }
-        return failure();
-      })));
-  ASSERT_TRUE(runRewritePass(*module, declining));
-  EXPECT_GE(declines, 1u);
-  EXPECT_EQ(print(*module), before);
-
-  TargetRegistry accepting;
-  unsigned calls = 0;
-  ASSERT_TRUE(succeeded(accepting.addComposite(
-      "test.region", 1,
-      [original, originalBody,
-       &calls](mlir::stablehlo::CompositeOp op,
-               PatternRewriter &rewriter) -> LogicalResult {
-        ++calls;
-        EXPECT_EQ(op, original);
-        EXPECT_TRUE(succeeded(verify(op)));
-        EXPECT_EQ(op->getNumRegions(), 1u);
-        if (op->getNumRegions() == 1) {
-          EXPECT_EQ(&op->getRegion(0).front(), originalBody);
-        }
-        rewriter.replaceOp(op, op.getInputs().take_back(1));
-        return success();
-      })));
-  ASSERT_TRUE(runRewritePass(*module, accepting));
-  EXPECT_EQ(calls, 1u);
-  EXPECT_TRUE(succeeded(verify(*module)));
-  auto returned = cast<func::ReturnOp>(run.getBody().front().getTerminator());
-  EXPECT_EQ(returned.getOperand(0), run.getArgument(1));
 }
 
 // Placement fixtures declare @npu as a device global; @dsp stays absent.
@@ -1027,6 +1698,128 @@ TEST_F(CompositePlacementRewriteTest, FunctionPatternsDeclinePlacement) {
   module->walk([&](mlir::stablehlo::CompositeOp) { ++composites; });
   EXPECT_EQ(composites, 1);
   EXPECT_EQ(handlerCalls, 0);
+}
+
+TEST_F(TargetRegistryTest, ChainedDeclinesPreserveDecompositionFallback) {
+  auto module = parseModule(R"mlir(
+    module {
+      func.func @run(%s: tensor<i64>, %x: tensor<?x7xf32>) -> tensor<?x7xf32> {
+        %a = stablehlo.composite "test.identity" %s, %x {
+          decomposition = @reference, version = 1 : i32
+        } : (tensor<i64>, tensor<?x7xf32>) -> tensor<?x7xf32>
+        %b = stablehlo.composite "test.identity" %s, %a {
+          decomposition = @reference, version = 1 : i32
+        } : (tensor<i64>, tensor<?x7xf32>) -> tensor<?x7xf32>
+        return %b : tensor<?x7xf32>
+      }
+      func.func private @reference(
+          %s: tensor<i64> {jax.global_constant = "s"},
+          %x: tensor<?x7xf32>) -> tensor<?x7xf32> {
+        return %x : tensor<?x7xf32>
+      }
+    }
+  )mlir");
+  ASSERT_TRUE(module);
+  std::string before = print(*module);
+  TargetRegistry registry;
+  unsigned calls = 0;
+  ASSERT_TRUE(succeeded(
+      registry.addComposite("test.identity", 1,
+                            [&calls](mlir::stablehlo::CompositeOp op,
+                                     PatternRewriter &) -> LogicalResult {
+                              ++calls;
+                              EXPECT_EQ(op.getInputs().size(), 2u);
+                              EXPECT_TRUE(succeeded(verify(op)));
+                              return failure();
+                            })));
+  ASSERT_TRUE(runRewritePass(*module, registry));
+  EXPECT_GE(calls, 2u);
+  EXPECT_EQ(print(*module), before);
+
+  PassManager fallback(&context);
+  fallback.addNestedPass<func::FuncOp>(
+      mlir::stablehlo::createStablehloLegalizeCompositeToCallPass(
+          mlir::stablehlo::StablehloLegalizeCompositeToCallPassOptions{
+              /*exceptListOption=*/{}}));
+  ASSERT_TRUE(succeeded(fallback.run(*module)));
+  EXPECT_TRUE(succeeded(verify(*module)));
+  unsigned referenceCalls = 0;
+  module->walk([&](func::CallOp call) {
+    EXPECT_EQ(call.getCallee(), "reference");
+    EXPECT_EQ(call.getNumOperands(), 2u);
+    ++referenceCalls;
+  });
+  EXPECT_EQ(referenceCalls, 2u);
+  module->walk([](mlir::stablehlo::CompositeOp) {
+    ADD_FAILURE() << "Composite did not decompose";
+  });
+}
+
+TEST_F(TargetRegistryTest, DeclinedRegionsRemainAvailableToLaterHandlers) {
+  auto module = parseModule(R"mlir(
+    module {
+      func.func @run(%s: tensor<i64>, %x: tensor<f32>) -> tensor<f32> {
+        %r = "stablehlo.composite"(%s, %x) ({
+          ^bb0(%value: tensor<f32>):
+            "stablehlo.return"(%value) : (tensor<f32>) -> ()
+        }) {name = "test.region", decomposition = @reference,
+            version = 1 : i32} : (tensor<i64>, tensor<f32>) -> tensor<f32>
+        return %r : tensor<f32>
+      }
+      func.func private @reference(
+          %s: tensor<i64> {jax.global_constant = "s"},
+          %x: tensor<f32>) -> tensor<f32> {
+        return %x : tensor<f32>
+      }
+    }
+  )mlir");
+  ASSERT_TRUE(module);
+  auto run = module->lookupSymbol<func::FuncOp>("run");
+  auto original = *run.getOps<mlir::stablehlo::CompositeOp>().begin();
+  Block *originalBody = &original->getRegion(0).front();
+  std::string before = print(*module);
+  TargetRegistry declining;
+  unsigned declines = 0;
+  ASSERT_TRUE(succeeded(declining.addComposite(
+      "test.region", 1,
+      [original, originalBody, &declines](mlir::stablehlo::CompositeOp op,
+                                          PatternRewriter &) -> LogicalResult {
+        ++declines;
+        EXPECT_EQ(op, original);
+        EXPECT_EQ(op.getInputs().size(), 2u);
+        EXPECT_TRUE(succeeded(verify(op)));
+        EXPECT_EQ(op->getNumRegions(), 1u);
+        if (op->getNumRegions() == 1) {
+          EXPECT_EQ(&op->getRegion(0).front(), originalBody);
+        }
+        return failure();
+      })));
+  ASSERT_TRUE(runRewritePass(*module, declining));
+  EXPECT_GE(declines, 1u);
+  EXPECT_EQ(print(*module), before);
+
+  TargetRegistry accepting;
+  unsigned calls = 0;
+  ASSERT_TRUE(succeeded(accepting.addComposite(
+      "test.region", 1,
+      [original, originalBody,
+       &calls](mlir::stablehlo::CompositeOp op,
+               PatternRewriter &rewriter) -> LogicalResult {
+        ++calls;
+        EXPECT_EQ(op, original);
+        EXPECT_TRUE(succeeded(verify(op)));
+        EXPECT_EQ(op->getNumRegions(), 1u);
+        if (op->getNumRegions() == 1) {
+          EXPECT_EQ(&op->getRegion(0).front(), originalBody);
+        }
+        rewriter.replaceOp(op, op.getInputs().take_back(1));
+        return success();
+      })));
+  ASSERT_TRUE(runRewritePass(*module, accepting));
+  EXPECT_EQ(calls, 1u);
+  EXPECT_TRUE(succeeded(verify(*module)));
+  auto returned = cast<func::ReturnOp>(run.getBody().front().getTerminator());
+  EXPECT_EQ(returned.getOperand(0), run.getArgument(1));
 }
 
 } // namespace

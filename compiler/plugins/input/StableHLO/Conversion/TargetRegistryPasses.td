@@ -29,8 +29,10 @@ def RewriteRegisteredCustomCallsAndCompositesPass :
     createRewriteRegisteredCustomCallsAndCompositesPass(registry)
   }];
   let dependentDialects = [
+    "::mlir::cf::ControlFlowDialect",
     "::mlir::func::FuncDialect",
     "::mlir::iree_compiler::IREE::HAL::HALDialect",
+    "::mlir::scf::SCFDialect",
     "::mlir::stablehlo::StablehloDialect",
   ];
 }
