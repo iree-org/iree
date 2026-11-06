@@ -1,0 +1,279 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://iree.dev/schemas/stablehlo-build-snapshot-v1.json",
+  "title": "IREE compiler build provenance for StableHLO conformance",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "build_id",
+    "capture_mode",
+    "source",
+    "build",
+    "tools"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "iree.stablehlo.build.v1"
+    },
+    "build_id": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "capture_mode": {
+      "enum": [
+        "build_time",
+        "observed"
+      ]
+    },
+    "created_utc": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "repo_head",
+        "tree_fingerprint",
+        "patch_fingerprint",
+        "submodules"
+      ],
+      "properties": {
+        "repo_head": {
+          "type": "string"
+        },
+        "tree_fingerprint": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "patch_fingerprint": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "untracked_inputs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/artifact"
+          }
+        },
+        "submodules": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "build": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "build_dir",
+        "configuration_fingerprint"
+      ],
+      "properties": {
+        "build_dir": {
+          "type": "string"
+        },
+        "configuration_fingerprint": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "cmake_cache": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "path",
+            "sha256"
+          ],
+          "properties": {
+            "path": {
+              "type": "string"
+            },
+            "sha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          }
+        },
+        "compile_commands": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "path",
+            "sha256"
+          ],
+          "properties": {
+            "path": {
+              "type": "string"
+            },
+            "sha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          }
+        },
+        "build_command": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "started_utc": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "finished_utc": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "tools": {
+      "type": "object",
+      "required": [
+        "iree_compile",
+        "iree_run_module"
+      ],
+      "properties": {
+        "iree_compile": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "path",
+            "sha256"
+          ],
+          "properties": {
+            "path": {
+              "type": "string"
+            },
+            "sha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          }
+        },
+        "iree_run_module": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "path",
+            "sha256"
+          ],
+          "properties": {
+            "path": {
+              "type": "string"
+            },
+            "sha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          }
+        },
+        "version_output": {
+          "type": "string"
+        },
+        "libIREECompiler": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "path",
+            "sha256"
+          ],
+          "properties": {
+            "path": {
+              "type": "string"
+            },
+            "sha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          }
+        }
+      }
+    },
+    "declared_build_manifest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "sha256",
+        "build_id",
+        "binary_comparison"
+      ],
+      "properties": {
+        "path": {"type": "string"},
+        "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+        "build_id": {
+          "type": ["string", "null"]
+        },
+        "source_commit_equivalent": {
+          "type": ["string", "null"]
+        },
+        "source_comparison": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": ["expected_commit", "observed_head", "matches"],
+          "properties": {
+            "expected_commit": {"type": "string"},
+            "observed_head": {"type": "string"},
+            "matches": {"type": "boolean"}
+          }
+        },
+        "source_file_comparison": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path", "expected_sha256", "observed_sha256", "matches"],
+            "properties": {
+              "path": {"type": "string"},
+              "expected_sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+              "observed_sha256": {"type": ["string", "null"]},
+              "matches": {"type": "boolean"}
+            }
+          }
+        },
+        "binary_comparison": {
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[a-z_]+$": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["expected_sha256", "observed_sha256", "matches"],
+              "properties": {
+                "expected_sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+                "observed_sha256": {"type": ["string", "null"]},
+                "matches": {"type": "boolean"}
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "artifact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "media_type": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

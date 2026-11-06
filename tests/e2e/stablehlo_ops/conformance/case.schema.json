@@ -1,0 +1,310 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://iree.dev/schemas/stablehlo-conformance-case-v1.json",
+  "title": "IREE StableHLO conformance case",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "case_id",
+    "spec",
+    "operation",
+    "module",
+    "operands",
+    "result_types",
+    "attributes",
+    "seed",
+    "oracle_set",
+    "expected_legality",
+    "execution_policy",
+    "backend",
+    "comparison"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "iree.stablehlo.case.v1"
+    },
+    "case_id": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9_.-]+$"
+    },
+    "spec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "clause"
+      ],
+      "properties": {
+        "version": {
+          "type": "string"
+        },
+        "clause": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string",
+          "format": "uri"
+        },
+        "note": {
+          "type": "string"
+        }
+      }
+    },
+    "operation": {
+      "type": "string"
+    },
+    "module": {
+      "$ref": "#/$defs/artifact"
+    },
+    "operands": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "shape",
+          "dtype",
+          "data"
+        ],
+        "properties": {
+          "type": {
+            "type": "string"
+          },
+          "shape": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "dtype": {
+            "type": "string"
+          },
+          "data": {
+            "$ref": "#/$defs/artifact"
+          }
+        }
+      }
+    },
+    "result_types": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "spec_expected_outputs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["shape", "dtype", "data"],
+        "properties": {
+          "shape": {
+            "type": "array",
+            "items": {"type": "integer", "minimum": 0}
+          },
+          "dtype": {"type": "string"},
+          "data": {"$ref": "#/$defs/artifact"}
+        }
+      }
+    },
+    "attributes": {
+      "type": "object"
+    },
+    "seed": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "value",
+        "rng"
+      ],
+      "properties": {
+        "value": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rng": {
+          "type": "string"
+        },
+        "generator": {
+          "type": "string"
+        }
+      }
+    },
+    "oracle_set": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "version",
+          "role"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "primary",
+              "cross_check"
+            ]
+          }
+        }
+      }
+    },
+    "expected_legality": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "legal",
+            "illegal",
+            "conditional"
+          ]
+        },
+        "reason": {
+          "type": "string"
+        },
+        "expected_diagnostic": {
+          "type": "string"
+        }
+      }
+    },
+    "execution_policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["compile_expectation", "runtime"],
+      "properties": {
+        "compile_expectation": {"enum": ["success", "reject"]},
+        "runtime": {"enum": ["execute", "skip"]}
+      }
+    },
+    "backend": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "flags"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "flags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "device": {
+          "type": "string"
+        }
+      }
+    },
+    "comparison": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "mode"
+      ],
+      "properties": {
+        "mode": {
+          "enum": [
+            "exact",
+            "float_tolerance",
+            "spec_defined"
+          ]
+        },
+        "atol": {
+          "type": "number",
+          "minimum": 0
+        },
+        "rtol": {
+          "type": "number",
+          "minimum": 0
+        },
+        "equal_nan": {
+          "type": "boolean"
+        },
+        "signed_zero": {
+          "enum": [
+            "equal",
+            "distinct"
+          ]
+        },
+        "spec_clause": {
+          "type": "string"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "mode": {
+                "const": "float_tolerance"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "atol",
+              "rtol"
+            ]
+          }
+        }
+      ]
+    },
+    "reference_disagreements": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "labels": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "oracle_module": {
+      "$ref": "#/$defs/artifact"
+    },
+    "parameters": {
+      "type": "object"
+    }
+  },
+  "$defs": {
+    "artifact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "media_type": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,354 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://iree.dev/schemas/stablehlo-conformance-result-v1.json",
+  "title": "IREE StableHLO conformance run result",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "run_id",
+    "case_id",
+    "backend",
+    "seed",
+    "build_snapshot",
+    "oracles",
+    "compile",
+    "runtime",
+    "comparison",
+    "classification",
+    "artifacts"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "iree.stablehlo.result.v1"
+    },
+    "run_id": {
+      "type": "string"
+    },
+    "case_id": {
+      "type": "string"
+    },
+    "backend": {
+      "type": "string"
+    },
+    "seed": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "build_snapshot": {
+      "$ref": "#/$defs/artifact"
+    },
+    "environment": {
+      "type": "object",
+      "required": [
+        "harness_version",
+        "host_platform"
+      ],
+      "properties": {
+        "harness_version": {
+          "type": "string"
+        },
+        "host_platform": {
+          "type": "string"
+        },
+        "python": {
+          "type": "string"
+        },
+        "numpy": {
+          "type": "string"
+        },
+        "harness_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "oracles": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "version",
+          "status"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/$defs/processStatus"
+          },
+          "output": {
+            "$ref": "#/$defs/artifact"
+          },
+          "diagnostic": {
+            "$ref": "#/$defs/artifact"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "metadata": {
+            "$ref": "#/$defs/artifact"
+          },
+          "outputs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/artifact"
+            }
+          },
+          "stdout": {
+            "$ref": "#/$defs/artifact"
+          },
+          "stderr": {
+            "$ref": "#/$defs/artifact"
+          },
+          "argv": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "timeout_seconds": {
+            "type": "number"
+          },
+          "exit_code": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "signal": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "duration_seconds": {
+            "type": "number"
+          }
+        }
+      }
+    },
+    "compile": {
+      "$ref": "#/$defs/processOutcome"
+    },
+    "runtime": {
+      "$ref": "#/$defs/processOutcome"
+    },
+    "comparison": {
+      "type": "object",
+      "required": [
+        "status",
+        "mode"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "match",
+            "mismatch",
+            "not_run",
+            "incomparable"
+          ]
+        },
+        "mode": {
+          "enum": [
+            "exact",
+            "float_tolerance",
+            "spec_defined"
+          ]
+        },
+        "oracle_pair": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "first_difference": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "comparisons": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "lhs",
+              "rhs",
+              "output_index",
+              "status"
+            ],
+            "properties": {
+              "lhs": {
+                "type": "string"
+              },
+              "rhs": {
+                "type": "string"
+              },
+              "output_index": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "status": {
+                "enum": [
+                  "match",
+                  "mismatch"
+                ]
+              },
+              "first_difference": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "detail": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    "classification": {
+      "enum": [
+        "pass",
+        "spec_violation",
+        "lowering_gap",
+        "runtime_failure",
+        "compile_failure",
+        "timeout",
+        "crash",
+        "oracle_unsupported",
+        "reference_disagreement",
+        "unresolved",
+        "expected_rejection",
+        "unexpected_acceptance",
+        "parser_or_verifier_rejection",
+        "oracle_failure"
+      ]
+    },
+    "artifacts": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/artifact"
+      }
+    },
+    "started_utc": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "duration_seconds": {
+      "type": "number",
+      "minimum": 0
+    },
+    "failure_stage": {
+      "enum": [
+        "compiler_parse_or_verify",
+        "lowering_or_codegen",
+        "runtime"
+      ]
+    }
+  },
+  "$defs": {
+    "artifact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "media_type": {
+          "type": "string"
+        }
+      }
+    },
+    "processStatus": {
+      "enum": [
+        "passed",
+        "failed",
+        "timeout",
+        "crash",
+        "unsupported",
+        "not_run",
+        "invalid_output"
+      ]
+    },
+    "processOutcome": {
+      "type": "object",
+      "required": [
+        "status",
+        "argv",
+        "timeout_seconds"
+      ],
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/processStatus"
+        },
+        "argv": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "timeout_seconds": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "exit_code": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "signal": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "stdout": {
+          "$ref": "#/$defs/artifact"
+        },
+        "stderr": {
+          "$ref": "#/$defs/artifact"
+        },
+        "output": {
+          "$ref": "#/$defs/artifact"
+        },
+        "detail": {
+          "type": "string"
+        },
+        "duration_seconds": {
+          "type": "number",
+          "minimum": 0
+        },
+        "outputs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/artifact"
+          }
+        }
+      }
+    }
+  }
+}

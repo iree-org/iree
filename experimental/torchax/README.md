@@ -260,3 +260,50 @@ and check that every old input cache remains unchanged after each invocation.
 This exercises the functional ownership path in addition to the default donated
 state path. The exported signature and recorded `state_donated` setting must
 match when reusing an export.
+### Gemma 3 CPU test and benchmark
+
+The Gemma 3 example uses `google/gemma-3-270m` revision
+`9b0cfec892e2bc2afd938c98eabe4e4a7b1e0ca1` in f32. With the same Python
+requirements and a local snapshot of that revision:
+
+```sh
+bazelisk build //tools:iree-benchmark-module \
+  --@rules_python//python/config_settings:python_version=3.12
+python experimental/torchax/run_bazel.py \
+  experimental/torchax/examples/gemma3_cpu.py \
+  --optimized --attention-mode specialized --model-dir /path/to/gemma-3-270m --output-dir /tmp/gemma3-cpu
+```
+
+Both attention paths check prefill and eight decode steps against full-prefix
+Torch inference, comparing logits, predictions, and all 36 cache tensors. The
+exact benchmark profiles are also checked: 32-token prefill and one-token decode
+at prefix length 33. The example retains Gemma's per-layer RoPE, Q/K normalization,
+embedding scaling, and local/global attention masks, and computes last-token
+logits. Cache capacity is 128, so this test does not cross the 512-token local
+attention window.
+
+`--optimized` explicitly enables global `O3`, data tiling, all LLVM CPU
+ukernels, and host CPU features. Omit it to measure the compiler defaults
+while retaining `--target-cpu=host`. Exact flags are recorded in `results.json`.
+The default `--attention-mode both` checks specialization and decomposition.
+Historical optimized decomposition runs exposed partial-tile packing corruption
+and a separate decode workgroup-distribution failure. Those paths require fresh
+logit/cache checks and compiler repairs before acceptance. The earlier
+`affine.delinearize_index` failure is not the complete diagnosis. Compiler and
+comparison failures remain failures; no target or tolerance is changed to hide them.
+
+Native `iree-benchmark-module` runs use a latency-oriented CPU topology with at
+most four workers and report median per-invocation wall time across five
+repetitions. Warm-up is 0.5 seconds; each repetition measures at least one second.
+Compilation, parameter loading, and tokenization are outside the timed region.
+`results.json`, raw benchmark JSON/logs, inputs, MLIR, VMFBs, and external weights
+are retained in the output directory. `--benchmark-only` re-times existing
+validated artifacts without compilation and preserves the earlier measurements;
+`--min-time` and `--repetitions` control sampling. These commands do not establish target-matrix acceptance.
+
+The Gemma harness also accepts `--target-backend`, `--device`, and repeatable
+`--compiler-arg` options, with the same native backend choices as SmolLM2.
+`--optimized` configures LLVM CPU only and is rejected for other backends.
+All selected targets retain the same explicit f32 comparison policy; compiler,
+runtime and comparison failures stop the run. Record target-specific acceptance
+before claiming support. WASM needs a separate deployment runner.
