@@ -77,6 +77,7 @@ class TargetConverter:
                 "@llvm-project//mlir:LinalgStructuredOpsIncGen": [
                     "MLIRLinalgStructuredOpsIncGenLib"
                 ],
+                "@llvm-project//mlir:QuantOps": ["MLIRQuantDialect"],
                 "@llvm-project//mlir:ShapeTransforms": ["MLIRShapeOpsTransforms"],
                 "@llvm-project//mlir:FromLLVMIRTranslation": ["MLIRTargetLLVMIRImport"],
                 "@llvm-project//mlir:ToLLVMIRTranslation": ["MLIRTargetLLVMIRExport"],

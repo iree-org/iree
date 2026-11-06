@@ -24,6 +24,7 @@
 #include <gtest/gtest.h>
 #include <atomic>
 
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/Support/raw_ostream.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
@@ -240,6 +241,24 @@ public:
             return failure();
           }
           func::CallOp::create(rewriter, op.getLoc(), "effects.token_if",
+                               TypeRange{}, ValueRange{});
+          rewriter.replaceOp(op, op.getOperand(0));
+          return success();
+        });
+    EXPECT_TRUE(succeeded(result));
+    // Calls a plain private function: no fence-capable submission.
+    result = registry.addSynchronousTokenCustomCall(
+        "test.effect.token_plain",
+        [](mlir::stablehlo::CustomCallOp op, PatternRewriter &rewriter) {
+          ModuleOp module = op->getParentOfType<ModuleOp>();
+          if (!module.lookupSymbol<func::FuncOp>("effects.token_plain")) {
+            OpBuilder::InsertionGuard guard(rewriter);
+            rewriter.setInsertionPointToStart(module.getBody());
+            func::FuncOp::create(rewriter, op.getLoc(), "effects.token_plain",
+                                 rewriter.getFunctionType({}, {}))
+                .setPrivate();
+          }
+          func::CallOp::create(rewriter, op.getLoc(), "effects.token_plain",
                                TypeRange{}, ValueRange{});
           rewriter.replaceOp(op, op.getOperand(0));
           return success();
@@ -1496,6 +1515,385 @@ TEST_F(TargetPipelineTest, EffectfulScalarHandlerDeclinesUnsupportedInputs) {
       }
     }
   )mlir");
+}
+
+TEST_F(TargetPipelineTest, LowersHostStreamingToAsyncImportsWithoutAWait) {
+  DialectRegistry dialects;
+  func::registerInlinerExtension(dialects);
+  MLIRContext context(dialects);
+  context.loadDialect<func::FuncDialect, mlir::stablehlo::StablehloDialect>();
+  auto module = parseSourceString<ModuleOp>(R"mlir(
+    module {
+      func.func @step(%token: !stablehlo.token)
+          -> (tensor<2x3xf32>, !stablehlo.token) {
+        %in:3 = "stablehlo.infeed"(%token) {infeed_config = "inputs"}
+            : (!stablehlo.token) -> (tensor<2x3xf32>, tensor<2x3xf32>, !stablehlo.token)
+        %sum = stablehlo.add %in#0, %in#1 : tensor<2x3xf32>
+        %t1 = "stablehlo.outfeed"(%sum, %in#2) {outfeed_config = "sums"}
+            : (tensor<2x3xf32>, !stablehlo.token) -> !stablehlo.token
+        %t2 = "stablehlo.send"(%sum, %t1) {
+          channel_handle = #stablehlo.channel_handle<handle = 7, type = 2>,
+          is_host_transfer = true
+        } : (tensor<2x3xf32>, !stablehlo.token) -> !stablehlo.token
+        %scale:2 = "stablehlo.recv"(%t2) {
+          channel_handle = #stablehlo.channel_handle<handle = 8, type = 3>,
+          is_host_transfer = true
+        } : (!stablehlo.token) -> (tensor<2x3xf32>, !stablehlo.token)
+        %scaled = stablehlo.multiply %sum, %scale#0 : tensor<2x3xf32>
+        return %scaled, %scale#1 : tensor<2x3xf32>, !stablehlo.token
+      }
+    }
+  )mlir",
+                                            &context);
+  ASSERT_TRUE(module);
+  TargetExtension extension;
+  ASSERT_TRUE(succeeded(runInputPipeline(*module, extension)));
+  ASSERT_TRUE(succeeded(verify(*module)));
+
+  MLIRContext *ctx = &context;
+  auto list = IREE::Util::ListType::get(IREE::Util::VariantType::get(ctx));
+  auto buffer = IREE::Util::BufferType::get(ctx);
+  auto i64 = IntegerType::get(ctx, 64);
+  auto functionType = [&](ArrayRef<Type> inputs, ArrayRef<Type> results) {
+    return FunctionType::get(ctx, inputs, results);
+  };
+  auto fence = IREE::HAL::FenceType::get(ctx);
+  const std::pair<StringRef, FunctionType> imports[] = {
+      {"stablehlo_io.infeed_async",
+       functionType({buffer, fence, fence}, {list})},
+      {"stablehlo_io.outfeed_async",
+       functionType({buffer, list, fence, fence}, {})},
+      {"stablehlo_io.send_async",
+       functionType({i64, i64, list, fence, fence}, {})},
+      {"stablehlo_io.recv_async",
+       functionType({i64, i64, fence, fence}, {list})},
+  };
+  for (auto [name, type] : imports) {
+    auto import = module->lookupSymbol<IREE::Util::FuncOp>(name);
+    ASSERT_TRUE(import) << name.str();
+    EXPECT_TRUE(import.isDeclaration());
+    EXPECT_TRUE(import->hasAttr("iree.abi.stub")) << name.str();
+    EXPECT_EQ(import.getFunctionType(), type) << name.str();
+  }
+
+  // The entry takes its invocation wait last and returns its completion last.
+  auto step = module->lookupSymbol<IREE::Util::FuncOp>("step");
+  ASSERT_TRUE(step);
+  FunctionType stepType = step.getFunctionType();
+  ASSERT_EQ(stepType.getNumInputs(), 2u);
+  EXPECT_EQ(stepType.getInput(0), fence);
+  EXPECT_TRUE(step.getArgAttr(1, "iree.abi.invocation_wait"));
+  ASSERT_EQ(stepType.getNumResults(), 3u);
+  EXPECT_TRUE(step.getResultAttr(2, "iree.abi.completion"));
+  SmallVector<StringRef> order;
+  step.walk([&](Operation *op) {
+    EXPECT_FALSE(isa<IREE::HAL::FenceAwaitOp>(op));
+    if (auto call = dyn_cast<IREE::Util::CallOp>(op)) {
+      order.push_back(call.getCallee());
+    }
+    EXPECT_NE(op->getName().getDialectNamespace(), "stablehlo");
+  });
+  EXPECT_EQ(order, (SmallVector<StringRef>{"stablehlo_io.infeed_async",
+                                           "stablehlo_io.outfeed_async",
+                                           "stablehlo_io.send_async",
+                                           "stablehlo_io.recv_async"}));
+}
+
+TEST_F(TargetPipelineTest, TokenOnlyHostStreamingKeepsTheImportSignatures) {
+  DialectRegistry dialects;
+  func::registerInlinerExtension(dialects);
+  MLIRContext context(dialects);
+  context.loadDialect<func::FuncDialect, mlir::stablehlo::StablehloDialect>();
+  auto module = parseSourceString<ModuleOp>(R"mlir(
+    module {
+      func.func @step(%token: !stablehlo.token) -> !stablehlo.token {
+        %t0 = "stablehlo.infeed"(%token) {infeed_config = "tick"}
+            : (!stablehlo.token) -> !stablehlo.token
+        %t1 = "stablehlo.outfeed"(%t0) {outfeed_config = "tock"}
+            : (!stablehlo.token) -> !stablehlo.token
+        %t2 = "stablehlo.send"(%t1) {
+          channel_handle = #stablehlo.channel_handle<handle = 7, type = 2>,
+          is_host_transfer = true
+        } : (!stablehlo.token) -> !stablehlo.token
+        %t3 = "stablehlo.recv"(%t2) {
+          channel_handle = #stablehlo.channel_handle<handle = 8, type = 3>,
+          is_host_transfer = true
+        } : (!stablehlo.token) -> !stablehlo.token
+        return %t3 : !stablehlo.token
+      }
+    }
+  )mlir",
+                                            &context);
+  ASSERT_TRUE(module);
+  TargetExtension extension;
+  ASSERT_TRUE(succeeded(runInputPipeline(*module, extension)));
+  ASSERT_TRUE(succeeded(verify(*module)));
+
+  MLIRContext *ctx = &context;
+  auto list = IREE::Util::ListType::get(IREE::Util::VariantType::get(ctx));
+  auto buffer = IREE::Util::BufferType::get(ctx);
+  auto i64 = IntegerType::get(ctx, 64);
+  auto functionType = [&](ArrayRef<Type> inputs, ArrayRef<Type> results) {
+    return FunctionType::get(ctx, inputs, results);
+  };
+  auto fence = IREE::HAL::FenceType::get(ctx);
+  const std::pair<StringRef, FunctionType> imports[] = {
+      {"stablehlo_io.infeed_async",
+       functionType({buffer, fence, fence}, {list})},
+      {"stablehlo_io.outfeed_async",
+       functionType({buffer, list, fence, fence}, {})},
+      {"stablehlo_io.send_async",
+       functionType({i64, i64, list, fence, fence}, {})},
+      {"stablehlo_io.recv_async",
+       functionType({i64, i64, fence, fence}, {list})},
+  };
+  for (auto [name, type] : imports) {
+    auto import = module->lookupSymbol<IREE::Util::FuncOp>(name);
+    ASSERT_TRUE(import) << name.str();
+    EXPECT_EQ(import.getFunctionType(), type) << name.str();
+  }
+}
+
+// Returns the fences |fence| joins, itself when it joins none.
+static SmallVector<Value> getJoinedFences(Value fence) {
+  SmallVector<Value> pending{fence};
+  llvm::DenseSet<Value> visited;
+  SmallVector<Value> leaves;
+  while (!pending.empty()) {
+    Value value = pending.pop_back_val();
+    if (!visited.insert(value).second) {
+      continue;
+    }
+    if (auto join = value.getDefiningOp<IREE::HAL::FenceJoinOp>()) {
+      llvm::append_range(pending, join.getFences());
+    } else {
+      leaves.push_back(value);
+    }
+  }
+  return leaves;
+}
+
+// Compiles |source| to the ABI phase and checks the call to the native
+// effects.token_if import in @step: its wait joins the signals of the outfeeds
+// whose configs are in |consumed| and none of |unrelated|, no host wait comes
+// before it, and its completion is awaited after it.
+static void expectSynchronousCallWaits(StringRef source,
+                                       ArrayRef<StringRef> consumed,
+                                       ArrayRef<StringRef> unrelated) {
+  DialectRegistry dialects;
+  func::registerInlinerExtension(dialects);
+  MLIRContext context(dialects);
+  context.loadDialect<func::FuncDialect, mlir::stablehlo::StablehloDialect>();
+  auto module = parseSourceString<ModuleOp>(source, &context);
+  ASSERT_TRUE(module);
+  TargetExtension extension;
+  ASSERT_TRUE(succeeded(runInputPipeline(*module, extension, "stablehlo", {},
+                                         IREEVMPipelinePhase::ABI)));
+
+  auto step = module->lookupSymbol<IREE::Util::FuncOp>("step");
+  ASSERT_TRUE(step);
+  llvm::StringMap<Value> outfeedSignals;
+  IREE::Util::CallOp effect;
+  bool awaitedBefore = false;
+  bool awaitedAfter = false;
+  step.walk([&](Operation *op) {
+    if (auto call = dyn_cast<IREE::Util::CallOp>(op)) {
+      if (call.getCallee() == "stablehlo_io.outfeed_async") {
+        auto config =
+            call.getOperand(0).getDefiningOp<IREE::Util::BufferConstantOp>();
+        ASSERT_TRUE(config);
+        outfeedSignals[cast<StringAttr>(config.getValue()).getValue()] =
+            call.getOperands().back();
+      } else if (call.getCallee() == "effects.token_if") {
+        effect = call;
+      }
+    } else if (auto await = dyn_cast<IREE::HAL::FenceAwaitOp>(op)) {
+      if (!effect) {
+        awaitedBefore = true;
+      } else if (llvm::is_contained(await.getFences(),
+                                    effect.getOperands().back())) {
+        awaitedAfter = true;
+      }
+    }
+  });
+  ASSERT_TRUE(effect);
+  EXPECT_FALSE(awaitedBefore);
+  EXPECT_TRUE(awaitedAfter);
+  ASSERT_EQ(effect.getNumOperands(), 2u);
+  SmallVector<Value> waits = getJoinedFences(effect.getOperand(0));
+  for (StringRef config : consumed) {
+    ASSERT_TRUE(outfeedSignals.contains(config)) << config.str();
+    EXPECT_TRUE(llvm::is_contained(waits, outfeedSignals[config]))
+        << config.str();
+  }
+  for (StringRef config : unrelated) {
+    ASSERT_TRUE(outfeedSignals.contains(config)) << config.str();
+    EXPECT_FALSE(llvm::is_contained(waits, outfeedSignals[config]))
+        << config.str();
+  }
+}
+
+TEST_F(TargetPipelineTest, HostTransferFeedsSynchronousTokenCallWait) {
+  expectSynchronousCallWaits(R"mlir(
+    module {
+      func.func @step(%x: tensor<2x3xf32>) {
+        %t = stablehlo.create_token : !stablehlo.token
+        %sent = "stablehlo.outfeed"(%x, %t) {outfeed_config = "before"}
+            : (tensor<2x3xf32>, !stablehlo.token) -> !stablehlo.token
+        %other = "stablehlo.outfeed"(%x, %t) {outfeed_config = "other"}
+            : (tensor<2x3xf32>, !stablehlo.token) -> !stablehlo.token
+        %done = "stablehlo.custom_call"(%sent) {
+          api_version = 4 : i32, backend_config = {},
+          call_target_name = "test.effect.token_if", has_side_effect = true
+        } : (!stablehlo.token) -> !stablehlo.token
+        return
+      }
+    }
+  )mlir",
+                             {"before"}, {"other"});
+}
+
+TEST_F(TargetPipelineTest, JoinedHostTransfersFeedSynchronousTokenCallWait) {
+  expectSynchronousCallWaits(R"mlir(
+    module {
+      func.func @step(%x: tensor<2x3xf32>, %y: tensor<4x5xf32>) {
+        %t = stablehlo.create_token : !stablehlo.token
+        %a = "stablehlo.outfeed"(%x, %t) {outfeed_config = "a"}
+            : (tensor<2x3xf32>, !stablehlo.token) -> !stablehlo.token
+        %b = "stablehlo.outfeed"(%y, %t) {outfeed_config = "b"}
+            : (tensor<4x5xf32>, !stablehlo.token) -> !stablehlo.token
+        %c = "stablehlo.outfeed"(%x, %t) {outfeed_config = "c"}
+            : (tensor<2x3xf32>, !stablehlo.token) -> !stablehlo.token
+        %both = stablehlo.after_all %a, %b : !stablehlo.token
+        %done = "stablehlo.custom_call"(%both) {
+          api_version = 4 : i32, backend_config = {},
+          call_target_name = "test.effect.token_if", has_side_effect = true
+        } : (!stablehlo.token) -> !stablehlo.token
+        return
+      }
+    }
+  )mlir",
+                             {"a", "b"}, {"c"});
+}
+
+TEST_F(TargetPipelineTest, SynchronousCallWithoutTransfersSharesWaitingImport) {
+  expectSynchronousCallWaits(R"mlir(
+    module {
+      func.func @step(%x: tensor<2x3xf32>) {
+        %t = stablehlo.create_token : !stablehlo.token
+        %sent = "stablehlo.outfeed"(%x, %t) {outfeed_config = "before"}
+            : (tensor<2x3xf32>, !stablehlo.token) -> !stablehlo.token
+        %done = "stablehlo.custom_call"(%sent) {
+          api_version = 4 : i32, backend_config = {},
+          call_target_name = "test.effect.token_if", has_side_effect = true
+        } : (!stablehlo.token) -> !stablehlo.token
+        return
+      }
+      func.func @plain() {
+        %t = stablehlo.create_token : !stablehlo.token
+        %done = "stablehlo.custom_call"(%t) {
+          api_version = 4 : i32, backend_config = {},
+          call_target_name = "test.effect.token_if", has_side_effect = true
+        } : (!stablehlo.token) -> !stablehlo.token
+        return
+      }
+    }
+  )mlir",
+                             {"before"}, {});
+}
+
+// Runs the input pipeline on |source| and expects it to fail with |message|
+// among its diagnostics.
+static void expectInputDiagnostic(StringRef source, StringRef message) {
+  DialectRegistry dialects;
+  func::registerInlinerExtension(dialects);
+  MLIRContext context(dialects);
+  context.loadDialect<func::FuncDialect, mlir::stablehlo::StablehloDialect>();
+  auto module = parseSourceString<ModuleOp>(source, &context);
+  ASSERT_TRUE(module);
+  SmallVector<std::string> messages;
+  ScopedDiagnosticHandler handler(&context, [&](Diagnostic &diagnostic) {
+    messages.push_back(diagnostic.str());
+    return success();
+  });
+  TargetExtension extension;
+  EXPECT_TRUE(failed(runInputPipeline(*module, extension)));
+  EXPECT_TRUE(llvm::is_contained(messages, message))
+      << llvm::join(messages, "\n");
+}
+
+TEST_F(TargetPipelineTest,
+       HostTransferBesideSynchronousCallWithoutFenceImportIsDiagnosed) {
+  expectInputDiagnostic(R"mlir(
+    module {
+      func.func @step(%x: tensor<2x3xf32>) {
+        %t = stablehlo.create_token : !stablehlo.token
+        %sent = "stablehlo.outfeed"(%x, %t) {outfeed_config = "before"}
+            : (tensor<2x3xf32>, !stablehlo.token) -> !stablehlo.token
+        %done = "stablehlo.custom_call"(%sent) {
+          api_version = 4 : i32, backend_config = {},
+          call_target_name = "test.effect.token_plain", has_side_effect = true
+        } : (!stablehlo.token) -> !stablehlo.token
+        return
+      }
+    }
+  )mlir",
+                        "synchronous token custom call "
+                        "'test.effect.token_plain' cannot wait on host "
+                        "transfers: its handler must call one coarse-fences "
+                        "import");
+}
+
+TEST_F(TargetPipelineTest,
+       HostTransferInTokenSignatureBesideSynchronousCallIsDiagnosed) {
+  expectInputDiagnostic(R"mlir(
+    module {
+      func.func private @send(%t: !stablehlo.token, %x: tensor<2x3xf32>)
+          -> !stablehlo.token {
+        %sent = "stablehlo.outfeed"(%x, %t) {outfeed_config = "before"}
+            : (tensor<2x3xf32>, !stablehlo.token) -> !stablehlo.token
+        %done = "stablehlo.custom_call"(%sent) {
+          api_version = 4 : i32, backend_config = {},
+          call_target_name = "test.effect.token_if", has_side_effect = true
+        } : (!stablehlo.token) -> !stablehlo.token
+        return %done : !stablehlo.token
+      }
+      func.func @step(%x: tensor<2x3xf32>) {
+        %t = stablehlo.create_token : !stablehlo.token
+        %done = func.call @send(%t, %x)
+            : (!stablehlo.token, tensor<2x3xf32>) -> !stablehlo.token
+        return
+      }
+    }
+  )mlir",
+                        "host transfers cannot share a function that has "
+                        "token arguments or results with a synchronous token "
+                        "custom call");
+}
+
+TEST_F(TargetPipelineTest, HostTransferTokenPassedToClosureCallIsDiagnosed) {
+  expectInputDiagnostic(R"mlir(
+    module {
+      func.func private @effect(%t: !stablehlo.token) -> !stablehlo.token {
+        %done = "stablehlo.custom_call"(%t) {
+          api_version = 4 : i32, backend_config = {},
+          call_target_name = "test.effect.token_if", has_side_effect = true
+        } : (!stablehlo.token) -> !stablehlo.token
+        return %done : !stablehlo.token
+      }
+      func.func @step(%x: tensor<2x3xf32>) {
+        %t = stablehlo.create_token : !stablehlo.token
+        %sent = "stablehlo.outfeed"(%x, %t) {outfeed_config = "before"}
+            : (tensor<2x3xf32>, !stablehlo.token) -> !stablehlo.token
+        %done = func.call @effect(%sent)
+            : (!stablehlo.token) -> !stablehlo.token
+        return
+      }
+    }
+  )mlir",
+                        "host transfers cannot share a function with a call "
+                        "that passes tokens within a synchronous token "
+                        "closure");
 }
 
 } // namespace

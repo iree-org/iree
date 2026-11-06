@@ -39,6 +39,7 @@
 #include "mlir/Dialect/MLProgram/IR/MLProgram.h"
 #include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
+#include "mlir/Dialect/Quant/IR/QuantTypes.h"
 #include "mlir/Dialect/SCF/Transforms/Patterns.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/IR/BuiltinTypes.h"
@@ -845,6 +846,24 @@ static LogicalResult verifyTokenArgumentWaits(func::FuncOp function) {
   return success();
 }
 
+static bool isHostTransferValue(Type type) {
+  auto tensorType = dyn_cast<RankedTensorType>(type);
+  return isa<mlir::stablehlo::TokenType>(type) ||
+         (tensorType &&
+          !isa<quant::QuantizedType>(tensorType.getElementType()));
+}
+
+static LogicalResult validateInputHostTransfer(Operation *op) {
+  auto infeed = dyn_cast<mlir::stablehlo::InfeedOp>(op);
+  if ((infeed && infeed.getLayout()) ||
+      !llvm::all_of(op->getOperandTypes(), isHostTransferValue) ||
+      !llvm::all_of(op->getResultTypes(), isHostTransferValue)) {
+    return op->emitError("host transfers support unquantized ranked tensors "
+                         "and no infeed layout");
+  }
+  return success();
+}
+
 // Validate function boundaries and metadata before completion threading or type
 // conversion changes the signature.
 static LogicalResult validateInputFunction(func::FuncOp function,
@@ -948,19 +967,22 @@ struct ConvertStableHloToIreeInputDialects final
     WalkResult transferValidation = getOperation()->walk([](Operation *op) {
       auto send = dyn_cast<mlir::stablehlo::SendOp>(op);
       auto recv = dyn_cast<mlir::stablehlo::RecvOp>(op);
+      if (isStableHLOHostStreamingOp(op)) {
+        return failed(validateInputHostTransfer(op)) ? WalkResult::interrupt()
+                                                     : WalkResult::advance();
+      }
       if (!send && !recv) {
         return WalkResult::advance();
-      }
-      if ((send && send.getIsHostTransfer()) ||
-          (recv && recv.getIsHostTransfer())) {
-        op->emitOpError("host transfers require the host-streaming lowering");
-        return WalkResult::interrupt();
       }
       return failed(verifyPeerTransfer(op)) ? WalkResult::interrupt()
                                             : WalkResult::advance();
     });
     if (transferValidation.wasInterrupted() ||
         failed(flattenMeshAxesReplicaGroups(getOperation()))) {
+      return signalPassFailure();
+    }
+
+    if (failed(threadHostTransferCompletion(getOperation()))) {
       return signalPassFailure();
     }
 
@@ -989,6 +1011,8 @@ struct ConvertStableHloToIreeInputDialects final
                                                    &patterns);
     populateStableHloAsyncConversionPatterns(context, *typeConverter,
                                              &patterns);
+    populateStableHloHostTransferConversionPatterns(context, *typeConverter,
+                                                    &patterns);
     // TODO(#12678): Handle remaining complex ops.
     // TODO(*): expose patterns that do this much better from
     //          iree/compiler/Dialect/Util/Transforms/ConvertPrimitiveType.cpp
@@ -1070,6 +1094,9 @@ struct ConvertStableHloToIreeInputDialects final
 
     awaitTokenArguments(getOperation());
     awaitDroppedTransfers(getOperation());
+    if (failed(consolidateLoopCarriedFences(getOperation()))) {
+      return signalPassFailure();
+    }
 
     // Drop module/function attributes now that they are no longer required.
     stripFrontendAttrs(getOperation());

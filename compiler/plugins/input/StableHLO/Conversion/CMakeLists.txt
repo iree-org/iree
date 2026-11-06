@@ -54,6 +54,7 @@ iree_cc_library(
     "CheckVHLOStableHloMixUsage.cpp"
     "ConvertAsync.cpp"
     "ConvertCollectives.cpp"
+    "ConvertHostTransfers.cpp"
     "DynamicShapeOps.cpp"
     "InlineShapeAssertionHelpers.cpp"
     "LegalizeControlFlow.cpp"
@@ -68,6 +69,7 @@ iree_cc_library(
     "VerifyUnresolvedAliases.cpp"
   DEPS
     ::BufferTargets
+    ::CarriedFenceAnalysis
     ::HALUtils
     ::PaddingUtils
     ::PassHeaders
@@ -96,6 +98,7 @@ iree_cc_library(
     MLIRMLProgramDialect
     MLIRMathDialect
     MLIRMemRefDialect
+    MLIRQuantDialect
     MLIRSCFDialect
     MLIRSCFTransforms
     MLIRShapeDialect
@@ -386,6 +389,27 @@ iree_cc_library(
     iree::compiler::Dialect::Stream::IR
     iree::compiler::Dialect::Util::IR
     iree::compiler::Utils::ComplexScalarProjection
+  PUBLIC
+)
+
+iree_cc_library(
+  NAME
+    CarriedFenceAnalysis
+  HDRS
+    "CarriedFenceAnalysis.h"
+  SRCS
+    "CarriedFenceAnalysis.cpp"
+  DEPS
+    LLVMSupport
+    MLIRAnalysis
+    MLIRArithDialect
+    MLIRControlFlowInterfaces
+    MLIRFunctionInterfaces
+    MLIRIR
+    MLIRSCFDialect
+    iree::compiler::Dialect::Flow::IR
+    iree::compiler::Dialect::HAL::IR
+    iree::compiler::Dialect::Util::IR
   PUBLIC
 )
 

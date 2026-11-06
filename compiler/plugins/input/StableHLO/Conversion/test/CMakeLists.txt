@@ -43,6 +43,8 @@ iree_lit_test_suite(
     "dynamic_reshape.mlir"
     "dynamic_shape_ops.mlir"
     "einsum.mlir"
+    "host_transfers.mlir"
+    "host_transfers_pipeline.mlir"
     "inline_shape_assertion_helpers.mlir"
     "legalize_chlo_decomposition.mlir"
     "legalize_chlo_no_broadcast.mlir"
@@ -396,6 +398,56 @@ iree_cc_library(
     iree::compiler::plugins::input::StableHLO::Conversion::TargetRegistry
   TESTONLY
   PUBLIC
+)
+
+iree_cc_test(
+  NAME
+    CarriedFenceAnalysisTest
+  SRCS
+    "CarriedFenceAnalysisTest.cpp"
+  DEPS
+    LLVMSupport
+    MLIRArithDialect
+    MLIRControlFlowDialect
+    MLIRFuncDialect
+    MLIRIR
+    MLIRParser
+    MLIRSCFDialect
+    gmock
+    gtest
+    iree::compiler::Dialect::Flow::IR
+    iree::compiler::Dialect::HAL::IR::HALDialect
+    iree::compiler::Dialect::Util::IR
+    iree::compiler::plugins::input::StableHLO::Conversion::CarriedFenceAnalysis
+    iree::compiler::plugins::input::StableHLO::Conversion::PassHeaders
+    iree::compiler::plugins::input::StableHLO::Conversion::StableHLOLegalization
+    iree::testing::gtest_main
+)
+
+iree_cc_test(
+  NAME
+    HostTransferCompletionTest
+  SRCS
+    "HostTransferCompletionTest.cpp"
+  DEPS
+    LLVMSupport
+    MLIRArithDialect
+    MLIRControlFlowDialect
+    MLIRFuncDialect
+    MLIRIR
+    MLIRParser
+    MLIRPass
+    MLIRSCFDialect
+    StablehloOps
+    gmock
+    gtest
+    iree::compiler::Dialect::Flow::IR
+    iree::compiler::Dialect::HAL::IR
+    iree::compiler::Dialect::HAL::IR::HALDialect
+    iree::compiler::Dialect::Util::IR
+    iree::compiler::plugins::input::StableHLO::Conversion::PassHeaders
+    iree::compiler::plugins::input::StableHLO::Conversion::StableHLOLegalization
+    iree::testing::gtest_main
 )
 
 iree_cc_test(

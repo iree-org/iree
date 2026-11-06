@@ -141,7 +141,8 @@ iree_hal_heap_allocator_query_buffer_compatibility(
   iree_hal_buffer_compatibility_t compatibility =
       IREE_HAL_BUFFER_COMPATIBILITY_ALLOCATABLE |
       IREE_HAL_BUFFER_COMPATIBILITY_IMPORTABLE |
-      IREE_HAL_BUFFER_COMPATIBILITY_EXPORTABLE;
+      IREE_HAL_BUFFER_COMPATIBILITY_EXPORTABLE |
+      IREE_HAL_BUFFER_COMPATIBILITY_QUEUE_HEAP_BUFFER;
 
   // Buffers can only be used on the queue if they are device visible.
   // This is not a strict requirement of heap buffers but matches devices that

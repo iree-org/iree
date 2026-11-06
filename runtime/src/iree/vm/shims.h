@@ -217,6 +217,27 @@ IREE_VM_ABI_FIXED_STRUCT(II, {
   int64_t i1;
 });
 
+IREE_VM_ABI_FIXED_STRUCT(IIr, {
+  int64_t i0;
+  int64_t i1;
+  iree_vm_ref_t r2;
+});
+
+IREE_VM_ABI_FIXED_STRUCT(IIrr, {
+  int64_t i0;
+  int64_t i1;
+  iree_vm_ref_t r2;
+  iree_vm_ref_t r3;
+});
+
+IREE_VM_ABI_FIXED_STRUCT(IIrrr, {
+  int64_t i0;
+  int64_t i1;
+  iree_vm_ref_t r2;
+  iree_vm_ref_t r3;
+  iree_vm_ref_t r4;
+});
+
 IREE_VM_ABI_FIXED_STRUCT(IIi, {
   int64_t i0;
   int64_t i1;
@@ -903,6 +924,11 @@ IREE_VM_ABI_DECLARE_SHIM(irII, rr);
 IREE_VM_ABI_DECLARE_SHIM(iiICrID, rI);
 IREE_VM_ABI_DECLARE_SHIM(v, i);
 IREE_VM_ABI_DECLARE_SHIM(v, r);
+IREE_VM_ABI_DECLARE_SHIM(II, r);
+IREE_VM_ABI_DECLARE_SHIM(IIr, v);
+IREE_VM_ABI_DECLARE_SHIM(IIrr, r);
+IREE_VM_ABI_DECLARE_SHIM(IIrrr, v);
+IREE_VM_ABI_DECLARE_SHIM(rrrr, v);
 IREE_VM_ABI_DECLARE_SHIM(v, v);
 
 #ifdef __cplusplus

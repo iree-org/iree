@@ -1526,6 +1526,8 @@ void SetupHalBindings(nanobind::module_ m) {
       .value("EXPORTABLE", IREE_HAL_BUFFER_COMPATIBILITY_EXPORTABLE)
       .value("QUEUE_TRANSFER", IREE_HAL_BUFFER_COMPATIBILITY_QUEUE_TRANSFER)
       .value("QUEUE_DISPATCH", IREE_HAL_BUFFER_COMPATIBILITY_QUEUE_DISPATCH)
+      .value("QUEUE_HEAP_BUFFER",
+             IREE_HAL_BUFFER_COMPATIBILITY_QUEUE_HEAP_BUFFER)
       .export_values();
 
   py::enum_<enum iree_hal_buffer_usage_bits_t>(m, "BufferUsage",

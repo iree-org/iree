@@ -134,6 +134,19 @@ class DeviceHalTest(unittest.TestCase):
             "should be exportable",
         )
 
+    def testHeapBuffersAreQueueCompatible(self):
+        compat = self.allocator.query_buffer_compatibility(
+            memory_type=iree.runtime.MemoryType.HOST_LOCAL
+            | iree.runtime.MemoryType.DEVICE_VISIBLE,
+            allowed_usage=iree.runtime.BufferUsage.TRANSFER,
+            intended_usage=iree.runtime.BufferUsage.TRANSFER,
+            allocation_size=64,
+        )
+        self.assertTrue(
+            compat & int(iree.runtime.BufferCompatibility.QUEUE_HEAP_BUFFER)
+        )
+        self.assertTrue(compat & int(iree.runtime.BufferCompatibility.QUEUE_TRANSFER))
+
     def testAllocateBuffer(self):
         buffer = self.allocator.allocate_buffer(
             memory_type=iree.runtime.MemoryType.DEVICE_LOCAL,

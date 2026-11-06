@@ -58,6 +58,7 @@ iree_compiler_cc_library(
         "CheckVHLOStableHloMixUsage.cpp",
         "ConvertAsync.cpp",
         "ConvertCollectives.cpp",
+        "ConvertHostTransfers.cpp",
         "DynamicShapeOps.cpp",
         "InlineShapeAssertionHelpers.cpp",
         "LegalizeControlFlow.cpp",
@@ -73,6 +74,7 @@ iree_compiler_cc_library(
     ],
     deps = [
         ":BufferTargets",
+        ":CarriedFenceAnalysis",
         ":HALUtils",
         ":PaddingUtils",
         ":PassHeaders",
@@ -112,6 +114,7 @@ iree_compiler_cc_library(
         "@llvm-project//mlir:MLProgramDialect",
         "@llvm-project//mlir:MathDialect",
         "@llvm-project//mlir:MemRefDialect",
+        "@llvm-project//mlir:QuantOps",
         "@llvm-project//mlir:SCFDialect",
         "@llvm-project//mlir:SCFTransforms",
         "@llvm-project//mlir:ShapeDialect",
@@ -377,5 +380,23 @@ iree_compiler_cc_library(
         "@llvm-project//mlir:TransformUtils",
         "@llvm-project//mlir:Transforms",
         "@stablehlo//:stablehlo_ops",
+    ],
+)
+
+iree_compiler_cc_library(
+    name = "CarriedFenceAnalysis",
+    srcs = ["CarriedFenceAnalysis.cpp"],
+    hdrs = ["CarriedFenceAnalysis.h"],
+    deps = [
+        "//compiler/src/iree/compiler/Dialect/Flow/IR",
+        "//compiler/src/iree/compiler/Dialect/HAL/IR",
+        "//compiler/src/iree/compiler/Dialect/Util/IR",
+        "@llvm-project//llvm:Support",
+        "@llvm-project//mlir:Analysis",
+        "@llvm-project//mlir:ArithDialect",
+        "@llvm-project//mlir:ControlFlowInterfaces",
+        "@llvm-project//mlir:FunctionInterfaces",
+        "@llvm-project//mlir:IR",
+        "@llvm-project//mlir:SCFDialect",
     ],
 )

@@ -344,3 +344,68 @@ endif()
 """,
     inline = True,
 )
+
+iree_bytecode_module(
+    name = "host_streaming_module",
+    testonly = True,
+    src = "host_streaming.mlir",
+    c_identifier = "iree_tests_e2e_native_bindings_host_streaming",
+    flags = [
+        "--iree-hal-target-backends=llvm-cpu",
+        "--iree-llvmcpu-target-cpu=generic",
+    ],
+)
+
+iree_runtime_cc_binary(
+    name = "host_streaming_test",
+    testonly = True,
+    srcs = ["host_streaming_test.cc"],
+    deps = [
+        ":host_streaming_module_c",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/hal",
+        "//runtime/src/iree/hal/drivers",
+        "//runtime/src/iree/modules/hal:types",
+        "//runtime/src/iree/modules/stablehlo_io",
+        "//runtime/src/iree/runtime",
+        "//runtime/src/iree/vm",
+    ],
+)
+
+native_test(
+    name = "host_streaming_test_run",
+    src = ":host_streaming_test",
+)
+
+iree_bytecode_module(
+    name = "effect_after_transfer_module",
+    testonly = True,
+    src = "effect_after_transfer.mlir",
+    c_identifier = "iree_tests_e2e_native_bindings_effect_after_transfer",
+    flags = [
+        "--iree-hal-target-backends=llvm-cpu",
+        "--iree-llvmcpu-target-cpu=generic",
+    ],
+)
+
+iree_runtime_cc_binary(
+    name = "effect_after_transfer_test",
+    testonly = True,
+    srcs = ["effect_after_transfer_test.cc"],
+    deps = [
+        ":effect_after_transfer_module_c",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/hal",
+        "//runtime/src/iree/hal/drivers",
+        "//runtime/src/iree/modules/hal:types",
+        "//runtime/src/iree/modules/stablehlo_io",
+        "//runtime/src/iree/runtime",
+        "//runtime/src/iree/vm",
+        "//runtime/src/iree/vm:cc",
+    ],
+)
+
+native_test(
+    name = "effect_after_transfer_test_run",
+    src = ":effect_after_transfer_test",
+)

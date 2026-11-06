@@ -89,6 +89,13 @@ enum iree_hal_buffer_compatibility_bits_t {
   // Indicates that the buffer can be used as an input/output to a dispatch.
   IREE_HAL_BUFFER_COMPATIBILITY_QUEUE_DISPATCH = 1u << 11,
 
+  // Indicates that device queues accept generic host heap buffers created by
+  // iree_hal_heap_buffer_wrap with the queried parameters, without a native
+  // buffer import. Queue usage still requires QUEUE_TRANSFER/QUEUE_DISPATCH.
+  // An unset bit makes no such promise, even for unified or host-visible
+  // memory.
+  IREE_HAL_BUFFER_COMPATIBILITY_QUEUE_HEAP_BUFFER = 1u << 12,
+
   // Indicates that buffers allocated this way may have much lower performance
   // than others. An example would be a buffer that must be allocated in host
   // memory and accessed by the device over the PCI bus as compared to device

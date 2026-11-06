@@ -276,4 +276,81 @@ if(IREE_BUILD_TESTS AND IREE_EXPERIMENTAL_COMPILER_DYNAMIC_PLUGINS AND
   )
 endif()
 
+iree_bytecode_module(
+  NAME
+    host_streaming_module
+  SRC
+    "host_streaming.mlir"
+  C_IDENTIFIER
+    "iree_tests_e2e_native_bindings_host_streaming"
+  FLAGS
+    "--iree-hal-target-backends=llvm-cpu"
+    "--iree-llvmcpu-target-cpu=generic"
+  TESTONLY
+  PUBLIC
+)
+
+iree_cc_binary(
+  NAME
+    host_streaming_test
+  SRCS
+    "host_streaming_test.cc"
+  DEPS
+    ::host_streaming_module_c
+    iree::base
+    iree::hal
+    iree::hal::drivers
+    iree::modules::hal::types
+    iree::modules::stablehlo_io
+    iree::runtime
+    iree::vm
+  TESTONLY
+)
+
+iree_native_test(
+  NAME
+    "host_streaming_test_run"
+  SRC
+    ::host_streaming_test
+)
+
+iree_bytecode_module(
+  NAME
+    effect_after_transfer_module
+  SRC
+    "effect_after_transfer.mlir"
+  C_IDENTIFIER
+    "iree_tests_e2e_native_bindings_effect_after_transfer"
+  FLAGS
+    "--iree-hal-target-backends=llvm-cpu"
+    "--iree-llvmcpu-target-cpu=generic"
+  TESTONLY
+  PUBLIC
+)
+
+iree_cc_binary(
+  NAME
+    effect_after_transfer_test
+  SRCS
+    "effect_after_transfer_test.cc"
+  DEPS
+    ::effect_after_transfer_module_c
+    iree::base
+    iree::hal
+    iree::hal::drivers
+    iree::modules::hal::types
+    iree::modules::stablehlo_io
+    iree::runtime
+    iree::vm
+    iree::vm::cc
+  TESTONLY
+)
+
+iree_native_test(
+  NAME
+    "effect_after_transfer_test_run"
+  SRC
+    ::effect_after_transfer_test
+)
+
 ### BAZEL_TO_CMAKE_PRESERVES_ALL_CONTENT_BELOW_THIS_LINE ###
