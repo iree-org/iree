@@ -17,6 +17,9 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/iterator_range.h"
 #include "llvm/Support/Debug.h"
+#include "mlir/Analysis/DataFlow/DeadCodeAnalysis.h"
+#include "mlir/Analysis/DataFlow/IntegerRangeAnalysis.h"
+#include "mlir/Analysis/DataFlowFramework.h"
 #include "mlir/Analysis/Liveness.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/IR/AsmState.h"
@@ -1112,8 +1115,11 @@ lookupPackResourceConfig(IREE::Stream::AffinityAttr affinityAttr,
 // A local transient value that needs a range within a transient slab.
 struct TransientValue {
   Value value;
-  // Size of the value in bytes; may be static or dynamic.
+  // Size of the slice reserved for the value in bytes: its exact size or, for
+  // a dynamic size, a proven upper bound; may be static or dynamic.
   Value allocationSize;
+  // Exact size of the value in bytes, which its resource range covers.
+  Value exactSize;
   // Inclusive lifetime interval of the value within the execution region.
   int64_t lifetimeStart;
   int64_t lifetimeEnd;
@@ -1182,6 +1188,96 @@ assignToTransientSlab(const TransientValue &transientValue,
   slab->values.push_back(transientValue);
 }
 
+// Upper bounds of transient sizes from integer range analysis.
+class TransientSizeBounds {
+public:
+  // Records the bound of every resource in an execution region before
+  // allocation rewrites the IR; the solver's states are keyed by values that
+  // the rewrites erase and reuse.
+  explicit TransientSizeBounds(Operation *rootOp) {
+    DataFlowSolver solver;
+    solver.load<mlir::dataflow::DeadCodeAnalysis>();
+    solver.load<mlir::dataflow::IntegerRangeAnalysis>();
+    bool analyzed = succeeded(solver.initializeAndRun(rootOp));
+    rootOp->walk([&](IREE::Stream::AsyncExecuteOp executeOp) {
+      executeOp.getBody().walk([&](Operation *op) {
+        for (Value result : op->getResults()) {
+          if (!isa<IREE::Stream::ResourceType>(result.getType())) {
+            continue;
+          }
+          Value size = IREE::Util::SizeAwareTypeInterface::findSizeValue(
+              result, executeOp->getBlock(), Block::iterator(executeOp));
+          if (std::optional<uint64_t> bound =
+                  getUpperBound(solver, analyzed, size)) {
+            bounds[result] = *bound;
+          }
+        }
+      });
+    });
+  }
+
+  // Returns the largest size |resource| can take, or nullopt when no finite
+  // bound below the full index range is known.
+  std::optional<uint64_t> getUpperBound(Value resource) const {
+    auto it = bounds.find(resource);
+    if (it == bounds.end()) {
+      return std::nullopt;
+    }
+    return it->second;
+  }
+
+private:
+  static std::optional<uint64_t> getUpperBound(const DataFlowSolver &solver,
+                                               bool analyzed, Value size) {
+    if (!size) {
+      return std::nullopt;
+    }
+    APInt constant;
+    if (matchPattern(size, m_ConstantInt(&constant))) {
+      return constant.getZExtValue();
+    }
+    if (!analyzed) {
+      return std::nullopt;
+    }
+    auto *state =
+        solver.lookupState<mlir::dataflow::IntegerValueRangeLattice>(size);
+    if (!state || state->getValue().isUninitialized()) {
+      return std::nullopt;
+    }
+    APInt umax = state->getValue().getValue().umax();
+    if (umax.getActiveBits() > 62) {
+      return std::nullopt;
+    }
+    return umax.getZExtValue();
+  }
+
+  DenseMap<Value, uint64_t> bounds;
+};
+
+// Returns the size of the pack slice for a transient of |exactSize|: the
+// proven upper bound of a dynamic size, aligned as the slab layout aligns
+// slices, so that slab assignment can size and limit the slab statically.
+// Returns |exactSize| when it is static, when no bound is known, or when the
+// bound exceeds the max allocation size, which no slab can hold anyway.
+static Value
+getTransientSliceSize(Value transient, Value exactSize,
+                      const TransientSizeBounds *bounds,
+                      IREE::Stream::ResourceConfigAttr resourceConfig,
+                      OpBuilder &externalBuilder) {
+  if (!bounds || matchPattern(exactSize, m_Constant())) {
+    return exactSize;
+  }
+  std::optional<uint64_t> bound = bounds->getUpperBound(transient);
+  int64_t maxAllocationSize = getMaxAllocationSizeOrUnlimited(resourceConfig);
+  if (!bound || *bound > static_cast<uint64_t>(maxAllocationSize)) {
+    return exactSize;
+  }
+  uint64_t capacity =
+      llvm::alignTo(*bound, resourceConfig.getMinBufferRangeAlignment());
+  return arith::ConstantIndexOp::create(externalBuilder, exactSize.getLoc(),
+                                        capacity);
+}
+
 // Performs allocation for all local transients in the execution region (those
 // !stream.resource<transient> values that don't escape). Transients are packed
 // into one or more slabs such that no slab exceeds the max allocation size of
@@ -1189,13 +1285,16 @@ assignToTransientSlab(const TransientValue &transientValue,
 // |externalBuilder| and mappings added to |scope|.
 static SmallVector<TransientAllocation>
 allocateLocalTransients(IREE::Stream::AsyncExecuteOp executeOp,
-                        AllocationScope &scope, OpBuilder &externalBuilder) {
+                        AllocationScope &scope, OpBuilder &externalBuilder,
+                        const TransientSizeBounds *bounds) {
   // Track which values we've already reserved. This makes it easier to early-
   // exit on aliased values.
   SmallPtrSet<Value, 16> coveredValues;
 
   // Gather all of the transient values we need to allocate buffers for.
   SmallVector<TransientValue> transientValues;
+  auto resourceConfig =
+      lookupPackResourceConfig(executeOp.getAffinityAttr(), executeOp);
   auto livenessIntervals = computeExecutionRegionLivenessIntervals(
       executeOp, scope.getValueAliases());
   for (auto valueInterval : livenessIntervals) {
@@ -1220,8 +1319,10 @@ allocateLocalTransients(IREE::Stream::AsyncExecuteOp executeOp,
     auto allocationSize = IREE::Util::SizeAwareTypeInterface::findSizeValue(
         value, executeOp->getBlock(), Block::iterator(executeOp));
     assert(allocationSize && "must have computable size");
-    transientValues.push_back(
-        {value, allocationSize, valueInterval.start, valueInterval.end});
+    Value sliceSize = getTransientSliceSize(value, allocationSize, bounds,
+                                            resourceConfig, externalBuilder);
+    transientValues.push_back({value, sliceSize, allocationSize,
+                               valueInterval.start, valueInterval.end});
 
     // Mark as covered so we don't allocate it again.
     scope.forEachResourceAlias(
@@ -1237,8 +1338,6 @@ allocateLocalTransients(IREE::Stream::AsyncExecuteOp executeOp,
     return std::make_pair(lhs.lifetimeStart, lhs.lifetimeEnd) <
            std::make_pair(rhs.lifetimeStart, rhs.lifetimeEnd);
   });
-  auto resourceConfig =
-      lookupPackResourceConfig(executeOp.getAffinityAttr(), executeOp);
   SmallVector<TransientSlab, 1> slabs;
   for (auto &transientValue : transientValues) {
     assignToTransientSlab(transientValue, resourceConfig, slabs);
@@ -1285,12 +1384,13 @@ allocateLocalTransients(IREE::Stream::AsyncExecuteOp executeOp,
     allocation.capturedArg = executeOp.getBody().front().addArgument(
         allocation.reservation.getType(), allocation.reservation.getLoc());
 
-    // Map values to their ranges within the slab.
-    for (auto [transientValue, offset, length] :
-         llvm::zip_equal(slab.values, packOp.getPackedOffsets(),
-                         packOp.getDynamicSliceSizes())) {
-      auto resourceRange = ResourceRange(
-          allocation.capturedArg, allocation.reservationSize, offset, length);
+    // Map values to their ranges within the slab. A bounded slice may be
+    // larger than its value; the range covers the exact size.
+    for (auto [transientValue, offset] :
+         llvm::zip_equal(slab.values, packOp.getPackedOffsets())) {
+      auto resourceRange =
+          ResourceRange(allocation.capturedArg, allocation.reservationSize,
+                        offset, transientValue.exactSize);
       scope.mapResourceRange(transientValue.value, resourceRange,
                              asmState.get());
     }
@@ -1834,7 +1934,8 @@ static bool isExecutedOnce(Operation *op) {
 // |executeOp| region. IR will be inserted around the op in its parent block.
 static LogicalResult
 allocateExecutionRegion(IREE::Stream::AsyncExecuteOp executeOp,
-                        AffinityAnalysis &affinityAnalysis) {
+                        AffinityAnalysis &affinityAnalysis,
+                        const TransientSizeBounds *bounds) {
   LLVM_DEBUG(llvm::dbgs() << "[[ Allocating execution region ]]\n");
 
   AllocationScope scope(executeOp);
@@ -2122,7 +2223,7 @@ allocateExecutionRegion(IREE::Stream::AsyncExecuteOp executeOp,
   // max allocation size requires it) and each slab is reserved as one.
   // Note that not all regions need transients.
   auto transientAllocations =
-      allocateLocalTransients(executeOp, scope, externalBuilder);
+      allocateLocalTransients(executeOp, scope, externalBuilder, bounds);
   for (auto &transientAllocation : transientAllocations) {
     auto awaitTimepoint = transientAllocation.awaitTimepoint;
     auto reservation = transientAllocation.reservation;
@@ -2382,8 +2483,10 @@ convertAsyncParameterScatterOp(IREE::Stream::AsyncParameterScatterOp asyncOp) {
 // --iree-stream-schedule-allocation
 //===----------------------------------------------------------------------===//
 
-struct ScheduleAllocationPass
+struct ScheduleAllocationPass final
     : IREE::Stream::impl::ScheduleAllocationPassBase<ScheduleAllocationPass> {
+  using Base::Base;
+
   void runOnOperation() override {
     mlir::ModuleOp moduleOp = getOperation();
 
@@ -2392,6 +2495,11 @@ struct ScheduleAllocationPass
       llvm::errs() << "affinity analysis failed to converge; the input IR may "
                       "not be correct\n";
       return signalPassFailure();
+    }
+
+    std::optional<TransientSizeBounds> bounds;
+    if (boundTransients) {
+      bounds.emplace(moduleOp);
     }
 
     for (auto &parentOp : llvm::make_early_inc_range(moduleOp.getOps())) {
@@ -2411,7 +2519,8 @@ struct ScheduleAllocationPass
       for (auto op : operations) {
         if (failed(TypeSwitch<Operation *, LogicalResult>(op)
                        .Case([&](IREE::Stream::AsyncExecuteOp op) {
-                         return allocateExecutionRegion(op, affinityAnalysis);
+                         return allocateExecutionRegion(
+                             op, affinityAnalysis, bounds ? &*bounds : nullptr);
                        })
                        .Case([&](IREE::Stream::AsyncLoadOp op) {
                          return convertAsyncLoadOp(op);
