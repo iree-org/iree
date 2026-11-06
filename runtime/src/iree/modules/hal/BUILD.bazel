@@ -39,6 +39,7 @@ iree_runtime_cc_library(
         ":types",
         "//runtime/src/iree/base",
         "//runtime/src/iree/hal",
+        "//runtime/src/iree/hal:topology_domain_internal",
         "//runtime/src/iree/modules/hal/utils:buffer_diagnostics",
         "//runtime/src/iree/vm",
     ],

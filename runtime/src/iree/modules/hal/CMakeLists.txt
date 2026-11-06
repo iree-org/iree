@@ -38,6 +38,7 @@ iree_cc_library(
     ::types
     iree::base
     iree::hal
+    iree::hal::topology_domain_internal
     iree::modules::hal::utils::buffer_diagnostics
     iree::vm
   PUBLIC

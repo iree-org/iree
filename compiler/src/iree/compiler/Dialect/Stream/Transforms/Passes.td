@@ -826,4 +826,19 @@ def VerifyLoweringToCmdPass :
   let summary = "Verifies that all stream.async.* ops and types are fully lowered to stream.cmd.* ops.";
 }
 
+
+def StageTransfersPass :
+    Pass<"iree-stream-stage-transfers", "mlir::ModuleOp"> {
+  let summary = "Splits transfers between unconnected devices into staged legs.";
+  let description = [{
+    A transfer between a host device and a device that cannot reach its memory
+    moves through host-visible staging owned by the latter: one transfer into
+    the staging and one out of it, each executing on the device that can access
+    both of its ends.
+  }];
+  let dependentDialects = [
+    "IREE::Stream::StreamDialect",
+  ];
+}
+
 #endif  // IREE_DIALECT_STREAM_PASSES

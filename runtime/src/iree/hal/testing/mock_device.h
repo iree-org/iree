@@ -42,6 +42,13 @@ typedef struct iree_hal_mock_device_options_t {
   // mock accepts the assignment normally.
   iree_status_code_t assign_topology_info_status_code;
 
+  // Stores topology info without retaining its domain, as a driver built
+  // before topology domains does.
+  bool skip_topology_domain_ownership;
+
+  // Returns NULL from topology_info, as a device outside any group may.
+  bool null_topology_info;
+
   // Enables create_executable_cache for metadata-only mock executables.
   bool executable_cache_enabled;
 } iree_hal_mock_device_options_t;

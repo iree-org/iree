@@ -99,4 +99,18 @@ def UnfuseBatchNorm :
   let summary = "Materializes 'broadcast_dimensions' attributes";
 }
 
+
+def SpecializeCompositeAffinities :
+    Pass<"iree-stablehlo-preprocessing-specialize-composite-affinities", "ModuleOp"> {
+  let summary = "Copies the helpers of placed functions once per placement";
+  let description = [{
+    A function with `stream.affinity` keeps its helpers on its device through
+    inlining: each unplaced helper it reaches by direct calls is cloned per
+    affinity, and every call into a placed function becomes `no_inline`.
+    Indirect calls and opaque tensor imports in placed code are diagnosed.
+    Tensor tuples at placed call boundaries are flattened.
+  }];
+  let dependentDialects = ["::mlir::stablehlo::StablehloDialect"];
+}
+
 #endif // IREE_COMPILER_PLUGINS_INPUT_STABLEHLO_CONVERSION_PREPROCESSING_PASSES

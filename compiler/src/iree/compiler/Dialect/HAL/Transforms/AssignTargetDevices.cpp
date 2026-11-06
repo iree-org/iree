@@ -10,6 +10,7 @@
 #include "iree/compiler/Dialect/HAL/IR/HALDialect.h"
 #include "iree/compiler/Dialect/HAL/IR/HALOps.h"
 #include "iree/compiler/Dialect/HAL/Target/TargetBackend.h"
+#include "iree/compiler/Dialect/HAL/Target/TargetOptions.h"
 #include "iree/compiler/Dialect/HAL/Target/TargetRegistry.h"
 #include "iree/compiler/Dialect/HAL/Transforms/Passes.h"
 #include "llvm/ADT/STLExtras.h"
@@ -43,36 +44,6 @@ static StringRef stripWhitespace(StringRef value) {
   return value;
 }
 
-// Strips leading and trailing double quotes from |value| if both exist.
-static StringRef stripQuotes(StringRef value) {
-  value = stripWhitespace(value);
-  StringRef unquoted = value;
-  if (unquoted.consume_front("\"") && unquoted.consume_back("\"")) {
-    return stripWhitespace(unquoted);
-  }
-  return value;
-}
-
-// Consumes a leading `name=` literal.
-// Returns the `name` and leaves remaining characters after `=` in |value|.
-// Returns an empty string if no name literal is present.
-static StringRef consumeNameLiteral(StringRef &value) {
-  value = stripWhitespace(value);
-  const size_t splitIdx = value.find('=');
-  if (splitIdx == std::string::npos) {
-    return "";
-  }
-  for (size_t i = 0; i < splitIdx; ++i) {
-    const char c = value[i];
-    if (!llvm::isAlnum(c) && c != '_') {
-      return value;
-    }
-  }
-  const StringRef name = value.substr(0, splitIdx);
-  value = stripWhitespace(value.substr(splitIdx + 1));
-  return stripWhitespace(name);
-}
-
 // Consumes the first portion of |value| corresponding to a device alias.
 // Expects: `abc` or `abc[123]` (and allows `"abc"[123]`).
 // Only valid literals will be parsed (a-z0-9_).
@@ -99,7 +70,7 @@ consumeAliasLiteral(StringRef &value) {
   }
 
   value = stripWhitespace(value.substr(part.size()));
-  return std::make_pair(stripQuotes(deviceID), ordinal);
+  return std::make_pair(stripTargetDeviceQuotes(deviceID), ordinal);
 }
 
 struct TargetSpec {
@@ -124,10 +95,10 @@ struct TargetSpec {
 static FailureOr<TargetSpec> parseTargetSpec(Location loc,
                                              StringRef targetSpecStr) {
   auto *context = loc.getContext();
-  targetSpecStr = stripQuotes(targetSpecStr);
+  targetSpecStr = stripTargetDeviceQuotes(targetSpecStr);
 
   // Check for a name prefix and strip it from the spec.
-  StringRef name = consumeNameLiteral(targetSpecStr);
+  StringRef name = consumeTargetDeviceName(targetSpecStr);
   StringAttr nameAttr =
       name.empty() ? StringAttr{} : StringAttr::get(context, name);
 

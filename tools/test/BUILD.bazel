@@ -26,6 +26,7 @@ iree_lit_test_suite(
     timeout = "moderate",
     srcs = enforce_glob(
         [
+            "iree-run-module-argument-devices.mlir",
             "benchmark_flags.txt",
             "compile_pipelines.mlir",
             "compile_flags.mlir",

@@ -159,15 +159,6 @@ class HalDevice : public ApiRefCounted<HalDevice, iree_hal_device_t> {
     return iree_hal_device_allocator(raw_ptr());
   }
 
-  iree_hal_device_group_t* device_group() {
-    if (!device_group_) {
-      throw std::invalid_argument(
-          "HAL device has no device group/frontier tracker; create devices "
-          "through HalDriver so queue ordering can be tracked");
-    }
-    return device_group_;
-  }
-
   void BeginProfiling(std::optional<std::string> mode);
   void FlushProfiling();
   void EndProfiling();

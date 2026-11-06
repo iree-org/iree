@@ -49,6 +49,17 @@ iree_status_t iree_tooling_parse_variants(
     iree_hal_device_t* device, iree_hal_allocator_t* device_allocator,
     iree_allocator_t host_allocator, iree_vm_list_t** out_list);
 
+// Parses variants as iree_tooling_parse_variants, placing the value for
+// argument ordinal i on the device at ordinal i of |argument_devices| when that
+// entry is a device. Other values use |device| and |device_allocator|.
+// Each array expanded from a file specification consumes its own ordinal;
+// empty splats consume none. Placement references are borrowed for this call.
+iree_status_t iree_tooling_parse_variants_on_devices(
+    iree_string_view_t cconv, iree_string_view_list_t specs,
+    iree_vm_list_t* argument_devices, iree_hal_device_t* device,
+    iree_hal_allocator_t* device_allocator, iree_allocator_t host_allocator,
+    iree_vm_list_t** out_list);
+
 //===----------------------------------------------------------------------===//
 // Printing
 //===----------------------------------------------------------------------===//

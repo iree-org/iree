@@ -1,0 +1,53 @@
+# Copyright 2026 The IREE Authors
+#
+# Licensed under the Apache License v2.0 with LLVM Exceptions.
+# See https://llvm.org/LICENSE.txt for license information.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+load("//build_tools/bazel:build_defs.oss.bzl", "iree_cmake_extra_content")
+load("//build_tools/bazel:enforce_glob.bzl", "enforce_glob")
+load("//build_tools/bazel:iree_lit_test.bzl", "iree_lit_test_suite")
+
+package(
+    features = ["layering_check"],
+    licenses = ["notice"],  # Apache 2.0
+)
+
+iree_cmake_extra_content(
+    content = """
+if(NOT IREE_HAL_DRIVER_LOCAL_TASK OR NOT IREE_HAL_DRIVER_VULKAN OR
+   (NOT IREE_HOST_BIN_DIR AND
+    (NOT IREE_BUILD_COMPILER OR NOT IREE_TARGET_BACKEND_LLVM_CPU OR
+     NOT IREE_TARGET_BACKEND_VULKAN_SPIRV OR NOT IREE_INPUT_STABLEHLO)))
+  return()
+endif()
+""",
+    inline = True,
+)
+
+iree_lit_test_suite(
+    name = "lit",
+    srcs = enforce_glob(
+        # keep sorted
+        [
+            "mixed_cpu_vulkan_check.mlir",
+            "mixed_cpu_vulkan_passthrough.mlir",
+            "mixed_cpu_vulkan_round_trip.mlir",
+        ],
+        include = ["*.mlir"],
+    ),
+    cfg = "//tests:lit.cfg.py",
+    tags = [
+        "driver=local-task",
+        "driver=vulkan",
+        "hostonly",
+        "requires-gpu-vulkan",
+    ],
+    tools = [
+        "//tools:iree-check-module",
+        "//tools:iree-compile",
+        "//tools:iree-run-module",
+        "@llvm-project//lld",
+        "@llvm-project//llvm:FileCheck",
+    ],
+)

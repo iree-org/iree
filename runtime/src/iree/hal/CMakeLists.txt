@@ -79,6 +79,8 @@ iree_cc_library(
     "string_util.c"
     "topology.c"
     "topology_builder.c"
+    "topology_domain.c"
+    "topology_domain_internal.h"
   DEPS
     iree::async
     iree::base
@@ -87,6 +89,16 @@ iree_cc_library(
     iree::base::threading
     iree::hal::utils::platform_topology
     iree::io::file_handle
+  PUBLIC
+)
+
+iree_cc_library(
+  NAME
+    topology_domain_internal
+  HDRS
+    "topology_domain_internal.h"
+  DEPS
+    ::hal
   PUBLIC
 )
 
@@ -200,6 +212,7 @@ iree_cc_test(
     iree::async
     iree::base
     iree::hal::testing::mock_device
+    iree::hal::testing::poisoning_allocator
     iree::testing::gtest
     iree::testing::gtest_main
 )

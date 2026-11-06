@@ -54,7 +54,9 @@ public:
   virtual void registerDialects(DialectRegistry &registry) {}
 
   // Adds passes to the input preprocessing pipeline, which allows to process
-  // the raw input to IREE. This applies to builtin Type enum input pipelines.
+  // the raw input to IREE. This applies to builtin, explicitly selected
+  // plugin, and automatically detected input types. The module's effective
+  // device configuration is assigned before these passes run.
   virtual void extendInputConversionPreprocessingPassPipeline(
       OpPassManager &passManager, InputDialectOptions::Type inputType) {}
 

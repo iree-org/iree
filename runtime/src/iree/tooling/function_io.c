@@ -580,12 +580,39 @@ static iree_status_t iree_tooling_parse_ndarray_into(
   return status;
 }
 
+// Borrowed placement inputs remain live for the synchronous parse. A file
+// specification can expand to several arguments, each with its own placement.
+typedef struct iree_tooling_argument_placement_t {
+  iree_vm_list_t* argument_devices;
+  iree_hal_device_t* default_device;
+  iree_hal_allocator_t* default_allocator;
+} iree_tooling_argument_placement_t;
+
+static iree_status_t iree_tooling_resolve_argument_placement(
+    const iree_tooling_argument_placement_t* placement,
+    iree_host_size_t ordinal, iree_hal_device_t** out_device,
+    iree_hal_allocator_t** out_allocator) {
+  *out_device = placement->default_device;
+  *out_allocator = placement->default_allocator;
+  if (placement->argument_devices &&
+      ordinal < iree_vm_list_size(placement->argument_devices)) {
+    iree_vm_ref_t device_ref = iree_vm_ref_null();
+    IREE_RETURN_IF_ERROR(iree_vm_list_get_ref_assign(
+        placement->argument_devices, ordinal, &device_ref));
+    if (iree_hal_device_isa(device_ref)) {
+      *out_device = iree_hal_device_deref(device_ref);
+      *out_allocator = iree_hal_device_allocator(*out_device);
+    }
+  }
+  return iree_ok_status();
+}
+
 // Parses zero or more variants from a file into the |list|.
 // The |string| defines the file mode (`@` new, `+` existing, `*` splat) and
 // the path to source from.
 static iree_status_t iree_tooling_parse_file_into(
     iree_string_view_t* cconv, iree_string_view_t string, iree_vm_list_t* list,
-    iree_hal_device_t* device, iree_hal_allocator_t* device_allocator,
+    const iree_tooling_argument_placement_t* placement,
     iree_io_stream_list_t* stream_list, iree_allocator_t host_allocator) {
   IREE_TRACE_ZONE_BEGIN(z0);
   IREE_TRACE_ZONE_APPEND_TEXT(z0, string.data, string.size);
@@ -612,18 +639,19 @@ static iree_status_t iree_tooling_parse_file_into(
       z0, iree_io_stream_list_open(stream_list, path, is_append, &stream));
 
   iree_status_t status = iree_ok_status();
-  if (!is_splat) {
-    // Read a single ndarray from the stream at the current offset.
-    status = iree_tooling_parse_ndarray_into(cconv, list, stream, device,
-                                             device_allocator);
-  } else {
-    // Read zero or more ndarrays from the stream - note that it may already be
-    // at EOS.
-    while (iree_status_is_ok(status) && !iree_io_stream_is_eos(stream)) {
+  // A zero-array splat consumes no argument ordinal. Ordinary file mode
+  // still attempts one read at EOS, preserving its existing error behavior.
+  do {
+    if (is_splat && iree_io_stream_is_eos(stream)) break;
+    iree_hal_device_t* device = NULL;
+    iree_hal_allocator_t* device_allocator = NULL;
+    status = iree_tooling_resolve_argument_placement(
+        placement, iree_vm_list_size(list), &device, &device_allocator);
+    if (iree_status_is_ok(status)) {
       status = iree_tooling_parse_ndarray_into(cconv, list, stream, device,
                                                device_allocator);
     }
-  }
+  } while (is_splat && iree_status_is_ok(status));
 
   iree_io_stream_release(stream);
   IREE_TRACE_ZONE_END(z0);
@@ -632,20 +660,25 @@ static iree_status_t iree_tooling_parse_file_into(
 
 static iree_status_t iree_tooling_parse_variant_into(
     iree_string_view_t* cconv, iree_string_view_t string, iree_vm_list_t* list,
-    iree_hal_device_t* device, iree_hal_allocator_t* device_allocator,
+    const iree_tooling_argument_placement_t* placement,
     iree_io_stream_list_t* stream_list, iree_allocator_t host_allocator) {
   if (iree_string_view_is_empty(string)) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "no value specified for input");
-  } else if (iree_string_view_equal(string, IREE_SV("(null)")) ||
-             iree_string_view_equal(string, IREE_SV("(ignored)"))) {
+  }
+  if (iree_string_view_starts_with(string, IREE_SV("@")) ||
+      iree_string_view_starts_with(string, IREE_SV("+")) ||
+      iree_string_view_starts_with(string, IREE_SV("*"))) {
+    return iree_tooling_parse_file_into(cconv, string, list, placement,
+                                        stream_list, host_allocator);
+  }
+  iree_hal_device_t* device = NULL;
+  iree_hal_allocator_t* device_allocator = NULL;
+  IREE_RETURN_IF_ERROR(iree_tooling_resolve_argument_placement(
+      placement, iree_vm_list_size(list), &device, &device_allocator));
+  if (iree_string_view_equal(string, IREE_SV("(null)")) ||
+      iree_string_view_equal(string, IREE_SV("(ignored)"))) {
     return iree_tooling_parse_null_into(cconv, string, list);
-  } else if (iree_string_view_starts_with(string, IREE_SV("@")) ||
-             iree_string_view_starts_with(string, IREE_SV("+")) ||
-             iree_string_view_starts_with(string, IREE_SV("*"))) {
-    return iree_tooling_parse_file_into(cconv, string, list, device,
-                                        device_allocator, stream_list,
-                                        host_allocator);
   } else if (iree_string_view_consume_prefix(&string, IREE_SV("&"))) {
     return iree_tooling_parse_storage_into(cconv, string, list, device,
                                            device_allocator, stream_list,
@@ -664,8 +697,9 @@ static iree_status_t iree_tooling_parse_variant_into(
 
 static iree_status_t iree_tooling_parse_variants_into(
     iree_string_view_t cconv, iree_string_view_list_t specs,
-    iree_vm_list_t* list, iree_hal_device_t* device,
-    iree_hal_allocator_t* device_allocator, iree_allocator_t host_allocator) {
+    iree_vm_list_t* list, iree_vm_list_t* argument_devices,
+    iree_hal_device_t* device, iree_hal_allocator_t* device_allocator,
+    iree_allocator_t host_allocator) {
   IREE_ASSERT_ARGUMENT(list);
   IREE_TRACE_ZONE_BEGIN(z0);
 
@@ -678,13 +712,14 @@ static iree_status_t iree_tooling_parse_variants_into(
   // Parse each variant string. Note that some strings may expand to zero or
   // more variants and so we need to consume the cconv based on how many were
   // parsed.
+  const iree_tooling_argument_placement_t placement = {argument_devices, device,
+                                                       device_allocator};
   iree_status_t status = iree_ok_status();
   for (iree_host_size_t i = 0; i < specs.count; ++i) {
     iree_string_view_t string = iree_string_view_trim(specs.values[i]);
     status = iree_status_annotate_f(
-        iree_tooling_parse_variant_into(&cconv, string, list, device,
-                                        device_allocator, stream_list,
-                                        host_allocator),
+        iree_tooling_parse_variant_into(&cconv, string, list, &placement,
+                                        stream_list, host_allocator),
         "parsing input `%.*s`", (int)string.size, string.data);
     if (!iree_status_is_ok(status)) break;
   }
@@ -698,6 +733,17 @@ iree_status_t iree_tooling_parse_variants(
     iree_string_view_t cconv, iree_string_view_list_t specs,
     iree_hal_device_t* device, iree_hal_allocator_t* device_allocator,
     iree_allocator_t host_allocator, iree_vm_list_t** out_list) {
+  return iree_tooling_parse_variants_on_devices(cconv, specs,
+                                                /*argument_devices=*/NULL,
+                                                device, device_allocator,
+                                                host_allocator, out_list);
+}
+
+iree_status_t iree_tooling_parse_variants_on_devices(
+    iree_string_view_t cconv, iree_string_view_list_t specs,
+    iree_vm_list_t* argument_devices, iree_hal_device_t* device,
+    iree_hal_allocator_t* device_allocator, iree_allocator_t host_allocator,
+    iree_vm_list_t** out_list) {
   IREE_ASSERT_ARGUMENT(out_list);
   *out_list = NULL;
   IREE_TRACE_ZONE_BEGIN(z0);
@@ -710,7 +756,8 @@ iree_status_t iree_tooling_parse_variants(
 
   // Parse into the argument list.
   iree_status_t status = iree_tooling_parse_variants_into(
-      cconv, specs, list, device, device_allocator, host_allocator);
+      cconv, specs, list, argument_devices, device, device_allocator,
+      host_allocator);
 
   if (iree_status_is_ok(status)) {
     *out_list = list;

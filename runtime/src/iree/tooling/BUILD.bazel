@@ -148,13 +148,16 @@ iree_runtime_cc_test(
     srcs = ["function_io_test.cc"],
     deps = [
         ":function_io",
+        "//runtime/src/iree/async/util:proactor_pool",
         "//runtime/src/iree/base",
         "//runtime/src/iree/hal",
+        "//runtime/src/iree/hal/drivers/local_sync:sync_driver",
         "//runtime/src/iree/io:stream",
         "//runtime/src/iree/modules/hal",
         "//runtime/src/iree/testing:gtest",
         "//runtime/src/iree/testing:gtest_main",
         "//runtime/src/iree/testing:temp_file",
+        "//runtime/src/iree/tooling/testdata/npy",
         "//runtime/src/iree/vm",
     ],
 )

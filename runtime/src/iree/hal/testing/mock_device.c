@@ -334,6 +334,12 @@ typedef struct iree_hal_mock_device_t {
   // Status returned by assign_topology_info.
   iree_status_code_t assign_topology_info_status_code;
 
+  // Stores topology info without retaining its domain.
+  bool skip_topology_domain_ownership;
+
+  // Returns NULL from topology_info.
+  bool null_topology_info;
+
   // True when create_executable_cache returns mock executable caches.
   bool executable_cache_enabled;
 
@@ -372,6 +378,9 @@ iree_status_t iree_hal_mock_device_create(
   device->capabilities = options->capabilities;
   device->assign_topology_info_status_code =
       options->assign_topology_info_status_code;
+  device->skip_topology_domain_ownership =
+      options->skip_topology_domain_ownership;
+  device->null_topology_info = options->null_topology_info;
   device->executable_cache_enabled = options->executable_cache_enabled;
 
   // Copy identifier into trailing storage.
@@ -387,9 +396,19 @@ iree_status_t iree_hal_mock_device_create(
 // Implemented vtable methods
 //===----------------------------------------------------------------------===//
 
+static void iree_hal_mock_device_clear_topology_info(
+    iree_hal_mock_device_t* device) {
+  if (device->skip_topology_domain_ownership) {
+    memset(&device->topology_info, 0, sizeof(device->topology_info));
+  } else {
+    iree_hal_device_topology_info_release(&device->topology_info);
+  }
+}
+
 static void iree_hal_mock_device_destroy(iree_hal_device_t* base_device) {
   iree_hal_mock_device_t* device = iree_hal_mock_device_cast(base_device);
   iree_allocator_t host_allocator = device->host_allocator;
+  iree_hal_mock_device_clear_topology_info(device);
   iree_allocator_free(host_allocator, device);
 }
 
@@ -416,7 +435,7 @@ static iree_status_t iree_hal_mock_device_query_capabilities(
 static const iree_hal_device_topology_info_t*
 iree_hal_mock_device_topology_info(iree_hal_device_t* base_device) {
   iree_hal_mock_device_t* device = iree_hal_mock_device_cast(base_device);
-  return &device->topology_info;
+  return device->null_topology_info ? NULL : &device->topology_info;
 }
 
 static iree_status_t iree_hal_mock_device_refine_topology_edge(
@@ -431,12 +450,15 @@ static iree_status_t iree_hal_mock_device_assign_topology_info(
     const iree_hal_device_topology_info_t* topology_info) {
   iree_hal_mock_device_t* device = iree_hal_mock_device_cast(base_device);
   if (!topology_info) {
-    memset(&device->topology_info, 0, sizeof(device->topology_info));
+    iree_hal_mock_device_clear_topology_info(device);
     return iree_ok_status();
   } else if (device->assign_topology_info_status_code != IREE_STATUS_OK) {
     return iree_make_status(device->assign_topology_info_status_code);
   }
   device->topology_info = *topology_info;
+  if (!device->skip_topology_domain_ownership) {
+    iree_hal_device_topology_info_retain(&device->topology_info);
+  }
   return iree_ok_status();
 }
 

@@ -7,10 +7,14 @@
 #ifndef IREE_COMPILER_DIALECT_HAL_TARGET_TARGETOPTIONS_H_
 #define IREE_COMPILER_DIALECT_HAL_TARGET_TARGETOPTIONS_H_
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
 #include "iree/compiler/Utils/OptionUtils.h"
+#include "mlir/IR/BuiltinAttributes.h"
+#include "mlir/IR/Operation.h"
+#include "mlir/Support/LLVM.h"
 
 namespace mlir::iree_compiler::IREE::HAL {
 
@@ -79,6 +83,25 @@ struct TargetOptions {
   void bindOptions(OptionsBinder &binder);
   using FromFlags = OptionsFromFlags<TargetOptions>;
 };
+
+// Strips leading and trailing double quotes from |value| if both exist.
+StringRef stripTargetDeviceQuotes(StringRef value);
+
+// Consumes a leading `name=` literal of a --iree-hal-target-device spec.
+// Returns the `name` and leaves remaining characters after `=` in |value|.
+// Returns an empty string if no name literal is present.
+StringRef consumeTargetDeviceName(StringRef &value);
+
+// Returns the canonical name for a device by ordinal:
+// device ordinal `N` -> `__device_N`
+std::string getTargetDeviceOrdinalName(int64_t ordinal);
+
+// Calls |fn| with each named device of a `hal.device.targets` attribute;
+// devices in an array are named by getTargetDeviceOrdinalName. Any other
+// attribute is an error reported on |op|.
+LogicalResult
+forEachTargetDevice(Operation *op, Attribute targetsAttr,
+                    function_ref<LogicalResult(StringAttr, Attribute)> fn);
 
 } // namespace mlir::iree_compiler::IREE::HAL
 

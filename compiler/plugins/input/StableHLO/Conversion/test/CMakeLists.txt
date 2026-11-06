@@ -17,6 +17,12 @@ iree_lit_test_suite(
     "auto_input_conversion.mlir"
     "auto_input_conversion_vhlo.mlir"
     "canonicalize_dynamism.mlir"
+    "composite_placement_configuration.mlir"
+    "composite_placement_devices.mlir"
+    "composite_placement_fallback.mlir"
+    "composite_placement_strict.mlir"
+    "composite_placement_surroundings.mlir"
+    "composite_placement_unsupported.mlir"
     "composite_provenance.mlir"
     "convert_collectives.mlir"
     "dynamic_broadcast_identity.mlir"
@@ -97,6 +103,9 @@ iree_cc_test(
     StablehloPasses
     gmock
     gtest
+    iree::compiler::Dialect::HAL::IR::HALDialect
+    iree::compiler::Dialect::Util::IR
+    iree::compiler::plugins::input::StableHLO::Conversion::CompositePlacement
     iree::compiler::plugins::input::StableHLO::Conversion::TargetRegistry
     iree::testing::gtest_main
 )
@@ -151,6 +160,45 @@ iree_cc_test(
     iree::compiler::plugins::input::StableHLO::Conversion
     iree::compiler::plugins::input::StableHLO::Conversion::CustomCallAndCompositePreprocessing
     iree::compiler::plugins::input::StableHLO::Conversion::CustomCallMetadata
+    iree::compiler::plugins::input::StableHLO::Conversion::TargetRegistry
+    iree::testing::gtest_main
+)
+
+iree_cc_test(
+  NAME
+    CompositePlacementTest
+  SRCS
+    "CompositePlacementTest.cpp"
+  DEPS
+    MLIRAsmParser
+    MLIRFuncDialect
+    MLIRIR
+    MLIRParser
+    StablehloOps
+    gmock
+    gtest
+    iree::compiler::Dialect::HAL::IR
+    iree::compiler::Dialect::HAL::IR::HALDialect
+    iree::compiler::Dialect::Util::IR
+    iree::compiler::plugins::input::StableHLO::Conversion::CompositePlacement
+    iree::testing::gtest_main
+)
+
+iree_cc_test(
+  NAME
+    PrivateTuplesTest
+  SRCS
+    "PrivateTuplesTest.cpp"
+  DEPS
+    MLIRArithDialect
+    MLIRFuncDialect
+    MLIRIR
+    MLIRParser
+    MLIRPass
+    StablehloOps
+    gmock
+    gtest
+    iree::compiler::plugins::input::StableHLO::Conversion::PrivateTuples
     iree::compiler::plugins::input::StableHLO::Conversion::TargetRegistry
     iree::testing::gtest_main
 )

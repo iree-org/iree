@@ -853,6 +853,38 @@ Value IREE::HAL::DeviceSelectAttr::buildDeviceEnumeration(
   return buildTry(deviceAttrs, builder);
 }
 
+FailureOr<TypedAttr> normalizeDeviceTargetAttr(Location loc,
+                                               Attribute targetAttr) {
+  MLIRContext *context = loc.getContext();
+  auto deviceType = IREE::HAL::DeviceType::get(context);
+  TypedAttr attrValue;
+  if (auto arrayAttr = dyn_cast<ArrayAttr>(targetAttr)) {
+    if (arrayAttr.size() == 1) {
+      auto typedAttr = dyn_cast<TypedAttr>(arrayAttr.getValue().front());
+      if (typedAttr && isa<IREE::HAL::DeviceType>(typedAttr.getType())) {
+        // Don't care exactly what the attribute is, only that it's a device.
+        attrValue = typedAttr;
+      }
+    } else {
+      // Expand arrays to selects.
+      attrValue =
+          IREE::HAL::DeviceSelectAttr::get(context, deviceType, arrayAttr);
+    }
+  } else if (auto typedAttr = dyn_cast<TypedAttr>(targetAttr)) {
+    if (isa<IREE::HAL::DeviceType>(typedAttr.getType())) {
+      // Don't care exactly what the attribute is, only that it's a device.
+      attrValue = typedAttr;
+    }
+  }
+  if (!attrValue) {
+    return mlir::emitError(loc)
+           << "module has invalid device targets specified; "
+              "expected hal.device.targets to be an array of !hal.device "
+              "initialization attributes or a dictionary with named values";
+  }
+  return attrValue;
+}
+
 //===----------------------------------------------------------------------===//
 // #hal.device.affinity<*>
 //===----------------------------------------------------------------------===//
@@ -906,6 +938,262 @@ void DeviceAffinityAttr::print(AsmPrinter &p) const {
   os << ">";
 }
 
+//===----------------------------------------------------------------------===//
+// Affinity leaf sets
+//===----------------------------------------------------------------------===//
+
+namespace {
+
+// Joins concrete and promise affinities as flat sets of leaves. A leaf is keyed
+// by its kind and full device reference: distinct nested symbol paths stay
+// distinct, and an unresolved promise never equals a concrete reference.
+class AffinityLeafSet {
+public:
+  // Adds the leaves of `affinityAttr`, ORing the masks of repeated keys.
+  // Returns false for affinity kinds that are not HAL leaves or sets of them.
+  bool add(IREE::Stream::AffinityAttr affinityAttr) {
+    if (auto optimalAttr = dyn_cast<DeviceOptimalAttr>(affinityAttr)) {
+      return llvm::all_of(optimalAttr.getAffinities(),
+                          [&](auto leafAttr) { return add(leafAttr); });
+    }
+    if (auto deviceAttr = dyn_cast<DeviceAffinityAttr>(affinityAttr)) {
+      leaves[{TypeID::get<DeviceAffinityAttr>(), deviceAttr.getDevice()}] |=
+          deviceAttr.getQueueMask();
+      return true;
+    }
+    if (auto promiseAttr = dyn_cast<DevicePromiseAttr>(affinityAttr)) {
+      leaves[{TypeID::get<DevicePromiseAttr>(), promiseAttr.getDevice()}] |=
+          promiseAttr.getQueueMask();
+      return true;
+    }
+    return false;
+  }
+
+  // Unions `other` into this set.
+  void unite(const AffinityLeafSet &other) {
+    for (auto [key, mask] : other.leaves) {
+      leaves[key] |= mask;
+    }
+  }
+
+  // Keeps the keys also in `other`, ANDing masks and dropping empty ones.
+  void intersect(const AffinityLeafSet &other) {
+    Leaves kept;
+    for (auto [key, mask] : leaves) {
+      auto it = other.leaves.find(key);
+      if (it != other.leaves.end() && (mask & it->second) != 0) {
+        kept[key] = mask & it->second;
+      }
+    }
+    leaves = std::move(kept);
+  }
+
+  // Returns the set as a flat optimal attribute, or null when it is empty.
+  IREE::Stream::AffinityAttr getOptimalAttr(MLIRContext *context) const {
+    if (leaves.empty()) {
+      return {};
+    }
+    SmallVector<IREE::Stream::AffinityAttr> leafAttrs;
+    for (auto [key, mask] : leaves) {
+      leafAttrs.push_back(getLeafAttr(context, key, mask));
+    }
+    return DeviceOptimalAttr::get(context, leafAttrs);
+  }
+
+  // Returns the single leaf of the set, or null unless it has exactly one.
+  IREE::Stream::AffinityAttr getSingleLeafAttr(MLIRContext *context) const {
+    if (leaves.size() != 1) {
+      return {};
+    }
+    auto [key, mask] = leaves.front();
+    return getLeafAttr(context, key, mask);
+  }
+
+private:
+  using Key = std::pair<TypeID, Attribute>;
+  using Leaves = llvm::MapVector<Key, int64_t>;
+
+  static IREE::Stream::AffinityAttr getLeafAttr(MLIRContext *context, Key key,
+                                                int64_t mask) {
+    if (key.first == TypeID::get<DeviceAffinityAttr>()) {
+      return DeviceAffinityAttr::get(context, cast<SymbolRefAttr>(key.second),
+                                     mask);
+    }
+    return DevicePromiseAttr::get(context, cast<StringAttr>(key.second), mask);
+  }
+
+  Leaves leaves;
+};
+
+} // namespace
+
+// Joins two HAL affinities as leaf sets. Any optimal operand makes the result a
+// flat optimal set; two leaves AND to one leaf and OR to a leaf or a set.
+static IREE::Stream::AffinityAttr
+joinAffinityLeaves(IREE::Stream::AffinityAttr lhs,
+                   IREE::Stream::AffinityAttr rhs, bool isOR) {
+  if (!rhs) {
+    return lhs;
+  }
+  AffinityLeafSet lhsSet, rhsSet;
+  if (!lhsSet.add(lhs) || !rhsSet.add(rhs)) {
+    return {};
+  }
+  if (isOR) {
+    lhsSet.unite(rhsSet);
+  } else {
+    lhsSet.intersect(rhsSet);
+  }
+  MLIRContext *context = lhs.getContext();
+  if (isa<DeviceOptimalAttr>(lhs) || isa<DeviceOptimalAttr>(rhs)) {
+    return lhsSet.getOptimalAttr(context);
+  }
+  if (auto leafAttr = lhsSet.getSingleLeafAttr(context)) {
+    return leafAttr;
+  }
+  // cannot join across devices (could select optimal, though)
+  return isOR ? lhsSet.getOptimalAttr(context) : IREE::Stream::AffinityAttr{};
+}
+
+// Returns a set of target devices that may be active for the given
+// operation. This will recursively walk parent operations until one with
+// the `hal.device.targets` attribute is found.
+//
+// This is a legacy mechanism for performing the search. Newer code should use
+// affinities or !hal.device analysis instead.
+void gatherLegacyDeviceTargetAttrs(
+    Operation *op, SetVector<IREE::HAL::DeviceTargetAttr> &resultSet) {
+  auto attrId = StringAttr::get(op->getContext(), "hal.device.targets");
+  while (op) {
+    auto targetsAttr = op->getAttrOfType<ArrayAttr>(attrId);
+    if (targetsAttr) {
+      for (auto elementAttr : targetsAttr) {
+        if (auto targetAttr =
+                dyn_cast<IREE::HAL::DeviceTargetAttr>(elementAttr)) {
+          resultSet.insert(targetAttr);
+        } else {
+          // HACK: this legacy approach is deprecated and only preserved for
+          // existing behavior. It's ok to get angry here as users should not be
+          // trying to use this pass prior to device materialization.
+          assert(false &&
+                 "legacy hal.device.targets only support hal.device.targets");
+        }
+      }
+      return;
+    }
+    op = op->getParentOp();
+  }
+  // No devices found; let caller decide what to do.
+}
+
+// Recursively resolves the referenced device into targets.
+void gatherDeviceTargetAttrs(
+    Attribute rootAttr, Operation *fromOp,
+    function_ref<IREE::Util::GlobalOpInterface(SymbolRefAttr)> lookupGlobal,
+    SetVector<IREE::HAL::DeviceTargetAttr> &resultSet) {
+  SetVector<Attribute> worklist;
+  llvm::SmallDenseSet<Attribute> visited;
+  worklist.insert(rootAttr);
+  do {
+    auto attr = worklist.pop_back_val();
+    // Fallback globals may refer back to a device already considered.
+    if (!visited.insert(attr).second) {
+      continue;
+    }
+    if (!TypeSwitch<Attribute, bool>(attr)
+             .Case([&worklist, lookupGlobal](SymbolRefAttr symRefAttr) {
+               auto globalOp = lookupGlobal(symRefAttr);
+               if (!globalOp) {
+                 return false;
+               }
+               if (auto initialValueAttr = globalOp.getGlobalInitialValue()) {
+                 // Global with a device initialization value we can analyze.
+                 worklist.insert(initialValueAttr);
+                 return true;
+               } else {
+                 return false;
+               }
+             })
+             .Case([&resultSet](IREE::HAL::DeviceTargetAttr targetAttr) {
+               resultSet.insert(targetAttr);
+               return true;
+             })
+             .Case([&worklist](IREE::HAL::DeviceFallbackAttr fallbackAttr) {
+               worklist.insert(fallbackAttr.getName());
+               return true;
+             })
+             .Case([&worklist](IREE::HAL::DeviceSelectAttr selectAttr) {
+               worklist.insert(selectAttr.getDevices().begin(),
+                               selectAttr.getDevices().end());
+               return true;
+             })
+             .Default(false)) {
+      // No initial value means fall back to defaults. We do that by
+      // inserting all knowable targets.
+      gatherLegacyDeviceTargetAttrs(fromOp, resultSet);
+      return;
+    }
+  } while (!worklist.empty());
+}
+
+// Returns true when |affinityAttr| may select device targets and every one
+// satisfies |predicate|.
+static bool allDeviceTargets(DeviceAffinityAttr affinityAttr, Operation *fromOp,
+                             function_ref<bool(DeviceTargetAttr)> predicate) {
+  SetVector<DeviceTargetAttr> targets;
+  gatherDeviceTargetAttrs(
+      affinityAttr.getDevice(), fromOp,
+      [&](SymbolRefAttr symRefAttr) {
+        return SymbolTable::lookupNearestSymbolFrom<
+            IREE::Util::GlobalOpInterface>(fromOp, symRefAttr);
+      },
+      targets);
+  return !targets.empty() && llvm::all_of(targets, predicate);
+}
+
+static bool isLocalDevice(DeviceAffinityAttr affinityAttr, Operation *fromOp) {
+  return allDeviceTargets(affinityAttr, fromOp, [](DeviceTargetAttr target) {
+    return target.getDeviceID().getValue() == "local";
+  });
+}
+
+// True when the device's targets record that transfers with local devices go
+// through host-visible staging they own.
+static bool stagesHostTransfers(DeviceAffinityAttr affinityAttr,
+                                Operation *fromOp) {
+  return allDeviceTargets(affinityAttr, fromOp, [](DeviceTargetAttr target) {
+    DictionaryAttr config = target.getConfiguration();
+    return config && config.get("stream.stages_host_transfers");
+  });
+}
+
+IREE::Stream::AffinityAttr
+DeviceAffinityAttr::getTransferStagingAffinity(IREE::Stream::AffinityAttr other,
+                                               Operation *fromOp) const {
+  auto otherAttr = dyn_cast_if_present<DeviceAffinityAttr>(other);
+  if (!otherAttr || otherAttr.getDevice() == getDevice()) {
+    return {};
+  }
+  auto moduleOp = fromOp->getParentOfType<ModuleOp>();
+  if (auto topologyAttr =
+          moduleOp ? moduleOp->getAttrOfType<
+                         IREE::Stream::AffinityTopologyAttrInterface>(
+                         "stream.topology")
+                   : IREE::Stream::AffinityTopologyAttrInterface{}) {
+    if (topologyAttr.hasTransparentAccess(*this, other) ||
+        topologyAttr.hasTransparentAccess(other, *this)) {
+      return {};
+    }
+  }
+  if (isLocalDevice(*this, fromOp) && stagesHostTransfers(otherAttr, fromOp)) {
+    return other;
+  }
+  if (isLocalDevice(otherAttr, fromOp) && stagesHostTransfers(*this, fromOp)) {
+    return *this;
+  }
+  return {};
+}
+
 bool DeviceAffinityAttr::isExecutableWith(
     IREE::Stream::AffinityAttr other) const {
   if (!other) {
@@ -930,38 +1218,12 @@ bool DeviceAffinityAttr::isExecutableWith(
 
 IREE::Stream::AffinityAttr
 DeviceAffinityAttr::joinOR(IREE::Stream::AffinityAttr other) const {
-  if (!other) {
-    return *this;
-  } else if (isa<DeviceOptimalAttr>(other)) {
-    return other.joinOR(*this);
-  } else if (auto otherAffinityAttr =
-                 dyn_cast_if_present<DeviceAffinityAttr>(other)) {
-    if (otherAffinityAttr.getDevice() == getDevice()) {
-      return DeviceAffinityAttr::get(getContext(), getDevice(),
-                                     getQueueMask() |
-                                         otherAffinityAttr.getQueueMask());
-    }
-  }
-  return IREE::HAL::DeviceOptimalAttr::get(getContext(), {*this, other});
+  return joinAffinityLeaves(*this, other, /*isOR=*/true);
 }
 
 IREE::Stream::AffinityAttr
 DeviceAffinityAttr::joinAND(IREE::Stream::AffinityAttr other) const {
-  if (!other) {
-    return *this;
-  } else if (!IREE::Stream::AffinityAttr::canExecuteTogether(*this, other)) {
-    return nullptr;
-  }
-  auto otherAffinityAttr = dyn_cast_if_present<DeviceAffinityAttr>(other);
-  if (!otherAffinityAttr) {
-    return nullptr; // invalid
-  }
-  if (otherAffinityAttr.getDevice() != getDevice()) {
-    return nullptr; // cannot join across devices (could select optimal, though)
-  }
-  return DeviceAffinityAttr::get(getContext(), getDevice(),
-                                 getQueueMask() &
-                                     otherAffinityAttr.getQueueMask());
+  return joinAffinityLeaves(*this, other, /*isOR=*/false);
 }
 
 bool DeviceAffinityAttr::isLegalToInline(Operation *inlineSite,
@@ -1054,38 +1316,12 @@ bool DevicePromiseAttr::isExecutableWith(
 
 IREE::Stream::AffinityAttr
 DevicePromiseAttr::joinOR(IREE::Stream::AffinityAttr other) const {
-  if (!other) {
-    return *this;
-  } else if (isa<DeviceOptimalAttr>(other)) {
-    return other.joinOR(*this);
-  } else if (auto otherPromiseAttr =
-                 dyn_cast_if_present<DevicePromiseAttr>(other)) {
-    if (otherPromiseAttr.getDevice() == getDevice()) {
-      return DevicePromiseAttr::get(getContext(), getDevice(),
-                                    getQueueMask() |
-                                        otherPromiseAttr.getQueueMask());
-    }
-  }
-  return IREE::HAL::DeviceOptimalAttr::get(getContext(), {*this, other});
+  return joinAffinityLeaves(*this, other, /*isOR=*/true);
 }
 
 IREE::Stream::AffinityAttr
 DevicePromiseAttr::joinAND(IREE::Stream::AffinityAttr other) const {
-  if (!other) {
-    return *this;
-  } else if (!IREE::Stream::AffinityAttr::canExecuteTogether(*this, other)) {
-    return nullptr;
-  }
-  auto otherPromiseAttr = dyn_cast_if_present<DevicePromiseAttr>(other);
-  if (!otherPromiseAttr) {
-    return nullptr; // invalid
-  }
-  if (otherPromiseAttr.getDevice() != getDevice()) {
-    return nullptr; // cannot join across devices (could select optimal, though)
-  }
-  return DevicePromiseAttr::get(getContext(), getDevice(),
-                                getQueueMask() &
-                                    otherPromiseAttr.getQueueMask());
+  return joinAffinityLeaves(*this, other, /*isOR=*/false);
 }
 
 bool DevicePromiseAttr::isLegalToInline(Operation *inlineSite,
@@ -1211,91 +1447,14 @@ bool DeviceOptimalAttr::isExecutableWith(
   }
 }
 
-using DeviceAffinitySet =
-    llvm::MapVector<Attribute, IREE::Stream::AffinityAttr>;
-
-static IREE::Stream::AffinityAttr joinDeviceOptimalAttr(
-    IREE::HAL::DeviceOptimalAttr optimalAttr,
-    IREE::Stream::AffinityAttr otherAttr,
-    std::function<bool(DeviceAffinitySet &affinitySet,
-                       IREE::Stream::AffinityAttr affinityAttr)>
-        tryMerge) {
-  if (!otherAttr) {
-    return optimalAttr;
-  }
-  DeviceAffinitySet affinitySet;
-  for (auto affinityAttr : optimalAttr.getAffinities()) {
-    auto deviceAffinity = getAffinityDevice(affinityAttr);
-    if (!deviceAffinity) {
-      return nullptr;
-    }
-    affinitySet.insert({deviceAffinity, affinityAttr});
-  }
-  if (auto otherOptimalAttr =
-          dyn_cast<IREE::HAL::DeviceOptimalAttr>(otherAttr)) {
-    for (auto otherAffinityAttr : otherOptimalAttr.getAffinities()) {
-      if (!tryMerge(affinitySet, otherAffinityAttr)) {
-        return nullptr;
-      }
-    }
-  } else {
-    if (!tryMerge(affinitySet, otherAttr)) {
-      return nullptr;
-    }
-  }
-  auto affinityAttrs = llvm::map_to_vector(affinitySet.getArrayRef(),
-                                           [](auto it) { return it.second; });
-  return IREE::HAL::DeviceOptimalAttr::get(optimalAttr.getContext(),
-                                           affinityAttrs);
-}
-
 IREE::Stream::AffinityAttr
 DeviceOptimalAttr::joinOR(IREE::Stream::AffinityAttr other) const {
-  return joinDeviceOptimalAttr(
-      *this, other,
-      [&](DeviceAffinitySet &affinitySet,
-          IREE::Stream::AffinityAttr affinityAttr) {
-        auto otherDeviceAttr = getAffinityDevice(affinityAttr);
-        if (!otherDeviceAttr) {
-          return false;
-        }
-        auto it = affinitySet.find(otherDeviceAttr);
-        if (it == affinitySet.end()) {
-          // New device entry.
-          affinitySet.insert({otherDeviceAttr, affinityAttr});
-          return true;
-        }
-        // OR in with existing entry.
-        auto joinedAttr = it->second.joinOR(other);
-        assert(joinedAttr &&
-               "did not expect to fail with the current attr design");
-        affinitySet.insert_or_assign(otherDeviceAttr, joinedAttr);
-        return true;
-      });
+  return joinAffinityLeaves(*this, other, /*isOR=*/true);
 }
 
 IREE::Stream::AffinityAttr
 DeviceOptimalAttr::joinAND(IREE::Stream::AffinityAttr other) const {
-  return joinDeviceOptimalAttr(
-      *this, other,
-      [&](DeviceAffinitySet &affinitySet,
-          IREE::Stream::AffinityAttr affinityAttr) {
-        auto otherDeviceAttr = getAffinityDevice(affinityAttr);
-        if (!otherDeviceAttr) {
-          return false;
-        }
-        auto it = affinitySet.find(otherDeviceAttr);
-        if (it == affinitySet.end()) {
-          // No device matching in the set, exclude.
-          return true;
-        }
-        // AND in with existing entry.
-        auto joinedAttr = it->second.joinAND(other);
-        assert(joinedAttr &&
-               "did not expect to fail with the current attr design");
-        affinitySet.insert_or_assign(otherDeviceAttr, joinedAttr);
-        return true;
-      });
+  return joinAffinityLeaves(*this, other, /*isOR=*/false);
 }
 
 bool DeviceOptimalAttr::isLegalToInline(Operation *inlineSite,
@@ -1303,7 +1462,7 @@ bool DeviceOptimalAttr::isLegalToInline(Operation *inlineSite,
   // Look up the affinity of the inlining target site and only allow inlining if
   // the target affinity is compatible with all of the selected affinities.
   auto targetAffinityAttr = IREE::Stream::AffinityAttr::lookup(inlineSite);
-  return isExecutableWith(targetAffinityAttr);
+  return *this == targetAffinityAttr;
 }
 
 //===----------------------------------------------------------------------===//

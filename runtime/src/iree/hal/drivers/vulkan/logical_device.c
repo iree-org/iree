@@ -496,7 +496,7 @@ static void iree_hal_vulkan_logical_device_clear_topology_info(
     device->frontier_tracker = NULL;
     device->axis = 0;
   }
-  memset(&device->topology_info, 0, sizeof(device->topology_info));
+  iree_hal_device_topology_info_release(&device->topology_info);
 }
 
 static void iree_hal_vulkan_logical_device_destroy(
@@ -949,6 +949,7 @@ static iree_status_t iree_hal_vulkan_logical_device_assign_topology_info(
   }
 
   device->topology_info = *topology_info;
+  iree_hal_device_topology_info_retain(&device->topology_info);
   device->frontier_tracker = frontier_tracker;
   device->axis = base_axis;
   iree_async_frontier_tracker_retain(device->frontier_tracker);
@@ -1193,9 +1194,15 @@ static iree_status_t iree_hal_vulkan_logical_device_create_semaphore(
 static iree_hal_semaphore_compatibility_t
 iree_hal_vulkan_logical_device_query_semaphore_compatibility(
     iree_hal_device_t* base_device, iree_hal_semaphore_t* semaphore) {
-  (void)base_device;
-  if (iree_hal_vulkan_semaphore_isa(semaphore)) {
+  if (iree_hal_vulkan_semaphore_is_local(
+          semaphore, iree_hal_vulkan_logical_device_cast(base_device))) {
     return IREE_HAL_SEMAPHORE_COMPATIBILITY_ALL;
+  }
+  // Queues wait on another device's semaphores in software; they never
+  // signal them.
+  if (iree_hal_vulkan_semaphore_isa(semaphore)) {
+    return IREE_HAL_SEMAPHORE_COMPATIBILITY_HOST_ONLY |
+           IREE_HAL_SEMAPHORE_COMPATIBILITY_DEVICE_WAIT;
   }
   return IREE_HAL_SEMAPHORE_COMPATIBILITY_HOST_ONLY;
 }

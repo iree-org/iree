@@ -249,8 +249,7 @@ class CtsBackendCacheEnvironment : public ::testing::Environment {
     for (auto& [name, resources] : GetBackendCache()) {
       iree_hal_allocator_release(resources.allocator);
       iree_hal_device_release(resources.device);
-      // Release device group after device — device holds a raw pointer to the
-      // group's embedded topology.
+      // Either order works: the device retains the topology domain.
       iree_hal_device_group_release(resources.device_group);
       iree_hal_driver_release(resources.driver);
       resources.create_context.Deinitialize();

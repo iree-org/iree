@@ -166,13 +166,16 @@ iree_cc_test(
     "function_io_test.cc"
   DEPS
     ::function_io
+    iree::async::util::proactor_pool
     iree::base
     iree::hal
+    iree::hal::drivers::local_sync::sync_driver
     iree::io::stream
     iree::modules::hal
     iree::testing::gtest
     iree::testing::gtest_main
     iree::testing::temp_file
+    iree::tooling::testdata::npy
     iree::vm
 )
 

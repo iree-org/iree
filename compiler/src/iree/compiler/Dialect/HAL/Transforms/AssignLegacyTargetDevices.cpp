@@ -56,9 +56,7 @@ struct AssignLegacyTargetDevicesPass
 
     // Check to see if targets are already specified and if so then no-op the
     // pass so that we don't mess with whatever the user intended.
-    auto existingTargetsAttr =
-        moduleOp->getAttrOfType<ArrayAttr>("hal.device.targets");
-    if (existingTargetsAttr) {
+    if (moduleOp->hasAttr("hal.device.targets")) {
       return;
     }
 

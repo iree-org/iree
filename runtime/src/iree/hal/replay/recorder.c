@@ -620,6 +620,7 @@ static void iree_hal_replay_device_destroy(iree_hal_device_t* base_device) {
   iree_allocator_t host_allocator = device->host_allocator;
   IREE_TRACE_ZONE_BEGIN(z0);
 
+  iree_hal_device_topology_info_release(&device->topology_info);
   iree_hal_allocator_release(device->allocator);
   iree_hal_device_release(device->base_device);
   iree_hal_device_group_release(device->base_group);
@@ -743,8 +744,9 @@ static iree_status_t iree_hal_replay_device_assign_topology_info(
   iree_status_t status = iree_ok_status();
   if (topology_info) {
     device->topology_info = *topology_info;
+    iree_hal_device_topology_info_retain(&device->topology_info);
   } else {
-    memset(&device->topology_info, 0, sizeof(device->topology_info));
+    iree_hal_device_topology_info_release(&device->topology_info);
   }
   return iree_hal_replay_device_complete_operation(&pending_record, status);
 }

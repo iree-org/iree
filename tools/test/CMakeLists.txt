@@ -37,6 +37,7 @@ iree_lit_test_suite(
     "iree-link.mlir"
     "iree-replay-tools.txt"
     "iree-run-mlir.mlir"
+    "iree-run-module-argument-devices.mlir"
     "iree-run-module-expected.mlir"
     "iree-run-module-in-place.mlir"
     "iree-run-module-inline-dynamic.mlir"

@@ -83,10 +83,25 @@ IREE_API_EXPORT void iree_runtime_session_options_initialize(
 //
 // |host_allocator| will be used to allocate the session and any associated
 // resources. |out_session| must be released by the caller.
+//
+// A device not yet in a group is placed in a new single-device group; a
+// grouped device keeps its group, so several sessions may share one device.
 IREE_API_EXPORT iree_status_t iree_runtime_session_create_with_device(
     iree_runtime_instance_t* instance,
     const iree_runtime_session_options_t* options, iree_hal_device_t* device,
     iree_allocator_t host_allocator, iree_runtime_session_t** out_session);
+
+// Creates a new session on the devices of |device_group|.
+// The session retains the group's devices and assigns no topology, so several
+// sessions may share one group. A device stays in its group for its lifetime.
+//
+// |host_allocator| will be used to allocate the session and any associated
+// resources. |out_session| must be released by the caller.
+IREE_API_EXPORT iree_status_t iree_runtime_session_create_with_device_group(
+    iree_runtime_instance_t* instance,
+    const iree_runtime_session_options_t* options,
+    iree_hal_device_group_t* device_group, iree_allocator_t host_allocator,
+    iree_runtime_session_t** out_session);
 
 // Retains the given |session| for the caller.
 IREE_API_EXPORT void iree_runtime_session_retain(

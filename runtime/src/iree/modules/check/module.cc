@@ -249,29 +249,10 @@ Status ExpectAllTrue(iree_byte_span_t bytes,
                           "unsupported element type %s", element_type_str);
 }
 
-static StatusOr<std::vector<vm::ref<iree_hal_buffer_view_t>>>
-TransferBuffersToHost(
-    iree_hal_device_t* device,
-    const iree::span<const vm::ref<iree_hal_buffer_view_t>> source_views) {
+// Copies |source_view| into host-local storage through |device|.
+static StatusOr<vm::ref<iree_hal_buffer_view_t>> TransferBufferToHost(
+    iree_hal_device_t* device, iree_hal_buffer_view_t* source_view) {
   IREE_TRACE_SCOPE();
-
-  // If all buffers are already host-accessible we can skip the transfer.
-  std::vector<vm::ref<iree_hal_buffer_view_t>> target_views;
-  bool requires_transfer = false;
-  for (auto& source_view : source_views) {
-    iree_hal_buffer_t* buffer = iree_hal_buffer_view_buffer(source_view.get());
-    if (!iree_all_bits_set(iree_hal_buffer_memory_type(buffer),
-                           IREE_HAL_MEMORY_TYPE_HOST_VISIBLE) ||
-        !iree_all_bits_set(iree_hal_buffer_allowed_usage(buffer),
-                           IREE_HAL_BUFFER_USAGE_MAPPING_SCOPED)) {
-      requires_transfer = true;
-    }
-  }
-  if (!requires_transfer) {
-    for (auto& source_view : source_views) target_views.push_back(source_view);
-    return std::move(target_views);
-  }
-
   vm::ref<iree_hal_command_buffer_t> command_buffer;
   IREE_RETURN_IF_ERROR(iree_hal_command_buffer_create(
       device,
@@ -289,26 +270,21 @@ TransferBuffersToHost(
       /*.queue_affinity=*/IREE_HAL_QUEUE_AFFINITY_ANY,
       /*.min_alignment=*/0,
   };
-  for (size_t i = 0; i < source_views.size(); ++i) {
-    iree_hal_buffer_t* source_buffer =
-        iree_hal_buffer_view_buffer(source_views[i].get());
-    iree_device_size_t buffer_length =
-        iree_hal_buffer_byte_length(source_buffer);
-    vm::ref<iree_hal_buffer_t> target_buffer;
-    IREE_RETURN_IF_ERROR(iree_hal_allocator_allocate_buffer(
-        iree_hal_device_allocator(device), target_params, buffer_length,
-        &target_buffer));
-    IREE_RETURN_IF_ERROR(iree_hal_command_buffer_copy_buffer(
-        command_buffer.get(),
-        iree_hal_make_buffer_ref(source_buffer, 0, buffer_length),
-        iree_hal_make_buffer_ref(target_buffer.get(), 0, buffer_length),
-        IREE_HAL_COPY_FLAG_NONE));
-    vm::ref<iree_hal_buffer_view_t> target_view;
-    IREE_RETURN_IF_ERROR(iree_hal_buffer_view_create_like(
-        target_buffer.get(), source_views[i].get(),
-        iree_hal_device_host_allocator(device), &target_view));
-    target_views.push_back(std::move(target_view));
-  }
+  iree_hal_buffer_t* source_buffer = iree_hal_buffer_view_buffer(source_view);
+  iree_device_size_t buffer_length = iree_hal_buffer_byte_length(source_buffer);
+  vm::ref<iree_hal_buffer_t> target_buffer;
+  IREE_RETURN_IF_ERROR(iree_hal_allocator_allocate_buffer(
+      iree_hal_device_allocator(device), target_params, buffer_length,
+      &target_buffer));
+  IREE_RETURN_IF_ERROR(iree_hal_command_buffer_copy_buffer(
+      command_buffer.get(),
+      iree_hal_make_buffer_ref(source_buffer, 0, buffer_length),
+      iree_hal_make_buffer_ref(target_buffer.get(), 0, buffer_length),
+      IREE_HAL_COPY_FLAG_NONE));
+  vm::ref<iree_hal_buffer_view_t> target_view;
+  IREE_RETURN_IF_ERROR(iree_hal_buffer_view_create_like(
+      target_buffer.get(), source_view, iree_hal_device_host_allocator(device),
+      &target_view));
 
   IREE_RETURN_IF_ERROR(iree_hal_command_buffer_end(command_buffer.get()));
   vm::ref<iree_hal_semaphore_t> semaphore;
@@ -324,6 +300,33 @@ TransferBuffersToHost(
       iree_hal_buffer_binding_table_empty(), IREE_HAL_EXECUTE_FLAG_NONE));
   IREE_RETURN_IF_ERROR(iree_hal_fence_wait(fence.get(), iree_infinite_timeout(),
                                            IREE_ASYNC_WAIT_FLAG_NONE));
+  return std::move(target_view);
+}
+
+// Returns host-accessible views of |source_views|. A buffer is copied through
+// the device that allocated it, or |device| when it records none.
+static StatusOr<std::vector<vm::ref<iree_hal_buffer_view_t>>>
+TransferBuffersToHost(
+    iree_hal_device_t* device,
+    const iree::span<const vm::ref<iree_hal_buffer_view_t>> source_views) {
+  IREE_TRACE_SCOPE();
+  std::vector<vm::ref<iree_hal_buffer_view_t>> target_views;
+  for (auto& source_view : source_views) {
+    iree_hal_buffer_t* buffer = iree_hal_buffer_view_buffer(source_view.get());
+    if (iree_all_bits_set(iree_hal_buffer_memory_type(buffer),
+                          IREE_HAL_MEMORY_TYPE_HOST_VISIBLE) &&
+        iree_all_bits_set(iree_hal_buffer_allowed_usage(buffer),
+                          IREE_HAL_BUFFER_USAGE_MAPPING_SCOPED)) {
+      target_views.push_back(source_view);
+      continue;
+    }
+    iree_hal_device_t* owner =
+        iree_hal_buffer_allocation_placement(buffer).device;
+    IREE_ASSIGN_OR_RETURN(
+        auto target_view,
+        TransferBufferToHost(owner ? owner : device, source_view.get()));
+    target_views.push_back(std::move(target_view));
+  }
   return std::move(target_views);
 }
 

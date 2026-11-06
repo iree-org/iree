@@ -11,6 +11,7 @@
 #include "iree/async/frontier_tracker.h"
 #include "iree/base/internal/atomics.h"
 #include "iree/hal/topology_builder.h"
+#include "iree/hal/topology_domain_internal.h"
 
 //===----------------------------------------------------------------------===//
 // iree_hal_device_group_t
@@ -26,9 +27,6 @@ struct iree_hal_device_group_t {
   // Number of devices in the group.
   iree_host_size_t device_count;
 
-  // Retained frontier tracker shared by all devices in the group.
-  iree_async_frontier_tracker_t* frontier_tracker;
-
   // Retained devices. Order defines topology indices (device i = devices[i]).
   iree_hal_device_t* devices[IREE_HAL_TOPOLOGY_MAX_DEVICE_COUNT];
 
@@ -36,11 +34,33 @@ struct iree_hal_device_group_t {
   // valid for the device's lifetime).
   iree_string_view_t driver_names[IREE_HAL_TOPOLOGY_MAX_DEVICE_COUNT];
 
-  // Immutable topology matrix built during creation.
-  // Embedded (not heap-allocated) so devices can hold a stable pointer to it
-  // for the group's lifetime.
-  iree_hal_topology_t topology;
+  // Retained topology and frontier tracker, also retained by each device.
+  iree_hal_topology_domain_t* domain;
 };
+
+// Rejects duplicate and already-grouped devices before any is assigned. A
+// device equal to |identity_devices| at its own index keeps its assignment;
+// |identity_devices| is NULL when every device is new.
+static iree_status_t iree_hal_device_group_preflight_devices(
+    iree_host_size_t device_count, iree_hal_device_t* const* devices,
+    iree_hal_device_t* const* identity_devices) {
+  for (iree_host_size_t i = 0; i < device_count; ++i) {
+    for (iree_host_size_t j = 0; j < i; ++j) {
+      if (devices[j] == devices[i]) {
+        return iree_make_status(
+            IREE_STATUS_FAILED_PRECONDITION,
+            "device %" PRIhsz " is the same device as device %" PRIhsz, i, j);
+      }
+    }
+    if (identity_devices && devices[i] == identity_devices[i]) continue;
+    if (iree_hal_device_has_topology_assignment(devices[i])) {
+      return iree_make_status(
+          IREE_STATUS_FAILED_PRECONDITION,
+          "device %" PRIhsz " is already assigned to a device group", i);
+    }
+  }
+  return iree_ok_status();
+}
 
 IREE_API_EXPORT iree_status_t iree_hal_device_group_create_from_device(
     iree_hal_device_t* device, iree_async_frontier_tracker_t* frontier_tracker,
@@ -69,7 +89,7 @@ static void iree_hal_device_group_destroy(iree_hal_device_group_t* group) {
   for (iree_host_size_t i = 0; i < group->device_count; ++i) {
     iree_hal_device_release(group->devices[i]);
   }
-  iree_async_frontier_tracker_release(group->frontier_tracker);
+  iree_hal_topology_domain_release(group->domain);
 
   iree_allocator_t host_allocator = group->host_allocator;
   iree_allocator_free(host_allocator, group);
@@ -107,7 +127,7 @@ IREE_API_EXPORT iree_hal_device_t* iree_hal_device_group_device_at(
 IREE_API_EXPORT const iree_hal_topology_t* iree_hal_device_group_topology(
     const iree_hal_device_group_t* group) {
   IREE_ASSERT_ARGUMENT(group);
-  return &group->topology;
+  return iree_hal_topology_domain_topology(group->domain);
 }
 
 //===----------------------------------------------------------------------===//
@@ -202,6 +222,56 @@ static void iree_hal_device_group_compute_bitmaps(
   }
 }
 
+// Assigns each device its topology info in |group|'s domain, skipping devices
+// equal to |identity_devices| at their index, which keep theirs. On failure
+// clears the assignments made here, which never escaped.
+static iree_status_t iree_hal_device_group_assign_devices(
+    iree_hal_device_group_t* group,
+    iree_hal_device_t* const* identity_devices) {
+  const iree_hal_topology_t* topology =
+      iree_hal_topology_domain_topology(group->domain);
+  iree_async_frontier_tracker_t* frontier_tracker =
+      iree_hal_topology_domain_frontier_tracker(group->domain);
+  iree_status_t status = iree_ok_status();
+  iree_host_size_t assigned_device_count = 0;
+  for (iree_host_size_t i = 0;
+       i < group->device_count && iree_status_is_ok(status); ++i) {
+    if (identity_devices && group->devices[i] == identity_devices[i]) {
+      assigned_device_count = i + 1;
+      continue;
+    }
+    iree_hal_device_topology_info_t topology_info;
+    memset(&topology_info, 0, sizeof(topology_info));
+    topology_info.topology_index = (uint32_t)i;
+    topology_info.topology = topology;
+    topology_info.domain = group->domain;
+    topology_info.self_edge =
+        iree_hal_topology_query_edge(topology, (uint32_t)i, (uint32_t)i).lo;
+    topology_info.frontier.tracker = frontier_tracker;
+    topology_info.frontier.base_axis = iree_async_axis_make_queue(
+        iree_async_frontier_tracker_session_epoch(frontier_tracker),
+        iree_async_frontier_tracker_machine_index(frontier_tracker), (uint8_t)i,
+        /*queue_index=*/0);
+    iree_hal_device_group_compute_bitmaps(topology, (uint32_t)i,
+                                          &topology_info);
+    status =
+        iree_hal_device_assign_topology_info(group->devices[i], &topology_info);
+    if (iree_status_is_ok(status)) {
+      assigned_device_count = i + 1;
+    }
+  }
+  if (!iree_status_is_ok(status)) {
+    for (iree_host_size_t i = 0; i < assigned_device_count; ++i) {
+      if (identity_devices && group->devices[i] == identity_devices[i]) {
+        continue;
+      }
+      status = iree_status_join(status, iree_hal_device_assign_topology_info(
+                                            group->devices[i], NULL));
+    }
+  }
+  return status;
+}
+
 IREE_API_EXPORT iree_status_t iree_hal_device_group_create_with_replacements(
     iree_hal_device_group_t* source_group,
     iree_hal_device_group_replacement_callback_t replacement_callback,
@@ -230,9 +300,8 @@ IREE_API_EXPORT iree_status_t iree_hal_device_group_create_with_replacements(
   iree_atomic_ref_count_init(&group->ref_count);
   group->host_allocator = host_allocator;
   group->device_count = device_count;
-  group->frontier_tracker = source_group->frontier_tracker;
-  iree_async_frontier_tracker_retain(group->frontier_tracker);
-  group->topology = source_group->topology;
+  group->domain = source_group->domain;
+  iree_hal_topology_domain_retain(group->domain);
 
   for (iree_host_size_t i = 0; i < device_count && iree_status_is_ok(status);
        ++i) {
@@ -252,40 +321,17 @@ IREE_API_EXPORT iree_status_t iree_hal_device_group_create_with_replacements(
     }
     group->driver_names[i] = source_group->driver_names[i];
   }
-
-  iree_host_size_t assigned_device_count = 0;
-  for (iree_host_size_t i = 0; i < device_count && iree_status_is_ok(status);
-       ++i) {
-    iree_hal_device_topology_info_t topology_info;
-    memset(&topology_info, 0, sizeof(topology_info));
-    topology_info.topology_index = (uint32_t)i;
-    topology_info.topology = &group->topology;
-    topology_info.self_edge =
-        iree_hal_topology_query_edge(&group->topology, (uint32_t)i, (uint32_t)i)
-            .lo;
-    topology_info.frontier.tracker = group->frontier_tracker;
-    topology_info.frontier.base_axis = iree_async_axis_make_queue(
-        iree_async_frontier_tracker_session_epoch(group->frontier_tracker),
-        iree_async_frontier_tracker_machine_index(group->frontier_tracker),
-        (uint8_t)i, /*queue_index=*/0);
-
-    iree_hal_device_group_compute_bitmaps(&group->topology, (uint32_t)i,
-                                          &topology_info);
-
-    status =
-        iree_hal_device_assign_topology_info(group->devices[i], &topology_info);
-    if (iree_status_is_ok(status)) {
-      assigned_device_count = i + 1;
-    }
+  if (iree_status_is_ok(status)) {
+    status = iree_hal_device_group_preflight_devices(
+        device_count, group->devices, source_group->devices);
   }
 
   if (iree_status_is_ok(status)) {
+    status = iree_hal_device_group_assign_devices(group, source_group->devices);
+  }
+  if (iree_status_is_ok(status)) {
     *out_group = group;
   } else {
-    for (iree_host_size_t i = 0; i < assigned_device_count; ++i) {
-      status = iree_status_join(status, iree_hal_device_assign_topology_info(
-                                            group->devices[i], NULL));
-    }
     iree_hal_device_group_release(group);
   }
 
@@ -308,6 +354,14 @@ IREE_API_EXPORT iree_status_t iree_hal_device_group_builder_finalize(
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "device group builder has no devices");
   }
+  iree_status_t preflight_status =
+      iree_hal_device_group_preflight_devices(device_count, builder->devices,
+                                              /*identity_devices=*/NULL);
+  if (!iree_status_is_ok(preflight_status)) {
+    iree_hal_device_group_builder_deinitialize(builder);
+    IREE_TRACE_ZONE_END(z0);
+    return preflight_status;
+  }
 
   // Allocate the group.
   iree_hal_device_group_t* group = NULL;
@@ -322,7 +376,7 @@ IREE_API_EXPORT iree_status_t iree_hal_device_group_builder_finalize(
   iree_atomic_ref_count_init(&group->ref_count);
   group->host_allocator = host_allocator;
   group->device_count = device_count;
-  group->frontier_tracker = builder->frontier_tracker;
+  iree_async_frontier_tracker_t* frontier_tracker = builder->frontier_tracker;
   builder->frontier_tracker = NULL;
 
   // Retain all devices and cache driver names.
@@ -383,46 +437,25 @@ IREE_API_EXPORT iree_status_t iree_hal_device_group_builder_finalize(
                                                      capabilities[i].numa_node);
   }
 
-  // Finalize topology.
+  // Finalize topology into the domain the group and its devices share.
+  iree_hal_topology_t topology;
   if (iree_status_is_ok(status)) {
-    status =
-        iree_hal_topology_builder_finalize(&topology_builder, &group->topology);
+    status = iree_hal_topology_builder_finalize(&topology_builder, &topology);
   }
+  if (iree_status_is_ok(status)) {
+    status = iree_hal_topology_domain_create(&topology, frontier_tracker,
+                                             host_allocator, &group->domain);
+  }
+  iree_async_frontier_tracker_release(frontier_tracker);
 
   // Assign topology info to each device.
-  iree_host_size_t assigned_device_count = 0;
-  for (iree_host_size_t i = 0; i < device_count && iree_status_is_ok(status);
-       ++i) {
-    iree_hal_device_topology_info_t topology_info;
-    memset(&topology_info, 0, sizeof(topology_info));
-    topology_info.topology_index = (uint32_t)i;
-    topology_info.topology = &group->topology;
-    topology_info.self_edge =
-        iree_hal_topology_query_edge(&group->topology, (uint32_t)i, (uint32_t)i)
-            .lo;
-    topology_info.frontier.tracker = group->frontier_tracker;
-    topology_info.frontier.base_axis = iree_async_axis_make_queue(
-        iree_async_frontier_tracker_session_epoch(group->frontier_tracker),
-        iree_async_frontier_tracker_machine_index(group->frontier_tracker),
-        (uint8_t)i, /*queue_index=*/0);
-
-    iree_hal_device_group_compute_bitmaps(&group->topology, (uint32_t)i,
-                                          &topology_info);
-
+  if (iree_status_is_ok(status)) {
     status =
-        iree_hal_device_assign_topology_info(group->devices[i], &topology_info);
-    if (iree_status_is_ok(status)) {
-      assigned_device_count = i + 1;
-    }
+        iree_hal_device_group_assign_devices(group, /*identity_devices=*/NULL);
   }
-
   if (iree_status_is_ok(status)) {
     *out_group = group;
   } else {
-    for (iree_host_size_t i = 0; i < assigned_device_count; ++i) {
-      status = iree_status_join(status, iree_hal_device_assign_topology_info(
-                                            group->devices[i], NULL));
-    }
     iree_hal_device_group_release(group);
   }
 

@@ -179,14 +179,23 @@ static iree_status_t iree_tooling_run_function(
     replay_execute_scope_open = iree_status_is_ok(status);
   }
 
+  // Find the device each buffer argument is imported on, when reflected.
+  iree_vm_list_t* argument_devices = NULL;
+  if (iree_status_is_ok(status)) {
+    status = iree_tooling_query_argument_devices(
+        context, function, host_allocator, &argument_devices);
+  }
+
   // Parse --input= values into device buffers.
   iree_vm_list_t* inputs = NULL;
   if (iree_status_is_ok(status)) {
     status = iree_status_annotate_f(
-        iree_tooling_parse_variants(arguments_cconv, FLAG_input_list(), device,
-                                    device_allocator, host_allocator, &inputs),
+        iree_tooling_parse_variants_on_devices(
+            arguments_cconv, FLAG_input_list(), argument_devices, device,
+            device_allocator, host_allocator, &inputs),
         "parsing function inputs");
   }
+  iree_vm_list_release(argument_devices);
 
   // If the function is async add fences so we can invoke it synchronously.
   iree_hal_fence_t* finish_fence = NULL;

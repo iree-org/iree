@@ -200,13 +200,17 @@ iree_cc_library(
   SRCS
     "TargetRegistry.cpp"
   DEPS
+    ::CompositePlacement
     ::TargetRegistryPassesIncGen
     LLVMSupport
+    MLIRFuncDialect
     MLIRIR
     MLIRPass
     MLIRTransformUtils
     MLIRTransforms
     StablehloOps
+    iree::compiler::Dialect::HAL::IR::HALDialect
+    iree::compiler::Dialect::Stream::IR
   PUBLIC
 )
 
@@ -239,6 +243,49 @@ iree_cc_library(
     MLIRIR
     MLIRSupport
     MLIRTransforms
+  PUBLIC
+)
+
+iree_cc_library(
+  NAME
+    PrivateTuples
+  HDRS
+    "StableHLOPrivateTuples.h"
+  SRCS
+    "StableHLOPrivateTuples.cpp"
+  DEPS
+    LLVMSupport
+    MLIRControlFlowDialect
+    MLIRControlFlowTransforms
+    MLIRFuncDialect
+    MLIRFuncTransforms
+    MLIRIR
+    MLIRPass
+    MLIRSCFDialect
+    MLIRSCFTransforms
+    MLIRSupport
+    MLIRTransformUtils
+    MLIRTransforms
+    StablehloOps
+  PUBLIC
+)
+
+iree_cc_library(
+  NAME
+    CompositePlacement
+  HDRS
+    "CompositePlacement.h"
+  SRCS
+    "CompositePlacement.cpp"
+  DEPS
+    LLVMSupport
+    MLIRAsmParser
+    MLIRIR
+    StablehloOps
+    iree::compiler::Dialect::HAL::IR
+    iree::compiler::Dialect::HAL::Target
+    iree::compiler::Dialect::Stream::IR
+    iree::compiler::Dialect::Util::IR
   PUBLIC
 )
 

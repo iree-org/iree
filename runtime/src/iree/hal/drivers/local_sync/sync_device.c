@@ -243,7 +243,7 @@ static void iree_hal_sync_device_clear_topology_info(
     device->frontier_tracker = NULL;
     device->axis = 0;
   }
-  memset(&device->topology_info, 0, sizeof(device->topology_info));
+  iree_hal_device_topology_info_release(&device->topology_info);
 }
 
 static void iree_hal_sync_device_destroy(iree_hal_device_t* base_device) {
@@ -388,6 +388,7 @@ static iree_status_t iree_hal_sync_device_assign_topology_info(
   IREE_RETURN_IF_ERROR(iree_async_frontier_tracker_register_axis(
       frontier_tracker, axis, /*semaphore=*/NULL));
   device->topology_info = *topology_info;
+  iree_hal_device_topology_info_retain(&device->topology_info);
   device->frontier_tracker = frontier_tracker;
   device->axis = axis;
   iree_async_frontier_tracker_retain(device->frontier_tracker);

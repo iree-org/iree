@@ -56,6 +56,7 @@ void buildStableHLOInputConversionPassPipelineImpl(
   }
   passManager.addPass(
       createRewriteRegisteredCustomCallsAndCompositesPass(torchTargets));
+  passManager.addPass(createSpecializeCompositeAffinities());
   // Composite ops carry a symbol reference to a function implementing their
   // decomposition. Replace them with a call to that function so that the
   // conversions below only have to handle the decomposed form; the inliner

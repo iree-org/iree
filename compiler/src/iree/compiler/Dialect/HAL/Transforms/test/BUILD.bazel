@@ -37,6 +37,7 @@ iree_lit_test_suite(
             "outline_memoize_regions.mlir",
             "preprocess_executables.mlir",
             "prune_executables.mlir",
+            "reflect_argument_devices.mlir",
             "repeat_dispatches.mlir",
             "resolve_device_aliases.mlir",
             "resolve_device_promises.mlir",

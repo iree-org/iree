@@ -40,6 +40,7 @@ iree_cc_library(
     "Passes.h.inc"
     "PreprocessExecutables.cpp"
     "PruneExecutables.cpp"
+    "ReflectArgumentDevices.cpp"
     "RepeatDispatches.cpp"
     "ResolveDeviceAliases.cpp"
     "ResolveDevicePromises.cpp"

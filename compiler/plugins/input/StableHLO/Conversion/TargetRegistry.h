@@ -73,6 +73,8 @@ private:
 // The standard input conversion pipeline decomposes any remaining composites.
 // To retain one, the pipeline must exclude it from decomposition and provide a
 // downstream consumer.
+// Composites carrying `iree.affinity` are placed only by the module pass;
+// these patterns leave them for that pass.
 void populateTargetRewritePatterns(RewritePatternSet &patterns,
                                    const TargetRegistry &registry);
 // The pass requires an explicit registry and cannot be parsed directly from

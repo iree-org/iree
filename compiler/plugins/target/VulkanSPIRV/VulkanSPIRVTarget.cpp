@@ -289,7 +289,9 @@ public:
   getDefaultDeviceTarget(MLIRContext *context,
                          const TargetRegistry &targetRegistry) const final {
     Builder b(context);
-    auto deviceConfigAttr = b.getDictionaryAttr({});
+    // Local-device transfers use staging owned by the Vulkan device.
+    auto deviceConfigAttr = b.getDictionaryAttr(
+        {b.getNamedAttr("stream.stages_host_transfers", b.getUnitAttr())});
     auto executableConfigAttr = b.getDictionaryAttr({});
 
     SmallVector<IREE::HAL::ExecutableTargetAttr> executableTargetAttrs;

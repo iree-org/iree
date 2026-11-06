@@ -119,28 +119,6 @@ class PyBufferReleaser {
   Py_buffer& b_;
 };
 
-class FrontierTrackerReleaser {
- public:
-  explicit FrontierTrackerReleaser(iree_async_frontier_tracker_t* tracker)
-      : tracker_(tracker) {}
-  ~FrontierTrackerReleaser() { iree_async_frontier_tracker_release(tracker_); }
-
- private:
-  iree_async_frontier_tracker_t* tracker_;
-};
-
-class DeviceGroupBuilderReleaser {
- public:
-  explicit DeviceGroupBuilderReleaser(iree_hal_device_group_builder_t* builder)
-      : builder_(builder) {}
-  ~DeviceGroupBuilderReleaser() {
-    iree_hal_device_group_builder_deinitialize(builder_);
-  }
-
- private:
-  iree_hal_device_group_builder_t* builder_;
-};
-
 static std::string ToHexString(const uint8_t* data, size_t length) {
   static constexpr char kHexChars[] = {'0', '1', '2', '3', '4', '5', '6', '7',
                                        '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'};
@@ -1266,6 +1244,96 @@ HalDevice HalDriver::CreateDeviceByURI(std::string& device_uri,
   return StealConfiguredDevice(device, allocators);
 }
 
+// Creates one device per URI and places them all in one device group, so they
+// share a topology and frontier tracker.
+static py::list CreateDeviceGroup(py::list device_uris,
+                                  std::optional<py::list> allocators,
+                                  py::dict& driver_cache) {
+  if (device_uris.size() == 0) {
+    throw RaiseValueError("\"device_uris\" must name at least one device.");
+  }
+  std::vector<std::string> uris;
+  std::vector<py::object> drivers;
+  for (auto item : device_uris) {
+    uris.push_back(py::cast<std::string>(item));
+    drivers.push_back(HalDriver::Create(uris.back(), driver_cache));
+  }
+
+  using PoolOwner =
+      std::unique_ptr<iree_async_proactor_pool_t,
+                      decltype(&iree_async_proactor_pool_release)>;
+  using DeviceOwner =
+      std::unique_ptr<iree_hal_device_t, decltype(&iree_hal_device_release)>;
+  using TrackerOwner =
+      std::unique_ptr<iree_async_frontier_tracker_t,
+                      decltype(&iree_async_frontier_tracker_release)>;
+  using GroupOwner = std::unique_ptr<iree_hal_device_group_t,
+                                     decltype(&iree_hal_device_group_release)>;
+
+  iree_async_proactor_pool_t* raw_pool = nullptr;
+  iree_status_t status = iree_async_proactor_pool_create(
+      iree_numa_node_count(), /*node_ids=*/nullptr,
+      iree_async_proactor_pool_options_default(), iree_allocator_system(),
+      &raw_pool);
+  PoolOwner pool(raw_pool, iree_async_proactor_pool_release);
+  CheckApiStatus(status, "Creating proactor pool");
+  auto create_params = iree_hal_device_create_params_default();
+  create_params.proactor_pool = pool.get();
+  std::vector<DeviceOwner> devices;
+  devices.reserve(uris.size());
+  for (size_t i = 0; i < uris.size(); ++i) {
+    iree_hal_device_t* raw_device = nullptr;
+    status = iree_hal_driver_create_device_by_uri(
+        py::cast<HalDriver*>(drivers[i])->raw_ptr(),
+        iree_make_string_view(uris[i].data(), uris[i].size()), &create_params,
+        iree_allocator_system(), &raw_device);
+    DeviceOwner device(raw_device, iree_hal_device_release);
+    CheckApiStatus(status, "Error creating device group");
+    // Configuration and vector insertion may throw. Own the device before
+    // either operation, while retaining the shared pool through all creations.
+    CheckApiStatus(ConfigureDevice(device.get(), allocators),
+                   "Error creating device group");
+    devices.push_back(std::move(device));
+  }
+  pool.reset();
+
+  iree_async_frontier_tracker_t* raw_tracker = nullptr;
+  status = iree_async_frontier_tracker_create(
+      iree_async_frontier_tracker_options_default(), iree_allocator_system(),
+      &raw_tracker);
+  TrackerOwner tracker(raw_tracker, iree_async_frontier_tracker_release);
+  CheckApiStatus(status, "Error creating device group");
+
+  iree_hal_device_group_builder_t builder;
+  iree_hal_device_group_builder_initialize(&builder, tracker.get());
+  std::unique_ptr<iree_hal_device_group_builder_t,
+                  decltype(&iree_hal_device_group_builder_deinitialize)>
+      builder_owner(&builder, iree_hal_device_group_builder_deinitialize);
+  for (const auto& device : devices) {
+    CheckApiStatus(
+        iree_hal_device_group_builder_add_device(&builder, device.get()),
+        "Error creating device group");
+  }
+  iree_hal_device_group_t* raw_group = nullptr;
+  status = iree_hal_device_group_builder_finalize(
+      &builder, iree_allocator_system(), &raw_group);
+  // Finalization consumes the builder on both success and status failure.
+  builder_owner.release();
+  GroupOwner group(raw_group, iree_hal_device_group_release);
+  CheckApiStatus(status, "Error creating device group");
+
+  py::list result;
+  for (auto& device : devices) {
+    iree_hal_device_group_retain(group.get());
+    // The temporary owns both references before Python list conversion can
+    // throw. Previously appended wrappers and remaining owners unwind normally.
+    HalDevice wrapper =
+        HalDevice::StealFromRawPtrAndDeviceGroup(device.release(), group.get());
+    result.append(std::move(wrapper));
+  }
+  return result;
+}
+
 //------------------------------------------------------------------------------
 // HAL module
 //------------------------------------------------------------------------------
@@ -1281,35 +1349,15 @@ VmModule CreateHalModule(
   if (!device && !devices) {
     throw RaiseValueError("one of \"device\" or \"devices\" is required.");
   }
-  iree_hal_device_group_t* device_group = nullptr;
-  bool owns_device_group = false;
+  // The module lists the selected devices; their groups stay as they are.
+  std::vector<iree_hal_device_t*> raw_devices;
   if (device) {
-    device_group = device.value()->device_group();
-  } else if (devices && py::len(*devices) == 1) {
-    HalDevice* single_device = py::cast<HalDevice*>((*devices)[0]);
-    device_group = single_device->device_group();
+    raw_devices.push_back(device.value()->raw_ptr());
   } else {
-    // Build a device group from the provided device(s).
-    iree_async_frontier_tracker_t* frontier_tracker = nullptr;
-    CheckApiStatus(iree_async_frontier_tracker_create(
-                       iree_async_frontier_tracker_options_default(),
-                       iree_allocator_system(), &frontier_tracker),
-                   "Error creating frontier tracker");
-    FrontierTrackerReleaser frontier_tracker_releaser(frontier_tracker);
-    iree_hal_device_group_builder_t group_builder;
-    iree_hal_device_group_builder_initialize(&group_builder, frontier_tracker);
-    DeviceGroupBuilderReleaser group_builder_releaser(&group_builder);
     for (auto devicesIt = devices->begin(); devicesIt != devices->end();
          ++devicesIt) {
-      CheckApiStatus(
-          iree_hal_device_group_builder_add_device(
-              &group_builder, py::cast<HalDevice*>(*devicesIt)->raw_ptr()),
-          "Error adding device to group builder");
+      raw_devices.push_back(py::cast<HalDevice*>(*devicesIt)->raw_ptr());
     }
-    CheckApiStatus(iree_hal_device_group_builder_finalize(
-                       &group_builder, iree_allocator_system(), &device_group),
-                   "Error creating device group");
-    owns_device_group = true;
   }
 
   iree_hal_module_debug_sink_t iree_hal_module_debug_sink =
@@ -1319,14 +1367,12 @@ VmModule CreateHalModule(
   }
 
   iree_vm_module_t* module = NULL;
-  iree_status_t status = iree_hal_module_create(
-      instance->raw_ptr(), iree_hal_module_device_policy_default(),
-      device_group, IREE_HAL_MODULE_FLAG_NONE, iree_hal_module_debug_sink,
-      iree_allocator_system(), &module);
-  if (owns_device_group) {
-    iree_hal_device_group_release(device_group);
-  }
-  CheckApiStatus(status, "Error creating hal module");
+  CheckApiStatus(
+      iree_hal_module_create_with_devices(
+          instance->raw_ptr(), iree_hal_module_device_policy_default(),
+          raw_devices.size(), raw_devices.data(), IREE_HAL_MODULE_FLAG_NONE,
+          iree_hal_module_debug_sink, iree_allocator_system(), &module),
+      "Error creating hal module");
   VmModule vm_module = VmModule::StealFromRawPtr(module);
   if (debug_sink) {
     // Retain a reference. We want the callback to be valid after
@@ -1694,6 +1740,14 @@ void SetupHalBindings(nanobind::module_ m) {
                                  const_cast<py::dict&>(driver_cache));
       },
       py::arg("device_uri"));
+
+  m.def(
+      "create_device_group",
+      [driver_cache](py::list device_uris, std::optional<py::list> allocators) {
+        return CreateDeviceGroup(device_uris, allocators,
+                                 const_cast<py::dict&>(driver_cache));
+      },
+      py::arg("device_uris"), py::arg("allocators") = py::none());
 
   m.def(
       "create_hal_driver",

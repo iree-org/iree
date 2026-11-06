@@ -42,4 +42,19 @@ iree_lit_test_suite(
     iree-opt
 )
 
+iree_cc_test(
+  NAME
+    AffinityJoinTest
+  SRCS
+    "AffinityJoinTest.cpp"
+  DEPS
+    MLIRAsmParser
+    MLIRIR
+    gmock
+    gtest
+    iree::compiler::Dialect::HAL::IR
+    iree::compiler::Dialect::HAL::IR::HALDialect
+    iree::testing::gtest_main
+)
+
 ### BAZEL_TO_CMAKE_PRESERVES_ALL_CONTENT_BELOW_THIS_LINE ###

@@ -9,6 +9,7 @@
 
 #include "iree/compiler/Dialect/HAL/IR/HALDialect.h"
 #include "iree/compiler/Dialect/HAL/IR/HALOps.h"
+#include "iree/compiler/Dialect/HAL/Target/TargetOptions.h"
 #include "iree/compiler/Dialect/HAL/Transforms/Passes.h"
 #include "iree/compiler/Dialect/Util/IR/UtilDialect.h"
 #include "iree/compiler/Dialect/Util/IR/UtilOps.h"
@@ -33,8 +34,7 @@ namespace {
 // device ordinal `N` -> `@__device_N`
 static FlatSymbolRefAttr makeDefaultDeviceOrdinalRef(MLIRContext *context,
                                                      int64_t ordinal) {
-  return FlatSymbolRefAttr::get(
-      context, (StringRef("__device_") + std::to_string(ordinal)).str());
+  return FlatSymbolRefAttr::get(context, getTargetDeviceOrdinalName(ordinal));
 }
 
 // Returns the canonical name for a device by name:
@@ -63,38 +63,15 @@ makeDefaultDeviceAttrRef(Attribute defaultDeviceAttr) {
 static FailureOr<FlatSymbolRefAttr>
 createDeviceGlobal(Location loc, StringAttr name, Attribute targetAttr,
                    OpBuilder &moduleBuilder) {
-  auto deviceType = moduleBuilder.getType<IREE::HAL::DeviceType>();
-  auto globalOp = IREE::Util::GlobalOp::create(moduleBuilder, loc, name,
-                                               /*isMutable=*/false, deviceType);
+  FailureOr<TypedAttr> attrValue = normalizeDeviceTargetAttr(loc, targetAttr);
+  if (failed(attrValue)) {
+    return failure();
+  }
+  auto globalOp = IREE::Util::GlobalOp::create(
+      moduleBuilder, loc, name, /*isMutable=*/false,
+      moduleBuilder.getType<IREE::HAL::DeviceType>());
   globalOp.setPrivate();
-
-  TypedAttr attrValue;
-  if (auto arrayAttr = dyn_cast<ArrayAttr>(targetAttr)) {
-    if (arrayAttr.size() == 1) {
-      auto typedAttr = dyn_cast<TypedAttr>(arrayAttr.getValue().front());
-      if (typedAttr && isa<IREE::HAL::DeviceType>(typedAttr.getType())) {
-        // Don't care exactly what the attribute is, only that it's a device.
-        attrValue = typedAttr;
-      }
-    } else {
-      // Expand arrays to selects.
-      attrValue = moduleBuilder.getAttr<IREE::HAL::DeviceSelectAttr>(deviceType,
-                                                                     arrayAttr);
-    }
-  } else if (auto typedAttr = dyn_cast<TypedAttr>(targetAttr)) {
-    if (isa<IREE::HAL::DeviceType>(typedAttr.getType())) {
-      // Don't care exactly what the attribute is, only that it's a device.
-      attrValue = typedAttr;
-    }
-  }
-  if (!attrValue) {
-    return mlir::emitError(loc)
-           << "module has invalid device targets specified; "
-              "expected hal.device.targets to be an array of !hal.device "
-              "initialization attributes or a dictionary with named values";
-  }
-
-  globalOp.setInitialValueAttr(attrValue);
+  globalOp.setInitialValueAttr(*attrValue);
   return FlatSymbolRefAttr::get(globalOp);
 }
 
@@ -105,36 +82,21 @@ static FailureOr<FlatSymbolRefAttr> createDeviceGlobals(mlir::ModuleOp moduleOp,
   auto moduleBuilder = OpBuilder::atBlockBegin(moduleOp.getBody());
 
   FlatSymbolRefAttr firstDeviceRef;
-  if (auto dictAttr = dyn_cast<DictionaryAttr>(targetsAttr)) {
-    for (auto namedTargetsAttr : dictAttr.getValue()) {
-      auto deviceRefOr =
-          createDeviceGlobal(moduleOp.getLoc(), namedTargetsAttr.getName(),
-                             namedTargetsAttr.getValue(), moduleBuilder);
-      if (failed(deviceRefOr)) {
-        return failure();
-      } else if (!firstDeviceRef) {
-        firstDeviceRef = *deviceRefOr;
-      }
-    }
-  } else if (auto arrayAttr = dyn_cast<ArrayAttr>(targetsAttr)) {
-    for (auto [i, ordinalTargetsAttr] : llvm::enumerate(arrayAttr.getValue())) {
-      auto deviceRefOr =
-          createDeviceGlobal(moduleOp.getLoc(),
-                             moduleBuilder.getStringAttr(
-                                 StringRef("__device_") + std::to_string(i)),
-                             ordinalTargetsAttr, moduleBuilder);
-      if (failed(deviceRefOr)) {
-        return failure();
-      } else if (!firstDeviceRef) {
-        firstDeviceRef = *deviceRefOr;
-      }
-    }
-  } else {
-    return moduleOp.emitError()
-           << "unexpected `hal.device.targets` attribute; must be a dictionary "
-              "of named devices or an array of devices to use by ordinal";
+  if (failed(forEachTargetDevice(
+          moduleOp, targetsAttr,
+          [&](StringAttr name, Attribute value) -> LogicalResult {
+            auto deviceRefOr = createDeviceGlobal(moduleOp.getLoc(), name,
+                                                  value, moduleBuilder);
+            if (failed(deviceRefOr)) {
+              return failure();
+            }
+            if (!firstDeviceRef) {
+              firstDeviceRef = *deviceRefOr;
+            }
+            return success();
+          }))) {
+    return failure();
   }
-
   return firstDeviceRef;
 }
 

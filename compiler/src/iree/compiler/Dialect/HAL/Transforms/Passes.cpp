@@ -465,6 +465,9 @@ void buildHALTransformPassPipeline(OpPassManager &passManager,
   // Host program conversion
   //----------------------------------------------------------------------------
 
+  // Let callers find the device each exported argument is imported on.
+  passManager.addPass(IREE::HAL::createReflectArgumentDevicesPass());
+
   // Convert supported input dialects (std, stream, etc) into the HAL dialect.
   passManager.addPass(IREE::HAL::createConvertToHALPass());
 

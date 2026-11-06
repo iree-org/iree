@@ -65,11 +65,28 @@ iree_status_t iree_tooling_append_async_fences(
   return status;
 }
 
+// Returns the device that allocated |buffer| when it is not |target_device|.
+static iree_hal_device_t* iree_tooling_foreign_owner(
+    iree_hal_buffer_t* buffer, iree_hal_device_t* target_device) {
+  iree_hal_device_t* owner =
+      iree_hal_buffer_allocation_placement(buffer).device;
+  return owner != target_device ? owner : NULL;
+}
+
 static bool iree_tooling_requires_buffer_transfer(
     iree_hal_buffer_t* source_buffer, iree_hal_device_t* target_device,
     iree_hal_buffer_params_t target_params) {
-  // TODO(benvanik): if source/target devices don't match or can't be imported
-  // then we need a transfer.
+  // A buffer another device allocated is transferred through that device.
+  if (iree_tooling_foreign_owner(source_buffer, target_device)) return false;
+  // A host buffer no device owns is read where it is; |target_device| may not
+  // be able to copy it.
+  if (!iree_hal_buffer_allocation_placement(source_buffer).device &&
+      iree_all_bits_set(iree_hal_buffer_memory_type(source_buffer),
+                        IREE_HAL_MEMORY_TYPE_HOST_VISIBLE) &&
+      iree_all_bits_set(iree_hal_buffer_allowed_usage(source_buffer),
+                        IREE_HAL_BUFFER_USAGE_MAPPING_SCOPED)) {
+    return false;
+  }
   return !iree_all_bits_set(iree_hal_buffer_memory_type(source_buffer),
                             target_params.type) ||
          !iree_all_bits_set(iree_hal_buffer_allowed_usage(source_buffer),
@@ -150,6 +167,132 @@ static iree_status_t iree_tooling_submit_transfer(
   return status;
 }
 
+iree_status_t iree_tooling_query_argument_devices(
+    iree_vm_context_t* context, iree_vm_function_t function,
+    iree_allocator_t host_allocator, iree_vm_list_t** out_devices) {
+  IREE_ASSERT_ARGUMENT(out_devices);
+  *out_devices = NULL;
+  iree_string_view_t query_name = iree_vm_function_lookup_attr_by_name(
+      &function, IREE_SV("iree.abi.argument_devices"));
+  if (iree_string_view_is_empty(query_name)) return iree_ok_status();
+  IREE_TRACE_ZONE_BEGIN(z0);
+
+  iree_vm_function_t query_function;
+  iree_status_t status = iree_status_annotate_f(
+      iree_vm_module_lookup_function_by_name(function.module,
+                                             IREE_VM_FUNCTION_LINKAGE_EXPORT,
+                                             query_name, &query_function),
+      "resolving argument device query `%.*s`", (int)query_name.size,
+      query_name.data);
+
+  iree_vm_list_t* devices = NULL;
+  if (iree_status_is_ok(status)) {
+    status = iree_vm_list_create(iree_vm_make_undefined_type_def(), 8,
+                                 host_allocator, &devices);
+  }
+  if (iree_status_is_ok(status)) {
+    status = iree_status_annotate_f(
+        iree_vm_invoke(context, query_function, IREE_VM_INVOCATION_FLAG_NONE,
+                       /*policy=*/NULL, /*inputs=*/NULL, devices,
+                       host_allocator),
+        "invoking argument device query `%.*s`", (int)query_name.size,
+        query_name.data);
+  }
+  for (iree_host_size_t i = 0;
+       iree_status_is_ok(status) && i < iree_vm_list_size(devices); ++i) {
+    iree_vm_ref_t device_ref = iree_vm_ref_null();
+    status = iree_vm_list_get_ref_assign(devices, i, &device_ref);
+    if (iree_status_is_ok(status) && !iree_vm_ref_is_null(&device_ref) &&
+        !iree_hal_device_isa(device_ref)) {
+      status = iree_make_status(
+          IREE_STATUS_INVALID_ARGUMENT,
+          "argument device query `%.*s` returned a non-device for argument "
+          "%" PRIhsz,
+          (int)query_name.size, query_name.data, i);
+    }
+  }
+
+  if (iree_status_is_ok(status)) {
+    *out_devices = devices;
+  } else {
+    iree_vm_list_release(devices);
+  }
+  IREE_TRACE_ZONE_END(z0);
+  return status;
+}
+
+// Copies each buffer in |list| that another device allocated into host-local
+// storage through that device: |target_device| may not be able to read it.
+static iree_status_t iree_tooling_transfer_foreign_variants(
+    iree_vm_list_t* list, iree_hal_device_t* target_device,
+    iree_hal_buffer_params_t target_params, iree_hal_fence_t* wait_fence) {
+  bool waited = false;
+  for (iree_host_size_t i = 0; i < iree_vm_list_size(list); ++i) {
+    iree_vm_ref_t value = iree_vm_ref_null();
+    IREE_IGNORE_ERROR(iree_vm_list_get_ref_assign(list, i, &value));
+    iree_hal_buffer_view_t* source_view = NULL;
+    iree_hal_buffer_t* source_buffer = NULL;
+    if (iree_hal_buffer_isa(value)) {
+      source_buffer = iree_hal_buffer_deref(value);
+    } else if (iree_hal_buffer_view_isa(value)) {
+      source_view = iree_hal_buffer_view_deref(value);
+      source_buffer = iree_hal_buffer_view_buffer(source_view);
+    } else {
+      continue;
+    }
+    iree_hal_device_t* owner =
+        iree_tooling_foreign_owner(source_buffer, target_device);
+    if (!owner || !iree_tooling_requires_buffer_transfer(source_buffer, owner,
+                                                         target_params)) {
+      continue;
+    }
+    if (wait_fence && !waited) {
+      IREE_RETURN_IF_ERROR(iree_hal_fence_wait(
+          wait_fence, iree_infinite_timeout(), IREE_ASYNC_WAIT_FLAG_NONE));
+      waited = true;
+    }
+
+    iree_hal_command_buffer_t* command_buffer = NULL;
+    IREE_RETURN_IF_ERROR(iree_hal_command_buffer_create(
+        owner,
+        IREE_HAL_COMMAND_BUFFER_MODE_ONE_SHOT |
+            IREE_HAL_COMMAND_BUFFER_MODE_ALLOW_INLINE_EXECUTION,
+        IREE_HAL_COMMAND_CATEGORY_TRANSFER, IREE_HAL_QUEUE_AFFINITY_ANY,
+        /*binding_capacity=*/0, &command_buffer));
+    iree_hal_buffer_t* target_buffer = NULL;
+    iree_status_t status = iree_hal_command_buffer_begin(command_buffer);
+    if (iree_status_is_ok(status)) {
+      status = iree_tooling_setup_buffer_transfer(
+          command_buffer, source_buffer, iree_hal_device_allocator(owner),
+          target_params, &target_buffer);
+    }
+    if (iree_status_is_ok(status)) {
+      status = iree_hal_command_buffer_end(command_buffer);
+    }
+    if (iree_status_is_ok(status)) {
+      status = iree_tooling_submit_transfer(
+          owner, /*wait_fence=*/NULL, IREE_HAL_QUEUE_AFFINITY_ANY,
+          command_buffer, /*signal_fence=*/NULL);
+    }
+    iree_hal_command_buffer_release(command_buffer);
+    if (iree_status_is_ok(status) && source_view) {
+      iree_hal_buffer_view_t* target_view = NULL;
+      status = iree_hal_buffer_view_create_like(
+          target_buffer, source_view, iree_hal_device_host_allocator(owner),
+          &target_view);
+      if (iree_status_is_ok(status)) {
+        status = iree_vm_list_set_buffer_view_retain(list, i, target_view);
+      }
+      iree_hal_buffer_view_release(target_view);
+    } else if (iree_status_is_ok(status)) {
+      status = iree_vm_list_set_buffer_retain(list, i, target_buffer);
+    }
+    iree_hal_buffer_release(target_buffer);
+    IREE_RETURN_IF_ERROR(status);
+  }
+  return iree_ok_status();
+}
+
 iree_status_t iree_tooling_transfer_variants(
     iree_vm_list_t* list, iree_hal_device_t* target_device,
     iree_hal_allocator_t* target_allocator,
@@ -159,6 +302,10 @@ iree_status_t iree_tooling_transfer_variants(
   IREE_ASSERT_ARGUMENT(target_device);
   IREE_ASSERT_ARGUMENT(target_allocator);
   IREE_TRACE_ZONE_BEGIN(z0);
+
+  IREE_RETURN_AND_END_ZONE_IF_ERROR(
+      z0, iree_tooling_transfer_foreign_variants(list, target_device,
+                                                 target_params, wait_fence));
 
   // If all buffers are already host-accessible we can skip the transfer.
   bool requires_transfer = false;

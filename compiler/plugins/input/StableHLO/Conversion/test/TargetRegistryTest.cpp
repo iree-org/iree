@@ -6,6 +6,12 @@
 
 #include "compiler/plugins/input/StableHLO/Conversion/TargetRegistry.h"
 
+#include "compiler/plugins/input/StableHLO/Conversion/CompositePlacement.h"
+
+#include "iree/compiler/Dialect/HAL/IR/HALDialect.h"
+
+#include "iree/compiler/Dialect/Util/IR/UtilDialect.h"
+
 #include <gtest/gtest.h>
 
 #include "llvm/ADT/StringSet.h"
@@ -548,6 +554,479 @@ TEST_F(TargetRegistryTest, DeclinedRegionsRemainAvailableToLaterHandlers) {
   EXPECT_TRUE(succeeded(verify(*module)));
   auto returned = cast<func::ReturnOp>(run.getBody().front().getTerminator());
   EXPECT_EQ(returned.getOperand(0), run.getArgument(1));
+}
+
+// Placement fixtures declare @npu as a device global; @dsp stays absent.
+class CompositePlacementRewriteTest : public TargetRegistryTest {
+protected:
+  CompositePlacementRewriteTest() {
+    context.loadDialect<IREE::HAL::HALDialect, IREE::Util::UtilDialect>();
+    TargetRegistry::CompositeHandler handler =
+        [this](mlir::stablehlo::CompositeOp op,
+               PatternRewriter &rewriter) -> LogicalResult {
+      ++handlerCalls;
+      rewriter.replaceOp(op, op.getInputs());
+      return success();
+    };
+    EXPECT_TRUE(succeeded(registry.addComposite("test.identity", 1, handler)));
+  }
+
+  // Wraps one composite named `name` with `attributes` in @main, in a module
+  // carrying `moduleAttributes`.
+  OwningOpRef<ModuleOp> parseComposite(StringRef name, StringRef attributes,
+                                       StringRef moduleAttributes = "") {
+    return parseModule((R"mlir(
+      module attributes {)mlir" +
+                        moduleAttributes + R"mlir(} {
+        util.global private @npu : !hal.device
+        util.global private @scalar : i32
+        func.func @main(%arg0: tensor<2x3xf32>) -> tensor<2x3xf32> {
+          %0 = stablehlo.composite ")mlir" +
+                        name + R"mlir(" %arg0 {
+            decomposition = @reference,
+            composite_attributes = {)mlir" +
+                        attributes + R"mlir(},
+            version = 1 : i32
+          } : (tensor<2x3xf32>) -> tensor<2x3xf32>
+          return %0 : tensor<2x3xf32>
+        }
+        func.func private @reference(%arg0: tensor<2x3xf32>)
+            -> tensor<2x3xf32> {
+          return %arg0 : tensor<2x3xf32>
+        }
+      }
+    )mlir")
+                           .str());
+  }
+
+  // Returns the function @main calls, or null.
+  func::FuncOp getMainCallee(ModuleOp module, func::CallOp *callOut = nullptr) {
+    auto main = module.lookupSymbol<func::FuncOp>("main");
+    func::FuncOp callee;
+    main.walk([&](func::CallOp call) {
+      callee = module.lookupSymbol<func::FuncOp>(call.getCallee());
+      if (callOut) {
+        *callOut = call;
+      }
+    });
+    return callee;
+  }
+
+  // Runs the module pass `runs` times, recording every diagnostic.
+  bool runCapturing(ModuleOp module, int runs = 1) {
+    ScopedDiagnosticHandler capture(&context, [&](Diagnostic &d) {
+      diagnostics.push_back({d.getSeverity(), d.str()});
+      return success();
+    });
+    PassManager manager(&context);
+    for (int i = 0; i < runs; ++i) {
+      manager.addPass(
+          createRewriteRegisteredCustomCallsAndCompositesPass(registry));
+    }
+    return succeeded(manager.run(module));
+  }
+
+  SmallVector<std::string> diagnosticsOf(DiagnosticSeverity severity) {
+    SmallVector<std::string> result;
+    for (auto &[kind, message] : diagnostics) {
+      if (kind == severity) {
+        result.push_back(message);
+      }
+    }
+    return result;
+  }
+
+  bool hasWrapper(ModuleOp module) {
+    bool found = false;
+    module.walk([&](func::FuncOp func) {
+      found |= func.getSymName().starts_with("placed.");
+    });
+    return found;
+  }
+
+  TargetRegistry registry;
+  int handlerCalls = 0;
+  SmallVector<std::pair<DiagnosticSeverity, std::string>> diagnostics;
+};
+
+constexpr StringLiteral kStrict =
+    R"(iree.stablehlo.placement_policy = "strict")";
+
+TEST_F(CompositePlacementRewriteTest, PlacedRegisteredCompositeRunsInWrapper) {
+  auto module = parseComposite("test.identity",
+                               "iree.affinity = #hal.device.promise<@npu>");
+  ASSERT_TRUE(module);
+  ASSERT_TRUE(runCapturing(*module));
+  EXPECT_TRUE(diagnostics.empty());
+  func::CallOp call;
+  func::FuncOp wrapper = getMainCallee(*module, &call);
+  ASSERT_TRUE(wrapper);
+  EXPECT_TRUE(wrapper.isPrivate());
+  EXPECT_EQ(wrapper->getAttr("stream.affinity"),
+            parseAttribute("#hal.device.promise<@npu>", &context));
+  EXPECT_TRUE(call.getNoInline());
+  EXPECT_EQ(handlerCalls, 1);
+  module->walk([&](mlir::stablehlo::CompositeOp op) { ADD_FAILURE(); });
+}
+
+TEST_F(CompositePlacementRewriteTest,
+       PlacedUnknownCompositeKeepsDecompositionInWrapper) {
+  auto module = parseComposite(
+      "test.unknown",
+      "alpha = 2 : i64, iree.affinity = #hal.device.affinity<@npu>");
+  ASSERT_TRUE(module);
+  ASSERT_TRUE(runRewritePass(*module, registry));
+  func::FuncOp wrapper = getMainCallee(*module);
+  ASSERT_TRUE(wrapper);
+  mlir::stablehlo::CompositeOp inner;
+  wrapper.walk([&](mlir::stablehlo::CompositeOp op) { inner = op; });
+  ASSERT_TRUE(inner);
+  EXPECT_EQ(inner.getName(), "test.unknown");
+  EXPECT_EQ(inner.getDecomposition(), "reference");
+  EXPECT_TRUE(inner.getCompositeAttributes().get("alpha"));
+  EXPECT_FALSE(inner.getCompositeAttributes().get(kCompositeAffinityName));
+
+  PassManager manager(&context);
+  manager.addNestedPass<func::FuncOp>(
+      mlir::stablehlo::createStablehloLegalizeCompositeToCallPass(
+          mlir::stablehlo::StablehloLegalizeCompositeToCallPassOptions{
+              /*exceptListOption=*/{}}));
+  ASSERT_TRUE(succeeded(manager.run(*module)));
+  bool callsReference = false;
+  wrapper.walk([&](func::CallOp call) {
+    callsReference |= call.getCallee() == "reference";
+  });
+  EXPECT_TRUE(callsReference);
+}
+
+// A placed composite in a nested module gets its wrapper in that module, named
+// through the nested module's own symbol table.
+TEST_F(CompositePlacementRewriteTest, NestedModuleWrapperStaysInItsModule) {
+  auto module = parseModule(R"mlir(
+    module {
+      module @inner {
+        util.global private @npu : !hal.device
+        func.func @main(%arg0: tensor<2x3xf32>) -> tensor<2x3xf32> {
+          %0 = stablehlo.composite "test.identity" %arg0 {
+            decomposition = @reference,
+            composite_attributes = {iree.affinity = #hal.device.promise<@npu>},
+            version = 1 : i32
+          } : (tensor<2x3xf32>) -> tensor<2x3xf32>
+          return %0 : tensor<2x3xf32>
+        }
+        func.func private @reference(%arg0: tensor<2x3xf32>)
+            -> tensor<2x3xf32> {
+          return %arg0 : tensor<2x3xf32>
+        }
+        func.func private @placed.test.identity() {
+          return
+        }
+      }
+    }
+  )mlir");
+  ASSERT_TRUE(module);
+  ASSERT_TRUE(runCapturing(*module));
+  auto inner = module->lookupSymbol<ModuleOp>("inner");
+  ASSERT_TRUE(inner);
+  func::FuncOp wrapper;
+  inner.walk([&](func::FuncOp func) {
+    if (func->hasAttr("stream.affinity")) {
+      wrapper = func;
+    }
+  });
+  ASSERT_TRUE(wrapper);
+  // The existing @placed.test.identity of the inner module forces a rename.
+  EXPECT_NE(wrapper.getSymName(), "placed.test.identity");
+  EXPECT_EQ(wrapper->getParentOp(), inner.getOperation());
+  EXPECT_FALSE(module->lookupSymbol(wrapper.getSymNameAttr()));
+}
+
+TEST_F(CompositePlacementRewriteTest,
+       NestedModuleUsesItsOwnTargetConfiguration) {
+  auto module = parseModule(R"mlir(
+    module {
+      module @inner attributes {hal.device.targets = {
+          npu = #hal.device.alias<"local"> : !hal.device}} {
+        func.func @main(%arg0: tensor<2x3xf32>) -> tensor<2x3xf32> {
+          %0 = stablehlo.composite "test.identity" %arg0 {
+            decomposition = @reference,
+            composite_attributes = {iree.affinity = #hal.device.promise<@npu>},
+            version = 1 : i32
+          } : (tensor<2x3xf32>) -> tensor<2x3xf32>
+          return %0 : tensor<2x3xf32>
+        }
+        func.func private @reference(%arg0: tensor<2x3xf32>)
+            -> tensor<2x3xf32> {
+          return %arg0 : tensor<2x3xf32>
+        }
+        func.func private @placed.test.identity() {
+          return
+        }
+      }
+    }
+  )mlir");
+  ASSERT_TRUE(module);
+  ASSERT_TRUE(runCapturing(*module));
+  auto inner = module->lookupSymbol<ModuleOp>("inner");
+  ASSERT_TRUE(inner);
+  func::FuncOp wrapper;
+  inner.walk([&](func::FuncOp func) {
+    if (func->hasAttr("stream.affinity")) {
+      wrapper = func;
+    }
+  });
+  ASSERT_TRUE(wrapper);
+  // The existing @placed.test.identity of the inner module forces a rename.
+  EXPECT_NE(wrapper.getSymName(), "placed.test.identity");
+  EXPECT_EQ(wrapper->getParentOp(), inner.getOperation());
+  EXPECT_FALSE(module->lookupSymbol(wrapper.getSymNameAttr()));
+}
+
+TEST_F(CompositePlacementRewriteTest, MissingDeviceFallbackRemark) {
+  auto module = parseComposite("test.identity",
+                               "iree.affinity = #hal.device.promise<@dsp>");
+  ASSERT_TRUE(module);
+  ASSERT_TRUE(runCapturing(*module));
+  func::FuncOp callee = getMainCallee(*module);
+  ASSERT_TRUE(callee);
+  EXPECT_EQ(callee.getSymName(), "reference");
+  EXPECT_EQ(handlerCalls, 0);
+  SmallVector<std::string> remarks = diagnosticsOf(DiagnosticSeverity::Remark);
+  ASSERT_EQ(remarks.size(), 1u);
+  EXPECT_EQ(diagnostics.size(), 1u);
+  EXPECT_NE(remarks[0].find("'test.identity' version 1"), std::string::npos);
+  EXPECT_NE(remarks[0].find("#hal.device.promise<@dsp>"), std::string::npos);
+  EXPECT_NE(remarks[0].find("enclosing placement context"), std::string::npos);
+  EXPECT_NE(remarks[0].find("specialization bypassed"), std::string::npos);
+}
+
+TEST_F(CompositePlacementRewriteTest, MissingDeviceStrictError) {
+  auto module = parseComposite(
+      "test.identity", "iree.affinity = #hal.device.promise<@dsp>", kStrict);
+  ASSERT_TRUE(module);
+  EXPECT_FALSE(runCapturing(*module));
+  EXPECT_EQ(handlerCalls, 0);
+  SmallVector<std::string> errors = diagnosticsOf(DiagnosticSeverity::Error);
+  ASSERT_EQ(errors.size(), 1u);
+  EXPECT_NE(errors[0].find("#hal.device.promise<@dsp>"), std::string::npos);
+  EXPECT_NE(errors[0].find("strict"), std::string::npos);
+  EXPECT_TRUE(diagnosticsOf(DiagnosticSeverity::Remark).empty());
+  EXPECT_FALSE(hasWrapper(*module));
+  EXPECT_FALSE(getMainCallee(*module));
+}
+
+TEST_F(CompositePlacementRewriteTest, OptimalRetainsAvailableMember) {
+  for (StringRef policy : {StringRef(), StringRef(kStrict)}) {
+    handlerCalls = 0;
+    diagnostics.clear();
+    auto module = parseComposite(
+        "test.identity",
+        "iree.affinity = #hal.device.optimal<[#hal.device.affinity<@npu, "
+        "[1]>, #hal.device.affinity<@dsp>]>",
+        policy);
+    ASSERT_TRUE(module);
+    ASSERT_TRUE(runCapturing(*module));
+    func::FuncOp wrapper = getMainCallee(*module);
+    ASSERT_TRUE(wrapper);
+    EXPECT_EQ(wrapper->getAttr("stream.affinity"),
+              parseAttribute("#hal.device.optimal<[#hal.device.affinity<@npu, "
+                             "[1]>]>",
+                             &context));
+    EXPECT_EQ(handlerCalls, 1);
+    SmallVector<std::string> remarks =
+        diagnosticsOf(DiagnosticSeverity::Remark);
+    ASSERT_EQ(remarks.size(), 1u);
+    EXPECT_EQ(diagnostics.size(), 1u);
+    EXPECT_NE(remarks[0].find("missing #hal.device.affinity<@dsp>"),
+              std::string::npos);
+    EXPECT_NE(remarks[0].find("retained #hal.device.optimal"),
+              std::string::npos);
+  }
+}
+
+TEST_F(CompositePlacementRewriteTest, ReducedPlacementHandlerDecline) {
+  int declines = 0;
+  ASSERT_TRUE(succeeded(registry.addComposite(
+      "test.declines", 1, [&](mlir::stablehlo::CompositeOp, PatternRewriter &) {
+        ++declines;
+        return failure();
+      })));
+  auto module = parseComposite(
+      "test.declines",
+      "iree.affinity = #hal.device.optimal<[#hal.device.promise<@dsp>, "
+      "#hal.device.promise<@npu>]>");
+  ASSERT_TRUE(module);
+  ASSERT_TRUE(runCapturing(*module));
+  func::FuncOp wrapper = getMainCallee(*module);
+  ASSERT_TRUE(wrapper);
+  EXPECT_EQ(wrapper->getAttr("stream.affinity"),
+            parseAttribute("#hal.device.optimal<[#hal.device.promise<@npu>]>",
+                           &context));
+  mlir::stablehlo::CompositeOp inner;
+  wrapper.walk([&](mlir::stablehlo::CompositeOp op) { inner = op; });
+  ASSERT_TRUE(inner);
+  EXPECT_EQ(inner.getDecomposition(), "reference");
+  EXPECT_FALSE(inner.getCompositeAttributes().get(kCompositeAffinityName));
+  EXPECT_GE(declines, 1);
+
+  PassManager manager(&context);
+  manager.addNestedPass<func::FuncOp>(
+      mlir::stablehlo::createStablehloLegalizeCompositeToCallPass(
+          mlir::stablehlo::StablehloLegalizeCompositeToCallPassOptions{
+              /*exceptListOption=*/{}}));
+  ASSERT_TRUE(succeeded(manager.run(*module)));
+  bool callsReference = false;
+  wrapper.walk([&](func::CallOp call) {
+    callsReference |= call.getCallee() == "reference";
+  });
+  EXPECT_TRUE(callsReference);
+}
+
+TEST_F(CompositePlacementRewriteTest, OptimalAllMissing) {
+  StringRef optimal =
+      "iree.affinity = #hal.device.optimal<[#hal.device.promise<@dsp>, "
+      "#hal.device.promise<@gpu>]>";
+  auto module = parseComposite("test.identity", optimal);
+  ASSERT_TRUE(module);
+  ASSERT_TRUE(runCapturing(*module));
+  func::FuncOp callee = getMainCallee(*module);
+  ASSERT_TRUE(callee);
+  EXPECT_EQ(callee.getSymName(), "reference");
+  EXPECT_EQ(handlerCalls, 0);
+  EXPECT_FALSE(hasWrapper(*module));
+  ASSERT_EQ(diagnosticsOf(DiagnosticSeverity::Remark).size(), 1u);
+
+  diagnostics.clear();
+  module = parseComposite("test.identity", optimal, kStrict);
+  ASSERT_TRUE(module);
+  EXPECT_FALSE(runCapturing(*module));
+  EXPECT_EQ(handlerCalls, 0);
+  EXPECT_EQ(diagnosticsOf(DiagnosticSeverity::Error).size(), 1u);
+  EXPECT_FALSE(hasWrapper(*module));
+}
+
+TEST_F(CompositePlacementRewriteTest, InvalidMemberNotHidden) {
+  for (StringRef present :
+       {"#hal.device.promise<@dsp>", "#hal.device.affinity<@npu>"}) {
+    diagnostics.clear();
+    auto module = parseComposite("test.identity",
+                                 ("iree.affinity = #hal.device.optimal<[" +
+                                  present + ", #hal.device.affinity<@scalar>]>")
+                                     .str());
+    ASSERT_TRUE(module);
+    EXPECT_FALSE(runCapturing(*module));
+    EXPECT_EQ(handlerCalls, 0);
+    SmallVector<std::string> errors = diagnosticsOf(DiagnosticSeverity::Error);
+    ASSERT_EQ(errors.size(), 1u);
+    EXPECT_NE(errors[0].find("not a !hal.device global"), std::string::npos);
+    EXPECT_FALSE(hasWrapper(*module));
+  }
+}
+
+TEST_F(CompositePlacementRewriteTest, InvalidPlacementPolicy) {
+  for (StringRef policy : {R"(iree.stablehlo.placement_policy = "lenient")",
+                           "iree.stablehlo.placement_policy = 1 : i32"}) {
+    diagnostics.clear();
+    auto module = parseComposite(
+        "test.identity", "iree.affinity = #hal.device.promise<@npu>", policy);
+    ASSERT_TRUE(module);
+    EXPECT_FALSE(runCapturing(*module));
+    EXPECT_EQ(handlerCalls, 0);
+    SmallVector<std::string> errors = diagnosticsOf(DiagnosticSeverity::Error);
+    ASSERT_EQ(errors.size(), 1u);
+    EXPECT_NE(errors[0].find("iree.stablehlo.placement_policy"),
+              std::string::npos);
+  }
+
+  diagnostics.clear();
+  auto nested = parseModule(R"mlir(
+    module {
+      module attributes {iree.stablehlo.placement_policy = "strict"} {
+      }
+    }
+  )mlir");
+  ASSERT_TRUE(nested);
+  EXPECT_FALSE(runCapturing(*nested));
+  SmallVector<std::string> errors = diagnosticsOf(DiagnosticSeverity::Error);
+  ASSERT_EQ(errors.size(), 1u);
+  EXPECT_NE(errors[0].find("top-level"), std::string::npos);
+}
+
+TEST_F(CompositePlacementRewriteTest, PlacementRemarkAcrossHooks) {
+  auto module = parseComposite(
+      "test.identity",
+      "iree.affinity = #hal.device.optimal<[#hal.device.promise<@dsp>, "
+      "#hal.device.promise<@npu>]>");
+  ASSERT_TRUE(module);
+  // The first hook knows no handler and leaves the placed composite in its
+  // wrapper; the second rewrites it there.
+  ScopedDiagnosticHandler capture(&context, [&](Diagnostic &d) {
+    diagnostics.push_back({d.getSeverity(), d.str()});
+    return success();
+  });
+  PassManager manager(&context);
+  manager.addPass(
+      createRewriteRegisteredCustomCallsAndCompositesPass(TargetRegistry()));
+  manager.addPass(
+      createRewriteRegisteredCustomCallsAndCompositesPass(registry));
+  ASSERT_TRUE(succeeded(manager.run(*module)));
+  EXPECT_EQ(diagnosticsOf(DiagnosticSeverity::Remark).size(), 1u);
+  EXPECT_EQ(handlerCalls, 1);
+  EXPECT_EQ(getMainCallee(*module)->getAttr("stream.affinity"),
+            parseAttribute("#hal.device.optimal<[#hal.device.promise<@npu>]>",
+                           &context));
+}
+
+TEST_F(CompositePlacementRewriteTest, TwoOccurrencesGetTwoWrappers) {
+  auto module = parseModule(R"mlir(
+    module {
+      util.global private @npu : !hal.device
+      func.func @main(%arg0: tensor<2x3xf32>) -> tensor<2x3xf32> {
+        %0 = stablehlo.composite "test.unknown" %arg0 {
+          decomposition = @reference,
+          composite_attributes = {iree.affinity = #hal.device.promise<@npu>},
+          version = 1 : i32
+        } : (tensor<2x3xf32>) -> tensor<2x3xf32>
+        %1 = stablehlo.composite "test.unknown" %0 {
+          decomposition = @reference,
+          composite_attributes = {iree.affinity = #hal.device.promise<@npu>},
+          version = 1 : i32
+        } : (tensor<2x3xf32>) -> tensor<2x3xf32>
+        return %1 : tensor<2x3xf32>
+      }
+      func.func private @reference(%arg0: tensor<2x3xf32>) -> tensor<2x3xf32> {
+        return %arg0 : tensor<2x3xf32>
+      }
+    }
+  )mlir");
+  ASSERT_TRUE(module);
+  ASSERT_TRUE(runRewritePass(*module, registry));
+  llvm::StringSet<> callees;
+  module->lookupSymbol<func::FuncOp>("main").walk(
+      [&](func::CallOp call) { callees.insert(call.getCallee()); });
+  EXPECT_EQ(callees.size(), 2u);
+}
+
+TEST_F(CompositePlacementRewriteTest, InvalidPlacementFailsThePass) {
+  auto module = parseComposite("test.identity", "iree.affinity = \"npu\"");
+  ASSERT_TRUE(module);
+  ScopedDiagnosticHandler silence(&context,
+                                  [](Diagnostic &) { return success(); });
+  EXPECT_FALSE(runRewritePass(*module, registry));
+}
+
+TEST_F(CompositePlacementRewriteTest, FunctionPatternsDeclinePlacement) {
+  auto module = parseComposite("test.identity",
+                               "iree.affinity = #hal.device.promise<@npu>");
+  ASSERT_TRUE(module);
+  RewritePatternSet patterns(&context);
+  populateTargetRewritePatterns(patterns, registry);
+  auto main = module->lookupSymbol<func::FuncOp>("main");
+  ASSERT_TRUE(succeeded(applyPatternsGreedily(main, std::move(patterns))));
+  int composites = 0;
+  module->walk([&](mlir::stablehlo::CompositeOp) { ++composites; });
+  EXPECT_EQ(composites, 1);
+  EXPECT_EQ(handlerCalls, 0);
 }
 
 } // namespace

@@ -14,6 +14,7 @@
 #include "iree/hal/command_buffer.h"
 #include "iree/hal/detail.h"
 #include "iree/hal/resource.h"
+#include "iree/hal/topology_domain_internal.h"
 
 //===----------------------------------------------------------------------===//
 // iree_hal_device_t
@@ -89,6 +90,30 @@ iree_hal_device_topology_info(iree_hal_device_t* device) {
   return _VTABLE_DISPATCH(device, topology_info)(device);
 }
 
+IREE_API_EXPORT void iree_hal_device_topology_info_retain(
+    const iree_hal_device_topology_info_t* info) {
+  IREE_ASSERT_ARGUMENT(info);
+  iree_hal_topology_domain_retain(info->domain);
+}
+
+IREE_API_EXPORT void iree_hal_device_topology_info_release(
+    iree_hal_device_topology_info_t* info) {
+  IREE_ASSERT_ARGUMENT(info);
+  iree_hal_topology_domain_t* domain = info->domain;
+  memset(info, 0, sizeof(*info));
+  iree_hal_topology_domain_release(domain);
+}
+
+IREE_API_EXPORT bool iree_hal_device_has_topology_assignment(
+    iree_hal_device_t* device) {
+  IREE_ASSERT_ARGUMENT(device);
+  // Ungrouped devices may return a zeroed struct rather than NULL.
+  const iree_hal_device_topology_info_t* topology_info =
+      iree_hal_device_topology_info(device);
+  return topology_info &&
+         (topology_info->topology || topology_info->frontier.tracker);
+}
+
 IREE_API_EXPORT iree_status_t iree_hal_device_refine_topology_edge(
     iree_hal_device_t* src_device, iree_hal_device_t* dst_device,
     iree_hal_topology_edge_t* edge) {
@@ -103,6 +128,13 @@ IREE_API_EXPORT iree_status_t iree_hal_device_assign_topology_info(
     iree_hal_device_t* device,
     const iree_hal_device_topology_info_t* topology_info) {
   IREE_ASSERT_ARGUMENT(device);
+  // Outstanding work and pool frontiers refer to the first group's domain.
+  if (topology_info && iree_hal_device_has_topology_assignment(device)) {
+    return iree_make_status(
+        IREE_STATUS_FAILED_PRECONDITION,
+        "device is already assigned to a device group; topology assignment is "
+        "immutable");
+  }
   return _VTABLE_DISPATCH(device, assign_topology_info)(device, topology_info);
 }
 

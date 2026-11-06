@@ -68,9 +68,19 @@ enum iree_hal_module_flag_bits_t {
 };
 typedef uint32_t iree_hal_module_flags_t;
 
+// Creates the HAL module initialized to use |devices| in the given order.
+// Repeated entries are kept and resolve to the first entry's executable cache.
+// The module retains each device for its lifetime; a device's topology stays
+// that of the group it was assigned to, which the list need not match.
+IREE_API_EXPORT iree_status_t iree_hal_module_create_with_devices(
+    iree_vm_instance_t* instance, iree_hal_module_device_policy_t device_policy,
+    iree_host_size_t device_count, iree_hal_device_t* const* devices,
+    iree_hal_module_flags_t flags, iree_hal_module_debug_sink_t debug_sink,
+    iree_allocator_t host_allocator, iree_vm_module_t** out_module);
+
 // Creates the HAL module initialized to use the devices in |device_group|.
 // Each context using this module will share the devices and have compatible
-// allocations. The module retains the device group for its lifetime.
+// allocations. The module retains the group's devices for its lifetime.
 IREE_API_EXPORT iree_status_t iree_hal_module_create(
     iree_vm_instance_t* instance, iree_hal_module_device_policy_t device_policy,
     iree_hal_device_group_t* device_group, iree_hal_module_flags_t flags,

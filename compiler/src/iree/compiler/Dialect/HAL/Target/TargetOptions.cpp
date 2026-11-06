@@ -6,6 +6,7 @@
 
 #include "iree/compiler/Dialect/HAL/Target/TargetOptions.h"
 
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/CommandLine.h"
 
 IREE_DEFINE_COMPILER_OPTION_FLAGS(
@@ -98,6 +99,62 @@ void TargetOptions::bindOptions(OptionsBinder &binder) {
       llvm::cl::desc(
           "Path to write translated and serialized executable binaries into."),
       llvm::cl::cat(halTargetOptionsCategory));
+}
+
+StringRef stripTargetDeviceQuotes(StringRef value) {
+  value = value.trim();
+  StringRef unquoted = value;
+  if (unquoted.consume_front("\"") && unquoted.consume_back("\"")) {
+    return unquoted.trim();
+  }
+  return value;
+}
+
+StringRef consumeTargetDeviceName(StringRef &value) {
+  value = value.trim();
+  const size_t splitIdx = value.find('=');
+  if (splitIdx == std::string::npos) {
+    return "";
+  }
+  for (size_t i = 0; i < splitIdx; ++i) {
+    const char c = value[i];
+    if (!llvm::isAlnum(c) && c != '_') {
+      return "";
+    }
+  }
+  const StringRef name = value.substr(0, splitIdx);
+  value = value.substr(splitIdx + 1).trim();
+  return name.trim();
+}
+
+std::string getTargetDeviceOrdinalName(int64_t ordinal) {
+  return "__device_" + std::to_string(ordinal);
+}
+
+LogicalResult
+forEachTargetDevice(Operation *op, Attribute targetsAttr,
+                    function_ref<LogicalResult(StringAttr, Attribute)> fn) {
+  if (auto dictAttr = dyn_cast<DictionaryAttr>(targetsAttr)) {
+    for (NamedAttribute entry : dictAttr) {
+      if (failed(fn(entry.getName(), entry.getValue()))) {
+        return failure();
+      }
+    }
+    return success();
+  }
+  if (auto arrayAttr = dyn_cast<ArrayAttr>(targetsAttr)) {
+    for (auto [i, entry] : llvm::enumerate(arrayAttr)) {
+      if (failed(fn(
+              StringAttr::get(op->getContext(), getTargetDeviceOrdinalName(i)),
+              entry))) {
+        return failure();
+      }
+    }
+    return success();
+  }
+  return op->emitError()
+         << "unexpected `hal.device.targets` attribute; must be a dictionary "
+            "of named devices or an array of devices to use by ordinal";
 }
 
 } // namespace mlir::iree_compiler::IREE::HAL

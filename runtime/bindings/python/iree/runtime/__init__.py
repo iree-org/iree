@@ -45,6 +45,7 @@ from ._binding import (
     PyModuleInterface,
     SemaphoreCompatibility,
     Shape,
+    create_device_group,
     create_hal_module,
 )
 

@@ -1409,6 +1409,22 @@ deriveResultAffinity(IREE::Stream::AffinityOpInterface executeOp,
       llvm::dbgs() << "\n";
     });
   }
+  // Staging shared with a device that cannot reach the other's memory lives
+  // on that device, where both can map it.
+  auto resourceType =
+      dyn_cast<IREE::Stream::ResourceType>(resultValue.getType());
+  if (resourceType &&
+      resourceType.getLifetime() == IREE::Stream::Lifetime::Staging) {
+    SetVector<IREE::Stream::AffinityAttr> distinctAffinities(llvm::from_range,
+                                                             usageAffinities);
+    if (distinctAffinities.size() == 2) {
+      if (auto stagingAffinity =
+              distinctAffinities[0].getTransferStagingAffinity(
+                  distinctAffinities[1], executeOp)) {
+        return stagingAffinity;
+      }
+    }
+  }
   auto allocationAffinity = IREE::Stream::AffinityAttr::joinOR(usageAffinities);
   LLVM_DEBUG({
     llvm::dbgs() << "  => final affinity: ";

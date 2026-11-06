@@ -294,6 +294,7 @@ void buildStreamAsyncPassPipeline(OpPassManager &passManager,
   // Stream formation and scheduling
   //----------------------------------------------------------------------------
 
+  passManager.addPass(IREE::Stream::createStageTransfersPass());
   passManager.addPass(IREE::Stream::createPlaceTransferExecutionsPass());
 
   FunctionLikeNest(passManager)

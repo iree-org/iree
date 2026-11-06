@@ -388,7 +388,7 @@ static void iree_hal_task_device_clear_topology_info(
   }
   iree_async_frontier_tracker_release(device->frontier_tracker);
   device->frontier_tracker = NULL;
-  memset(&device->topology_info, 0, sizeof(device->topology_info));
+  iree_hal_device_topology_info_release(&device->topology_info);
 }
 
 static void iree_hal_task_device_destroy(iree_hal_device_t* base_device) {
@@ -573,6 +573,7 @@ static iree_status_t iree_hal_task_device_assign_topology_info(
 
   if (iree_status_is_ok(status)) {
     device->topology_info = *topology_info;
+    iree_hal_device_topology_info_retain(&device->topology_info);
     device->frontier_tracker = frontier_tracker;
     iree_async_frontier_tracker_retain(device->frontier_tracker);
   } else {

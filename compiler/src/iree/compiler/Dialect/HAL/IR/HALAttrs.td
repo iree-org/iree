@@ -1023,6 +1023,7 @@ def HAL_DeviceSelectAttr : HAL_AttrDef<"DeviceSelect", [
 
 def HAL_DeviceAffinityAttr : HAL_AttrDef<"DeviceAffinity", [
   DeclareAttrInterfaceMethods<Stream_AffinityAttr, [
+    "getTransferStagingAffinity",
     "isExecutableWith",
     "joinOR",
     "joinAND",

@@ -1276,8 +1276,7 @@ static void iree_hal_amdgpu_logical_device_deassign_frontier(
   iree_async_frontier_tracker_release(logical_device->frontier_tracker);
   logical_device->frontier_tracker = NULL;
   logical_device->axis = 0;
-  memset(&logical_device->topology_info, 0,
-         sizeof(logical_device->topology_info));
+  iree_hal_device_topology_info_release(&logical_device->topology_info);
 
   if (logical_device->host_queue_epoch_table) {
     iree_allocator_free(logical_device->host_allocator,
@@ -2312,6 +2311,7 @@ static iree_status_t iree_hal_amdgpu_logical_device_assign_topology_info(
 
   if (iree_status_is_ok(status)) {
     logical_device->topology_info = *topology_info;
+    iree_hal_device_topology_info_retain(&logical_device->topology_info);
     logical_device->frontier_tracker = topology_info->frontier.tracker;
     logical_device->axis = topology_info->frontier.base_axis;
     iree_async_frontier_tracker_retain(logical_device->frontier_tracker);

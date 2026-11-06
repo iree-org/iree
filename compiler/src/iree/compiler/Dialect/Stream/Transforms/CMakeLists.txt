@@ -51,6 +51,7 @@ iree_cc_library(
     "SpecializeDispatches.cpp"
     "SpecializeEncodings.cpp"
     "SplitParameterEncoder.cpp"
+    "StageTransfers.cpp"
     "SyncInitializers.cpp"
     "UnifyEncodingForGlobals.cpp"
     "Utils.cpp"

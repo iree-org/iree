@@ -10,6 +10,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 
+#include "iree/hal/topology_domain_internal.h"
 #include "iree/modules/hal/utils/buffer_diagnostics.h"
 
 //===----------------------------------------------------------------------===//
@@ -52,7 +53,12 @@ typedef struct iree_hal_module_t {
   iree_hal_module_flags_t flags;
   iree_hal_module_debug_sink_t debug_sink;
   iree_hal_module_device_policy_t device_policy;
-  iree_hal_device_group_t* device_group;
+  // Retained topology domains of |devices|, kept for drivers that do not
+  // retain the domain they were assigned.
+  iree_hal_topology_domain_t** device_domains;
+  // Retained devices in selection order; repeats are kept.
+  iree_host_size_t device_count;
+  iree_hal_device_t* devices[];
 } iree_hal_module_t;
 
 #define IREE_HAL_MODULE_CAST(module) \
@@ -63,16 +69,21 @@ static void IREE_API_PTR iree_hal_module_destroy(void* base_module) {
 
   iree_hal_module_t* module = IREE_HAL_MODULE_CAST(base_module);
 
-  // Release the debug sink prior to releasing the device group as it may be
-  // caching device-specific information that will be unavailable once the
-  // devices are released.
+  // Release the debug sink prior to releasing the devices as it may be caching
+  // device-specific information that will be unavailable once the devices are
+  // released.
   if (module->debug_sink.release.fn) {
     module->debug_sink.release.fn(module->debug_sink.release.user_data);
   }
 
-  // Release the device group. The module may be the last retainer and the
-  // devices (and their corresponding drivers) may be immediately unloaded.
-  iree_hal_device_group_release(module->device_group);
+  // The module may be the last retainer and the devices (and their
+  // corresponding drivers) may be immediately unloaded.
+  for (iree_host_size_t i = 0; i < module->device_count; ++i) {
+    iree_hal_device_release(module->devices[i]);
+  }
+  for (iree_host_size_t i = 0; i < module->device_count; ++i) {
+    iree_hal_topology_domain_release(module->device_domains[i]);
+  }
 
   IREE_TRACE_ZONE_END(z0);
 }
@@ -90,9 +101,10 @@ typedef struct iree_hal_module_state_t {
   // Policy for managing device selection and ranking.
   iree_hal_module_device_policy_t device_policy;
 
-  // Device group from the parent module. Unretained as the parent module must
-  // remain live longer than any module state allocated from it.
-  iree_hal_device_group_t* device_group;
+  // Devices of the parent module. Unretained as the parent module must remain
+  // live longer than any module state allocated from it.
+  iree_host_size_t device_count;
+  iree_hal_device_t* const* devices;
 
   // Shared executable cache for each device used to cache all executables
   // created in the context. We could have multiple to allow for modules to
@@ -108,8 +120,7 @@ iree_hal_module_alloc_state(void* self, iree_allocator_t host_allocator,
   IREE_TRACE_ZONE_BEGIN(z0);
 
   iree_hal_module_t* module = IREE_HAL_MODULE_CAST(self);
-  iree_host_size_t device_count =
-      iree_hal_device_group_device_count(module->device_group);
+  iree_host_size_t device_count = module->device_count;
 
   iree_hal_module_state_t* state = NULL;
   iree_host_size_t total_size =
@@ -121,13 +132,24 @@ iree_hal_module_alloc_state(void* self, iree_allocator_t host_allocator,
   state->flags = module->flags;
   state->debug_sink = module->debug_sink;
   state->device_policy = module->device_policy;
-  state->device_group = module->device_group;
+  state->device_count = module->device_count;
+  state->devices = module->devices;
 
   iree_status_t status = iree_ok_status();
   for (iree_host_size_t i = 0; i < device_count; ++i) {
-    status = iree_hal_executable_cache_create(
-        iree_hal_device_group_device_at(state->device_group, i),
-        iree_string_view_empty(), &state->executable_caches[i]);
+    // A repeated device shares the cache of its first entry, which lookups
+    // return.
+    for (iree_host_size_t j = 0; j < i; ++j) {
+      if (state->devices[j] == state->devices[i]) {
+        state->executable_caches[i] = state->executable_caches[j];
+        iree_hal_executable_cache_retain(state->executable_caches[i]);
+        break;
+      }
+    }
+    if (state->executable_caches[i]) continue;
+    status = iree_hal_executable_cache_create(state->devices[i],
+                                              iree_string_view_empty(),
+                                              &state->executable_caches[i]);
     if (!iree_status_is_ok(status)) break;
   }
 
@@ -148,8 +170,7 @@ iree_hal_module_free_state(void* self, iree_vm_module_state_t* module_state) {
   IREE_TRACE_ZONE_BEGIN(z0);
 
   iree_hal_module_state_t* state = (iree_hal_module_state_t*)module_state;
-  iree_host_size_t device_count =
-      iree_hal_device_group_device_count(state->device_group);
+  iree_host_size_t device_count = state->device_count;
   for (iree_host_size_t i = 0; i < device_count; ++i) {
     iree_hal_executable_cache_release(state->executable_caches[i]);
   }
@@ -169,8 +190,7 @@ static iree_status_t IREE_API_PTR iree_hal_module_fork_state(
 
   // The base module state is derived entirely from the shared module.
   iree_hal_module_t* module = IREE_HAL_MODULE_CAST(self);
-  iree_host_size_t device_count =
-      iree_hal_device_group_device_count(module->device_group);
+  iree_host_size_t device_count = module->device_count;
 
   iree_hal_module_state_t* child_state = NULL;
   iree_host_size_t total_size =
@@ -182,7 +202,8 @@ static iree_status_t IREE_API_PTR iree_hal_module_fork_state(
   memset(child_state, 0, total_size);
   child_state->host_allocator = host_allocator;
   child_state->flags = module->flags;
-  child_state->device_group = module->device_group;
+  child_state->device_count = module->device_count;
+  child_state->devices = module->devices;
 
   // Reference the parent executable caches.
   for (iree_host_size_t i = 0; i < device_count; ++i) {
@@ -206,10 +227,9 @@ static iree_status_t iree_hal_module_state_lookup_executable_cache(
   IREE_ASSERT_ARGUMENT(device);
   IREE_ASSERT_ARGUMENT(out_executable_cache);
   *out_executable_cache = NULL;
-  iree_host_size_t device_count =
-      iree_hal_device_group_device_count(state->device_group);
+  iree_host_size_t device_count = state->device_count;
   for (iree_host_size_t i = 0; i < device_count; ++i) {
-    if (iree_hal_device_group_device_at(state->device_group, i) == device) {
+    if (state->devices[i] == device) {
       *out_executable_cache = state->executable_caches[i];
       return iree_ok_status();
     }
@@ -226,11 +246,8 @@ static iree_status_t IREE_API_PTR iree_hal_module_notify(
   switch (signal) {
     case IREE_VM_SIGNAL_SUSPEND:
     case IREE_VM_SIGNAL_LOW_MEMORY: {
-      iree_host_size_t device_count =
-          iree_hal_device_group_device_count(state->device_group);
-      for (iree_host_size_t i = 0; i < device_count; ++i) {
-        IREE_RETURN_IF_ERROR(iree_hal_device_trim(
-            iree_hal_device_group_device_at(state->device_group, i)));
+      for (iree_host_size_t i = 0; i < state->device_count; ++i) {
+        IREE_RETURN_IF_ERROR(iree_hal_device_trim(state->devices[i]));
       }
       return iree_ok_status();
     }
@@ -1630,7 +1647,7 @@ IREE_VM_ABI_EXPORT(iree_hal_module_device_queue_flush,  //
 IREE_VM_ABI_EXPORT(iree_hal_module_devices_count,  //
                    iree_hal_module_state_t,        //
                    v, i) {
-  rets->i0 = (int32_t)iree_hal_device_group_device_count(state->device_group);
+  rets->i0 = (int32_t)state->device_count;
   return iree_ok_status();
 }
 
@@ -1638,7 +1655,9 @@ IREE_VM_ABI_EXPORT(iree_hal_module_devices_get,  //
                    iree_hal_module_state_t,      //
                    i, r) {
   iree_hal_device_t* device =
-      iree_hal_device_group_device_at(state->device_group, args->i0);
+      args->i0 >= 0 && (iree_host_size_t)args->i0 < state->device_count
+          ? state->devices[args->i0]
+          : NULL;
   if (device) {
     rets->r0 = iree_hal_device_retain_ref(device);
   } else {
@@ -2136,15 +2155,26 @@ static const iree_vm_native_module_descriptor_t iree_hal_module_descriptor_ = {
     .functions = iree_hal_module_funcs_,
 };
 
-IREE_API_EXPORT iree_status_t iree_hal_module_create(
+IREE_API_EXPORT iree_status_t iree_hal_module_create_with_devices(
     iree_vm_instance_t* instance, iree_hal_module_device_policy_t device_policy,
-    iree_hal_device_group_t* device_group, iree_hal_module_flags_t flags,
-    iree_hal_module_debug_sink_t debug_sink, iree_allocator_t host_allocator,
-    iree_vm_module_t** out_module) {
+    iree_host_size_t device_count, iree_hal_device_t* const* devices,
+    iree_hal_module_flags_t flags, iree_hal_module_debug_sink_t debug_sink,
+    iree_allocator_t host_allocator, iree_vm_module_t** out_module) {
   IREE_ASSERT_ARGUMENT(instance);
-  IREE_ASSERT_ARGUMENT(device_group);
+  IREE_ASSERT_ARGUMENT(!device_count || devices);
   IREE_ASSERT_ARGUMENT(out_module);
   *out_module = NULL;
+  if (device_count == 0 || device_count > IREE_HAL_TOPOLOGY_MAX_DEVICE_COUNT) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "HAL module needs 1 to %d devices, got %" PRIhsz,
+                            IREE_HAL_TOPOLOGY_MAX_DEVICE_COUNT, device_count);
+  }
+  for (iree_host_size_t i = 0; i < device_count; ++i) {
+    if (!devices[i]) {
+      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                              "HAL module device %" PRIhsz " is NULL", i);
+    }
+  }
   IREE_TRACE_ZONE_BEGIN(z0);
 
   // Setup the interface with the functions we implement ourselves. Any function
@@ -2157,11 +2187,20 @@ IREE_API_EXPORT iree_status_t iree_hal_module_create(
       .notify = iree_hal_module_notify,
   };
 
-  // Allocate shared module state.
-  iree_host_size_t total_size =
-      iree_vm_native_module_size() + sizeof(iree_hal_module_t);
+  // Allocate shared module state with the device list trailing it.
+  iree_host_size_t total_size = 0;
+  if (!iree_host_size_checked_mul_add(
+          iree_vm_native_module_size() + sizeof(iree_hal_module_t),
+          device_count,
+          sizeof(iree_hal_device_t*) + sizeof(iree_hal_topology_domain_t*),
+          &total_size)) {
+    IREE_TRACE_ZONE_END(z0);
+    return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                            "HAL module device list size overflow");
+  }
   iree_vm_module_t* base_module = NULL;
-  IREE_RETURN_IF_ERROR(
+  IREE_RETURN_AND_END_ZONE_IF_ERROR(
+      z0,
       iree_allocator_malloc(host_allocator, total_size, (void**)&base_module));
   memset(base_module, 0, total_size);
   iree_status_t status =
@@ -2179,22 +2218,49 @@ IREE_API_EXPORT iree_status_t iree_hal_module_create(
   module->flags = flags | IREE_HAL_MODULE_FLAG_SYNCHRONOUS;
   module->debug_sink = debug_sink;
   module->device_policy = device_policy;
-  module->device_group = device_group;
-  iree_hal_device_group_retain(device_group);
+  module->device_count = device_count;
+  module->device_domains =
+      (iree_hal_topology_domain_t**)(module->devices + device_count);
+  for (iree_host_size_t i = 0; i < device_count; ++i) {
+    module->devices[i] = devices[i];
+    iree_hal_device_retain(devices[i]);
+    // A device outside any group may report no topology info.
+    const iree_hal_device_topology_info_t* topology_info =
+        iree_hal_device_topology_info(devices[i]);
+    module->device_domains[i] = topology_info ? topology_info->domain : NULL;
+    iree_hal_topology_domain_retain(module->device_domains[i]);
+  }
 
   *out_module = base_module;
   IREE_TRACE_ZONE_END(z0);
   return iree_ok_status();
 }
 
+IREE_API_EXPORT iree_status_t iree_hal_module_create(
+    iree_vm_instance_t* instance, iree_hal_module_device_policy_t device_policy,
+    iree_hal_device_group_t* device_group, iree_hal_module_flags_t flags,
+    iree_hal_module_debug_sink_t debug_sink, iree_allocator_t host_allocator,
+    iree_vm_module_t** out_module) {
+  IREE_ASSERT_ARGUMENT(device_group);
+  iree_host_size_t device_count =
+      iree_hal_device_group_device_count(device_group);
+  iree_hal_device_t* devices[IREE_HAL_TOPOLOGY_MAX_DEVICE_COUNT];
+  for (iree_host_size_t i = 0; i < device_count; ++i) {
+    devices[i] = iree_hal_device_group_device_at(device_group, i);
+  }
+  return iree_hal_module_create_with_devices(
+      instance, device_policy, device_count, devices, flags, debug_sink,
+      host_allocator, out_module);
+}
+
 IREE_API_EXPORT iree_host_size_t
 iree_hal_module_state_device_count(iree_vm_module_state_t* module_state) {
   iree_hal_module_state_t* state = (iree_hal_module_state_t*)module_state;
-  return iree_hal_device_group_device_count(state->device_group);
+  return state->device_count;
 }
 
 IREE_API_EXPORT iree_hal_device_t* iree_hal_module_state_device_get(
     iree_vm_module_state_t* module_state, iree_host_size_t index) {
   iree_hal_module_state_t* state = (iree_hal_module_state_t*)module_state;
-  return iree_hal_device_group_device_at(state->device_group, index);
+  return index < state->device_count ? state->devices[index] : NULL;
 }

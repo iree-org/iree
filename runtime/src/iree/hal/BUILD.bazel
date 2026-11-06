@@ -65,6 +65,8 @@ iree_runtime_cc_library(
         "string_util.c",
         "topology.c",
         "topology_builder.c",
+        "topology_domain.c",
+        "topology_domain_internal.h",
     ],
     hdrs = [
         "allocator.h",
@@ -113,6 +115,14 @@ iree_runtime_cc_library(
         "//runtime/src/iree/hal/utils:platform_topology",
         "//runtime/src/iree/io:file_handle",
     ],
+)
+
+# Private to the HAL implementation and the HAL module.
+iree_runtime_cc_library(
+    name = "topology_domain_internal",
+    hdrs = ["topology_domain_internal.h"],
+    visibility = ["//runtime/src/iree/modules/hal:__pkg__"],
+    deps = [":hal"],
 )
 
 iree_runtime_cc_test(
@@ -215,6 +225,7 @@ iree_runtime_cc_test(
         "//runtime/src/iree/async",
         "//runtime/src/iree/base",
         "//runtime/src/iree/hal/testing:mock_device",
+        "//runtime/src/iree/hal/testing:poisoning_allocator",
         "//runtime/src/iree/testing:gtest",
         "//runtime/src/iree/testing:gtest_main",
     ],

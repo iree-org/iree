@@ -17,8 +17,15 @@
 // RUN:              --iree-vulkan-dispatch-abi=all %s \
 // RUN: | FileCheck %s --check-prefix=CHECK-ALL
 //
-// CHECK-ALL: #hal.device.target<"vulkan", [#hal.executable.target<"vulkan-spirv", "vulkan-spirv-bda-v1"
+// CHECK-ALL: #hal.device.target<"vulkan", {{.*}}[#hal.executable.target<"vulkan-spirv", "vulkan-spirv-bda-v1"
 // CHECK-ALL-SAME: #hal.executable.target<"vulkan-spirv", "vulkan-spirv-fb"
+//
+// Vulkan devices own the host-visible staging for transfers with local
+// devices.
+// RUN: iree-compile --compile-to=preprocessing --iree-hal-target-device=vulkan %s \
+// RUN: | FileCheck %s --check-prefix=CHECK-STAGING
+//
+// CHECK-STAGING: #hal.device.target<"vulkan", {stream.stages_host_transfers}
 //
 // Replace the default features
 // RUN: iree-compile --compile-to=preprocessing --iree-hal-target-device=vulkan \

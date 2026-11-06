@@ -33,13 +33,12 @@ extern "C" {
 //
 // The topology is computed once during group creation from device capabilities
 // and optional driver-specific refinement. After creation both the device set
-// and topology are immutable. Devices cache a pointer to the group's topology
-// for lock-free concurrent edge queries.
+// and topology are immutable. Devices cache a pointer to the topology for
+// lock-free concurrent edge queries.
 //
-// Lifetime: the group must outlive all its devices. Whoever holds the devices
-// long-term (e.g., the HAL module) must also retain the group. The group
-// retains all its devices, so devices cannot be destroyed while the group
-// exists.
+// Lifetime: the topology and frontier tracker live in a topology domain that
+// the group and each of its devices retain, so a device keeps its topology
+// after the group is released. The group retains all its devices.
 //
 // Thread safety: the group is immutable after creation and can be queried
 // concurrently from any thread without synchronization.
@@ -76,7 +75,9 @@ IREE_API_EXPORT iree_status_t iree_hal_device_group_create_from_device(
 //
 // |replacement_callback| is invoked once for each source device in topology
 // order. The new group retains all replacement devices and assigns topology
-// information derived from the copied source topology.
+// information that shares the source topology domain. A replacement that is
+// the source device at the same index keeps its assignment. Other replacements
+// must be distinct and not already in a group, else FAILED_PRECONDITION.
 //
 // This is intended for instrumentation and policy wrappers that must preserve a
 // precomputed topology while changing the device objects exposed to consumers.
@@ -129,7 +130,7 @@ IREE_API_EXPORT const iree_hal_topology_t* iree_hal_device_group_topology(
 //   // builder is now zeroed — use group.
 typedef struct iree_hal_device_group_builder_t {
   // Frontier tracker retained for the builder lifetime and transferred to the
-  // finalized device group.
+  // finalized group's topology domain.
   iree_async_frontier_tracker_t* frontier_tracker;
 
   // Number of devices currently added to the builder.

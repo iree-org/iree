@@ -219,6 +219,70 @@ class VmTest(unittest.TestCase):
         logging.info("result: %s", result)
         np.testing.assert_allclose(result, [4.0, 10.0, 18.0, 28.0])
 
+    def _invoke(self, context, module, name, *values):
+        args = iree.runtime.VmVariantList(len(values))
+        for value in values:
+            if isinstance(value, int):
+                args.push_int(value)
+            else:
+                args.push_ref(value)
+        results = iree.runtime.VmVariantList(1)
+        context.invoke(module.lookup_function(name), args, results)
+        return results
+
+    def test_module_device_selection_counts(self):
+        task = iree.runtime.get_device("local-task")
+        sync = iree.runtime.get_device("local-sync")
+        # A larger module over both must not change what a smaller one sees.
+        both = iree.runtime.create_hal_module(self.instance, devices=[task, sync])
+        for devices, count in (([sync, task, sync], 3), ([sync], 1)):
+            module = iree.runtime.create_hal_module(self.instance, devices=devices)
+            context = iree.runtime.VmContext(self.instance, modules=[module])
+            results = self._invoke(context, module, "devices.count")
+            self.assertEqual(results.get_variant(0), count)
+        del both
+
+    def test_module_outlives_device_wrappers(self):
+        device = iree.runtime.get_driver("local-task").create_default_device()
+        module = iree.runtime.create_hal_module(self.instance, devices=[device])
+        context = iree.runtime.VmContext(self.instance, modules=[module])
+        del device
+        gc.collect()
+        device_ref = self._invoke(context, module, "devices.get", 0).get_as_ref(0)
+        allocator = self._invoke(context, module, "device.allocator", device_ref)
+        self.assertIsNotNone(allocator.get_as_ref(0))
+
+    def test_create_device_group(self):
+        devices = iree.runtime.create_device_group(["local-task", "local-sync"])
+        self.assertEqual(len(devices), 2)
+        module = iree.runtime.create_hal_module(self.instance, devices=devices)
+        context = iree.runtime.VmContext(self.instance, modules=[module])
+        results = self._invoke(context, module, "devices.count")
+        self.assertEqual(results.get_variant(0), 2)
+
+    def test_create_device_group_recovers_after_configuration_exception(self):
+        for _ in range(8):
+            with self.assertRaises((TypeError, RuntimeError)):
+                iree.runtime.create_device_group(["local-task"], allocators=[1])
+        devices = iree.runtime.create_device_group(["local-task", "local-sync"])
+        module = iree.runtime.create_hal_module(self.instance, devices=devices)
+        context = iree.runtime.VmContext(self.instance, modules=[module])
+        self.assertEqual(
+            self._invoke(context, module, "devices.count").get_variant(0), 2
+        )
+
+    def test_create_device_group_recovers_after_partial_device_failure(self):
+        # Driver lookup succeeds for both URIs; the second device creation
+        # fails after the first device has been acquired.
+        with self.assertRaises(ValueError):
+            iree.runtime.create_device_group(["local-task", "local-sync://invalid"])
+        devices = iree.runtime.create_device_group(["local-sync"])
+        self.assertEqual(len(devices), 1)
+
+    def test_create_device_group_rejects_empty_list(self):
+        with self.assertRaises(ValueError):
+            iree.runtime.create_device_group([])
+
     def test_create_vm_module_with_multiple_devices(self):
         """Sanity test that we can create a VM module with 2 devices."""
         devices = [

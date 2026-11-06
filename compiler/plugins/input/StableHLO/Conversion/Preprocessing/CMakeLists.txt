@@ -58,6 +58,7 @@ iree_cc_library(
     "LowerBounds.cpp"
     "LowerComplex.cpp"
     "Passes.cpp"
+    "SpecializeCompositeAffinities.cpp"
     "StableHLOToStableHLO.cpp"
     "UnfuseBatchNorm.cpp"
   DEPS
@@ -87,8 +88,10 @@ iree_cc_library(
     iree::compiler::Dialect::Flow::IR
     iree::compiler::Dialect::HAL::IR
     iree::compiler::Dialect::HAL::IR::HALDialect
+    iree::compiler::Dialect::Stream::IR
     iree::compiler::Dialect::Util::IR
     iree::compiler::plugins::input::StableHLO::Conversion::PaddingUtils
+    iree::compiler::plugins::input::StableHLO::Conversion::PrivateTuples
     iree::compiler::plugins::input::StableHLO::Conversion::SignatureMetadata
   PUBLIC
 )

@@ -46,6 +46,21 @@ def Stream_AffinityAttr : Stream_AttrInterface<"AffinityAttr"> {
     >,
     InterfaceMethod<
       /*desc=*/[{
+        Returns the affinity that must own host-visible staging for a transfer
+        between this affinity and |other|, or null when the transfer goes
+        direct.
+      }],
+      /*retTy=*/"IREE::Stream::AffinityAttr",
+      /*methodName=*/"getTransferStagingAffinity",
+      /*args=*/(ins "IREE::Stream::AffinityAttr":$other,
+                    "Operation *":$fromOp),
+      /*methodBody=*/"",
+      /*defaultImplementation=*/[{
+        return {};
+      }]
+    >,
+    InterfaceMethod<
+      /*desc=*/[{
         Returns true if executable operations with this affinity specified may
         be executed together with executable operations with another affinity.
         When true operations will be submitted to the same execution queues.

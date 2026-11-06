@@ -295,7 +295,7 @@ static void iree_hal_webgpu_device_clear_topology_info(
     device->queue.frontier_tracker = NULL;
     device->queue.axis = 0;
   }
-  memset(&device->topology_info, 0, sizeof(device->topology_info));
+  iree_hal_device_topology_info_release(&device->topology_info);
 }
 
 static iree_status_t iree_hal_webgpu_device_refine_topology_edge(
@@ -323,6 +323,7 @@ static iree_status_t iree_hal_webgpu_device_assign_topology_info(
   IREE_RETURN_IF_ERROR(iree_async_frontier_tracker_register_axis(
       frontier_tracker, axis, /*semaphore=*/NULL));
   device->topology_info = *topology_info;
+  iree_hal_device_topology_info_retain(&device->topology_info);
   device->queue.frontier_tracker = frontier_tracker;
   device->queue.axis = axis;
   iree_async_frontier_tracker_retain(device->queue.frontier_tracker);

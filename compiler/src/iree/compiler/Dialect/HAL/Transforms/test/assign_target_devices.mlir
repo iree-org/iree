@@ -6,6 +6,7 @@
 // RUN: iree-opt --split-input-file --mlir-print-local-scope --pass-pipeline='builtin.module(iree-hal-assign-target-devices{targetDevices=#hal.device.alias<"device_a">})' %s | FileCheck %s --check-prefix=CHECK --check-prefix=TARGET-ALIAS
 // RUN: iree-opt --split-input-file --mlir-print-local-scope --pass-pipeline='builtin.module(iree-hal-assign-target-devices{targetDevices={"device_a,#hal.device.alias<"device_b">"}})' %s | FileCheck %s --check-prefix=CHECK --check-prefix=TARGET-SELECT
 // RUN: iree-opt --split-input-file --mlir-print-local-scope --pass-pipeline='builtin.module(iree-hal-assign-target-devices{targetDevices=device_a=#hal.device.alias<"device_a">,"device_bc=device_b,#hal.device.alias<"device_c">"})' %s | FileCheck %s --check-prefix=CHECK --check-prefix=TARGET-SELECT-MULTI
+// RUN: iree-opt --split-input-file --mlir-print-local-scope --pass-pipeline='builtin.module(iree-hal-assign-target-devices{targetDevices={"#hal.device.target<"local",{ordinal=3:index}>"},device_b})' %s | FileCheck %s --check-prefix=CHECK --check-prefix=TARGET-ATTR-EQ
 
 // CHECK: module
 // TARGET-0-NOT: hal.device.targets
@@ -19,6 +20,8 @@
 // TARGET-SELECT-MULTI-SAME: device_a = #hal.device.alias<"device_a"> : !hal.device,
 // TARGET-SELECT-MULTI-SAME: device_bc = #hal.device.select<[#hal.device.alias<"device_b"> : !hal.device, #hal.device.alias<"device_c"> : !hal.device]> : !hal.device
 // TARGET-SELECT-MULTI-SAME: }
+// An `=` inside an unnamed spec is not a name separator.
+// TARGET-ATTR-EQ: hal.device.targets = [#hal.device.target<"local", {ordinal = 3 : index}> : !hal.device, #hal.device.alias<"device_b"> : !hal.device]
 module @module {
   util.global private @tensor_global : tensor<4xf32>
 }

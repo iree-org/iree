@@ -63,14 +63,12 @@ struct iree_runtime_session_t {
   iree_vm_module_state_t* hal_module_state;
 };
 
-IREE_API_EXPORT iree_status_t iree_runtime_session_create_with_device(
+// Creates a session whose HAL module lists |devices| in order.
+static iree_status_t iree_runtime_session_create_with_devices(
     iree_runtime_instance_t* instance,
-    const iree_runtime_session_options_t* options, iree_hal_device_t* device,
+    const iree_runtime_session_options_t* options,
+    iree_host_size_t device_count, iree_hal_device_t* const* devices,
     iree_allocator_t host_allocator, iree_runtime_session_t** out_session) {
-  IREE_ASSERT_ARGUMENT(instance);
-  IREE_ASSERT_ARGUMENT(options);
-  IREE_ASSERT_ARGUMENT(device);
-  IREE_ASSERT_ARGUMENT(out_session);
   *out_session = NULL;
   IREE_TRACE_ZONE_BEGIN(z0);
 
@@ -92,27 +90,14 @@ IREE_API_EXPORT iree_status_t iree_runtime_session_create_with_device(
 
   // Add the HAL module; it is always required when using the runtime API.
   // Lower-level usage of the VM can avoid the HAL if it's not required.
-  iree_async_frontier_tracker_t* frontier_tracker = NULL;
-  if (iree_status_is_ok(status)) {
-    status = iree_async_frontier_tracker_create(
-        iree_async_frontier_tracker_options_default(), host_allocator,
-        &frontier_tracker);
-  }
-  iree_hal_device_group_t* device_group = NULL;
-  if (iree_status_is_ok(status)) {
-    status = iree_hal_device_group_create_from_device(
-        device, frontier_tracker, host_allocator, &device_group);
-  }
-  iree_async_frontier_tracker_release(frontier_tracker);
   iree_vm_module_t* hal_module = NULL;
   if (iree_status_is_ok(status)) {
-    status = iree_hal_module_create(iree_runtime_instance_vm_instance(instance),
-                                    iree_hal_module_device_policy_default(),
-                                    device_group, IREE_HAL_MODULE_FLAG_NONE,
-                                    iree_hal_module_debug_sink_stdio(stderr),
-                                    host_allocator, &hal_module);
+    status = iree_hal_module_create_with_devices(
+        iree_runtime_instance_vm_instance(instance),
+        iree_hal_module_device_policy_default(), device_count, devices,
+        IREE_HAL_MODULE_FLAG_NONE, iree_hal_module_debug_sink_stdio(stderr),
+        host_allocator, &hal_module);
   }
-  iree_hal_device_group_release(device_group);
   if (iree_status_is_ok(status)) {
     status = iree_vm_context_register_modules(
         session->context, /*module_count=*/1, /*modules=*/&hal_module);
@@ -128,6 +113,67 @@ IREE_API_EXPORT iree_status_t iree_runtime_session_create_with_device(
   } else {
     iree_runtime_session_release(session);
   }
+  IREE_TRACE_ZONE_END(z0);
+  return status;
+}
+
+IREE_API_EXPORT iree_status_t iree_runtime_session_create_with_device_group(
+    iree_runtime_instance_t* instance,
+    const iree_runtime_session_options_t* options,
+    iree_hal_device_group_t* device_group, iree_allocator_t host_allocator,
+    iree_runtime_session_t** out_session) {
+  IREE_ASSERT_ARGUMENT(instance);
+  IREE_ASSERT_ARGUMENT(options);
+  IREE_ASSERT_ARGUMENT(device_group);
+  IREE_ASSERT_ARGUMENT(out_session);
+  iree_host_size_t device_count =
+      iree_hal_device_group_device_count(device_group);
+  iree_hal_device_t* devices[IREE_HAL_TOPOLOGY_MAX_DEVICE_COUNT];
+  for (iree_host_size_t i = 0; i < device_count; ++i) {
+    devices[i] = iree_hal_device_group_device_at(device_group, i);
+  }
+  return iree_runtime_session_create_with_devices(
+      instance, options, device_count, devices, host_allocator, out_session);
+}
+
+IREE_API_EXPORT iree_status_t iree_runtime_session_create_with_device(
+    iree_runtime_instance_t* instance,
+    const iree_runtime_session_options_t* options, iree_hal_device_t* device,
+    iree_allocator_t host_allocator, iree_runtime_session_t** out_session) {
+  IREE_ASSERT_ARGUMENT(instance);
+  IREE_ASSERT_ARGUMENT(options);
+  IREE_ASSERT_ARGUMENT(device);
+  IREE_ASSERT_ARGUMENT(out_session);
+  *out_session = NULL;
+  // An assigned device keeps its topology; the module only lists it.
+  if (iree_hal_device_has_topology_assignment(device)) {
+    return iree_runtime_session_create_with_devices(
+        instance, options, /*device_count=*/1, &device, host_allocator,
+        out_session);
+  }
+  IREE_TRACE_ZONE_BEGIN(z0);
+
+  iree_async_frontier_tracker_t* frontier_tracker = NULL;
+  iree_status_t status = iree_async_frontier_tracker_create(
+      iree_async_frontier_tracker_options_default(), host_allocator,
+      &frontier_tracker);
+  iree_hal_device_group_t* device_group = NULL;
+  if (iree_status_is_ok(status)) {
+    status = iree_hal_device_group_create_from_device(
+        device, frontier_tracker, host_allocator, &device_group);
+  }
+  iree_async_frontier_tracker_release(frontier_tracker);
+  if (iree_status_is_ok(status)) {
+    status = iree_runtime_session_create_with_devices(
+        instance, options, /*device_count=*/1, &device, host_allocator,
+        out_session);
+    // The group never escaped, so its assignment may be rolled back.
+    if (!iree_status_is_ok(status)) {
+      status = iree_status_join(
+          status, iree_hal_device_assign_topology_info(device, NULL));
+    }
+  }
+  iree_hal_device_group_release(device_group);
   IREE_TRACE_ZONE_END(z0);
   return status;
 }

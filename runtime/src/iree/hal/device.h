@@ -86,6 +86,7 @@ typedef struct iree_async_proactor_pool_t iree_async_proactor_pool_t;
 typedef struct iree_async_frontier_tracker_t iree_async_frontier_tracker_t;
 typedef struct iree_async_notification_t iree_async_notification_t;
 typedef struct iree_hal_slab_provider_t iree_hal_slab_provider_t;
+typedef struct iree_hal_topology_domain_t iree_hal_topology_domain_t;
 
 // Parameters for device creation that apply across all HAL drivers.
 //
@@ -407,11 +408,15 @@ typedef struct iree_hal_device_topology_info_t {
   // Index of this device in the topology (0 to device_count-1).
   uint32_t topology_index;
 
-  // Pointer to the immutable topology matrix owned by the device group.
+  // Pointer to the immutable topology matrix owned by |domain|.
   // NULL for standalone devices not in a topology group.
-  // Lifetime: valid for the lifetime of this device (the topology outlives
-  // all devices in the group).
+  // Lifetime: valid while the device holds this assignment, which retains
+  // |domain|.
   const iree_hal_topology_t* topology;
+
+  // Domain owning |topology| and the frontier tracker. A device holding this
+  // info retains it via iree_hal_device_topology_info_retain.
+  iree_hal_topology_domain_t* domain;
 
   // Bitmap of peer devices whose semaphores this device can wait on.
   iree_hal_topology_device_bitmap_t can_wait_from;
@@ -434,6 +439,14 @@ typedef struct iree_hal_device_topology_info_t {
     iree_async_axis_t base_axis;
   } frontier;
 } iree_hal_device_topology_info_t;
+
+// Retains the domain of a topology info a device has just stored.
+IREE_API_EXPORT void iree_hal_device_topology_info_retain(
+    const iree_hal_device_topology_info_t* info);
+
+// Releases the domain of a stored topology info and zeroes the info.
+IREE_API_EXPORT void iree_hal_device_topology_info_release(
+    iree_hal_device_topology_info_t* info);
 
 // Queries the full 128-bit edge between two devices using their topology info.
 // Returns an empty edge if either device is not in a topology or they are in
@@ -563,17 +576,25 @@ IREE_API_EXPORT iree_status_t iree_hal_device_refine_topology_edge(
     iree_hal_topology_edge_t* edge);
 
 // Assigns topology information to |device| during device group construction.
-// The |topology_info| struct is copied into the device's internal storage. The
-// topology pointer within |topology_info| must remain valid for the lifetime of
-// the device (ensured by the device group retaining all its devices).
+// The |topology_info| struct is copied into the device's internal storage and
+// the device retains its domain until the assignment is cleared or the device
+// is destroyed.
 //
 // If |topology_info| is NULL, aborts a prior assignment on a device whose
 // containing device group was never returned to the caller. NULL is only valid
 // during construction failure unwinding and must not be used once a device
 // group has escaped or once any work may have been scheduled.
+//
+// A device joins at most one group: assigning a non-NULL |topology_info| to a
+// device that already has one fails with IREE_STATUS_FAILED_PRECONDITION and
+// leaves the existing assignment unchanged, even when the two are identical.
 IREE_API_EXPORT iree_status_t iree_hal_device_assign_topology_info(
     iree_hal_device_t* device,
     const iree_hal_device_topology_info_t* topology_info);
+
+// Returns true if |device| has been assigned to a device group.
+IREE_API_EXPORT bool iree_hal_device_has_topology_assignment(
+    iree_hal_device_t* device);
 
 // Queries in what ways the given |semaphore| may be used with |device|.
 IREE_API_EXPORT iree_hal_semaphore_compatibility_t
@@ -1007,6 +1028,9 @@ typedef struct iree_hal_device_vtable_t {
       iree_hal_device_t* src_device, iree_hal_device_t* dst_device,
       iree_hal_topology_edge_t* edge);
 
+  // Stores a copy of |topology_info| and retains its domain with
+  // iree_hal_device_topology_info_retain; releases it with
+  // iree_hal_device_topology_info_release on a NULL assignment and on destroy.
   iree_status_t(IREE_API_PTR* assign_topology_info)(
       iree_hal_device_t* device,
       const iree_hal_device_topology_info_t* topology_info);

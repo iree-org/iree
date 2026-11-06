@@ -5,11 +5,13 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 #include <cstring>
+#include <initializer_list>
 
 #include "iree/async/frontier_tracker.h"
 #include "iree/base/api.h"
 #include "iree/hal/api.h"
 #include "iree/hal/testing/mock_device.h"
+#include "iree/hal/testing/poisoning_allocator.h"
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
 
@@ -184,6 +186,133 @@ TEST(Device, QueryQueuePoolBackendRequiresDeviceGroup) {
   iree_status_ignore(status);
 
   iree_hal_device_release(device);
+}
+
+static iree_hal_device_group_t* CreateGroup(
+    std::initializer_list<iree_hal_device_t*> devices) {
+  iree_hal_device_group_builder_t builder;
+  InitializeDeviceGroupBuilder(&builder);
+  for (iree_hal_device_t* device : devices) {
+    IREE_CHECK_OK(iree_hal_device_group_builder_add_device(&builder, device));
+  }
+  iree_hal_device_group_t* group = NULL;
+  IREE_CHECK_OK(iree_hal_device_group_builder_finalize(
+      &builder, iree_allocator_system(), &group));
+  return group;
+}
+
+static iree_status_t TryCreateGroup(
+    std::initializer_list<iree_hal_device_t*> devices,
+    iree_hal_device_group_t** out_group) {
+  iree_hal_device_group_builder_t builder;
+  InitializeDeviceGroupBuilder(&builder);
+  for (iree_hal_device_t* device : devices) {
+    iree_status_t status =
+        iree_hal_device_group_builder_add_device(&builder, device);
+    if (!iree_status_is_ok(status)) {
+      iree_hal_device_group_builder_deinitialize(&builder);
+      return status;
+    }
+  }
+  return iree_hal_device_group_builder_finalize(
+      &builder, iree_allocator_system(), out_group);
+}
+
+// A grouped device keeps its first topology; a second group is rejected.
+TEST(DeviceGroup, SecondGroupAssignmentFails) {
+  iree_hal_device_t* device = CreateMockDevice("mock");
+  iree_hal_device_group_t* first = CreateGroup({device});
+  const iree_hal_device_topology_info_t original =
+      *iree_hal_device_topology_info(device);
+
+  iree_hal_device_group_t* second = NULL;
+  iree_status_t status = TryCreateGroup({device}, &second);
+  EXPECT_THAT(status, StatusIs(iree::StatusCode::kFailedPrecondition));
+  iree_status_ignore(status);
+  EXPECT_EQ(second, nullptr);
+
+  const iree_hal_device_topology_info_t* current =
+      iree_hal_device_topology_info(device);
+  EXPECT_EQ(current->topology, iree_hal_device_group_topology(first));
+  EXPECT_EQ(current->frontier.tracker, original.frontier.tracker);
+  EXPECT_EQ(current->frontier.base_axis, original.frontier.base_axis);
+
+  iree_hal_device_group_release(first);
+  iree_hal_device_release(device);
+}
+
+// Reassigning the identical topology also fails: a later rollback of the
+// second attempt would otherwise clear the first group's assignment.
+TEST(Device, IdenticalTopologyReassignmentFails) {
+  iree_hal_device_t* device = CreateMockDevice("mock");
+  iree_hal_device_group_t* group = CreateGroup({device});
+  const iree_hal_device_topology_info_t original =
+      *iree_hal_device_topology_info(device);
+
+  iree_status_t status =
+      iree_hal_device_assign_topology_info(device, &original);
+  EXPECT_THAT(status, StatusIs(iree::StatusCode::kFailedPrecondition));
+  iree_status_ignore(status);
+  EXPECT_EQ(iree_hal_device_topology_info(device)->topology,
+            iree_hal_device_group_topology(group));
+
+  iree_hal_device_group_release(group);
+  iree_hal_device_release(device);
+}
+
+// A device listed twice is rejected before any device is assigned.
+TEST(DeviceGroupBuilder, DuplicateDeviceFails) {
+  iree_hal_device_t* device = CreateMockDevice("mock");
+  iree_hal_device_group_t* group = NULL;
+  iree_status_t status = TryCreateGroup({device, device}, &group);
+  EXPECT_THAT(status, StatusIs(iree::StatusCode::kFailedPrecondition));
+  iree_status_ignore(status);
+  EXPECT_EQ(group, nullptr);
+  EXPECT_EQ(iree_hal_device_topology_info(device)->topology, nullptr);
+  iree_hal_device_release(device);
+}
+
+// An already-grouped member is rejected before a fresh member is assigned.
+TEST(DeviceGroupBuilder, GroupedMemberFailsBeforeAssigningOthers) {
+  iree_hal_device_t* grouped = CreateMockDevice("mock");
+  iree_hal_device_t* fresh = CreateMockDevice("mock");
+  iree_hal_device_group_t* first = CreateGroup({grouped});
+
+  iree_hal_device_group_t* second = NULL;
+  iree_status_t status = TryCreateGroup({fresh, grouped}, &second);
+  EXPECT_THAT(status, StatusIs(iree::StatusCode::kFailedPrecondition));
+  iree_status_ignore(status);
+  EXPECT_EQ(second, nullptr);
+  EXPECT_EQ(iree_hal_device_topology_info(fresh)->topology, nullptr);
+  EXPECT_EQ(iree_hal_device_topology_info(grouped)->topology,
+            iree_hal_device_group_topology(first));
+
+  iree_hal_device_group_release(first);
+  iree_hal_device_release(fresh);
+  iree_hal_device_release(grouped);
+}
+
+// A failure after a fresh assignment rolls back only that assignment.
+TEST(DeviceGroupBuilder, FailedConstructionKeepsOtherGroups) {
+  iree_hal_device_t* grouped = CreateMockDevice("mock");
+  iree_hal_device_t* fresh = CreateMockDevice("mock");
+  iree_hal_device_t* failing =
+      CreateMockDeviceThatFailsTopologyAssignment("mock");
+  iree_hal_device_group_t* first = CreateGroup({grouped});
+
+  iree_hal_device_group_t* second = NULL;
+  iree_status_t status = TryCreateGroup({fresh, failing}, &second);
+  EXPECT_THAT(status, StatusIs(iree::StatusCode::kUnavailable));
+  iree_status_ignore(status);
+  EXPECT_EQ(second, nullptr);
+  EXPECT_EQ(iree_hal_device_topology_info(fresh)->topology, nullptr);
+  EXPECT_EQ(iree_hal_device_topology_info(grouped)->topology,
+            iree_hal_device_group_topology(first));
+
+  iree_hal_device_group_release(first);
+  iree_hal_device_release(failing);
+  iree_hal_device_release(fresh);
+  iree_hal_device_release(grouped);
 }
 
 //===----------------------------------------------------------------------===//
@@ -466,7 +595,7 @@ TEST(DeviceGroup, NullRetainRelease) {
 //===----------------------------------------------------------------------===//
 
 typedef struct DeviceGroupReplacementContext {
-  iree_hal_device_t* replacements[2];
+  iree_hal_device_t* replacements[3];
   iree_host_size_t call_count;
 } DeviceGroupReplacementContext;
 
@@ -534,6 +663,135 @@ TEST(DeviceGroup, CreateWithReplacementsPreservesTopology) {
   iree_hal_device_release(device_b);
 }
 
+// Creates a replacement group of |source_group| from |replacements|.
+static iree_status_t CreateReplacementGroup(
+    iree_hal_device_group_t* source_group,
+    std::initializer_list<iree_hal_device_t*> replacements,
+    iree_hal_device_group_t** out_group) {
+  DeviceGroupReplacementContext context = {};
+  iree_host_size_t i = 0;
+  for (iree_hal_device_t* replacement : replacements) {
+    context.replacements[i++] = replacement;
+  }
+  iree_hal_device_group_replacement_callback_t replacement_callback = {};
+  replacement_callback.fn = ReplaceDeviceWithRetainedMock;
+  replacement_callback.user_data = &context;
+  return iree_hal_device_group_create_with_replacements(
+      source_group, replacement_callback, iree_allocator_system(), out_group);
+}
+
+// A callback may pass a source device through at its own index; it keeps its
+// assignment while the wrapper beside it is assigned.
+TEST(DeviceGroup, CreateWithReplacementsKeepsIdentityDevice) {
+  iree_hal_device_t* device_a = CreateMockDevice("mock");
+  iree_hal_device_t* device_b = CreateMockDevice("mock");
+  iree_hal_device_group_t* source_group = CreateGroup({device_a, device_b});
+  const iree_hal_device_topology_info_t identity_info =
+      *iree_hal_device_topology_info(device_a);
+
+  iree_hal_device_t* wrapper_b = CreateMockDevice("mock");
+  iree_hal_device_group_t* replacement_group = NULL;
+  IREE_ASSERT_OK(CreateReplacementGroup(source_group, {device_a, wrapper_b},
+                                        &replacement_group));
+
+  EXPECT_EQ(iree_hal_device_group_device_at(replacement_group, 0), device_a);
+  EXPECT_EQ(iree_hal_device_group_device_at(replacement_group, 1), wrapper_b);
+  const iree_hal_device_topology_info_t* info_a =
+      iree_hal_device_topology_info(device_a);
+  EXPECT_EQ(info_a->topology_index, identity_info.topology_index);
+  EXPECT_EQ(info_a->domain, identity_info.domain);
+  EXPECT_EQ(info_a->frontier.base_axis, identity_info.frontier.base_axis);
+  EXPECT_EQ(iree_hal_device_topology_info(wrapper_b)->topology_index, 1u);
+  EXPECT_EQ(iree_hal_device_topology_info(wrapper_b)->domain,
+            identity_info.domain);
+
+  iree_hal_device_group_release(replacement_group);
+  iree_hal_device_release(wrapper_b);
+  iree_hal_device_group_release(source_group);
+  iree_hal_device_release(device_a);
+  iree_hal_device_release(device_b);
+}
+
+// A source device returned for another index would swap topology indices.
+TEST(DeviceGroup, CreateWithReplacementsRejectsWrongSlotDevice) {
+  iree_hal_device_t* device_a = CreateMockDevice("mock");
+  iree_hal_device_t* device_b = CreateMockDevice("mock");
+  iree_hal_device_group_t* source_group = CreateGroup({device_a, device_b});
+
+  iree_hal_device_t* wrapper = CreateMockDevice("mock");
+  iree_hal_device_group_t* replacement_group = NULL;
+  iree_status_t status = CreateReplacementGroup(
+      source_group, {device_b, wrapper}, &replacement_group);
+  EXPECT_THAT(status, StatusIs(iree::StatusCode::kFailedPrecondition));
+  iree_status_ignore(status);
+  EXPECT_EQ(replacement_group, nullptr);
+  EXPECT_EQ(iree_hal_device_topology_info(device_b)->topology_index, 1u);
+  EXPECT_EQ(iree_hal_device_topology_info(wrapper)->topology, nullptr);
+
+  iree_hal_device_release(wrapper);
+  iree_hal_device_group_release(source_group);
+  iree_hal_device_release(device_a);
+  iree_hal_device_release(device_b);
+}
+
+// A device already in another group belongs to a foreign domain.
+TEST(DeviceGroup, CreateWithReplacementsRejectsForeignDevice) {
+  iree_hal_device_t* device_a = CreateMockDevice("mock");
+  iree_hal_device_t* device_b = CreateMockDevice("mock");
+  iree_hal_device_group_t* source_group = CreateGroup({device_a, device_b});
+  iree_hal_device_t* foreign = CreateMockDevice("mock");
+  iree_hal_device_group_t* foreign_group = CreateGroup({foreign});
+
+  iree_hal_device_group_t* replacement_group = NULL;
+  iree_status_t status = CreateReplacementGroup(
+      source_group, {device_a, foreign}, &replacement_group);
+  EXPECT_THAT(status, StatusIs(iree::StatusCode::kFailedPrecondition));
+  iree_status_ignore(status);
+  EXPECT_EQ(replacement_group, nullptr);
+  EXPECT_EQ(iree_hal_device_topology_info(foreign)->topology,
+            iree_hal_device_group_topology(foreign_group));
+  EXPECT_NE(iree_hal_device_topology_info(foreign)->domain,
+            iree_hal_device_topology_info(device_a)->domain);
+
+  iree_hal_device_group_release(foreign_group);
+  iree_hal_device_release(foreign);
+  iree_hal_device_group_release(source_group);
+  iree_hal_device_release(device_a);
+  iree_hal_device_release(device_b);
+}
+
+// A failed assignment clears the wrappers assigned before it and leaves the
+// identity device's assignment in place.
+TEST(DeviceGroup, CreateWithReplacementsRollsBackOnlyNewAssignments) {
+  iree_hal_device_t* device_a = CreateMockDevice("mock");
+  iree_hal_device_t* device_b = CreateMockDevice("mock");
+  iree_hal_device_t* device_c = CreateMockDevice("mock");
+  iree_hal_device_group_t* source_group =
+      CreateGroup({device_a, device_b, device_c});
+
+  iree_hal_device_t* wrapper_b = CreateMockDevice("mock");
+  iree_hal_device_t* failing_c =
+      CreateMockDeviceThatFailsTopologyAssignment("mock");
+  iree_hal_device_group_t* replacement_group = NULL;
+  iree_status_t status = CreateReplacementGroup(
+      source_group, {device_a, wrapper_b, failing_c}, &replacement_group);
+  EXPECT_THAT(status, StatusIs(iree::StatusCode::kUnavailable));
+  iree_status_ignore(status);
+  EXPECT_EQ(replacement_group, nullptr);
+  EXPECT_EQ(iree_hal_device_topology_info(device_a)->topology,
+            iree_hal_device_group_topology(source_group));
+  EXPECT_EQ(iree_hal_device_topology_info(device_a)->topology_index, 0u);
+  EXPECT_EQ(iree_hal_device_topology_info(wrapper_b)->topology, nullptr);
+  EXPECT_EQ(iree_hal_device_topology_info(failing_c)->topology, nullptr);
+
+  iree_hal_device_release(failing_c);
+  iree_hal_device_release(wrapper_b);
+  iree_hal_device_group_release(source_group);
+  iree_hal_device_release(device_a);
+  iree_hal_device_release(device_b);
+  iree_hal_device_release(device_c);
+}
+
 //===----------------------------------------------------------------------===//
 // Topology pointer stability tests
 //===----------------------------------------------------------------------===//
@@ -567,6 +825,66 @@ TEST(DeviceGroup, TopologyPointerStability) {
   iree_hal_device_group_release(group);
   iree_hal_device_release(device_a);
   iree_hal_device_release(device_b);
+}
+
+//===----------------------------------------------------------------------===//
+// Topology domain lifetime tests
+//===----------------------------------------------------------------------===//
+
+// Releasing the group leaves each device's topology readable.
+TEST(DeviceGroup, GroupReleaseKeepsDeviceTopology) {
+  iree_hal_device_t* device_a = CreateMockDevice("mock");
+  iree_hal_device_t* device_b = CreateMockDevice("mock");
+  iree_hal_device_group_builder_t builder;
+  InitializeDeviceGroupBuilder(&builder);
+  IREE_ASSERT_OK(iree_hal_device_group_builder_add_device(&builder, device_a));
+  IREE_ASSERT_OK(iree_hal_device_group_builder_add_device(&builder, device_b));
+  iree_hal_device_group_t* group = NULL;
+  IREE_ASSERT_OK(iree_hal_device_group_builder_finalize(
+      &builder, iree_hal_testing_poisoning_allocator(), &group));
+  iree_hal_device_group_release(group);
+
+  const iree_hal_device_topology_info_t* info =
+      iree_hal_device_topology_info(device_b);
+  ASSERT_NE(info->topology, nullptr);
+  EXPECT_EQ(info->topology->device_count, 2u);
+  EXPECT_EQ(info->topology_index, 1u);
+
+  iree_hal_device_release(device_a);
+  iree_hal_device_release(device_b);
+}
+
+// Wrappers share the source group's domain rather than a copy of it.
+TEST(DeviceGroup, CreateWithReplacementsSharesSourceDomain) {
+  iree_hal_device_t* device = CreateMockDevice("mock");
+  iree_hal_device_group_builder_t builder;
+  InitializeDeviceGroupBuilder(&builder);
+  IREE_ASSERT_OK(iree_hal_device_group_builder_add_device(&builder, device));
+  iree_hal_device_group_t* source_group = NULL;
+  IREE_ASSERT_OK(iree_hal_device_group_builder_finalize(
+      &builder, iree_allocator_system(), &source_group));
+
+  iree_hal_device_t* replacement = CreateMockDevice("mock");
+  DeviceGroupReplacementContext context = {};
+  context.replacements[0] = replacement;
+  iree_hal_device_group_replacement_callback_t replacement_callback = {};
+  replacement_callback.fn = ReplaceDeviceWithRetainedMock;
+  replacement_callback.user_data = &context;
+  iree_hal_device_group_t* replacement_group = NULL;
+  IREE_ASSERT_OK(iree_hal_device_group_create_with_replacements(
+      source_group, replacement_callback, iree_allocator_system(),
+      &replacement_group));
+
+  EXPECT_EQ(iree_hal_device_group_topology(replacement_group),
+            iree_hal_device_group_topology(source_group));
+  EXPECT_EQ(iree_hal_device_topology_info(replacement)->domain,
+            iree_hal_device_topology_info(device)->domain);
+  EXPECT_NE(iree_hal_device_topology_info(device)->domain, nullptr);
+
+  iree_hal_device_group_release(replacement_group);
+  iree_hal_device_release(replacement);
+  iree_hal_device_group_release(source_group);
+  iree_hal_device_release(device);
 }
 
 }  // namespace

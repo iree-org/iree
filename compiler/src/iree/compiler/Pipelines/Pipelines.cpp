@@ -95,6 +95,24 @@ void buildIREEPrecompileTransformPassPipeline(
     if (hooks.beforePhase) {
       hooks.beforePhase(IREEVMPipelinePhase::Input, passManager);
     }
+    // Placement in input conversion needs the effective device configuration;
+    // the later assignment leaves an assigned module unchanged.
+    if (!halTargetOptions.legacyTargetBackends.empty()) {
+      IREE::HAL::AssignLegacyTargetDevicesPassOptions assignOptions;
+      assignOptions.targetRegistry = &targetRegistry;
+      assignOptions.targetBackends.assign(
+          halTargetOptions.legacyTargetBackends.begin(),
+          halTargetOptions.legacyTargetBackends.end());
+      passManager.addPass(
+          IREE::HAL::createAssignLegacyTargetDevicesPass(assignOptions));
+    }
+    if (!halTargetOptions.targetDevices.empty()) {
+      IREE::HAL::AssignTargetDevicesPassOptions assignOptions;
+      assignOptions.targetDevices.assign(halTargetOptions.targetDevices.begin(),
+                                         halTargetOptions.targetDevices.end());
+      passManager.addPass(
+          IREE::HAL::createAssignTargetDevicesPass(assignOptions));
+    }
     if (hooks.pipelineExtensions) {
       hooks.pipelineExtensions->extendInputConversionPreprocessingPassPipeline(
           passManager, inputType);

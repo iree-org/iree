@@ -788,4 +788,22 @@ def RepeatDispatchesPass :
   ];
 }
 
+
+def ReflectArgumentDevicesPass :
+    Pass<"iree-hal-reflect-argument-devices", "mlir::ModuleOp"> {
+  let summary = "Reflects the device each exported function argument is imported on.";
+  let description = [{
+    In a module with more than one device, adds a public function
+    `<name>$argument_devices` for each exported function. It returns, per
+    argument, the device the argument's imports resolve to, or null for
+    arguments with no single import device. The function name is recorded in
+    the `iree.abi.argument_devices` reflection entry so callers can allocate
+    each input on its device.
+  }];
+  let dependentDialects = [
+    "IREE::HAL::HALDialect",
+    "IREE::Util::UtilDialect",
+  ];
+}
+
 #endif  // IREE_DIALECT_HAL_PASSES
