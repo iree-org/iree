@@ -341,6 +341,46 @@ struct ElideUnusedOp : OpRewritePattern<Op> {
   }
 };
 
+static bool isPeerTransfer(CollectiveAttr collective) {
+  switch (collective.getKind()) {
+  case CollectiveKind::Send:
+  case CollectiveKind::Recv:
+  case CollectiveKind::SendRecv:
+    return true;
+  default:
+    return false;
+  }
+}
+
+// Erases an unused op unless it holds a peer transfer: that is one half of an
+// exchange and its peer would wait forever.
+template <typename Op>
+struct ElideUnusedOpWithoutPeerTransfer final : OpRewritePattern<Op> {
+  explicit ElideUnusedOpWithoutPeerTransfer(MLIRContext *context)
+      : OpRewritePattern<Op>(context, /*benefit=*/1000) {}
+  LogicalResult matchAndRewrite(Op op,
+                                PatternRewriter &rewriter) const override {
+    if (!op->use_empty()) {
+      return failure();
+    }
+    WalkResult peerTransfer = op->walk([](Operation *nestedOp) {
+      CollectiveAttr collective;
+      if (auto asyncOp = dyn_cast<AsyncCollectiveOp>(nestedOp)) {
+        collective = asyncOp.getOp();
+      } else if (auto cmdOp = dyn_cast<CmdCollectiveOp>(nestedOp)) {
+        collective = cmdOp.getOp();
+      }
+      return collective && isPeerTransfer(collective) ? WalkResult::interrupt()
+                                                      : WalkResult::advance();
+    });
+    if (peerTransfer.wasInterrupted()) {
+      return failure();
+    }
+    rewriter.eraseOp(op);
+    return success();
+  }
+};
+
 // Clones ops that prefer to be cloned directly.
 // This prevents us from splatting out a value and then cloning that (keeping
 // the memory live/etc) instead of just splatting it again on-demand.
@@ -501,8 +541,10 @@ struct ChainDependentAwaits : OpRewritePattern<Op> {
     if (replacements.empty()) {
       return failure();
     }
+    SmallVector<Value> awaitTimepoints = op.getAwaitTimepoints();
+    llvm::append_range(awaitTimepoints, newTimepoints);
     rewriter.modifyOpInPlace(op, [&]() {
-      op.setAwaitTimepoints(newTimepoints, rewriter);
+      op.setAwaitTimepoints(awaitTimepoints, rewriter);
       for (auto replacement : replacements) {
         op.getResourceOperandsMutable()
             .slice(replacement.first, 1)
@@ -2147,7 +2189,7 @@ void AsyncCopyOp::getCanonicalizationPatterns(RewritePatternSet &results,
 
 void AsyncCollectiveOp::getCanonicalizationPatterns(RewritePatternSet &results,
                                                     MLIRContext *context) {
-  results.insert<ElideUnusedOp<AsyncCollectiveOp>>(context);
+  results.insert<ElideUnusedOpWithoutPeerTransfer<AsyncCollectiveOp>>(context);
 }
 
 //===----------------------------------------------------------------------===//
@@ -2590,7 +2632,7 @@ void AsyncExecuteOp::getCanonicalizationPatterns(RewritePatternSet &results,
   results.insert<IREE::Util::ClosureOptimizationPattern<AsyncExecuteOp>>(
       context);
   results.insert<TieRegionResults<AsyncExecuteOp>>(context);
-  results.insert<ElideUnusedOp<AsyncExecuteOp>>(context);
+  results.insert<ElideUnusedOpWithoutPeerTransfer<AsyncExecuteOp>>(context);
 }
 
 //===----------------------------------------------------------------------===//
@@ -2602,7 +2644,7 @@ void AsyncConcurrentOp::getCanonicalizationPatterns(RewritePatternSet &results,
   results.insert<IREE::Util::ClosureOptimizationPattern<AsyncConcurrentOp>>(
       context);
   results.insert<TieRegionResults<AsyncConcurrentOp>>(context);
-  results.insert<ElideUnusedOp<AsyncConcurrentOp>>(context);
+  results.insert<ElideUnusedOpWithoutPeerTransfer<AsyncConcurrentOp>>(context);
 }
 
 //===----------------------------------------------------------------------===//
@@ -3594,6 +3636,11 @@ struct ElideNoOpCmdExecuteOp : OpRewritePattern<CmdExecuteOp> {
       return rewriter.notifyMatchFailure(
           op, "no ops in execute region but still passing through operands");
     }
+    // Even without commands the completion must preserve its awaited work.
+    if (Value awaitTimepoint = op.getAwaitTimepoint()) {
+      rewriter.replaceOp(op, awaitTimepoint);
+      return success();
+    }
     rewriter.replaceOpWithNewOp<TimepointImmediateOp>(
         op, op.getResultTimepoint().getType());
     return success();
@@ -3609,7 +3656,7 @@ void CmdExecuteOp::getCanonicalizationPatterns(RewritePatternSet &results,
   results.insert<CloneCapturedCmdExecuteSubviewOps>(context);
   results.insert<ElideNoOpCmdExecuteOp>(context);
   results.insert<IREE::Util::ClosureOptimizationPattern<CmdExecuteOp>>(context);
-  results.insert<ElideUnusedOp<CmdExecuteOp>>(context);
+  results.insert<ElideUnusedOpWithoutPeerTransfer<CmdExecuteOp>>(context);
 }
 
 //===----------------------------------------------------------------------===//

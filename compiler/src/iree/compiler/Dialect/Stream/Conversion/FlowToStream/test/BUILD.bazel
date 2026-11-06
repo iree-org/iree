@@ -23,6 +23,7 @@ iree_lit_test_suite(
             "executable_ops.mlir",
             "parameter_ops.mlir",
             "tensor_ops.mlir",
+            "timepoint_ops.mlir",
         ],
         include = ["*.mlir"],
     ),

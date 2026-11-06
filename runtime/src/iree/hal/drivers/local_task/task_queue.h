@@ -30,8 +30,11 @@
 #include "iree/base/api.h"
 #include "iree/base/internal/arena.h"
 #include "iree/base/internal/atomic_slist.h"
+#include "iree/base/threading/mutex.h"
+#include "iree/base/threading/notification.h"
 #include "iree/hal/api.h"
 #include "iree/hal/drivers/local_task/block_processor.h"
+#include "iree/hal/drivers/local_task/compute_schedule.h"
 #include "iree/hal/local/profile.h"
 #include "iree/task/executor.h"
 #include "iree/task/process.h"
@@ -261,107 +264,6 @@ IREE_TYPED_ATOMIC_SLIST_WRAPPER(iree_hal_task_queue_op,
 // concurrent recordings between submission and final release).
 #define IREE_HAL_TASK_QUEUE_COMPUTE_INITIAL_POOL_SIZE 16
 
-typedef struct iree_hal_task_queue_compute_item_t
-    iree_hal_task_queue_compute_item_t;
-
-// A single recording being drained by the compute process. Arena-allocated
-// with a trailing worker_states[] FAM. Items cycle through:
-//   free_pool → (wake_budget == 1 fills) → pending → (compute installs) →
-//   current → (completion + release) → free_pool
-//
-// Each item holds the block processor context and per-worker drain state for
-// one command buffer recording. The low-bit drainer count in item->drainers is
-// per-recording (separate from the compute slot's per-process active_drainers):
-// the compute process occupies one slot persistently, but recordings flow
-// through it sequentially.
-//
-// Two-phase lifecycle per recording:
-//   Eager close:       First worker to observe completed=true sets CLOSED and
-//                      installs the next pending recording (or NULL) in
-//                      compute_current so unrelated work can start
-//                      immediately.
-//   Final release:     Last worker to leave after CLOSED is set claims
-//                      RELEASE_CLAIMED, consumes the processor result exactly
-//                      once, completes/fails the operation, tears down the
-//                      processor context and any item-owned recording blocks,
-//                      bumps the generation, and returns the item to the free
-//                      pool.
-struct iree_hal_task_queue_compute_item_t {
-  // Intrusive slist node for the pending list and free pool.
-  iree_atomic_slist_intrusive_ptr_t slist_next;
-
-  // Linked list of all allocated items (for shutdown cleanup enumeration).
-  // Written once at allocation, read only during shutdown.
-  iree_hal_task_queue_compute_item_t* next_allocated;
-
-  // Combined generation + drainer count + release/closed flags in one 64-bit
-  // atomic. This replaces three separate fields (generation, active_drainers,
-  // release_pending) to eliminate the TOCTOU race between checking the
-  // drainer count and setting the completion flag.
-  //
-  //   bits 63-32: generation (monotonic, ABA prevention for recycled items)
-  //   bit 31:     CLOSED flag (set when recording completes)
-  //   bit 30:     RELEASE_CLAIMED flag (one worker owns final cleanup)
-  //   bits 29-0:  active drainer count
-  //
-  // Protocol (mirrors the compute slot protocol in worker.c):
-  //   Entry:  fetch_add(1). If (int32_t)prev < 0 → CLOSED, bail.
-  //           Snapshot the item's generation from item->drainers before
-  //           registering, then verify fetch_add observed that same
-  //           generation. Re-check queue->compute_current_revision and
-  //           queue->compute_current after registering to reject recycled
-  //           same-address items.
-  //   Close:  fetch_or(CLOSED_BIT). First to set publishes the next item.
-  //   Exit:   fetch_sub(1). If prev == (gen | CLOSED | 1), try to CAS
-  //           gen|CLOSED → gen|CLOSED|RELEASE_CLAIMED. The winner performs
-  //           final cleanup and operation completion/failure.
-  //   Reset:  CAS(gen|CLOSED|RELEASE_CLAIMED → next_gen|0) during final
-  //           cleanup, waiting for late CLOSED bailers to drain first.
-  iree_atomic_int64_t drainers;
-#define IREE_HAL_TASK_QUEUE_ITEM_CLOSED_BIT ((int64_t)(uint32_t)INT32_MIN)
-#define IREE_HAL_TASK_QUEUE_ITEM_RELEASE_CLAIMED_BIT \
-  ((int64_t)(uint32_t)(1u << 30))
-#define IREE_HAL_TASK_QUEUE_ITEM_GEN_INCREMENT ((int64_t)1 << 32)
-
-  // Block processor execution context. Separately allocated with cache-line
-  // alignment by context_allocate; freed in the final release path. NULL for
-  // no-block recordings, which complete immediately through the null-safe
-  // processor drain path.
-  iree_hal_cmd_block_processor_context_t* processor_context;
-
-  // Number of workers participating in draining this recording.
-  uint32_t worker_count;
-
-  // Back-pointer to the queue operation that submitted this recording.
-  // Owned by the item from fill time until the final release worker consumes
-  // the processor result and completes/fails the operation. Keeping the
-  // operation alive until the last drainer exits preserves its resource_set
-  // and scope without a separate ownership handoff.
-  iree_hal_task_queue_op_t* operation;
-
-  // Allocator used to free the processor context. Snapshotted at fill time so
-  // the final release path doesn't chase through queue pointers that
-  // may be destroyed during shutdown.
-  iree_allocator_t host_allocator;
-
-  // For queue-built recordings (not from a command buffer): the recording
-  // whose blocks must be released in the final release path. For command
-  // buffer recordings, first_block is NULL and the command buffer's recording
-  // remains live through item->operation->resource_set until final release.
-  iree_hal_cmd_block_recording_t recording;
-
-  // Per-worker state for block processor drain calls. Each worker maintains
-  // a block_sequence counter to detect block transitions. Zero-initialized
-  // when the item is filled. Trailing FAM sized to worker_count at allocation.
-  iree_hal_cmd_block_processor_worker_state_t worker_states[];
-};
-
-// Typed MPSC slist for the compute pending and free pool lists.
-IREE_TYPED_ATOMIC_SLIST_WRAPPER(iree_hal_task_queue_compute_item,
-                                iree_hal_task_queue_compute_item_t,
-                                offsetof(iree_hal_task_queue_compute_item_t,
-                                         slist_next));
-
 //===----------------------------------------------------------------------===//
 // iree_hal_task_queue_t
 //===----------------------------------------------------------------------===//
@@ -443,6 +345,21 @@ struct iree_hal_task_queue_t {
   // after the queue scope reaches idle.
   iree_atomic_int32_t pending_process_release_count;
 
+  // Compute items whose recording holds collectives and that are not yet
+  // released. Shutdown waits for zero: the transport writes into their
+  // contexts until each collective retires.
+  iree_atomic_int32_t collective_item_count;
+  // Posted when collective_item_count drops to zero.
+  iree_notification_t collective_drained;
+  // Guards collective_items.
+  iree_slim_mutex_t collective_mutex;
+  // The items counted by collective_item_count, linked by collective_next.
+  // Teardown cancels the groups of their channels.
+  iree_hal_task_queue_compute_item_t* collective_items;
+  // Set by teardown under collective_mutex; items linked later cancel their
+  // own channel groups.
+  bool collectives_cancelling;
+
 #if !defined(NDEBUG)
   // Debug-only operation counters omitted from release builds.
   iree_hal_task_queue_debug_state_t debug;
@@ -466,7 +383,7 @@ struct iree_hal_task_queue_t {
   // shutting_down is set during deinitialize.
   //
   // For COMMANDS operations, this process fills a recording item and pushes
-  // it to compute_pending (delegating actual execution to the compute
+  // it to compute_schedule.pending (delegating actual execution to the compute
   // process below). For all other operation types, this process handles
   // them inline.
   //
@@ -484,8 +401,8 @@ struct iree_hal_task_queue_t {
   //
   // The wake_budget == 1 control process above is the control plane: it pops
   // operations from the ready list, fills recording items, and pushes them
-  // to compute_pending. This compute process is the data plane: its drain
-  // function loads the current recording item and delegates to
+  // to compute_schedule.pending. This compute process is the data plane: its
+  // drain function loads the current recording item and delegates to
   // processor_drain for cooperative tile execution.
   //
   // schedule_process behavior for a persistent process: the first call
@@ -498,30 +415,12 @@ struct iree_hal_task_queue_t {
   iree_alignas(iree_hardware_destructive_interference_size)
       iree_task_process_t compute_process;
 
-  // MPSC list of filled recording items ready to drain. The wake_budget == 1
-  // process pushes items after filling; the compute drain function's
-  // completer pops the next item when the current recording finishes.
-  iree_hal_task_queue_compute_item_slist_t compute_pending;
+  // Pending recordings, the current recording and its publication revision.
+  iree_hal_task_compute_schedule_t compute_schedule;
 
   // Free pool of recording items. All items start here at initialization.
   // wake_budget == 1 process pops to acquire; final release pushes to return.
   iree_hal_task_queue_compute_item_slist_t compute_free_pool;
-
-  // Current recording being drained by workers. Pointer to the active item,
-  // or NULL when no recording is active.
-  //
-  // compute_current_revision is a seqlock-style publication sequence for this
-  // pointer. Writers transition even->odd before changing compute_current and
-  // odd->next-even afterwards. Workers snapshot the revision, load this
-  // pointer, register on item->drainers, and re-check both revision and
-  // pointer before entering the block processor.
-  //
-  // The publication revision matters because items are recycled at stable
-  // addresses. Pointer identity alone does not distinguish "same item, next
-  // lifecycle," and a stale worker must not attach itself to a recycled item
-  // whose payload has already been reset.
-  iree_atomic_intptr_t compute_current;
-  iree_atomic_int64_t compute_current_revision;
 
   // Arena for recording item allocation. Items are bump-allocated with
   // cache-line alignment from blocks acquired from the large block pool.

@@ -51,6 +51,46 @@ IREE_API_EXPORT iree_status_t iree_hal_channel_split(
   return status;
 }
 
+IREE_API_EXPORT iree_status_t iree_hal_channel_split_begin(
+    iree_hal_channel_t* base_channel, int32_t color, int32_t key,
+    iree_hal_channel_flags_t flags, iree_allocator_t host_allocator,
+    iree_hal_channel_split_request_t** out_request) {
+  IREE_ASSERT_ARGUMENT(base_channel);
+  IREE_ASSERT_ARGUMENT(out_request);
+  *out_request = NULL;
+  if (!_VTABLE_DISPATCH(base_channel, split_begin)) {
+    return iree_make_status(IREE_STATUS_UNIMPLEMENTED,
+                            "channel splits only synchronously");
+  }
+  IREE_TRACE_ZONE_BEGIN(z0);
+  IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, color);
+  IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, key);
+  iree_status_t status = _VTABLE_DISPATCH(base_channel, split_begin)(
+      base_channel, color, key, flags, host_allocator, out_request);
+  IREE_TRACE_ZONE_END(z0);
+  return status;
+}
+
+IREE_API_EXPORT iree_wait_source_t iree_hal_channel_split_request_await(
+    iree_hal_channel_split_request_t* request) {
+  IREE_ASSERT_ARGUMENT(request);
+  return request->vtable->await(request);
+}
+
+IREE_API_EXPORT iree_status_t
+iree_hal_channel_split_request_end(iree_hal_channel_split_request_t* request,
+                                   iree_hal_channel_t** out_split_channel) {
+  IREE_ASSERT_ARGUMENT(request);
+  IREE_ASSERT_ARGUMENT(out_split_channel);
+  *out_split_channel = NULL;
+  return request->vtable->end(request, out_split_channel);
+}
+
+IREE_API_EXPORT void iree_hal_channel_split_request_release(
+    iree_hal_channel_split_request_t* request) {
+  if (request) request->vtable->destroy(request);
+}
+
 IREE_API_EXPORT void iree_hal_channel_query_rank_and_count(
     const iree_hal_channel_t* channel, int32_t* out_rank, int32_t* out_count) {
   IREE_ASSERT_ARGUMENT(channel);

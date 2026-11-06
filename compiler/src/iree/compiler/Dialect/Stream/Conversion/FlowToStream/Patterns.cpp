@@ -45,6 +45,25 @@ static Value buildResultSizeOf(Location loc, Value tensorValue,
       TypeAttr::get(tensorValue.getType()), dynamicDims, affinityAttr);
 }
 
+static Value buildTensorElementCount(Location loc, RankedTensorType tensorType,
+                                     ValueRange dynamicDims,
+                                     OpBuilder &builder) {
+  int64_t staticElementCount = 1;
+  for (int64_t dim : tensorType.getShape()) {
+    if (ShapedType::isDynamic(dim)) {
+      continue;
+    }
+    staticElementCount *= dim;
+  }
+  Value elementCount =
+      arith::ConstantIndexOp::create(builder, loc, staticElementCount);
+  for (Value dynamicDim : dynamicDims) {
+    elementCount =
+        arith::MulIOp::create(builder, loc, elementCount, dynamicDim);
+  }
+  return elementCount;
+}
+
 struct ConvertTensorConstantOp
     : AffinityOpConversionPattern<IREE::Flow::TensorConstantOp> {
 public:
@@ -613,6 +632,32 @@ struct ConvertChannelRankOp : OpConversionPattern<IREE::Flow::ChannelRankOp> {
   }
 };
 
+struct ConvertTimepointImportOp
+    : OpConversionPattern<IREE::Flow::TimepointImportOp> {
+  using Base::Base;
+  LogicalResult
+  matchAndRewrite(IREE::Flow::TimepointImportOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    rewriter.replaceOpWithNewOp<IREE::Stream::TimepointImportOp>(
+        op, rewriter.getType<IREE::Stream::TimepointType>(),
+        adaptor.getOperands(), IREE::Stream::AffinityAttr{});
+    return success();
+  }
+};
+
+struct ConvertTimepointExportOp
+    : OpConversionPattern<IREE::Flow::TimepointExportOp> {
+  using Base::Base;
+  LogicalResult
+  matchAndRewrite(IREE::Flow::TimepointExportOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    rewriter.replaceOpWithNewOp<IREE::Stream::TimepointExportOp>(
+        op, op.getResultTypes(), adaptor.getAwaitTimepoint(),
+        IREE::Stream::AffinityAttr{});
+    return success();
+  }
+};
+
 struct ConvertChannelCountOp : OpConversionPattern<IREE::Flow::ChannelCountOp> {
   using Base::Base;
   LogicalResult
@@ -637,8 +682,23 @@ struct ConvertAllGatherOp
         static_cast<IREE::Stream::CollectiveElementType>(op.getElementType()));
 
     auto zeroOffset = arith::ConstantIndexOp::create(rewriter, op.getLoc(), 0);
-    auto elementCount = arith::ConstantIndexOp::create(
-        rewriter, op.getLoc(), op.getType().getNumElements());
+    // HAL counts the elements each rank sends, not the gathered total. The
+    // source carries no dynamic dims, so a dynamic one divides the target.
+    auto sourceType = cast<RankedTensorType>(op.getSource().getType());
+    Value elementCount;
+    if (sourceType.hasStaticShape()) {
+      elementCount = arith::ConstantIndexOp::create(
+          rewriter, op.getLoc(), sourceType.getNumElements());
+    } else {
+      Value targetCount = buildTensorElementCount(
+          op.getLoc(), cast<RankedTensorType>(op.getType()), op.getTargetDims(),
+          rewriter);
+      Value rankCount = IREE::Stream::ChannelCountOp::create(
+          rewriter, op.getLoc(), rewriter.getIndexType(),
+          adaptor.getChannel().front());
+      elementCount =
+          arith::DivUIOp::create(rewriter, op.getLoc(), targetCount, rankCount);
+    }
     auto newTargetCast =
         transferTensorOperands(op.getLoc(), op.getTarget(), adaptor.getTarget(),
                                executionAffinityAttr, rewriter);
@@ -680,8 +740,9 @@ struct ConvertAllReduceOp
         static_cast<IREE::Stream::CollectiveElementType>(op.getElementType()));
 
     auto zeroOffset = arith::ConstantIndexOp::create(rewriter, op.getLoc(), 0);
-    auto elementCount = arith::ConstantIndexOp::create(
-        rewriter, op.getLoc(), op.getType().getNumElements());
+    auto elementCount = buildTensorElementCount(
+        op.getLoc(), cast<RankedTensorType>(op.getType()), op.getTargetDims(),
+        rewriter);
     auto newTargetCast =
         transferTensorOperands(op.getLoc(), op.getTarget(), adaptor.getTarget(),
                                executionAffinityAttr, rewriter);
@@ -723,8 +784,9 @@ struct ConvertAllToAllOp
         static_cast<IREE::Stream::CollectiveElementType>(op.getElementType()));
 
     auto zeroOffset = arith::ConstantIndexOp::create(rewriter, op.getLoc(), 0);
-    auto elementCount = arith::ConstantIndexOp::create(
-        rewriter, op.getLoc(), op.getType().getNumElements());
+    auto elementCount = buildTensorElementCount(
+        op.getLoc(), cast<RankedTensorType>(op.getType()), op.getTargetDims(),
+        rewriter);
     auto newTargetCast =
         transferTensorOperands(op.getLoc(), op.getTarget(), adaptor.getTarget(),
                                executionAffinityAttr, rewriter);
@@ -766,8 +828,9 @@ struct ConvertReduceScatterOp
         static_cast<IREE::Stream::CollectiveElementType>(op.getElementType()));
 
     auto zeroOffset = arith::ConstantIndexOp::create(rewriter, op.getLoc(), 0);
-    auto elementCount = arith::ConstantIndexOp::create(
-        rewriter, op.getLoc(), op.getType().getNumElements());
+    auto elementCount = buildTensorElementCount(
+        op.getLoc(), cast<RankedTensorType>(op.getType()), op.getTargetDims(),
+        rewriter);
     auto newTargetCast =
         transferTensorOperands(op.getLoc(), op.getTarget(), adaptor.getTarget(),
                                executionAffinityAttr, rewriter);
@@ -809,14 +872,24 @@ struct ConvertCollectiveSendRecvOp
         static_cast<IREE::Stream::CollectiveElementType>(op.getElementType()));
 
     auto zeroOffset = arith::ConstantIndexOp::create(rewriter, op.getLoc(), 0);
-    auto elementCount = arith::ConstantIndexOp::create(
-        rewriter, op.getLoc(), op.getType().getNumElements());
-    auto newTargetCast =
-        transferTensorOperands(op.getLoc(), op.getTarget(), adaptor.getTarget(),
-                               executionAffinityAttr, rewriter);
-    auto newSourceCast =
-        transferTensorOperands(op.getLoc(), op.getSource(), adaptor.getSource(),
-                               executionAffinityAttr, rewriter);
+    auto elementCount = buildTensorElementCount(
+        op.getLoc(), cast<RankedTensorType>(op.getResult().getType()),
+        op.getTargetDims(), rewriter);
+    // A transfer to the execution affinity must not read before the timepoint.
+    SmallVector<Value> target = llvm::to_vector(adaptor.getTarget());
+    SmallVector<Value> source = llvm::to_vector(adaptor.getSource());
+    ValueRange awaitTimepoint = adaptor.getAwaitTimepoint();
+    if (!awaitTimepoint.empty()) {
+      auto awaitOp = IREE::Stream::TimepointAwaitOp::create(
+          rewriter, op.getLoc(), ValueRange{target[0], source[0]},
+          ValueRange{target[1], source[1]}, awaitTimepoint.front());
+      target[0] = awaitOp.getResult(0);
+      source[0] = awaitOp.getResult(1);
+    }
+    auto newTargetCast = transferTensorOperands(
+        op.getLoc(), op.getTarget(), target, executionAffinityAttr, rewriter);
+    auto newSourceCast = transferTensorOperands(
+        op.getLoc(), op.getSource(), source, executionAffinityAttr, rewriter);
 
     // Pack send, recv into param. The values are checked to be within the
     // 16-bit range during lowering to Flow dialect.
@@ -832,23 +905,60 @@ struct ConvertCollectiveSendRecvOp
         arith::ConstantIntOp::create(rewriter, op.getLoc(), 16, 32));
     auto param = arith::OrIOp::create(rewriter, op.getLoc(), hi, lo);
 
-    auto collectiveOp = IREE::Stream::AsyncCollectiveOp::create(
-        rewriter, op.getLoc(), collectiveAttr,
-        /*target=*/newTargetCast.resource,
-        /*target_size=*/newTargetCast.resourceSize,
-        /*target_offset=*/zeroOffset,
-        /*target_end=*/newTargetCast.resourceSize,
-        /*target_length=*/newTargetCast.resourceSize,
-        /*source=*/newSourceCast.resource,
-        /*source_size=*/newSourceCast.resourceSize,
-        /*source_offset=*/zeroOffset,
-        /*source_end=*/newSourceCast.resourceSize,
-        /*source_length=*/newSourceCast.resourceSize,
-        /*element_count=*/elementCount,
-        /*channel=*/adaptor.getChannel().front(),
-        /*param=*/param, executionAffinityAttr);
-    rewriter.replaceOpWithMultiple(
-        op, {{collectiveOp, newTargetCast.resourceSize}});
+    auto createCollective = [&](Value targetResource, Value sourceResource) {
+      return IREE::Stream::AsyncCollectiveOp::create(
+          rewriter, op.getLoc(), collectiveAttr,
+          /*target=*/targetResource,
+          /*target_size=*/newTargetCast.resourceSize,
+          /*target_offset=*/zeroOffset,
+          /*target_end=*/newTargetCast.resourceSize,
+          /*target_length=*/newTargetCast.resourceSize,
+          /*source=*/sourceResource,
+          /*source_size=*/newSourceCast.resourceSize,
+          /*source_offset=*/zeroOffset,
+          /*source_end=*/newSourceCast.resourceSize,
+          /*source_length=*/newSourceCast.resourceSize,
+          /*element_count=*/elementCount,
+          /*channel=*/adaptor.getChannel().front(),
+          /*param=*/param, executionAffinityAttr);
+    };
+    if (awaitTimepoint.empty()) {
+      auto collectiveOp =
+          createCollective(newTargetCast.resource, newSourceCast.resource);
+      rewriter.replaceOpWithMultiple(
+          op, {{collectiveOp, newTargetCast.resourceSize}});
+      return success();
+    }
+
+    // Completion is the region's timepoint; a send writes no useful output.
+    Type resourceType = newTargetCast.resource.getType();
+    auto executeOp = IREE::Stream::AsyncExecuteOp::create(
+        rewriter, op.getLoc(), resourceType, newTargetCast.resourceSize,
+        awaitTimepoint.front(),
+        ValueRange{newTargetCast.resource, newSourceCast.resource},
+        ValueRange{newTargetCast.resourceSize, newSourceCast.resourceSize},
+        /*tiedOperands=*/ArrayRef<int64_t>{0});
+    executeOp.setAffinityAttr(executionAffinityAttr);
+    Block &body = executeOp.getBody().emplaceBlock();
+    body.addArguments({resourceType, newSourceCast.resource.getType()},
+                      {op.getLoc(), op.getLoc()});
+    {
+      OpBuilder::InsertionGuard guard(rewriter);
+      rewriter.setInsertionPointToStart(&body);
+      auto collectiveOp =
+          createCollective(body.getArgument(0), body.getArgument(1));
+      IREE::Stream::YieldOp::create(rewriter, op.getLoc(),
+                                    ValueRange{collectiveOp.getResult()},
+                                    ValueRange{newTargetCast.resourceSize});
+    }
+    // The result is valid only once the region completes.
+    Value result =
+        IREE::Stream::TimepointAwaitOp::create(
+            rewriter, op.getLoc(), executeOp.getResults(),
+            newTargetCast.resourceSize, executeOp.getResultTimepoint())
+            .getResult(0);
+    rewriter.replaceOpWithMultiple(op, {{result, newTargetCast.resourceSize},
+                                        {executeOp.getResultTimepoint()}});
     return success();
   }
 };
@@ -1276,7 +1386,8 @@ void populateFlowToStreamConversionPatterns(
   patterns.insert<ConvertChannelDefaultOp>(typeConverter, context,
                                            affinityAnalysis);
   patterns.insert<ConvertChannelSplitOp, ConvertChannelRankOp,
-                  ConvertChannelCountOp>(typeConverter, context);
+                  ConvertChannelCountOp, ConvertTimepointImportOp,
+                  ConvertTimepointExportOp>(typeConverter, context);
   patterns
       .insert<ConvertAllGatherOp, ConvertAllReduceOp, ConvertReduceScatterOp,
               ConvertAllToAllOp, ConvertCollectiveSendRecvOp>(

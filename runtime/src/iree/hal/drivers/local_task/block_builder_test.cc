@@ -759,4 +759,65 @@ TEST_F(BlockBuilderTest, MixedCommandTypes) {
   iree_hal_cmd_block_builder_deinitialize(&builder);
 }
 
+// A collective is one tile with a binding per used buffer and a recording-wide
+// request index.
+TEST_F(BlockBuilderTest, BuildCollective) {
+  iree_hal_cmd_block_builder_t builder;
+  iree_hal_cmd_block_builder_initialize(&block_pool_, &builder);
+  IREE_ASSERT_OK(iree_hal_cmd_block_builder_begin(&builder));
+  iree_hal_channel_t* channel = reinterpret_cast<iree_hal_channel_t*>(0x1230);
+  iree_hal_collective_op_t op;
+  op.packed = 0;
+  op.kind = IREE_HAL_COLLECTIVE_KIND_ALL_REDUCE;
+  op.reduction = IREE_HAL_COLLECTIVE_REDUCTION_SUM;
+  op.element_type = IREE_HAL_COLLECTIVE_ELEMENT_TYPE_SINT_32;
+
+  iree_hal_cmd_fixup_t* fixups = NULL;
+  iree_hal_cmd_build_token_t token;
+  IREE_ASSERT_OK(iree_hal_cmd_build_collective(
+      &builder, channel, op, /*param=*/3, /*element_count=*/8,
+      /*has_send=*/true, /*has_recv=*/true, &fixups, &token));
+  EXPECT_EQ(token.fixup_count, 2);
+  EXPECT_EQ(fixups[0].data_index, 0);
+  EXPECT_EQ(fixups[1].data_index, 1);
+  for (int i = 0; i < 2; ++i) {
+    fixups[i].host_ptr = NULL;
+    fixups[i].slot = (uint16_t)i;
+  }
+  // A broadcast source has no receive buffer.
+  IREE_ASSERT_OK(iree_hal_cmd_build_collective(
+      &builder, channel, op, /*param=*/0, /*element_count=*/4,
+      /*has_send=*/true, /*has_recv=*/false, &fixups, &token));
+  EXPECT_EQ(token.fixup_count, 1);
+  fixups[0].host_ptr = NULL;
+  fixups[0].slot = 2;
+
+  iree_hal_cmd_block_recording_t recording;
+  IREE_ASSERT_OK(iree_hal_cmd_block_builder_end(&builder, &recording));
+  EXPECT_EQ(recording.collective_count, 2);
+  const iree_hal_cmd_block_header_t* block = recording.first_block;
+  // One tile each keeps the region active.
+  EXPECT_EQ(iree_hal_cmd_block_initial_remaining_tiles(block)[0], 2u);
+  const uint8_t* stream = reinterpret_cast<const uint8_t*>(block + 1);
+  stream += sizeof(iree_hal_cmd_barrier_t);
+  const auto* first =
+      reinterpret_cast<const iree_hal_cmd_collective_t*>(stream);
+  EXPECT_EQ(first->header.opcode, IREE_HAL_CMD_COLLECTIVE);
+  EXPECT_EQ(first->send_binding, 0);
+  EXPECT_EQ(first->recv_binding, 1);
+  EXPECT_EQ(first->channel, channel);
+  EXPECT_EQ(first->op.packed, op.packed);
+  EXPECT_EQ(first->param, 3u);
+  EXPECT_EQ(first->element_count, 8u);
+  EXPECT_EQ(first->collective_index, 0);
+  const auto* second = reinterpret_cast<const iree_hal_cmd_collective_t*>(
+      stream + sizeof(iree_hal_cmd_collective_t));
+  EXPECT_EQ(second->send_binding, 2);
+  EXPECT_EQ(second->recv_binding, IREE_HAL_CMD_BINDING_NONE);
+  EXPECT_EQ(second->collective_index, 1);
+
+  iree_hal_cmd_block_recording_release(&recording);
+  iree_hal_cmd_block_builder_deinitialize(&builder);
+}
+
 }  // namespace

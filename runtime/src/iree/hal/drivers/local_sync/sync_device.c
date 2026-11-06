@@ -18,6 +18,8 @@
 #include "iree/base/internal/cpu.h"
 #include "iree/hal/drivers/local_sync/sync_event.h"
 #include "iree/hal/drivers/local_sync/sync_semaphore.h"
+#include "iree/hal/local/collective_channel.h"
+#include "iree/hal/local/collective_world.h"
 #include "iree/hal/local/executable_environment.h"
 #include "iree/hal/local/inline_command_buffer.h"
 #include "iree/hal/local/inline_dispatch.h"
@@ -125,9 +127,11 @@ static iree_status_t iree_hal_sync_device_create_default_pool(
 static bool iree_hal_sync_device_query_pool_epoch(void* user_data,
                                                   iree_async_axis_t axis,
                                                   uint64_t epoch) {
-  iree_async_frontier_tracker_t* frontier_tracker =
-      (iree_async_frontier_tracker_t*)user_data;
-  return iree_async_frontier_tracker_query_epoch(frontier_tracker, axis, epoch);
+  iree_hal_sync_device_t* device = (iree_hal_sync_device_t*)user_data;
+  // Without a tracker nothing proves the epoch completed.
+  if (!device->frontier_tracker) return false;
+  return iree_async_frontier_tracker_query_epoch(device->frontier_tracker, axis,
+                                                 epoch);
 }
 
 // Advances the frontier tracker epoch for the device's single queue.
@@ -138,8 +142,18 @@ static void iree_hal_sync_device_advance_frontier(
   uint64_t epoch = (uint64_t)iree_atomic_fetch_add(&device->epoch, 1,
                                                    iree_memory_order_acq_rel) +
                    1;
+  // A standalone device has no axis to publish.
+  if (!device->frontier_tracker) return;
   iree_async_frontier_tracker_advance(device->frontier_tracker, device->axis,
                                       epoch);
+}
+
+// Fails the device's frontier axis, if one is assigned.
+static void iree_hal_sync_device_fail_frontier(iree_hal_sync_device_t* device,
+                                               iree_status_code_t code) {
+  if (!device->frontier_tracker) return;
+  iree_async_frontier_tracker_fail_axis(device->frontier_tracker, device->axis,
+                                        iree_status_from_code(code));
 }
 
 void iree_hal_sync_device_params_initialize(
@@ -263,6 +277,12 @@ static void iree_hal_sync_device_destroy(iree_hal_device_t* base_device) {
   iree_async_notification_release(device->default_pool_notification);
   iree_hal_sync_device_clear_topology_info(device);
   iree_hal_allocator_release(device->device_allocator);
+  // Peers would otherwise wait on this rank for ever; retirement is permanent.
+  if (iree_hal_local_channel_provider_isa(device->channel_provider)) {
+    iree_hal_local_collective_participant_abort(
+        device->channel_provider,
+        iree_make_status(IREE_STATUS_CANCELLED, "device destroyed"));
+  }
   iree_hal_channel_provider_release(device->channel_provider);
   iree_async_proactor_pool_release(device->proactor_pool);
 
@@ -398,8 +418,9 @@ static iree_status_t iree_hal_sync_device_assign_topology_info(
 static iree_status_t iree_hal_sync_device_create_channel(
     iree_hal_device_t* base_device, iree_hal_queue_affinity_t queue_affinity,
     iree_hal_channel_params_t params, iree_hal_channel_t** out_channel) {
-  return iree_make_status(IREE_STATUS_UNIMPLEMENTED,
-                          "collectives not implemented");
+  iree_hal_sync_device_t* device = iree_hal_sync_device_cast(base_device);
+  return iree_hal_local_collective_channel_create_from_provider(
+      device->channel_provider, params, device->host_allocator, out_channel);
 }
 
 static iree_status_t iree_hal_sync_device_create_command_buffer(
@@ -407,14 +428,17 @@ static iree_status_t iree_hal_sync_device_create_command_buffer(
     iree_hal_command_category_t command_categories,
     iree_hal_queue_affinity_t queue_affinity, iree_host_size_t binding_capacity,
     iree_hal_command_buffer_t** out_command_buffer) {
+  iree_hal_sync_device_t* device = iree_hal_sync_device_cast(base_device);
+  // Inline collectives run at record time, where a later submission failure
+  // cannot reach them; with a local world the inline hint is ignored.
   if (iree_all_bits_set(mode,
-                        IREE_HAL_COMMAND_BUFFER_MODE_ALLOW_INLINE_EXECUTION)) {
+                        IREE_HAL_COMMAND_BUFFER_MODE_ALLOW_INLINE_EXECUTION) &&
+      !iree_hal_local_channel_provider_isa(device->channel_provider)) {
     return iree_hal_inline_command_buffer_create(
         iree_hal_device_allocator(base_device), mode, command_categories,
         queue_affinity, binding_capacity,
         iree_hal_device_host_allocator(base_device), out_command_buffer);
   } else {
-    iree_hal_sync_device_t* device = iree_hal_sync_device_cast(base_device);
     return iree_hal_deferred_command_buffer_create(
         iree_hal_device_allocator(base_device), mode, command_categories,
         queue_affinity, binding_capacity, &device->large_block_pool,
@@ -473,7 +497,7 @@ static iree_status_t iree_hal_sync_device_query_queue_pool_backend(
   out_backend->notification = device->default_pool_notification;
   out_backend->epoch_query = (iree_hal_pool_epoch_query_t){
       .fn = iree_hal_sync_device_query_pool_epoch,
-      .user_data = device->frontier_tracker,
+      .user_data = device,
   };
   return iree_ok_status();
 }
@@ -775,9 +799,7 @@ static inline iree_status_t iree_hal_sync_device_queue_op_end(
   } else {
     iree_hal_semaphore_list_fail(signal_semaphore_list,
                                  iree_status_clone(status));
-    iree_async_frontier_tracker_fail_axis(
-        device->frontier_tracker, device->axis,
-        iree_status_from_code(iree_status_code(status)));
+    iree_hal_sync_device_fail_frontier(device, iree_status_code(status));
   }
   return status;
 }
@@ -1461,9 +1483,7 @@ static iree_status_t iree_hal_sync_device_queue_host_call_profiled(
   } else {
     iree_hal_sync_device_profile_operation_record_end(
         device, &profile_operation, call_status);
-    iree_async_frontier_tracker_fail_axis(
-        device->frontier_tracker, device->axis,
-        iree_status_from_code(iree_status_code(call_status)));
+    iree_hal_sync_device_fail_frontier(device, iree_status_code(call_status));
     iree_hal_semaphore_list_fail(signal_semaphore_list, call_status);
     return iree_ok_status();
   }
@@ -1525,9 +1545,7 @@ static iree_status_t iree_hal_sync_device_queue_host_call(
   } else {
     // If the call failed we need to fail all dependent semaphores to propagate
     // the error.
-    iree_async_frontier_tracker_fail_axis(
-        device->frontier_tracker, device->axis,
-        iree_status_from_code(iree_status_code(call_status)));
+    iree_hal_sync_device_fail_frontier(device, iree_status_code(call_status));
     iree_hal_semaphore_list_fail(signal_semaphore_list, call_status);
     return iree_ok_status();
   }
@@ -1590,6 +1608,25 @@ static iree_status_t iree_hal_sync_device_apply_deferred_command_buffer(
   return status;
 }
 
+static void iree_hal_sync_device_abort_channel(void* user_data,
+                                               iree_hal_channel_t* channel) {
+  iree_hal_local_collective_channel_abort(
+      channel, iree_status_clone(*(iree_status_t*)user_data));
+}
+
+// Fails the groups of the channels a failed submission of |command_buffer|
+// records; peers would otherwise block on collectives it never runs. A failed
+// replay leaves a one-shot recording intact.
+static iree_status_t iree_hal_sync_device_abort_collectives_on_failure(
+    iree_hal_command_buffer_t* command_buffer, iree_status_t status) {
+  if (!iree_status_is_ok(status) && command_buffer &&
+      iree_hal_deferred_command_buffer_isa(command_buffer)) {
+    iree_hal_deferred_command_buffer_visit_channels(
+        command_buffer, iree_hal_sync_device_abort_channel, &status);
+  }
+  return status;
+}
+
 static iree_status_t iree_hal_sync_device_queue_execute_profiled(
     iree_hal_sync_device_t* device,
     const iree_hal_semaphore_list_t wait_semaphore_list,
@@ -1609,16 +1646,20 @@ static iree_status_t iree_hal_sync_device_queue_execute_profiled(
     iree_hal_sync_device_profile_set_command_buffer(command_buffer,
                                                     &profile_operation);
   }
-  IREE_RETURN_IF_ERROR(iree_hal_sync_device_profiled_queue_op_begin(
-      device, wait_semaphore_list, signal_semaphore_list, &profile_operation));
+  IREE_RETURN_IF_ERROR(iree_hal_sync_device_abort_collectives_on_failure(
+      command_buffer, iree_hal_sync_device_profiled_queue_op_begin(
+                          device, wait_semaphore_list, signal_semaphore_list,
+                          &profile_operation)));
   const iree_hal_sync_device_command_buffer_profile_t command_buffer_profile = {
       .recorder = device->profile_recorder,
       .scope = profile_operation.scope,
       .submission_id = profile_operation.submission_id,
       .command_buffer_id = profile_operation.command_buffer_id,
   };
-  iree_status_t status = iree_hal_sync_device_apply_deferred_command_buffer(
-      device, command_buffer, binding_table, &command_buffer_profile);
+  iree_status_t status = iree_hal_sync_device_abort_collectives_on_failure(
+      command_buffer,
+      iree_hal_sync_device_apply_deferred_command_buffer(
+          device, command_buffer, binding_table, &command_buffer_profile));
   return iree_hal_sync_device_profiled_queue_op_end(
       device, signal_semaphore_list, &profile_operation, status);
 }
@@ -1636,10 +1677,13 @@ static iree_status_t iree_hal_sync_device_queue_execute(
         device, wait_semaphore_list, signal_semaphore_list, command_buffer,
         binding_table, flags);
   }
-  IREE_RETURN_IF_ERROR(
-      iree_hal_sync_device_queue_op_begin(device, wait_semaphore_list));
-  iree_status_t status = iree_hal_sync_device_apply_deferred_command_buffer(
-      device, command_buffer, binding_table, /*profile=*/NULL);
+  IREE_RETURN_IF_ERROR(iree_hal_sync_device_abort_collectives_on_failure(
+      command_buffer,
+      iree_hal_sync_device_queue_op_begin(device, wait_semaphore_list)));
+  iree_status_t status = iree_hal_sync_device_abort_collectives_on_failure(
+      command_buffer,
+      iree_hal_sync_device_apply_deferred_command_buffer(
+          device, command_buffer, binding_table, /*profile=*/NULL));
   return iree_hal_sync_device_queue_op_end(device, signal_semaphore_list,
                                            status);
 }

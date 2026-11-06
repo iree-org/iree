@@ -1947,6 +1947,7 @@ def FLOW_CollectiveReduceScatterOp : FLOW_Op<"collective.reduce_scatter", [
 
 def FLOW_CollectiveSendRecvOp : FLOW_Op<"collective.send_recv", [
   AllTypesMatch<["source", "target", "result"]>,
+  AttrSizedOperandSegments,
   DeclareOpInterfaceMethods<Util_TiedOpInterface, [
     "getTiedResult",
     "getTiedResultOperandIndex",
@@ -1957,7 +1958,12 @@ def FLOW_CollectiveSendRecvOp : FLOW_Op<"collective.send_recv", [
   let description = [{The operation sends data to the rank specified by send
     and receives data from the rank specified by recv. If send is -1, this rank
     will not send any data. If recv is -1, this rank will not receive any data
-    and the output will be all zeros.}];
+    and the output will be all zeros.
+
+    With `await`, the transfer starts once the timepoint is reached and
+    `result_timepoint` is reached when it completes: a send once its payload no
+    longer reads the source, a receive once the result is written. The
+    transfer communicates even when the result is unused.}];
 
   let arguments = (ins
     FLOW_CollectiveElementTypeAttr:$element_type,
@@ -1967,17 +1973,22 @@ def FLOW_CollectiveSendRecvOp : FLOW_Op<"collective.send_recv", [
     FLOW_Channel:$channel,
     Index:$send,
     Index:$recv,
+    Optional<FLOW_Timepoint>:$await_timepoint,
     OptionalAttr<Util_TiedOpStorageAttr>:$tied_operands
   );
   let results = (outs
-    FLOW_Tensor:$result
+    FLOW_Tensor:$result,
+    Optional<FLOW_Timepoint>:$result_timepoint
   );
   let assemblyFormat = [{
-    $element_type `,` $target `,` $source `,` $channel `,` $send `,` $recv `:`
+    $element_type `,` $target `,` $source `,` $channel `,` $send `,` $recv
+    (`await` `(` $await_timepoint^ `)`)? `:`
     `(` type($target) `,` type($source) `,` type($channel) `,` type($send) `,` type($recv) `)` `->`
     custom<ShapedTiedResult>(type($result), $target_dims, $tied_operands)
+    (`,` type($result_timepoint)^)?
     attr-dict-with-keyword
   }];
+  let hasVerifier = 1;
   let builders = [
     OpBuilder<(ins
       "CollectiveElementTypeAttr":$element_type,
@@ -1986,9 +1997,71 @@ def FLOW_CollectiveSendRecvOp : FLOW_Op<"collective.send_recv", [
       "Value":$channel,
       "Value":$send,
       "Value":$recv)>,
+    OpBuilder<(ins
+      "CollectiveElementTypeAttr":$element_type,
+      "Value":$target,
+      "Value":$source,
+      "Value":$channel,
+      "Value":$send,
+      "Value":$recv,
+      "Value":$await_timepoint)>,
   ];
 }
 
 } // OpGroupCollectiveCommunicationOps
+
+//===----------------------------------------------------------------------===//
+// Timeline ops
+//===----------------------------------------------------------------------===//
+
+def OpGroupTimelineOps : OpDocGroup {
+  let summary = "Timeline ops";
+  let description = "Bridges between Flow timepoints and external values.";
+}
+
+let opDocGroup = OpGroupTimelineOps in {
+
+def FLOW_TimepointImportOp : FLOW_PureOp<"timepoint.import", []> {
+  let summary = [{Imports a timepoint from external values.}];
+  let description = [{
+    Treats external values such as a `!hal.fence` as a point on the timeline.
+    The conversion to the stream dialect resolves the external types.
+  }];
+  let arguments = (ins
+    Variadic<AnyType>:$operands
+  );
+  let results = (outs
+    FLOW_Timepoint:$result_timepoint
+  );
+  let assemblyFormat = [{
+    $operands `:` `(` type($operands) `)`
+    `=` `` `>`
+    type($result_timepoint)
+    attr-dict-with-keyword
+  }];
+}
+
+def FLOW_TimepointExportOp : FLOW_PureOp<"timepoint.export", []> {
+  let summary = [{Exports a timepoint as external values.}];
+  let description = [{
+    Produces external values such as a `!hal.fence` that are reached when the
+    timepoint is. The conversion to the stream dialect resolves the external
+    types.
+  }];
+  let arguments = (ins
+    FLOW_Timepoint:$await_timepoint
+  );
+  let results = (outs
+    Variadic<AnyType>:$results
+  );
+  let assemblyFormat = [{
+    $await_timepoint
+    `=` `` `>`
+    `(` type($results) `)`
+    attr-dict-with-keyword
+  }];
+}
+
+} // OpGroupTimelineOps
 
 #endif  // IREE_DIALECT_FLOW_OPS

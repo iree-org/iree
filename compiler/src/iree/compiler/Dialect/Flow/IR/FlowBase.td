@@ -195,6 +195,20 @@ def FLOW_Channel : Flow_TypeDef<"Channel", []> {
 }
 
 //===----------------------------------------------------------------------===//
+// Flow timepoint type
+//===----------------------------------------------------------------------===//
+
+def FLOW_Timepoint : Flow_TypeDef<"Timepoint", []> {
+  let mnemonic = "timepoint";
+  let summary = [{A point on the execution timeline.}];
+  let description = [{
+    Orders work that has no data dependency, such as a peer transfer after a
+    token. Lowers to `!stream.timepoint`; `flow.timepoint.import` and
+    `flow.timepoint.export` bridge it to external values such as `!hal.fence`.
+  }];
+}
+
+//===----------------------------------------------------------------------===//
 // Flow collective reduction op
 //===----------------------------------------------------------------------===//
 

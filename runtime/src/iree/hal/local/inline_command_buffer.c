@@ -14,6 +14,7 @@
 #include "iree/base/internal/cpu.h"
 #include "iree/base/internal/fpu_state.h"
 #include "iree/base/internal/math.h"
+#include "iree/hal/local/collective_round.h"
 #include "iree/hal/local/executable_library.h"
 #include "iree/hal/local/local_executable.h"
 #include "iree/hal/local/profile.h"
@@ -436,12 +437,36 @@ static iree_status_t iree_hal_inline_command_buffer_copy_buffer(
 // iree_hal_command_buffer_collective
 //===----------------------------------------------------------------------===//
 
+// Maps |ref| for a collective; a ref with no buffer and no length is unused.
+static iree_status_t iree_hal_inline_command_buffer_map_collective_ref(
+    iree_hal_buffer_ref_t ref, iree_hal_memory_access_t access,
+    iree_byte_span_t* out_span) {
+  *out_span = iree_byte_span_empty();
+  if (!ref.buffer) {
+    if (ref.length == 0) return iree_ok_status();
+    return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
+                            "collective buffer reference is NULL");
+  }
+  iree_hal_buffer_mapping_t buffer_mapping = {{0}};
+  IREE_RETURN_IF_ERROR(iree_hal_buffer_map_range(
+      ref.buffer, IREE_HAL_MAPPING_MODE_PERSISTENT, access, ref.offset,
+      ref.length, &buffer_mapping));
+  *out_span = buffer_mapping.contents;
+  return iree_ok_status();
+}
+
 static iree_status_t iree_hal_inline_command_buffer_collective(
     iree_hal_command_buffer_t* base_command_buffer, iree_hal_channel_t* channel,
     iree_hal_collective_op_t op, uint32_t param, iree_hal_buffer_ref_t send_ref,
     iree_hal_buffer_ref_t recv_ref, iree_device_size_t element_count) {
-  return iree_make_status(IREE_STATUS_UNIMPLEMENTED,
-                          "collectives not yet implemented on CPU");
+  iree_byte_span_t send = iree_byte_span_empty();
+  IREE_RETURN_IF_ERROR(iree_hal_inline_command_buffer_map_collective_ref(
+      send_ref, IREE_HAL_MEMORY_ACCESS_READ, &send));
+  iree_byte_span_t recv = iree_byte_span_empty();
+  IREE_RETURN_IF_ERROR(iree_hal_inline_command_buffer_map_collective_ref(
+      recv_ref, IREE_HAL_MEMORY_ACCESS_WRITE, &recv));
+  return iree_hal_local_collective_run(channel, op, param, send, recv,
+                                       (uint64_t)element_count);
 }
 
 //===----------------------------------------------------------------------===//

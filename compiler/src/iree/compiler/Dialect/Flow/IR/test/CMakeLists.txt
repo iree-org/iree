@@ -15,6 +15,8 @@ iree_lit_test_suite(
     lit
   SRCS
     "call_ops.mlir"
+    "collective_ops.mlir"
+    "collective_ops_invalid.mlir"
     "dispatch_folding.mlir"
     "dispatch_ops.mlir"
     "executable_ops.mlir"
@@ -22,6 +24,7 @@ iree_lit_test_suite(
     "resolve_dim_ops.mlir"
     "tensor_folding.mlir"
     "tensor_ops.mlir"
+    "timepoint_ops.mlir"
     "types.mlir"
   TOOLS
     FileCheck

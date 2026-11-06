@@ -11,7 +11,9 @@
 #include <string.h>
 
 #include "iree/base/internal/cpu.h"
+#include "iree/base/threading/processor.h"
 #include "iree/base/threading/wait_address.h"
+#include "iree/hal/local/collective_round.h"
 #include "iree/hal/local/local_executable.h"
 #include "iree/task/executor.h"
 
@@ -124,17 +126,22 @@ static void iree_hal_cmd_block_processor_mark_completed(
 
 // Records the first error encountered by any worker. Thread-safe via CAS.
 // If another worker already recorded an error, the losing reporter frees its
-// status. Also sets the completed flag so that all workers exit on their next
-// drain() call.
+// status. Also sets the completed flag, once posted collectives retire, so that
+// all workers exit on their next drain() call.
 static void iree_hal_cmd_block_processor_report_error(
     iree_hal_cmd_block_processor_context_t* context, iree_status_t status) {
   intptr_t expected = 0;
   if (!iree_atomic_compare_exchange_strong(
           &context->error_status, &expected, (intptr_t)status,
-          iree_memory_order_acq_rel, iree_memory_order_relaxed)) {
+          iree_memory_order_seq_cst, iree_memory_order_relaxed)) {
     iree_status_free(status);
   }
-  iree_hal_cmd_block_processor_mark_completed(context);
+  // Posted collectives may still write into submission buffers; the last
+  // retirement completes the context instead.
+  if (iree_atomic_load(&context->outstanding_collectives,
+                       iree_memory_order_seq_cst) == 0) {
+    iree_hal_cmd_block_processor_mark_completed(context);
+  }
 }
 
 // Returns true if any worker has reported an error (early exit check).
@@ -288,6 +295,9 @@ static uint32_t iree_hal_cmd_region_tile_count(
       case IREE_HAL_CMD_UPDATE:
         tile_count += iree_hal_cmd_transfer_tile_count(
             ((const iree_hal_cmd_update_t*)cmd)->length);
+        break;
+      case IREE_HAL_CMD_COLLECTIVE:
+        tile_count += 1;
         break;
       default:
         break;
@@ -1186,6 +1196,176 @@ static uint32_t iree_hal_cmd_execute_update(const iree_hal_cmd_update_t* update,
 // Block and region processing
 //===----------------------------------------------------------------------===//
 
+//===----------------------------------------------------------------------===//
+// COLLECTIVE
+//===----------------------------------------------------------------------===//
+
+// Per-submission state of one COLLECTIVE command. Each field is written once
+// by the thread named below and published with release ordering.
+typedef struct iree_hal_cmd_collective_state_t {
+  // Set by the posting worker once |request| is stored.
+  iree_alignas(iree_hardware_destructive_interference_size)
+      iree_atomic_int32_t posted;
+  // Set by the transport's ready callback after |status|.
+  iree_atomic_int32_t ready;
+  // Held by the worker running the owner's payload work.
+  iree_atomic_int32_t executing;
+  // Set once the request owns no more payload work.
+  iree_atomic_int32_t owner_done;
+  // Claimed by the worker that retires the command and returns its tile.
+  iree_atomic_int32_t retired;
+  // Set by the ready callback after its last access to the queue item.
+  iree_atomic_int32_t callback_done;
+  iree_hal_local_collective_request_t* request;
+  iree_status_t status;
+  iree_hal_cmd_block_processor_context_t* context;
+} iree_hal_cmd_collective_state_t;
+
+static void iree_hal_cmd_collective_ready(void* user_data,
+                                          iree_status_t status) {
+  iree_hal_cmd_collective_state_t* state =
+      (iree_hal_cmd_collective_state_t*)user_data;
+  // Read before publishing: once ready, the context may complete and be freed.
+  void (*wake)(void*) = state->context->collective_wake;
+  void* wake_user_data = state->context->collective_wake_user_data;
+  state->status = status;
+  iree_atomic_store(&state->ready, 1, iree_memory_order_release);
+  if (wake) wake(wake_user_data);
+  iree_atomic_store(&state->callback_done, 1, iree_memory_order_release);
+}
+
+static iree_byte_span_t iree_hal_cmd_collective_span(uint16_t binding,
+                                                     void** binding_ptrs,
+                                                     size_t* binding_lengths) {
+  if (binding == IREE_HAL_CMD_BINDING_NONE) return iree_byte_span_empty();
+  return iree_make_byte_span(binding_ptrs[binding], binding_lengths[binding]);
+}
+
+// Posts |cmd| to the transport. Only the worker that claimed its tile calls
+// this. Returns false without posting if the context has failed.
+static bool iree_hal_cmd_collective_post(
+    iree_hal_cmd_block_processor_context_t* context,
+    const iree_hal_cmd_collective_t* cmd,
+    iree_hal_cmd_collective_state_t* state, void** binding_ptrs,
+    size_t* binding_lengths) {
+  // Counted before the error check so report_error, which stores the error
+  // before reading the count, cannot complete the context under this post.
+  iree_atomic_fetch_add(&context->outstanding_collectives, 1,
+                        iree_memory_order_seq_cst);
+  if (iree_atomic_load(&context->error_status, iree_memory_order_seq_cst)) {
+    if (iree_atomic_fetch_sub(&context->outstanding_collectives, 1,
+                              iree_memory_order_seq_cst) == 1) {
+      iree_hal_cmd_block_processor_mark_completed(context);
+    }
+    return false;
+  }
+  iree_hal_local_collective_request_t* request = NULL;
+  iree_status_t status = iree_hal_local_collective_post(
+      cmd->channel, cmd->op, cmd->param,
+      iree_hal_cmd_collective_span(cmd->send_binding, binding_ptrs,
+                                   binding_lengths),
+      iree_hal_cmd_collective_span(cmd->recv_binding, binding_ptrs,
+                                   binding_lengths),
+      cmd->element_count, iree_hal_cmd_collective_ready, state, &request);
+  if (!iree_status_is_ok(status)) {
+    // Nothing was posted; the command fails as if the transport reported it.
+    state->status = status;
+    iree_atomic_store(&state->owner_done, 1, iree_memory_order_relaxed);
+    iree_atomic_store(&state->callback_done, 1, iree_memory_order_relaxed);
+    iree_atomic_store(&state->ready, 1, iree_memory_order_release);
+  } else {
+    state->request = request;
+    iree_atomic_store(
+        &state->owner_done,
+        iree_hal_local_collective_request_is_owner(request) ? 0 : 1,
+        iree_memory_order_relaxed);
+  }
+  iree_atomic_store(&state->posted, 1, iree_memory_order_release);
+  return true;
+}
+
+// Advances one COLLECTIVE command and returns the tiles it completed: 1 for
+// the worker that retires it, else 0. The command's tile stays outstanding
+// from posting until the transport reports its outputs written, so the region
+// barrier waits for it while other commands remain claimable.
+//
+// |earlier_unposted| is true if a collective before |cmd| in this region is not
+// yet posted; the transport assigns ordinals at post, so |cmd| waits for it.
+// Set on return if |cmd| is still unposted.
+static uint32_t iree_hal_cmd_execute_collective(
+    iree_hal_cmd_block_processor_context_t* context,
+    const iree_hal_cmd_collective_t* cmd, void** binding_ptrs,
+    size_t* binding_lengths, iree_atomic_int64_t* tile_index,
+    int32_t region_epoch, bool* earlier_unposted) {
+  iree_hal_cmd_collective_state_t* state =
+      &context->collectives[cmd->collective_index];
+  if (!iree_atomic_load(&state->posted, iree_memory_order_acquire)) {
+    // A failed context posts nothing new.
+    if (*earlier_unposted || iree_hal_cmd_block_processor_has_error(context)) {
+      *earlier_unposted = true;
+      return 0;
+    }
+    int64_t expected = (int64_t)region_epoch << 32;
+    if (!iree_atomic_compare_exchange_strong(
+            tile_index, &expected, expected | 1, iree_memory_order_relaxed,
+            iree_memory_order_relaxed)) {
+      *earlier_unposted = true;  // Another worker is posting it.
+      return 0;
+    }
+    if (!iree_hal_cmd_collective_post(context, cmd, state, binding_ptrs,
+                                      binding_lengths)) {
+      *earlier_unposted = true;
+      return 0;
+    }
+  }
+
+  // Run the owner's payload work, one worker at a time.
+  if (!iree_atomic_load(&state->owner_done, iree_memory_order_relaxed)) {
+    int32_t idle = 0;
+    if (iree_atomic_compare_exchange_strong(&state->executing, &idle, 1,
+                                            iree_memory_order_acquire,
+                                            iree_memory_order_relaxed)) {
+      // Another worker may have finished, retired and released the request
+      // since the check above.
+      if (!iree_atomic_load(&state->owner_done, iree_memory_order_acquire) &&
+          iree_hal_local_collective_execute(
+              state->request, IREE_HAL_CMD_TRANSFER_TILE_LENGTH_BYTES)) {
+        iree_atomic_store(&state->owner_done, 1, iree_memory_order_relaxed);
+      }
+      iree_atomic_store(&state->executing, 0, iree_memory_order_release);
+    }
+  }
+
+  if (!iree_atomic_load(&state->ready, iree_memory_order_acquire) ||
+      !iree_atomic_load(&state->owner_done, iree_memory_order_acquire)) {
+    return 0;
+  }
+  // The callback may still be touching the queue item, which completion can
+  // free; it finishes within a few instructions of publishing ready.
+  while (!iree_atomic_load(&state->callback_done, iree_memory_order_acquire)) {
+    iree_processor_yield();
+  }
+  int32_t unretired = 0;
+  if (!iree_atomic_compare_exchange_strong(&state->retired, &unretired, 1,
+                                           iree_memory_order_acq_rel,
+                                           iree_memory_order_relaxed)) {
+    return 0;
+  }
+  iree_hal_local_collective_request_release(state->request);
+  state->request = NULL;
+  iree_status_t status = state->status;
+  state->status = iree_ok_status();
+  if (!iree_status_is_ok(status)) {
+    iree_hal_cmd_block_processor_report_error(context, status);
+  }
+  if (iree_atomic_fetch_sub(&context->outstanding_collectives, 1,
+                            iree_memory_order_seq_cst) == 1 &&
+      iree_atomic_load(&context->error_status, iree_memory_order_seq_cst)) {
+    iree_hal_cmd_block_processor_mark_completed(context);
+  }
+  return 1;
+}
+
 // Processes one barrier-delimited region cooperatively. Each worker scans the
 // dispatch_count commands following the barrier and claims tiles from each.
 // Commands in an open synchronization scope can make progress concurrently.
@@ -1218,8 +1398,14 @@ static uint32_t iree_hal_cmd_block_processor_process_region(
   }
 
   const iree_hal_cmd_header_t* cmd = iree_hal_cmd_next(&barrier->header);
+  bool earlier_unposted = false;
   for (uint8_t d = 0; d < dispatch_count; ++d) {
-    if (IREE_UNLIKELY(iree_hal_cmd_block_processor_has_error(context))) break;
+    // After an error only collectives that were already posted still run.
+    if (IREE_UNLIKELY(iree_hal_cmd_block_processor_has_error(context)) &&
+        cmd->opcode != IREE_HAL_CMD_COLLECTIVE) {
+      cmd = iree_hal_cmd_next(cmd);
+      continue;
+    }
 
     iree_atomic_int64_t* tile_idx =
         iree_hal_cmd_block_state_tile_index(state, cmd->dispatch_index);
@@ -1263,6 +1449,12 @@ static uint32_t iree_hal_cmd_block_processor_process_region(
         tiles_completed += iree_hal_cmd_execute_update(
             (const iree_hal_cmd_update_t*)cmd, binding_ptrs, tile_idx,
             region_epoch, context->worker_count);
+        break;
+      }
+      case IREE_HAL_CMD_COLLECTIVE: {
+        tiles_completed += iree_hal_cmd_execute_collective(
+            context, (const iree_hal_cmd_collective_t*)cmd, binding_ptrs,
+            binding_lengths, tile_idx, region_epoch, &earlier_unposted);
         break;
       }
       default: {
@@ -2095,8 +2287,11 @@ static void iree_hal_cmd_block_processor_drain_multi_worker(
     return;
   }
 
-  // Check for errors before starting work.
-  if (iree_hal_cmd_block_processor_has_error(context)) {
+  // Check for errors before starting work. Posted collectives still run until
+  // they retire; the last retirement completes the context.
+  if (iree_hal_cmd_block_processor_has_error(context) &&
+      iree_atomic_load(&context->outstanding_collectives,
+                       iree_memory_order_seq_cst) == 0) {
     out_result->completed = true;
     IREE_TRACE(out_result->reason =
                    IREE_HAL_CMD_BLOCK_PROCESSOR_DRAIN_REASON_ERROR);
@@ -2377,6 +2572,10 @@ iree_status_t iree_hal_cmd_block_processor_context_allocate(
   *out_context = NULL;
   if (!recording->first_block) return iree_ok_status();
   if (worker_count == 0) worker_count = 1;
+  // Collective recordings must yield while peers catch up, so they take the
+  // resumable region path; two or more workers make every tile claim atomic
+  // across repeated drains.
+  if (recording->collective_count > 0 && worker_count < 2) worker_count = 2;
 
   // Allocate .data sized to the highwater mark across all blocks. Multi-worker
   // execution gets one slot per block so block-local binding fixups are never
@@ -2395,11 +2594,17 @@ iree_status_t iree_hal_cmd_block_processor_context_allocate(
       iree_host_align(sizeof(iree_hal_cmd_block_processor_context_t),
                       iree_hardware_destructive_interference_size);
   iree_host_size_t state_storage_size = 0;
+  iree_host_size_t collectives_size = 0;
   iree_host_size_t total_size = 0;
   if (IREE_UNLIKELY(!iree_host_size_checked_mul(state_stride, state_count,
                                                 &state_storage_size) ||
+                    !iree_host_size_checked_mul(
+                        sizeof(iree_hal_cmd_collective_state_t),
+                        recording->collective_count, &collectives_size) ||
                     !iree_host_size_checked_add(
-                        context_size, state_storage_size, &total_size))) {
+                        context_size, state_storage_size, &total_size) ||
+                    !iree_host_size_checked_add(total_size, collectives_size,
+                                                &total_size))) {
     return iree_make_status(
         IREE_STATUS_OUT_OF_RANGE,
         "block processor state storage is too large: %zu bytes per block, %u "
@@ -2422,6 +2627,16 @@ iree_status_t iree_hal_cmd_block_processor_context_allocate(
   context->worker_count = worker_count;
   context->state_stride = state_stride;
   context->state_count = state_count;
+  if (recording->collective_count > 0) {
+    context->collectives =
+        (iree_hal_cmd_collective_state_t*)((uint8_t*)allocation + context_size +
+                                           state_storage_size);
+    context->collective_count = recording->collective_count;
+    memset(context->collectives, 0, collectives_size);
+    for (uint16_t i = 0; i < context->collective_count; ++i) {
+      context->collectives[i].context = context;
+    }
+  }
 
   if (worker_count > 1) {
     // Multi-worker: find the first block with work (following empty block
@@ -2432,6 +2647,28 @@ iree_status_t iree_hal_cmd_block_processor_context_allocate(
 
   *out_context = context;
   return iree_ok_status();
+}
+
+// Unretired collectives wait only on peers when posted, their owner work done,
+// and not yet ready.
+bool iree_hal_cmd_block_processor_context_waits_on_peers(
+    iree_hal_cmd_block_processor_context_t* context) {
+  if (iree_atomic_load(&context->outstanding_collectives,
+                       iree_memory_order_acquire) == 0) {
+    return false;
+  }
+  for (uint16_t i = 0; i < context->collective_count; ++i) {
+    iree_hal_cmd_collective_state_t* state = &context->collectives[i];
+    if (!iree_atomic_load(&state->posted, iree_memory_order_acquire) ||
+        iree_atomic_load(&state->retired, iree_memory_order_acquire)) {
+      continue;
+    }
+    if (iree_atomic_load(&state->ready, iree_memory_order_acquire) ||
+        !iree_atomic_load(&state->owner_done, iree_memory_order_acquire)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 void iree_hal_cmd_block_processor_drain(
@@ -2446,6 +2683,7 @@ void iree_hal_cmd_block_processor_drain(
   out_result->wake_delta = 0;
   out_result->warm_retainer_limit = 0;
   out_result->prefer_warm_spin = false;
+  out_result->external_wait = false;
   IREE_TRACE({
     out_result->reason = IREE_HAL_CMD_BLOCK_PROCESSOR_DRAIN_REASON_UNKNOWN;
     out_result->active_region = -1;
@@ -2475,6 +2713,11 @@ void iree_hal_cmd_block_processor_drain(
 
   iree_hal_cmd_block_processor_drain_multi_worker(context, worker_context,
                                                   worker_state, out_result);
+  if (!out_result->completed && out_result->tiles_executed == 0 &&
+      context->collective_count > 0) {
+    out_result->external_wait =
+        iree_hal_cmd_block_processor_context_waits_on_peers(context);
+  }
 }
 
 iree_status_t iree_hal_cmd_block_processor_context_consume_result(

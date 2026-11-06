@@ -997,3 +997,39 @@ util.func private @NoConvertSplatConstantsIntoSplats_dense_resource(%arg0: index
     }
   }
 #-}
+// -----
+
+// A chained operand wait joins the region's own await.
+// CHECK-LABEL: @ChainAsyncExecuteWaitsJoinsAwait
+// CHECK-SAME: (%{{.+}}: !stream.resource<*>, %{{.+}}: index, %[[OPERAND_READY:.+]]: !stream.timepoint, %[[ORDER:.+]]: !stream.timepoint)
+util.func private @ChainAsyncExecuteWaitsJoinsAwait(%arg0: !stream.resource<*>, %arg1: index, %arg2: !stream.timepoint, %arg3: !stream.timepoint) -> (!stream.resource<*>, !stream.timepoint) {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  // CHECK-NOT: stream.timepoint.await
+  %0 = stream.timepoint.await %arg2 => %arg0 : !stream.resource<*>{%arg1}
+  // CHECK: %[[JOIN:.+]] = stream.timepoint.join max(%[[ORDER]], %[[OPERAND_READY]]) => !stream.timepoint
+  // CHECK: stream.async.execute await(%[[JOIN]]) => with
+  %1:2 = stream.async.execute await(%arg3) => with(%0 as %arg4: !stream.resource<*>{%arg1}) -> %0 as !stream.resource<*>{%arg1} {
+    %1 = stream.async.dispatch @executable::@dispatch0[%c1, %c1, %c1](%arg4[%c0 to %arg1 for %arg1]) : (!stream.resource<*>{%arg1}) -> !stream.resource<*>{%arg1}
+    stream.yield %1 : !stream.resource<*>{%arg1}
+  } => !stream.timepoint
+  util.return %1#0, %1#1 : !stream.resource<*>, !stream.timepoint
+}
+
+// -----
+
+// A peer transfer is one half of an exchange, so it stays without users.
+// CHECK-LABEL: @KeepUnusedAsyncPeerTransfers
+util.func private @KeepUnusedAsyncPeerTransfers(%target: !stream.resource<*>, %source: !stream.resource<*>, %size: index, %channel: !stream.channel, %peers: i32) {
+  %c0 = arith.constant 0 : index
+  %c6 = arith.constant 6 : index
+  // CHECK: stream.async.collective<send_recv : f32>
+  %0 = stream.async.collective<send_recv : f32>[%c6] channel(%channel) source_target_pair(%peers) %source[%c0 to %size for %size], %target[%c0 to %size for %size] : !stream.resource<*>{%size} -> %target as !stream.resource<*>{%size}
+  // CHECK: stream.async.execute
+  // CHECK-NEXT: stream.async.collective<send_recv : f32>
+  %1:2 = stream.async.execute with(%target as %t: !stream.resource<*>{%size}, %source as %s: !stream.resource<*>{%size}) -> %target{%size} {
+    %2 = stream.async.collective<send_recv : f32>[%c6] channel(%channel) source_target_pair(%peers) %s[%c0 to %size for %size], %t[%c0 to %size for %size] : !stream.resource<*>{%size} -> %t as !stream.resource<*>{%size}
+    stream.yield %2 : !stream.resource<*>{%size}
+  } => !stream.timepoint
+  util.return
+}

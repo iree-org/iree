@@ -110,8 +110,9 @@ typedef struct iree_hal_cmd_block_processor_context_t {
   // is updated by region/block completers. It is not an admission limit.
   iree_atomic_int32_t current_wake_budget;
 
-  // Set to 1 when RETURN is reached or an error occurs. Workers check this
-  // on each drain() entry and exit immediately when set.
+  // Set to 1 when RETURN is reached or an error occurs and posted collectives
+  // have retired. Workers check this on each drain() entry and exit
+  // immediately when set.
   iree_alignas(iree_hardware_destructive_interference_size)
       iree_atomic_int32_t completed;
 
@@ -134,6 +135,19 @@ typedef struct iree_hal_cmd_block_processor_context_t {
   // The current block-state slot. Updated with |current_block| at block
   // transitions so workers sample a matching immutable block and mutable state.
   iree_atomic_intptr_t current_state;
+
+  // Per-submission state of each COLLECTIVE command, by collective_index.
+  struct iree_hal_cmd_collective_state_t* collectives;
+  uint16_t collective_count;
+
+  // Posted collectives not yet retired. A failed context completes only once
+  // this drops to zero, so no transport write outlives the submission.
+  iree_atomic_int32_t outstanding_collectives;
+
+  // Called after a collective's outputs are written, from any thread, so the
+  // owner of the context drains it again. May be NULL.
+  void (*collective_wake)(void* user_data);
+  void* collective_wake_user_data;
 
   // Maximum active-region dispatch count in any recorded block. This is the
   // number of tile_index slots in each block-state slot.
@@ -325,8 +339,9 @@ typedef struct iree_hal_cmd_block_processor_drain_result_t {
   uint32_t tiles_executed;
 
   // True when the entire recording has finished (all blocks processed and
-  // RETURN reached) or an error has been reported. Once true, all
-  // subsequent drain() calls also return completed=true.
+  // RETURN reached) or an error has been reported, in both cases after posted
+  // collectives retire. Once true, all subsequent drain() calls also return
+  // completed=true.
   bool completed;
 
   // Block sequence observed by the drain, or 0 if no multi-worker block state
@@ -350,6 +365,13 @@ typedef struct iree_hal_cmd_block_processor_drain_result_t {
   // True when this no-work drain should keep the worker spinning near the
   // processor because the next recorded candidate region is wide.
   bool prefer_warm_spin;
+
+  // True when the drain found no work and every unretired collective waits on
+  // a peer. Nothing can progress until a collective's ready callback runs; the
+  // caller should stop draining until the context's collective_wake fires, and
+  // must recheck iree_hal_cmd_block_processor_context_waits_on_peers once it
+  // can observe that wake.
+  bool external_wait;
 
   // Trace-only diagnostic reason describing why this drain call returned.
   IREE_TRACE(iree_hal_cmd_block_processor_drain_reason_t reason;)
@@ -406,6 +428,7 @@ void iree_hal_cmd_block_processor_context_profile_record_retention(
 // Allocates .data (block state) sized to the recording's highwater marks.
 // For worker_count > 1, initializes the first block's .data and sets
 // block_sequence so workers can begin immediately upon calling drain().
+// Recordings with collectives raise worker_count to at least 2.
 //
 // If the recording is empty (no blocks), returns iree_ok_status() and
 // sets *out_context to NULL. drain() and context_free accept NULL.
@@ -421,8 +444,9 @@ iree_status_t iree_hal_cmd_block_processor_context_allocate(
 
 // Attempts to claim and execute tiles from the current active region.
 //
-// For worker_count == 1: executes the entire recording synchronously on the
-// first call and returns completed=true. No atomics, no coordination.
+// For worker_count == 1 without collectives: executes the entire recording
+// synchronously on the first call and returns completed=true. No atomics, no
+// coordination.
 //
 // For worker_count > 1: claims tiles from the current region via epoch-tagged
 // atomic CAS, executes them, and participates in completer election via
@@ -456,6 +480,11 @@ void iree_hal_cmd_block_processor_drain(
 bool iree_hal_cmd_block_processor_context_did_advance(
     const iree_hal_cmd_block_processor_context_t* context,
     const iree_hal_cmd_block_processor_drain_result_t* drain_result);
+
+// Returns true if a collective is outstanding and every unretired one waits
+// only on its peers. The caller must hold a drainer claim on |context|.
+bool iree_hal_cmd_block_processor_context_waits_on_peers(
+    iree_hal_cmd_block_processor_context_t* context);
 
 // Consumes and returns the first error encountered by any worker during
 // execution. Returns iree_ok_status() if all workers completed

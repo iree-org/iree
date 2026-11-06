@@ -52,6 +52,16 @@ IREE_API_EXPORT iree_status_t iree_hal_deferred_command_buffer_create(
 IREE_API_EXPORT bool iree_hal_deferred_command_buffer_isa(
     iree_hal_command_buffer_t* command_buffer);
 
+// Called with the channel of one recorded collective.
+typedef void (*iree_hal_deferred_command_buffer_channel_fn_t)(
+    void* user_data, iree_hal_channel_t* channel);
+
+// Calls |fn| with the channel of each collective recorded in deferred
+// |command_buffer|. A one-shot recording that replayed successfully has none.
+IREE_API_EXPORT void iree_hal_deferred_command_buffer_visit_channels(
+    iree_hal_command_buffer_t* command_buffer,
+    iree_hal_deferred_command_buffer_channel_fn_t fn, void* user_data);
+
 // Replays a recorded |command_buffer| against a |target_command_buffer|.
 // If the command buffer was recorded in one-shot mode it will be reset upon
 // return. The provided |binding_table| will be used for indirect bindings

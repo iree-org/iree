@@ -97,6 +97,7 @@ def run_test(
     inputs: List[List[ArrayLike]],
     expected_outputs: List[List[ArrayLike]],
     mlir_input_type: iree.compiler.InputType | str = iree.compiler.InputType.AUTO,
+    exact: bool = False,
 ):
     with tempfile.TemporaryDirectory() as tmp_dir:
         module_filepath = os.path.join(tmp_dir, "module.vmfb")
@@ -118,10 +119,7 @@ def run_test(
             module_filepath=module_filepath,
             inputs=inputs,
         )
-        for rank in range(num_ranks):
-            np.testing.assert_allclose(
-                actual=outputs[rank], desired=expected_outputs[rank]
-            )
+        test_utils.assert_rank_outputs(outputs, expected_outputs, exact)
 
 
 class SingleRank(unittest.TestCase):
@@ -228,6 +226,111 @@ class TwoRanks(unittest.TestCase):
         expected_outputs = [[gathered]] * 2
         run_test(mlir=mlir, inputs=inputs, expected_outputs=expected_outputs)
 
+    def test_stablehlo_all_reduce_integer_and_signed_high_bits(self):
+        mlir = """
+            func.func @main(%input : tensor<4xi32>) -> tensor<4xi32> {
+              %out = "stablehlo.all_reduce"(%input) ({
+                ^bb0(%x: tensor<i32>, %y: tensor<i32>):
+                  %reduced = stablehlo.and %x, %y : tensor<i32>
+                  stablehlo.return %reduced : tensor<i32>
+              }) {channel_handle = #stablehlo.channel_handle<handle = 1, type = 1>,
+                  replica_groups = dense<[[0, 1]]> : tensor<1x2xi64>,
+                  use_global_device_ids} : (tensor<4xi32>) -> tensor<4xi32>
+              return %out : tensor<4xi32>
+            }
+        """
+        inputs = [
+            [np.array([-2147483648, -1, 0x40000000, 0x55555555], np.int32)],
+            [np.array([-1, 0x7FFFFFFF, -1, 0x33333333], np.int32)],
+        ]
+        expected = [
+            [np.array([-2147483648, 0x7FFFFFFF, 0x40000000, 0x11111111], np.int32)],
+        ] * 2
+        run_test(mlir, inputs, expected, iree.compiler.InputType.STABLEHLO, exact=True)
+
+    def test_stablehlo_all_reduce_integer_or_signed_high_bits(self):
+        mlir = """
+            func.func @main(%input : tensor<3xi32>) -> tensor<3xi32> {
+              %out = "stablehlo.all_reduce"(%input) ({
+                ^bb0(%x: tensor<i32>, %y: tensor<i32>):
+                  %reduced = stablehlo.or %x, %y : tensor<i32>
+                  stablehlo.return %reduced : tensor<i32>
+              }) {channel_handle = #stablehlo.channel_handle<handle = 1, type = 1>,
+                  replica_groups = dense<[[0, 1]]> : tensor<1x2xi64>,
+                  use_global_device_ids} : (tensor<3xi32>) -> tensor<3xi32>
+              return %out : tensor<3xi32>
+            }
+        """
+        inputs = [
+            [np.array([1, 0x40000000, 0], np.int32)],
+            [np.array([2, -2147483648, -1], np.int32)],
+        ]
+        expected = [[np.array([3, -1073741824, -1], np.int32)]] * 2
+        run_test(mlir, inputs, expected, iree.compiler.InputType.STABLEHLO, exact=True)
+
+    def test_stablehlo_all_reduce_integer_xor_unsigned64(self):
+        mlir = """
+            func.func @main(%input : tensor<2xui64>) -> tensor<2xui64> {
+              %out = "stablehlo.all_reduce"(%input) ({
+                ^bb0(%x: tensor<ui64>, %y: tensor<ui64>):
+                  %reduced = stablehlo.xor %x, %y : tensor<ui64>
+                  stablehlo.return %reduced : tensor<ui64>
+              }) {channel_handle = #stablehlo.channel_handle<handle = 1, type = 1>,
+                  replica_groups = dense<[[0, 1]]> : tensor<1x2xi64>,
+                  use_global_device_ids} : (tensor<2xui64>) -> tensor<2xui64>
+              return %out : tensor<2xui64>
+            }
+        """
+        inputs = [
+            [np.array([0x8000000000000001, 0xFFFFFFFF00000000], np.uint64)],
+            [np.array([0x8000000000000000, 0x00000000FFFFFFFF], np.uint64)],
+        ]
+        expected = [[np.array([1, 0xFFFFFFFFFFFFFFFF], np.uint64)]] * 2
+        run_test(mlir, inputs, expected, iree.compiler.InputType.STABLEHLO, exact=True)
+
+    def test_stablehlo_all_reduce_boolean_xor(self):
+        mlir = """
+            func.func @main(%input : tensor<3xi1>) -> tensor<3xi1> {
+              %out = "stablehlo.all_reduce"(%input) ({
+                ^bb0(%x: tensor<i1>, %y: tensor<i1>):
+                  %reduced = stablehlo.xor %x, %y : tensor<i1>
+                  stablehlo.return %reduced : tensor<i1>
+              }) {channel_handle = #stablehlo.channel_handle<handle = 1, type = 1>,
+                  replica_groups = dense<[[0, 1]]> : tensor<1x2xi64>,
+                  use_global_device_ids} : (tensor<3xi1>) -> tensor<3xi1>
+              return %out : tensor<3xi1>
+            }
+        """
+        inputs = [
+            [np.array([False, True, True], np.bool_)],
+            [np.array([True, True, False], np.bool_)],
+        ]
+        expected = [[np.array([True, False, True], np.bool_)]] * 2
+        run_test(mlir, inputs, expected, iree.compiler.InputType.STABLEHLO, exact=True)
+
+    def test_stablehlo_all_reduce_variadic_promoted_xor(self):
+        mlir = """
+            func.func @main(%vector : tensor<2xi8>, %scalar : tensor<i16>)
+                -> (tensor<2xi32>, tensor<i32>) {
+              %out:2 = "stablehlo.all_reduce"(%vector, %scalar) ({
+                ^bb0(%x: tensor<i32>, %y: tensor<i32>):
+                  %reduced = stablehlo.xor %x, %y : tensor<i32>
+                  stablehlo.return %reduced : tensor<i32>
+              }) {channel_handle = #stablehlo.channel_handle<handle = 1, type = 1>,
+                  replica_groups = dense<[[0, 1]]> : tensor<1x2xi64>,
+                  use_global_device_ids} : (tensor<2xi8>, tensor<i16>) -> (tensor<2xi32>, tensor<i32>)
+              return %out#0, %out#1 : tensor<2xi32>, tensor<i32>
+            }
+        """
+        inputs = [
+            [np.array([-128, -5], np.int8), np.array(-1, np.int16)],
+            [np.array([1, 7], np.int8), np.array(0x5555, np.int16)],
+        ]
+        expected = [
+            [np.array([-127, -4], np.int32), np.array(-21846, np.int32)],
+        ] * 2
+        run_test(mlir, inputs, expected, iree.compiler.InputType.STABLEHLO, exact=True)
+
     def test_stablehlo_all_reduce(self):
         """
         Test all_reduce([1, 2, 3, 4], [5, 6, 7, 8]) == [6, 8, 10, 12].
@@ -301,6 +404,65 @@ class TwoRanks(unittest.TestCase):
             inputs=inputs,
             expected_outputs=expected_outputs,
         )
+
+    def test_stablehlo_all_reduce_ordered_subtract(self):
+        mlir = """
+            func.func @main(%input: tensor<2xi32>) -> tensor<2xi32> {
+              %out = "stablehlo.all_reduce"(%input) ({
+                ^bb0(%x: tensor<i32>, %y: tensor<i32>):
+                  %result = stablehlo.subtract %x, %y : tensor<i32>
+                  stablehlo.return %result : tensor<i32>
+              }) {channel_handle = #stablehlo.channel_handle<handle = 1, type = 1>,
+                  replica_groups = dense<[[1, 0]]> : tensor<1x2xi64>,
+                  use_global_device_ids} : (tensor<2xi32>) -> tensor<2xi32>
+              return %out : tensor<2xi32>
+            }
+        """
+        inputs = [
+            [np.array([3, 10], dtype=np.int32)],
+            [np.array([100, 40], dtype=np.int32)],
+        ]
+        expected = [[np.array([97, 30], dtype=np.int32)]] * 2
+        run_test(mlir, inputs, expected, iree.compiler.InputType.STABLEHLO, exact=True)
+
+    def test_stablehlo_all_reduce_ordered_return_arg(self):
+        mlir = """
+            func.func @main(%input: tensor<2xi32>) -> tensor<2xi32> {
+              %out = "stablehlo.all_reduce"(%input) ({
+                ^bb0(%x: tensor<i32>, %y: tensor<i32>):
+                  stablehlo.return %x : tensor<i32>
+              }) {channel_handle = #stablehlo.channel_handle<handle = 1, type = 1>,
+                  replica_groups = dense<[[1, 0]]> : tensor<1x2xi64>,
+                  use_global_device_ids} : (tensor<2xi32>) -> tensor<2xi32>
+              return %out : tensor<2xi32>
+            }
+        """
+        inputs = [
+            [np.array([3, 10], dtype=np.int32)],
+            [np.array([100, 40], dtype=np.int32)],
+        ]
+        expected = [[np.array([100, 40], dtype=np.int32)]] * 2
+        run_test(mlir, inputs, expected, iree.compiler.InputType.STABLEHLO, exact=True)
+
+    def test_stablehlo_all_reduce_ordered_repeated_arg(self):
+        mlir = """
+            func.func @main(%input: tensor<2xi32>) -> tensor<2xi32> {
+              %out = "stablehlo.all_reduce"(%input) ({
+                ^bb0(%x: tensor<i32>, %y: tensor<i32>):
+                  %result = stablehlo.add %x, %x : tensor<i32>
+                  stablehlo.return %result : tensor<i32>
+              }) {channel_handle = #stablehlo.channel_handle<handle = 1, type = 1>,
+                  replica_groups = dense<[[0, 1]]> : tensor<1x2xi64>,
+                  use_global_device_ids} : (tensor<2xi32>) -> tensor<2xi32>
+              return %out : tensor<2xi32>
+            }
+        """
+        inputs = [
+            [np.array([3, 10], dtype=np.int32)],
+            [np.array([100, 40], dtype=np.int32)],
+        ]
+        expected = [[np.array([6, 20], dtype=np.int32)]] * 2
+        run_test(mlir, inputs, expected, iree.compiler.InputType.STABLEHLO, exact=True)
 
 
 class FourRanks(unittest.TestCase):

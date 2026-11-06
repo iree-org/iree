@@ -25,6 +25,8 @@
 #include "iree/async/span.h"
 #include "iree/base/alignment.h"
 #include "iree/base/api.h"
+#include "iree/hal/channel.h"
+#include "iree/hal/command_buffer.h"
 #include "iree/hal/local/executable_library.h"
 
 typedef struct iree_hal_local_executable_t iree_hal_local_executable_t;
@@ -39,13 +41,14 @@ extern "C" {
 //===----------------------------------------------------------------------===//
 
 typedef enum iree_hal_cmd_opcode_e {
-  IREE_HAL_CMD_DISPATCH = 0,  // Execute a tiled compute grid.
-  IREE_HAL_CMD_FILL = 1,      // Fill a buffer region with a pattern.
-  IREE_HAL_CMD_COPY = 2,      // Copy between buffer regions.
-  IREE_HAL_CMD_UPDATE = 3,    // Copy inline host data to a buffer region.
-  IREE_HAL_CMD_BARRIER = 4,   // Region boundary: all prior work completes.
-  IREE_HAL_CMD_BRANCH = 5,    // Continue at target block.
-  IREE_HAL_CMD_RETURN = 6,    // Command buffer complete.
+  IREE_HAL_CMD_DISPATCH = 0,    // Execute a tiled compute grid.
+  IREE_HAL_CMD_FILL = 1,        // Fill a buffer region with a pattern.
+  IREE_HAL_CMD_COPY = 2,        // Copy between buffer regions.
+  IREE_HAL_CMD_UPDATE = 3,      // Copy inline host data to a buffer region.
+  IREE_HAL_CMD_BARRIER = 4,     // Region boundary: all prior work completes.
+  IREE_HAL_CMD_BRANCH = 5,      // Continue at target block.
+  IREE_HAL_CMD_RETURN = 6,      // Command buffer complete.
+  IREE_HAL_CMD_COLLECTIVE = 7,  // Collective operation over a channel.
 } iree_hal_cmd_opcode_t;
 
 typedef uint8_t iree_hal_cmd_flags_t;
@@ -485,6 +488,42 @@ typedef struct iree_hal_cmd_copy_t {
 static_assert(sizeof(iree_hal_cmd_copy_t) == 32, "copy command is 4 qwords");
 
 //===----------------------------------------------------------------------===//
+// COLLECTIVE command
+//===----------------------------------------------------------------------===//
+
+// Binding index of a buffer the command does not use.
+#define IREE_HAL_CMD_BINDING_NONE UINT16_MAX
+
+// A collective operation over an in-process channel. It is one tile: the tile
+// completes when the transport reports the operation's outputs written, so the
+// region's barrier waits for it while other commands stay claimable.
+typedef struct iree_hal_cmd_collective_t {
+  iree_hal_cmd_header_t header;  // opcode=COLLECTIVE
+
+  // .data binding_ptrs indices, or IREE_HAL_CMD_BINDING_NONE.
+  uint16_t send_binding;
+  uint16_t recv_binding;
+
+  iree_hal_collective_op_t op;
+  // Root, peer or packed target/source rank, as for
+  // iree_hal_command_buffer_collective.
+  uint32_t param;
+
+  // Retained by the command buffer's resource set.
+  iree_hal_channel_t* channel;
+
+  uint64_t element_count;
+
+  // Index of this collective's request state among the recording's
+  // collectives.
+  uint16_t collective_index;
+  uint16_t reserved[3];
+} iree_hal_cmd_collective_t;
+
+static_assert(sizeof(iree_hal_cmd_collective_t) == 40,
+              "collective command is 5 qwords");
+
+//===----------------------------------------------------------------------===//
 // UPDATE command
 //===----------------------------------------------------------------------===//
 
@@ -861,6 +900,10 @@ typedef struct iree_hal_cmd_block_recording_t {
   // the binding_ptrs[] and binding_lengths[] array sizes in each block-state
   // slot.
   uint16_t max_total_binding_count;
+
+  // Number of COLLECTIVE commands across all blocks. Sizes the per-submission
+  // collective request state.
+  uint16_t collective_count;
 } iree_hal_cmd_block_recording_t;
 
 #ifdef __cplusplus

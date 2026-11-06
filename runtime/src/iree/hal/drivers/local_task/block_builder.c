@@ -417,6 +417,7 @@ iree_status_t iree_hal_cmd_block_builder_end(
       builder->global_max_region_dispatch_count;
   out_recording->max_total_binding_count =
       builder->global_max_total_binding_count;
+  out_recording->collective_count = builder->collective_count;
 
   // Clear builder state (it no longer owns the blocks).
   builder->first_block = NULL;
@@ -424,6 +425,7 @@ iree_status_t iree_hal_cmd_block_builder_end(
   builder->block_count = 0;
   builder->global_max_region_dispatch_count = 0;
   builder->global_max_total_binding_count = 0;
+  builder->collective_count = 0;
 
   return iree_ok_status();
 }

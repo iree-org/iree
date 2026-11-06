@@ -93,6 +93,36 @@ IREE_API_EXPORT iree_status_t iree_hal_channel_split(
     iree_hal_channel_t* base_channel, int32_t color, int32_t key,
     iree_hal_channel_flags_t flags, iree_hal_channel_t** out_split_channel);
 
+// A split of a channel that has been posted and may not have completed.
+typedef struct iree_hal_channel_split_request_t
+    iree_hal_channel_split_request_t;
+
+// Posts |color| and |key| for the rank of |base_channel| as
+// iree_hal_channel_split does, without waiting for the other ranks. The
+// request completes once every rank has posted or the group fails; the wait
+// source from iree_hal_channel_split_request_await resolves then. Channels
+// that only split synchronously return IREE_STATUS_UNIMPLEMENTED.
+IREE_API_EXPORT iree_status_t iree_hal_channel_split_begin(
+    iree_hal_channel_t* base_channel, int32_t color, int32_t key,
+    iree_hal_channel_flags_t flags, iree_allocator_t host_allocator,
+    iree_hal_channel_split_request_t** out_request);
+
+// Returns a wait source that resolves when |request| completes. It resolves
+// synchronously: a callback is run only when the request has completed.
+IREE_API_EXPORT iree_wait_source_t
+iree_hal_channel_split_request_await(iree_hal_channel_split_request_t* request);
+
+// Returns the subgroup channel of a completed |request|, or NULL for NO_COLOR,
+// or the failure of the split. May be called once.
+IREE_API_EXPORT iree_status_t
+iree_hal_channel_split_request_end(iree_hal_channel_split_request_t* request,
+                                   iree_hal_channel_t** out_split_channel);
+
+// Releases |request|. A request released before its result was taken gives up
+// its subgroup; the other ranks still complete.
+IREE_API_EXPORT void iree_hal_channel_split_request_release(
+    iree_hal_channel_split_request_t* request);
+
 // Returns the rank the channel represents as a participant in a collective
 // group in `[0, count)` and the total participant count.
 IREE_API_EXPORT void iree_hal_channel_query_rank_and_count(
@@ -122,10 +152,29 @@ typedef struct iree_hal_channel_vtable_t {
   void(IREE_API_PTR* query_rank_and_count)(const iree_hal_channel_t* channel,
                                            int32_t* out_rank,
                                            int32_t* out_count);
+
+  // Optional; NULL when the channel only splits synchronously.
+  iree_status_t(IREE_API_PTR* split_begin)(
+      iree_hal_channel_t* base_channel, int32_t color, int32_t key,
+      iree_hal_channel_flags_t flags, iree_allocator_t host_allocator,
+      iree_hal_channel_split_request_t** out_request);
 } iree_hal_channel_vtable_t;
 IREE_HAL_ASSERT_VTABLE_LAYOUT(iree_hal_channel_vtable_t);
 
 IREE_API_EXPORT void iree_hal_channel_destroy(iree_hal_channel_t* channel);
+
+typedef struct iree_hal_channel_split_request_vtable_t {
+  void(IREE_API_PTR* destroy)(iree_hal_channel_split_request_t* request);
+  iree_wait_source_t(IREE_API_PTR* await)(
+      iree_hal_channel_split_request_t* request);
+  iree_status_t(IREE_API_PTR* end)(iree_hal_channel_split_request_t* request,
+                                   iree_hal_channel_t** out_split_channel);
+} iree_hal_channel_split_request_vtable_t;
+
+// The common header of every split request.
+struct iree_hal_channel_split_request_t {
+  const iree_hal_channel_split_request_vtable_t* vtable;
+};
 
 #ifdef __cplusplus
 }  // extern "C"

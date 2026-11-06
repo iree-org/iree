@@ -23,6 +23,8 @@
 #include "iree/hal/drivers/local_task/block_command_buffer.h"
 #include "iree/hal/drivers/local_task/block_command_ops.h"
 #include "iree/hal/drivers/local_task/block_processor.h"
+#include "iree/hal/local/collective_channel.h"
+#include "iree/hal/local/collective_world.h"
 #include "iree/hal/local/local_executable.h"
 #include "iree/hal/local/transient_buffer.h"
 #include "iree/hal/utils/resource_set.h"
@@ -628,6 +630,29 @@ static iree_status_t iree_hal_task_queue_op_unmap_binding_mappings(
   return status;
 }
 
+// Fails the group of every channel |command_buffer|'s recording holds; peers
+// would otherwise wait on collectives it never posts or completes.
+static void iree_hal_task_queue_abort_collectives(
+    iree_hal_command_buffer_t* command_buffer, iree_status_t failure_status) {
+  if (!command_buffer || !iree_hal_block_command_buffer_isa(command_buffer)) {
+    return;
+  }
+  const iree_hal_cmd_block_recording_t* recording =
+      iree_hal_block_command_buffer_recording(command_buffer);
+  if (recording->collective_count == 0) return;
+  for (const iree_hal_cmd_block_header_t* block = recording->first_block; block;
+       block = block->next_block) {
+    const iree_hal_cmd_header_t* cmd = iree_hal_cmd_block_commands(block);
+    const uint8_t* stream_end = (const uint8_t*)cmd + block->used_bytes;
+    for (; (const uint8_t*)cmd < stream_end; cmd = iree_hal_cmd_next(cmd)) {
+      if (cmd->opcode != IREE_HAL_CMD_COLLECTIVE) continue;
+      iree_hal_local_collective_channel_abort(
+          ((const iree_hal_cmd_collective_t*)cmd)->channel,
+          iree_status_clone(failure_status));
+    }
+  }
+}
+
 // Destroys an operation, failing signal semaphores if |failure_status| is
 // non-OK. Releases all retained resources, ends the scope, and deinitializes
 // the arena (which frees the operation itself and all transient allocations).
@@ -646,6 +671,12 @@ static void iree_hal_task_queue_op_destroy(iree_hal_task_queue_op_t* operation,
       iree_hal_task_queue_op_unmap_binding_mappings(operation, failure_status);
 
   iree_hal_task_queue_op_release_alloca_memory_wait(operation);
+
+  if (!iree_status_is_ok(failure_status) &&
+      operation->type == IREE_HAL_TASK_QUEUE_OP_COMMANDS) {
+    iree_hal_task_queue_abort_collectives(operation->commands.command_buffer,
+                                          failure_status);
+  }
 
   // Fail signal semaphores on error (stores the error status in each), then
   // always release the semaphore references regardless of success/failure.
@@ -681,9 +712,11 @@ static void iree_hal_task_queue_op_fail(iree_hal_task_queue_op_t* operation,
                                         iree_status_t status) {
   iree_hal_task_queue_debug_record_fail(operation->queue, operation);
 
-  iree_async_frontier_tracker_fail_axis(
-      operation->frontier_tracker, operation->axis,
-      iree_status_from_code(iree_status_code(status)));
+  if (operation->frontier_tracker) {
+    iree_async_frontier_tracker_fail_axis(
+        operation->frontier_tracker, operation->axis,
+        iree_status_from_code(iree_status_code(status)));
+  }
   iree_hal_task_queue_op_destroy(operation, status);
 }
 
@@ -696,6 +729,8 @@ static uint64_t iree_hal_task_queue_op_reserve_completion_epoch(
 
 static void iree_hal_task_queue_op_advance_frontier(
     iree_hal_task_queue_op_t* operation, uint64_t epoch) {
+  // A standalone device has no axis to publish.
+  if (!operation->frontier_tracker) return;
   iree_async_frontier_tracker_advance(operation->frontier_tracker,
                                       operation->axis, epoch);
 }
@@ -1148,10 +1183,17 @@ static iree_status_t iree_hal_task_queue_alloca_wait_for_frontier(
     wait->kind = IREE_HAL_TASK_QUEUE_ALLOCA_MEMORY_WAIT_FRONTIER;
     wait->frontier.reservation = *reservation;
     wait->frontier.wait_frontier = wait_frontier;
-    status = iree_async_frontier_tracker_wait(
-        operation->frontier_tracker, wait_frontier,
-        iree_hal_task_queue_alloca_frontier_wait_resolved, operation,
-        &wait->frontier.waiter);
+    if (operation->frontier_tracker) {
+      status = iree_async_frontier_tracker_wait(
+          operation->frontier_tracker, wait_frontier,
+          iree_hal_task_queue_alloca_frontier_wait_resolved, operation,
+          &wait->frontier.waiter);
+    } else {
+      status = iree_make_status(
+          IREE_STATUS_FAILED_PRECONDITION,
+          "queue_alloca must wait on a frontier but the device has no "
+          "frontier tracker; assign it to a device group");
+    }
     if (iree_status_is_ok(status)) {
       iree_hal_task_queue_profile_force_software_defer(operation);
       iree_hal_task_queue_profile_record_memory_event(
@@ -1214,165 +1256,6 @@ static iree_status_t iree_hal_task_queue_alloca_wait_for_pool_notification(
 // Per-operation drain functions
 //===----------------------------------------------------------------------===//
 
-// Sentinel value for compute_current when no recording is active (NULL).
-#define IREE_HAL_TASK_QUEUE_COMPUTE_CURRENT_NULL ((intptr_t)0)
-
-// Low bit of queue->compute_current_revision while a writer is publishing a
-// new queue->compute_current pointer.
-#define IREE_HAL_TASK_QUEUE_COMPUTE_CURRENT_REVISION_UPDATING ((int64_t)1)
-
-// Increment applied when one compute_current publication completes.
-#define IREE_HAL_TASK_QUEUE_COMPUTE_CURRENT_REVISION_INCREMENT ((int64_t)2)
-
-// Returns the lifecycle generation stored in the high 32 bits of
-// item->drainers.
-static int64_t iree_hal_task_queue_compute_item_generation(
-    iree_hal_task_queue_compute_item_t* item) {
-  return iree_atomic_load(&item->drainers, iree_memory_order_acquire) &
-         ~(int64_t)UINT32_MAX;
-}
-
-// Attempts to begin an exclusive compute_current publication.
-//
-// Returns true if the publication lock was acquired and stores the previous
-// even revision in |out_prior_revision|. The caller must complete publication
-// by calling iree_hal_task_queue_end_compute_current_update with that value.
-//
-// Returns false immediately if another writer is already publishing or if this
-// worker lost the CAS race. Hot compute drainers use this nonblocking path so a
-// delayed publisher does not turn an empty-queue check into full-pool spinning.
-static bool iree_hal_task_queue_try_begin_compute_current_update(
-    iree_hal_task_queue_t* queue, int64_t* out_prior_revision) {
-  int64_t current_revision = iree_atomic_load(&queue->compute_current_revision,
-                                              iree_memory_order_acquire);
-  if (IREE_UNLIKELY(current_revision &
-                    IREE_HAL_TASK_QUEUE_COMPUTE_CURRENT_REVISION_UPDATING)) {
-    return false;
-  }
-
-  int64_t expected_revision = current_revision;
-  if (!iree_atomic_compare_exchange_strong(
-          &queue->compute_current_revision, &expected_revision,
-          current_revision |
-              IREE_HAL_TASK_QUEUE_COMPUTE_CURRENT_REVISION_UPDATING,
-          iree_memory_order_acq_rel, iree_memory_order_acquire)) {
-    return false;
-  }
-
-  *out_prior_revision = current_revision;
-  return true;
-}
-
-// Begins an exclusive compute_current publication.
-//
-// The returned revision is always even. The caller must complete publication
-// by calling iree_hal_task_queue_end_compute_current_update with this value.
-static int64_t iree_hal_task_queue_begin_compute_current_update(
-    iree_hal_task_queue_t* queue) {
-  int64_t prior_revision = 0;
-  while (!iree_hal_task_queue_try_begin_compute_current_update(
-      queue, &prior_revision)) {
-    iree_processor_yield();
-  }
-  return prior_revision;
-}
-
-// Finishes a compute_current publication started by
-// iree_hal_task_queue_begin_compute_current_update.
-static void iree_hal_task_queue_end_compute_current_update(
-    iree_hal_task_queue_t* queue, int64_t prior_revision) {
-  iree_atomic_store(
-      &queue->compute_current_revision,
-      prior_revision + IREE_HAL_TASK_QUEUE_COMPUTE_CURRENT_REVISION_INCREMENT,
-      iree_memory_order_release);
-}
-
-// Publishes |item| as queue->compute_current or NULL if no recording is active.
-static void iree_hal_task_queue_store_compute_current(
-    iree_hal_task_queue_t* queue, iree_hal_task_queue_compute_item_t* item) {
-  int64_t prior_revision =
-      iree_hal_task_queue_begin_compute_current_update(queue);
-  iree_atomic_store(
-      &queue->compute_current,
-      item ? (intptr_t)item : IREE_HAL_TASK_QUEUE_COMPUTE_CURRENT_NULL,
-      iree_memory_order_release);
-  iree_hal_task_queue_end_compute_current_update(queue, prior_revision);
-}
-
-// Installs |item| as queue->compute_current only if no recording is currently
-// active. Returns false if another worker already published a current item.
-static bool iree_hal_task_queue_try_store_compute_current_if_empty(
-    iree_hal_task_queue_t* queue, iree_hal_task_queue_compute_item_t* item) {
-  if (iree_atomic_load(&queue->compute_current, iree_memory_order_acquire) !=
-      IREE_HAL_TASK_QUEUE_COMPUTE_CURRENT_NULL) {
-    return false;
-  }
-
-  int64_t prior_revision = 0;
-  if (!iree_hal_task_queue_try_begin_compute_current_update(queue,
-                                                            &prior_revision)) {
-    return false;
-  }
-
-  const bool did_store =
-      iree_atomic_load(&queue->compute_current, iree_memory_order_relaxed) ==
-      IREE_HAL_TASK_QUEUE_COMPUTE_CURRENT_NULL;
-  if (did_store) {
-    iree_atomic_store(&queue->compute_current, (intptr_t)item,
-                      iree_memory_order_release);
-    // A stale compute-process drainer can race this direct publication and
-    // consume an empty snapshot before schedule_process runs. Leave a wake
-    // obligation behind before dropping the publication lock so the process
-    // cannot transition to IDLE with compute_current already non-NULL.
-    iree_atomic_store(&queue->compute_process.needs_drain, 1,
-                      iree_memory_order_release);
-  }
-  iree_hal_task_queue_end_compute_current_update(queue, prior_revision);
-  return did_store;
-}
-
-// Promotes one pending recording into compute_current if no recording is
-// currently active. Returns true if compute_current is non-NULL after the
-// locked check/promotion and false only if both compute_current and
-// compute_pending were empty while the publication lock was held, or if another
-// writer already owns publication and will either schedule the compute process
-// with new work or leave it empty.
-//
-// This helper must be used by the compute process's no-current path instead of
-// a lock-free "load current, then pop pending" sequence. Otherwise one drainer
-// can observe a stale empty snapshot and return did_work=false while another
-// thread publishes a new current item under the revision lock, allowing the
-// last process drainer to clear needs_drain and put the process to sleep with
-// live compute work still published.
-static bool iree_hal_task_queue_promote_pending_to_compute_current(
-    iree_hal_task_queue_t* queue) {
-  int64_t prior_revision = 0;
-  if (!iree_hal_task_queue_try_begin_compute_current_update(queue,
-                                                            &prior_revision)) {
-    return false;
-  }
-
-  bool has_current =
-      iree_atomic_load(&queue->compute_current, iree_memory_order_relaxed) !=
-      IREE_HAL_TASK_QUEUE_COMPUTE_CURRENT_NULL;
-  if (!has_current) {
-    iree_hal_task_queue_compute_item_t* next =
-        iree_hal_task_queue_compute_item_slist_pop(&queue->compute_pending);
-    if (next) {
-      iree_atomic_store(&queue->compute_current, (intptr_t)next,
-                        iree_memory_order_release);
-      has_current = true;
-    }
-  }
-
-  iree_hal_task_queue_end_compute_current_update(queue, prior_revision);
-  if (has_current) {
-    iree_task_executor_schedule_process(queue->executor,
-                                        &queue->compute_process);
-  }
-  return has_current;
-}
-
 #if IREE_TRACING_FEATURES & IREE_TRACING_FEATURE_INSTRUMENTATION
 static void iree_hal_task_queue_trace_compute_drain_event(void) {
   IREE_TRACE_ZONE_BEGIN_NAMED(z_drain, "iree_hal_local_task_compute_drain");
@@ -1410,6 +1293,16 @@ static iree_status_t iree_hal_task_queue_compute_item_allocate(
   *out_item = item;
   IREE_TRACE_ZONE_END(z0);
   return iree_ok_status();
+}
+
+// Called by a collective's ready callback on any thread. Requeues a parked
+// item; otherwise records the wake so a drainer about to park keeps draining.
+static void iree_hal_task_queue_compute_item_wake(void* user_data) {
+  iree_hal_task_queue_compute_item_t* item =
+      (iree_hal_task_queue_compute_item_t*)user_data;
+  iree_hal_task_queue_t* queue = item->queue;
+  iree_hal_task_compute_schedule_wake(&queue->compute_schedule, item);
+  iree_task_executor_schedule_process(queue->executor, &queue->compute_process);
 }
 
 // Routes a recording through the compute process for deferred execution.
@@ -1513,6 +1406,12 @@ static iree_status_t iree_hal_task_queue_drain_recording(
         &queue->compute_process.retention_spin_deadline_ns;
     processor_context->retention_transition_spin_ns =
         IREE_TASK_WARM_WAIT_TRANSITION_SPIN_NS;
+    processor_context->collective_wake = iree_hal_task_queue_compute_item_wake;
+    processor_context->collective_wake_user_data = item;
+    if (processor_context->collective_count > 0) {
+      iree_atomic_fetch_add(&queue->collective_item_count, 1,
+                            iree_memory_order_relaxed);
+    }
     if (profile_operation) {
       iree_hal_cmd_block_processor_context_set_profile_recorder(
           processor_context, profile_operation->recorder,
@@ -1534,19 +1433,30 @@ static iree_status_t iree_hal_task_queue_drain_recording(
   item->worker_count = worker_count;
   item->operation = operation;
   item->host_allocator = host_allocator;
+  item->queue = queue;
+  iree_atomic_store(&item->park_state, IREE_HAL_TASK_QUEUE_ITEM_ACTIVE,
+                    iree_memory_order_relaxed);
   memset(item->worker_states, 0, sizeof(item->worker_states[0]) * worker_count);
   // drainers retains generation from previous lifecycle. Count and CLOSED
   // were cleared during the previous cleanup. First use: memset zeroed it.
 
-  // Install the item directly into compute_current if the slot is empty.
-  // This eliminates the pending→current hop that would otherwise cost a full
-  // worker pump cycle: workers scanning the compute slot see the item
-  // immediately rather than having to pop it from the pending list first.
-  if (!iree_hal_task_queue_try_store_compute_current_if_empty(queue, item)) {
-    // Slot busy (a recording is still being drained). Buffer in pending —
-    // the completer will promote it when the current recording finishes.
-    iree_hal_task_queue_compute_item_slist_push(&queue->compute_pending, item);
+  // Linked once the operation is set: teardown reads it under the mutex.
+  if (processor_context && processor_context->collective_count > 0) {
+    iree_slim_mutex_lock(&queue->collective_mutex);
+    item->collective_cancelled = queue->collectives_cancelling;
+    item->collective_next = queue->collective_items;
+    queue->collective_items = item;
+    iree_slim_mutex_unlock(&queue->collective_mutex);
+    if (item->collective_cancelled) {
+      iree_status_t status = iree_make_status(
+          IREE_STATUS_CANCELLED, "device destroyed with collectives in flight");
+      iree_hal_task_queue_abort_collectives(operation->commands.command_buffer,
+                                            status);
+      iree_status_free(status);
+    }
   }
+
+  iree_hal_task_compute_schedule_submit(&queue->compute_schedule, item);
 
   // Schedule the compute process (places in executor slot on first call,
   // subsequent calls just wake workers via the wake tree).
@@ -1695,9 +1605,8 @@ static iree_status_t iree_hal_task_queue_drain_host_call(
         (uint64_t)iree_atomic_fetch_add(operation->epoch_counter, 1,
                                         iree_memory_order_acq_rel) +
         1;
-    iree_async_frontier_tracker_advance(operation->frontier_tracker,
-                                        operation->axis, epoch);
-  } else {
+    iree_hal_task_queue_op_advance_frontier(operation, epoch);
+  } else if (operation->frontier_tracker) {
     iree_async_frontier_tracker_fail_axis(
         operation->frontier_tracker, operation->axis,
         iree_status_from_code(iree_status_code(status)));
@@ -1926,9 +1835,14 @@ static void iree_hal_task_queue_drain_dealloca(
   iree_async_single_frontier_t death_frontier;
   iree_async_single_frontier_initialize(&death_frontier, operation->axis,
                                         epoch);
+  // Without an axis the block is reusable now: its users completed before
+  // this dealloca ran.
+  if (!operation->frontier_tracker) death_frontier.entry_count = 0;
   iree_hal_local_transient_buffer_release_reservation(
       operation->dealloca.transient_buffer,
-      iree_async_single_frontier_as_const_frontier(&death_frontier));
+      operation->frontier_tracker
+          ? iree_async_single_frontier_as_const_frontier(&death_frontier)
+          : NULL);
   iree_hal_task_queue_profile_record_memory_event(
       operation, IREE_HAL_PROFILE_MEMORY_EVENT_TYPE_QUEUE_DEALLOCA,
       IREE_HAL_PROFILE_MEMORY_EVENT_FLAG_QUEUE_OPERATION, UINT32_MAX, pool,
@@ -2181,27 +2095,6 @@ static iree_status_t iree_hal_task_queue_drain_dispatch(
 // Compute process (data plane)
 //===----------------------------------------------------------------------===//
 
-// Publishes the next recording item after this item is closed. Called by the
-// first worker to set CLOSED in item->drainers. This helper intentionally does
-// not touch item->operation or item->processor_context: the last drainer owns
-// result consumption, operation completion/failure, and teardown.
-static void iree_hal_task_queue_compute_item_publish_next(
-    iree_hal_task_queue_t* queue) {
-  iree_hal_task_queue_compute_item_t* next =
-      iree_hal_task_queue_compute_item_slist_pop(&queue->compute_pending);
-  iree_hal_task_queue_store_compute_current(queue, next);
-  if (next) {
-    // Publishing a new current item from inside the already-running compute
-    // process must reschedule that same process through the executor's normal
-    // wake/sleep protocol. A raw needs_drain store is not enough here: the last
-    // drainer of the previous item may be concurrently deciding whether to
-    // release the process slot and transition to IDLE, and schedule_process is
-    // the one API that closes that race and wakes idle workers.
-    iree_task_executor_schedule_process(queue->executor,
-                                        &queue->compute_process);
-  }
-}
-
 // Fires final release for a recording item. Called by the one worker that
 // successfully claims RELEASE_CLAIMED after CLOSED is set and the drainer
 // count reaches zero. Consumes the processor result exactly once, completes or
@@ -2220,6 +2113,18 @@ static void iree_hal_task_queue_compute_item_release(
   // the item: from here on, the item looks "free" to shutdown scans and to
   // anyone else inspecting the fields, even though the drainers tag still
   // reports CLOSED|RELEASE_CLAIMED until the generation CAS below.
+  const bool had_collectives =
+      item->processor_context && item->processor_context->collective_count > 0;
+  if (had_collectives) {
+    // Unlinked while the operation is still set: teardown reads it under the
+    // mutex.
+    iree_slim_mutex_lock(&queue->collective_mutex);
+    iree_hal_task_queue_compute_item_t** link = &queue->collective_items;
+    while (*link != item) link = &(*link)->collective_next;
+    *link = item->collective_next;
+    item->collective_next = NULL;
+    iree_slim_mutex_unlock(&queue->collective_mutex);
+  }
   iree_hal_task_queue_op_t* operation = item->operation;
   iree_hal_cmd_block_processor_context_t* processor_context =
       item->processor_context;
@@ -2238,43 +2143,18 @@ static void iree_hal_task_queue_compute_item_release(
       iree_hal_cmd_block_processor_context_consume_result(processor_context);
   iree_hal_cmd_block_processor_context_free(processor_context,
                                             item->host_allocator);
+  if (had_collectives &&
+      iree_atomic_fetch_sub(&queue->collective_item_count, 1,
+                            iree_memory_order_release) == 1) {
+    iree_notification_post(&queue->collective_drained, IREE_ALL_WAITERS);
+  }
 
   // Release item-owned recording blocks. Command buffer recordings have
   // first_block == NULL because the CB retains its own recording through
   // operation->resource_set; recording_release() is a no-op in that case.
   iree_hal_cmd_block_recording_release(&recording);
 
-  // Reset drainers: advance the generation and clear the count + all flags.
-  //
-  // Late CLOSED bailers may still have passed the compute_current quick check
-  // before this item was unpublished. They register with fetch_add(1), observe
-  // a negative low32 count from CLOSED|RELEASE_CLAIMED, then call
-  // compute_item_leave() to undo the increment. A plain store here could race
-  // with such a fetch_add and lose the bailer's claim, letting the stale
-  // worker decrement the next lifecycle's count from zero to -1 (a CLOSED
-  // bit spill into the generation bits). Spin on a CAS targeting exactly
-  // gen|CLOSED|RELEASE_CLAIMED so we only reset once every outstanding
-  // bailer has paired its fetch_add with a fetch_sub.
-  //
-  // compare_exchange_weak overwrites |expected_release_claimed| with the
-  // current value on failure (including on spurious failures), so we
-  // unconditionally rebuild it at the top of the loop body instead of
-  // reusing whatever a bailer left behind.
-  int64_t old_drainers =
-      iree_atomic_load(&item->drainers, iree_memory_order_relaxed);
-  const int64_t generation_bits = old_drainers & ~(int64_t)UINT32_MAX;
-  const int64_t next_gen =
-      generation_bits + IREE_HAL_TASK_QUEUE_ITEM_GEN_INCREMENT;
-  const int64_t release_claimed_tag =
-      generation_bits | IREE_HAL_TASK_QUEUE_ITEM_CLOSED_BIT |
-      IREE_HAL_TASK_QUEUE_ITEM_RELEASE_CLAIMED_BIT;
-  int64_t expected_release_claimed = release_claimed_tag;
-  while (!iree_atomic_compare_exchange_weak(
-      &item->drainers, &expected_release_claimed, next_gen,
-      iree_memory_order_acq_rel, iree_memory_order_acquire)) {
-    iree_processor_yield();
-    expected_release_claimed = release_claimed_tag;
-  }
+  iree_hal_task_compute_item_reset_released(item);
   iree_hal_task_queue_compute_item_slist_push(&queue->compute_free_pool, item);
 
   // Complete or fail the operation AFTER returning the item to the free pool.
@@ -2299,51 +2179,78 @@ static void iree_hal_task_queue_compute_item_release(
 // last worker to leave after the item was closed.
 //
 // This helper must be used on every path that drops an item drainer claim,
-// including early-bail races after CLOSED or compute_current identity changes.
-// Otherwise a worker can decrement CLOSED_BIT|1 to CLOSED_BIT and strand the
-// item forever with processor_context/operation still attached.
+// including early-bail races after CLOSED or compute_schedule.current identity
+// changes. Otherwise a worker can decrement CLOSED_BIT|1 to CLOSED_BIT and
+// strand the item forever with processor_context/operation still attached.
 static void iree_hal_task_queue_compute_item_leave(
     iree_hal_task_queue_t* queue, iree_hal_task_queue_compute_item_t* item,
     int64_t registered_generation) {
-  int64_t exit_prev =
-      iree_atomic_fetch_sub(&item->drainers, 1, iree_memory_order_acq_rel);
-  IREE_ASSERT((exit_prev & ~(int64_t)UINT32_MAX) == registered_generation,
-              "item generation changed while a drainer claim was still live");
-  if ((int32_t)exit_prev !=
-      ((int32_t)IREE_HAL_TASK_QUEUE_ITEM_CLOSED_BIT | 1)) {
-    return;
-  }
-
-  // A late CLOSED bailer can observe drainers=CLOSED_BIT between the real last
-  // drainer's fetch_sub and its cleanup call. Claiming release via CAS ensures
-  // exactly one worker runs final cleanup.
-  int64_t generation = exit_prev & ~(int64_t)UINT32_MAX;
-  int64_t expected_closed = generation | IREE_HAL_TASK_QUEUE_ITEM_CLOSED_BIT;
-  int64_t release_claimed =
-      expected_closed | IREE_HAL_TASK_QUEUE_ITEM_RELEASE_CLAIMED_BIT;
-  if (iree_atomic_compare_exchange_strong(
-          &item->drainers, &expected_closed, release_claimed,
-          iree_memory_order_acq_rel, iree_memory_order_acquire)) {
+  if (iree_hal_task_compute_item_leave(item, registered_generation)) {
     iree_hal_task_queue_compute_item_release(queue, item);
   }
+}
+
+// Drops the claims the schedule handed back, outside the revision lock.
+static void iree_hal_task_queue_compute_unclaim(
+    iree_hal_task_queue_t* queue, iree_hal_task_compute_unclaim_list_t* list) {
+  iree_hal_task_queue_compute_item_t* item = NULL;
+  while ((item = iree_hal_task_compute_unclaim_list_pop(list))) {
+    iree_hal_task_queue_compute_item_leave(
+        queue, item, iree_hal_task_compute_item_generation(item));
+  }
+}
+
+// Parks |item|, which waits only on collective peers: unpublishes it from
+// compute_schedule.current without CLOSED so the next pending recording can
+// run. Returns false if a collective wake arrived first; the caller keeps
+// draining.
+static bool iree_hal_task_queue_compute_item_try_park(
+    iree_hal_task_queue_t* queue, iree_hal_task_queue_compute_item_t* item) {
+  switch (iree_hal_task_compute_item_begin_park(item)) {
+    case IREE_HAL_TASK_COMPUTE_PARK_WOKEN:
+      return false;
+    case IREE_HAL_TASK_COMPUTE_PARK_ALREADY_PARKED:
+      return true;
+    case IREE_HAL_TASK_COMPUTE_PARK_PARKED:
+      break;
+  }
+  // The drain result may be stale: a wake that came before PARKED found the
+  // item active, so recheck. From PARKED on, every ready requeues the item.
+  if (!iree_hal_cmd_block_processor_context_waits_on_peers(
+          item->processor_context)) {
+    if (iree_hal_task_compute_item_cancel_park(item)) {
+      return false;
+    }
+    // A wake requeued the item; unpublishing below leaves it current once.
+  }
+  iree_hal_task_compute_unclaim_list_t unclaim = {0};
+  const bool published = iree_hal_task_compute_schedule_unpublish(
+      &queue->compute_schedule, item, &unclaim);
+  iree_hal_task_queue_compute_unclaim(queue, &unclaim);
+  if (published) {
+    iree_task_executor_schedule_process(queue->executor,
+                                        &queue->compute_process);
+  }
+  return true;
 }
 
 // Compute process drain function. Called by workers from the compute slot.
 // Loads the current recording item, drains it cooperatively via the block
 // processor, and handles per-recording two-phase completion.
 //
-// Memory ordering protocol for compute_current:
-//   queue->compute_current_revision is a seqlock-style publication sequence for
-//   queue->compute_current. Writers set the low bit while publishing and then
-//   advance to the next even revision. Workers snapshot the revision, load
-//   compute_current, register a drainer, and re-check both revision and pointer
-//   before entering the block processor. This rejects same-address recycled
-//   items without relying on copying item generations into a fragile sideband.
+// Memory ordering protocol for compute_schedule.current:
+//   queue->compute_schedule.revision is a seqlock-style publication sequence
+//   for queue->compute_schedule.current. Writers set the low bit while
+//   publishing and then advance to the next even revision. Workers snapshot the
+//   revision, load compute_schedule.current, register a drainer, and re-check
+//   both revision and pointer before entering the block processor. This rejects
+//   same-address recycled items without relying on copying item generations
+//   into a fragile sideband.
 //
 // Per-recording drainer protocol:
 //   Workers increment the drainer count in item->drainers before entering
 //   processor_drain and decrement it after. The increment uses acq_rel; the
-//   item generation snapshot and the post-increment compute_current revision
+//   item generation snapshot and the post-increment compute_schedule.revision
 //   re-check close the TOCTOU window where the item could be recycled between
 //   the initial load and the increment.
 static iree_status_t iree_hal_task_queue_compute_process_drain(
@@ -2360,70 +2267,35 @@ static iree_status_t iree_hal_task_queue_compute_process_drain(
     return iree_ok_status();
   }
 
-  int64_t current_revision = iree_atomic_load(&queue->compute_current_revision,
-                                              iree_memory_order_acquire);
-  if (IREE_UNLIKELY(current_revision &
-                    IREE_HAL_TASK_QUEUE_COMPUTE_CURRENT_REVISION_UPDATING)) {
-    // A publication owner is in the middle of swapping compute_current.
-    // Non-owner drainers have no useful work to do until that writer finishes,
-    // and reporting did_work=true here turns one delayed publisher into a
-    // full-pool livelock where every worker spins on the odd revision bit.
-    // Returning did_work=false lets non-owner workers quiesce; if the writer
-    // publishes a new item it will schedule the compute process through the
-    // normal wake path, and if it publishes NULL there is no work to preserve.
+  iree_hal_task_queue_compute_item_t* item = NULL;
+  int64_t registered_generation = 0;
+  const iree_hal_task_compute_acquire_t acquire =
+      iree_hal_task_compute_schedule_acquire(&queue->compute_schedule, &item,
+                                             &registered_generation);
+  if (IREE_UNLIKELY(acquire == IREE_HAL_TASK_COMPUTE_ACQUIRE_UPDATING)) {
+    // A publication owner is in the middle of swapping
+    // compute_schedule.current. Non-owner drainers have no useful work to do
+    // until that writer finishes, and reporting did_work=true here turns one
+    // delayed publisher into a full-pool livelock where every worker spins on
+    // the odd revision bit. Returning did_work=false lets non-owner workers
+    // quiesce; if the writer publishes a new item it will schedule the compute
+    // process through the normal wake path, and if it publishes NULL there is
+    // no work to preserve.
     IREE_TRACE(iree_hal_task_queue_trace_compute_drain_event());
     out_result->did_work = false;
     out_result->completed = false;
     return iree_ok_status();
   }
+  if (IREE_UNLIKELY(acquire == IREE_HAL_TASK_COMPUTE_ACQUIRE_STALE)) {
+    IREE_TRACE(iree_hal_task_queue_trace_compute_drain_event());
+    iree_hal_task_queue_compute_item_leave(queue, item, registered_generation);
+    out_result->did_work = false;
+    out_result->keep_active = true;
+    out_result->completed = false;
+    return iree_ok_status();
+  }
 
-  // Load the current recording item.
-  iree_hal_task_queue_compute_item_t* item =
-      (iree_hal_task_queue_compute_item_t*)iree_atomic_load(
-          &queue->compute_current, iree_memory_order_acquire);
-
-  if (item) {
-    int64_t item_generation = iree_hal_task_queue_compute_item_generation(item);
-
-    // Register as a drainer via fetch_add on the 64-bit drainers field.
-    // Items have stable addresses (arena-allocated, never freed during
-    // operation), so the pointer is always valid.
-    // If the CLOSED flag is set (bit 31 of the low 32 bits), the recording
-    // is completing. Bail, but ask the worker to stay active and retry instead
-    // of sleeping. The closer has already installed the next pending recording
-    // into compute_current (or null if none). On the next pump iteration the
-    // worker will find the new item or properly sleep from the null path.
-    int64_t prev_drainers =
-        iree_atomic_fetch_add(&item->drainers, 1, iree_memory_order_acq_rel);
-    int64_t registered_generation = prev_drainers & ~(int64_t)UINT32_MAX;
-    if (IREE_UNLIKELY((prev_drainers & ~(int64_t)UINT32_MAX) !=
-                          item_generation ||
-                      (int32_t)prev_drainers < 0)) {
-      IREE_TRACE(iree_hal_task_queue_trace_compute_drain_event());
-      iree_hal_task_queue_compute_item_leave(queue, item,
-                                             registered_generation);
-      out_result->did_work = false;
-      out_result->keep_active = true;
-      out_result->completed = false;
-      return iree_ok_status();
-    }
-
-    // Re-check compute_current and its publication revision for identity
-    // safety. If this item was recycled to the same address, compute_current
-    // may still compare equal but compute_current_revision will have changed.
-    if (iree_atomic_load(&queue->compute_current_revision,
-                         iree_memory_order_acquire) != current_revision ||
-        (iree_hal_task_queue_compute_item_t*)iree_atomic_load(
-            &queue->compute_current, iree_memory_order_acquire) != item) {
-      IREE_TRACE(iree_hal_task_queue_trace_compute_drain_event());
-      iree_hal_task_queue_compute_item_leave(queue, item,
-                                             registered_generation);
-      out_result->did_work = false;
-      out_result->keep_active = true;
-      out_result->completed = false;
-      return iree_ok_status();
-    }
-
+  if (acquire == IREE_HAL_TASK_COMPUTE_ACQUIRE_OK) {
     IREE_TRACE_ZONE_BEGIN_NAMED(z_drain, "iree_hal_local_task_compute_drain");
     if (IREE_UNLIKELY(queue->profile_recorder)) {
       iree_hal_task_queue_profile_start_host_execution(item->operation);
@@ -2437,7 +2309,7 @@ static iree_status_t iree_hal_task_queue_compute_process_drain(
             .worker_index = local_worker_index,
             .processor_id = worker_context->processor_id,
             .local_memory = worker_context->local_memory,
-        };
+    };
     iree_hal_cmd_block_processor_drain_result_t processor_result;
     memset(&processor_result, 0, sizeof(processor_result));
     iree_hal_cmd_block_processor_drain(item->processor_context,
@@ -2445,16 +2317,24 @@ static iree_status_t iree_hal_task_queue_compute_process_drain(
                                        &processor_result);
 
     // Handle per-recording completion via CLOSED flag. The first worker to set
-    // CLOSED only publishes the next recording; the last drainer consumes the
+    // CLOSED only publishes the next recording, if this item is still current
+    // and not replaced by a park; the last drainer consumes the
     // processor result and finalizes this item after all drainers have exited.
     if (processor_result.completed) {
-      int64_t close_prev = iree_atomic_fetch_or(
-          &item->drainers, IREE_HAL_TASK_QUEUE_ITEM_CLOSED_BIT,
-          iree_memory_order_acq_rel);
-      if (!((int32_t)close_prev &
-            (int32_t)IREE_HAL_TASK_QUEUE_ITEM_CLOSED_BIT)) {
-        iree_hal_task_queue_compute_item_publish_next(queue);
+      iree_hal_task_compute_unclaim_list_t unclaim = {0};
+      if (iree_hal_task_compute_schedule_close(&queue->compute_schedule, item,
+                                               &unclaim)) {
+        // Publishing a new current item from inside the already-running
+        // compute process must reschedule that same process through the
+        // executor's normal wake/sleep protocol. A raw needs_drain store is not
+        // enough here: the last drainer of the previous item may be
+        // concurrently deciding whether to release the process slot and
+        // transition to IDLE, and schedule_process is the one API that closes
+        // that race and wakes idle workers.
+        iree_task_executor_schedule_process(queue->executor,
+                                            &queue->compute_process);
       }
+      iree_hal_task_queue_compute_unclaim(queue, &unclaim);
     }
 
     bool processor_did_work = true;
@@ -2464,7 +2344,13 @@ static iree_status_t iree_hal_task_queue_compute_process_drain(
     int32_t processor_keep_warm_retainer_limit = 0;
     bool processor_keep_warm_spin = false;
     int32_t processor_keep_warm_epoch = 0;
-    if (!processor_result.completed && processor_result.tiles_executed == 0) {
+    if (processor_result.external_wait) {
+      // Only peers can make progress: yield the worker instead of retaining
+      // it, unless a wake arrived while we decided.
+      processor_did_work =
+          !iree_hal_task_queue_compute_item_try_park(queue, item);
+    } else if (!processor_result.completed &&
+               processor_result.tiles_executed == 0) {
       // Sample the process epoch before validating the processor state. If a
       // transition races after this sample, the warm waiter will observe the
       // epoch change immediately; if the transition already happened,
@@ -2516,8 +2402,14 @@ static iree_status_t iree_hal_task_queue_compute_process_drain(
   }
 
   // No current item. Try to promote one pending recording under the
-  // compute_current publication lock.
-  if (iree_hal_task_queue_promote_pending_to_compute_current(queue)) {
+  // compute_schedule.current publication lock.
+  iree_hal_task_compute_unclaim_list_t unclaim = {0};
+  const bool has_current = iree_hal_task_compute_schedule_promote(
+      &queue->compute_schedule, &unclaim);
+  iree_hal_task_queue_compute_unclaim(queue, &unclaim);
+  if (has_current) {
+    iree_task_executor_schedule_process(queue->executor,
+                                        &queue->compute_process);
     IREE_TRACE(iree_hal_task_queue_trace_compute_drain_event());
     out_result->did_work = true;
     out_result->completed = false;
@@ -2599,16 +2491,17 @@ static void iree_hal_task_queue_compute_process_release(
   //
   //   (a) Free pool: operation == NULL, processor_context == NULL,
   //       recording.first_block == NULL. Nothing to do.
-  //   (b) Mid-drain: currently installed as compute_current or queued in
-  //       compute_pending, with its operation still attached. Shutdown
-  //       interrupted processing before the item closed, so we must destroy
-  //       the operation (signaling its semaphores with CANCELLED) and
-  //       release item-owned execution state.
+  //   (b) Mid-drain: currently installed as compute_schedule.current or
+  //       queued in compute_schedule.pending, with its operation still
+  //       attached. Shutdown interrupted processing before the item closed,
+  //       so we must destroy the operation (signaling its semaphores with
+  //       CANCELLED) and release item-owned execution state.
   //   (c) Closed-but-unreleased: the first drainer set CLOSED and
-  //       publish_next rotated compute_current away, but the final release
+  //       close or an earlier park rotated compute_schedule.current away, but
+  //       the final release
   //       lost the slot release race with shutdown. These items are not
-  //       reachable from compute_current or compute_pending anymore, so
-  //       only a full-pool scan can find them.
+  //       reachable from compute_schedule.current or compute_schedule.pending
+  //       anymore, so only a full-pool scan can find them.
   //
   // All three classes are handled uniformly by compute_item_cleanup.
   //
@@ -2625,17 +2518,13 @@ static void iree_hal_task_queue_compute_process_release(
     }
   }
 
-  // Reset compute_current (may have been pointing to a cleaned-up item).
-  iree_atomic_store(&queue->compute_current,
-                    IREE_HAL_TASK_QUEUE_COMPUTE_CURRENT_NULL,
-                    iree_memory_order_relaxed);
-  iree_atomic_store(&queue->compute_current_revision, 0,
-                    iree_memory_order_relaxed);
-
+  // Reset compute_schedule.current (may have been pointing to a cleaned-up
+  // item).
+  //
   // Discard the pending list. Items here were filled by the wake_budget == 1
-  // process but never installed as compute_current. They were already cleaned
-  // up in the pool scan above; just clear the slist head.
-  iree_hal_task_queue_compute_item_slist_discard(&queue->compute_pending);
+  // process but never installed as compute_schedule.current. They were already
+  // cleaned up in the pool scan above; just clear the slist head.
+  iree_hal_task_compute_schedule_reset(&queue->compute_schedule);
 
   // End the scope for the compute process (paired with scope_begin at init).
   // After this call, scope_wait_idle may unblock; the process-release count
@@ -2971,7 +2860,7 @@ static iree_status_t iree_hal_task_queue_process_drain(
           .worker_index = worker_context->worker_index,
           .processor_id = worker_context->processor_id,
           .local_memory = worker_context->local_memory,
-      };
+  };
 
   iree_hal_task_queue_op_t* operation =
       iree_hal_task_queue_op_slist_pop(&queue->ready_list);
@@ -3174,6 +3063,8 @@ iree_status_t iree_hal_task_queue_initialize(
   iree_task_scope_initialize(identifier, scope_flags, &out_queue->scope);
   iree_atomic_store(&out_queue->pending_process_release_count, 2,
                     iree_memory_order_relaxed);
+  iree_notification_initialize(&out_queue->collective_drained);
+  iree_slim_mutex_initialize(&out_queue->collective_mutex);
 
   // Initialize the ready list.
   iree_hal_task_queue_op_slist_initialize(&out_queue->ready_list);
@@ -3198,8 +3089,8 @@ iree_status_t iree_hal_task_queue_initialize(
 
   // Initialize the compute process. It uses wake_budget > 1 with N equal to
   // the worker count. Not scheduled until the first recording is pushed to
-  // compute_pending by drain_commands. The first schedule_process call places
-  // it in a compute slot; subsequent calls just wake workers.
+  // compute_schedule.pending by drain_commands. The first schedule_process call
+  // places it in a compute slot; subsequent calls just wake workers.
   //
   // The matching scope_end fires in the RELEASE callback (not the completion
   // callback). For wake_budget > 1 processes, completion fires eagerly while
@@ -3223,13 +3114,11 @@ iree_status_t iree_hal_task_queue_initialize(
       iree_hal_task_queue_compute_process_release;
   iree_task_scope_begin(&out_queue->scope);
 
-  // Initialize the compute pending and free pool lists.
-  iree_hal_task_queue_compute_item_slist_initialize(
-      &out_queue->compute_pending);
+  // Initialize the compute schedule and free pool list.
+  iree_hal_task_compute_schedule_initialize(
+      &out_queue->compute_process.needs_drain, &out_queue->compute_schedule);
   iree_hal_task_queue_compute_item_slist_initialize(
       &out_queue->compute_free_pool);
-
-  // compute_current is NULL (no active recording) — memset handles this.
 
   // Cache worker count for item FAM sizing.
   uint32_t worker_count = (uint32_t)iree_task_executor_worker_count(executor);
@@ -3272,8 +3161,53 @@ void iree_hal_task_queue_retire_frontier(iree_hal_task_queue_t* queue) {
   }
 }
 
+// Cancels the channel groups of every in-flight recording holding collectives,
+// including channels of other providers, which the device's participant abort
+// does not reach. Callbacks run with no queue lock held.
+static void iree_hal_task_queue_cancel_collective_items(
+    iree_hal_task_queue_t* queue) {
+  for (;;) {
+    iree_hal_command_buffer_t* command_buffer = NULL;
+    iree_slim_mutex_lock(&queue->collective_mutex);
+    queue->collectives_cancelling = true;
+    for (iree_hal_task_queue_compute_item_t* item = queue->collective_items;
+         item; item = item->collective_next) {
+      if (item->collective_cancelled) continue;
+      item->collective_cancelled = true;
+      command_buffer = item->operation->commands.command_buffer;
+      if (command_buffer) {
+        iree_hal_command_buffer_retain(command_buffer);
+        break;
+      }
+    }
+    iree_slim_mutex_unlock(&queue->collective_mutex);
+    if (!command_buffer) break;
+    iree_status_t status = iree_make_status(
+        IREE_STATUS_CANCELLED, "device destroyed with collectives in flight");
+    iree_hal_task_queue_abort_collectives(command_buffer, status);
+    iree_status_free(status);
+    iree_hal_command_buffer_release(command_buffer);
+  }
+}
+
+static bool iree_hal_task_queue_collectives_drained(void* arg) {
+  iree_hal_task_queue_t* queue = (iree_hal_task_queue_t*)arg;
+  return iree_atomic_load(&queue->collective_item_count,
+                          iree_memory_order_acquire) == 0;
+}
+
 void iree_hal_task_queue_deinitialize(iree_hal_task_queue_t* queue) {
   IREE_TRACE_ZONE_BEGIN(z0);
+
+  // Recordings with posted collectives run to completion first; the device
+  // aborted its participant and this cancels their other groups, so each
+  // finishes once peers or the abort ready its collectives. The kick places
+  // the compute process for items already pending; woken items schedule it.
+  iree_hal_task_queue_cancel_collective_items(queue);
+  iree_task_executor_schedule_process(queue->executor, &queue->compute_process);
+  iree_notification_await(&queue->collective_drained,
+                          iree_hal_task_queue_collectives_drained, queue,
+                          iree_infinite_timeout());
 
   // Signal both processes to complete. The next drain call on each sees this
   // flag and returns completed=true, triggering normal process completion.
@@ -3318,12 +3252,14 @@ void iree_hal_task_queue_deinitialize(iree_hal_task_queue_t* queue) {
   iree_hal_task_queue_op_slist_deinitialize(&queue->ready_list);
 
   // Deinitialize the compute lists and free all items via the arena.
-  iree_hal_task_queue_compute_item_slist_deinitialize(&queue->compute_pending);
+  iree_hal_task_compute_schedule_deinitialize(&queue->compute_schedule);
   iree_hal_task_queue_compute_item_slist_deinitialize(
       &queue->compute_free_pool);
   iree_arena_deinitialize(&queue->compute_item_arena);
 
   iree_task_scope_deinitialize(&queue->scope);
+  iree_slim_mutex_deinitialize(&queue->collective_mutex);
+  iree_notification_deinitialize(&queue->collective_drained);
   iree_hal_task_queue_retire_frontier(queue);
   iree_hal_allocator_release(queue->device_allocator);
   iree_task_executor_release(queue->executor);

@@ -14,12 +14,17 @@
 #include "compiler/plugins/input/StableHLO/Conversion/Passes.h"
 #include "compiler/plugins/input/StableHLO/Conversion/Preprocessing/Rewriters.h"
 #include "compiler/plugins/input/StableHLO/Conversion/Rewriters.h"
+#include "compiler/plugins/input/StableHLO/Conversion/StableHLOHALUtils.h"
 #include "compiler/plugins/input/StableHLO/Conversion/StableHLOSignatureMetadata.h"
 #include "iree/compiler/Dialect/Flow/IR/FlowOps.h"
+#include "iree/compiler/Dialect/HAL/IR/HALDialect.h"
+#include "iree/compiler/Dialect/HAL/IR/HALOps.h"
+#include "iree/compiler/Dialect/HAL/IR/HALTypes.h"
 #include "iree/compiler/Dialect/LinalgExt/IR/LinalgExtDialect.h"
 #include "iree/compiler/Dialect/Util/IR/UtilDialect.h"
 #include "iree/compiler/Dialect/Util/IR/UtilOps.h"
 #include "iree/compiler/Utils/ConversionUtils.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Complex/IR/Complex.h"
@@ -270,6 +275,39 @@ struct OptimizationBarrierOpConversion final
                             .getResult(0));
     }
     rewriter.replaceOp(op, outputs);
+    return success();
+  }
+};
+
+// A token orders effects and carries no data; IREE orders work with fences. A
+// null fence is already reached.
+struct CreateTokenOpConversion final
+    : OpConversionPattern<mlir::stablehlo::CreateTokenOp> {
+  using Base::Base;
+
+  LogicalResult
+  matchAndRewrite(mlir::stablehlo::CreateTokenOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    rewriter.replaceOpWithNewOp<IREE::Util::NullOp>(
+        op, rewriter.getType<IREE::HAL::FenceType>());
+    return success();
+  }
+};
+
+struct AfterAllOpConversion final
+    : OpConversionPattern<mlir::stablehlo::AfterAllOp> {
+  using Base::Base;
+
+  LogicalResult
+  matchAndRewrite(mlir::stablehlo::AfterAllOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto fenceType = rewriter.getType<IREE::HAL::FenceType>();
+    if (adaptor.getInputs().empty()) {
+      rewriter.replaceOpWithNewOp<IREE::Util::NullOp>(op, fenceType);
+      return success();
+    }
+    rewriter.replaceOpWithNewOp<IREE::HAL::FenceJoinOp>(
+        op, fenceType, IREE::HAL::FenceFlagBitfield::None, adaptor.getInputs());
     return success();
   }
 };
@@ -664,15 +702,67 @@ static LogicalResult verifyCustomCallsAreResolved(ModuleOp module) {
   return failure(hasUnresolvedCustomCalls);
 }
 
+// Returns whether nothing orders on |fence|, directly or through joins.
+static bool isUnorderedFence(Value fence) {
+  SmallVector<Value> worklist{fence};
+  llvm::SmallDenseSet<Value> visited{fence};
+  while (!worklist.empty()) {
+    Value current = worklist.pop_back_val();
+    for (Operation *user : current.getUsers()) {
+      auto join = dyn_cast<IREE::HAL::FenceJoinOp>(user);
+      if (!join) {
+        return false;
+      }
+      if (visited.insert(join.getResult()).second) {
+        worklist.push_back(join.getResult());
+      }
+    }
+  }
+  return true;
+}
+
+// A peer transfer whose token and payload are both dropped still has to
+// finish, and report failure, before its function returns.
+static void awaitDroppedTransfers(Operation *root) {
+  SmallVector<IREE::Flow::CollectiveSendRecvOp> dropped;
+  root->walk([&](IREE::Flow::CollectiveSendRecvOp op) {
+    Value completion = op.getResultTimepoint();
+    if (!completion || !op.getResult().use_empty()) {
+      return;
+    }
+    bool unordered = llvm::all_of(completion.getUsers(), [](Operation *user) {
+      auto exportOp = dyn_cast<IREE::Flow::TimepointExportOp>(user);
+      return exportOp && llvm::all_of(exportOp->getResults(), isUnorderedFence);
+    });
+    if (unordered) {
+      dropped.push_back(op);
+    }
+  });
+  for (IREE::Flow::CollectiveSendRecvOp op : dropped) {
+    OpBuilder builder(op);
+    builder.setInsertionPointAfter(op);
+    Region *body = op->getParentRegion();
+    if (isa<FunctionOpInterface>(body->getParentOp()) && body->hasOneBlock()) {
+      builder.setInsertionPoint(body->front().getTerminator());
+    }
+    Value fence = IREE::Flow::TimepointExportOp::create(
+                      builder, op.getLoc(),
+                      TypeRange{builder.getType<IREE::HAL::FenceType>()},
+                      op.getResultTimepoint())
+                      .getResult(0);
+    awaitFence(op.getLoc(), fence, "peer transfer failed", builder);
+  }
+}
+
 struct ConvertStableHloToIreeInputDialects final
     : impl::ConvertStableHloToIreeInputDialectsBase<
           ConvertStableHloToIreeInputDialects> {
   void getDependentDialects(DialectRegistry &registry) const override {
-    registry.insert<IREE::Flow::FlowDialect, IREE::Util::UtilDialect,
-                    linalg::LinalgDialect, arith::ArithDialect,
-                    tensor::TensorDialect, shape::ShapeDialect,
-                    math::MathDialect, memref::MemRefDialect,
-                    complex::ComplexDialect, scf::SCFDialect>();
+    registry.insert<
+        IREE::Flow::FlowDialect, IREE::HAL::HALDialect, IREE::Util::UtilDialect,
+        linalg::LinalgDialect, arith::ArithDialect, tensor::TensorDialect,
+        shape::ShapeDialect, math::MathDialect, memref::MemRefDialect,
+        complex::ComplexDialect, scf::SCFDialect>();
   }
 
   // Returns whether `funcOp` has only valid argument and result attributes
@@ -706,6 +796,29 @@ struct ConvertStableHloToIreeInputDialects final
         std::make_unique<::mlir::stablehlo::LinalgTypeConverter>();
     typeConverter->addSourceMaterialization(scalarToTensor);
     typeConverter->addTargetMaterialization(scalarToTensor);
+    typeConverter->addConversion([](mlir::stablehlo::TokenType type) {
+      return IREE::HAL::FenceType::get(type.getContext());
+    });
+    // A required transfer must fail before any conversion changes its payload
+    // or signature. Host transfers have a separate lowering contract.
+    WalkResult transferValidation = getOperation()->walk([](Operation *op) {
+      auto send = dyn_cast<mlir::stablehlo::SendOp>(op);
+      auto recv = dyn_cast<mlir::stablehlo::RecvOp>(op);
+      if (!send && !recv) {
+        return WalkResult::advance();
+      }
+      if ((send && send.getIsHostTransfer()) ||
+          (recv && recv.getIsHostTransfer())) {
+        op->emitOpError("host transfers require the host-streaming lowering");
+        return WalkResult::interrupt();
+      }
+      return failed(verifyPeerTransfer(op)) ? WalkResult::interrupt()
+                                            : WalkResult::advance();
+    });
+    if (transferValidation.wasInterrupted() ||
+        failed(flattenMeshAxesReplicaGroups(getOperation()))) {
+      return signalPassFailure();
+    }
 
     // Run stablehlo canonicalization patterns with a high benefit to avoid some
     // expensive expansions.
@@ -713,7 +826,8 @@ struct ConvertStableHloToIreeInputDialects final
                                      /*reorderElementwiseAndShape=*/false);
 
     // Run custom patterns with a high benefit to override stablehlo patterns.
-    patterns.add<WidenDotAccumulation<mlir::stablehlo::DotOp>,
+    patterns.add<AfterAllOpConversion, CreateTokenOpConversion,
+                 WidenDotAccumulation<mlir::stablehlo::DotOp>,
                  WidenDotAccumulation<mlir::stablehlo::DotGeneralOp>,
                  ConcatenateOpConversion, FftOpConversion,
                  OptimizationBarrierOpConversion>(*typeConverter, context,
@@ -808,6 +922,8 @@ struct ConvertStableHloToIreeInputDialects final
         return signalPassFailure();
       }
     }
+
+    awaitDroppedTransfers(getOperation());
 
     // Drop module/function attributes now that they are no longer required.
     stripFrontendAttrs(getOperation());

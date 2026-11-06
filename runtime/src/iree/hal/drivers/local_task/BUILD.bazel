@@ -63,6 +63,7 @@ iree_runtime_cc_library(
         "//runtime/src/iree/base/internal:arena",
         "//runtime/src/iree/hal",
         "//runtime/src/iree/hal/local",
+        "//runtime/src/iree/hal/local:collective_world",
         "//runtime/src/iree/hal/local:executable_library",
         "//runtime/src/iree/hal/local:executable_loader",
         "//runtime/src/iree/hal/local:transient_buffer",
@@ -96,6 +97,7 @@ iree_runtime_cc_library(
     deps = [
         "//runtime/src/iree/async",
         "//runtime/src/iree/base",
+        "//runtime/src/iree/hal",
         "//runtime/src/iree/hal/local:executable_library",
     ],
 )
@@ -127,6 +129,7 @@ iree_runtime_cc_library(
         "//runtime/src/iree/base/internal:cpu",
         "//runtime/src/iree/base/threading",
         "//runtime/src/iree/base/threading:thread",
+        "//runtime/src/iree/hal/local:collective_world",
         "//runtime/src/iree/hal/local:executable_loader",
         "//runtime/src/iree/hal/local:profile",
         "//runtime/src/iree/task",
@@ -151,6 +154,24 @@ iree_runtime_cc_test(
 )
 
 iree_runtime_cc_library(
+    name = "compute_schedule",
+    srcs = [
+        "compute_schedule.c",
+    ],
+    hdrs = [
+        "compute_schedule.h",
+    ],
+    deps = [
+        ":block_isa",
+        ":block_processor",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal",
+        "//runtime/src/iree/base/internal:atomic_slist",
+        "//runtime/src/iree/base/threading",
+    ],
+)
+
+iree_runtime_cc_library(
     name = "task_driver",
     srcs = [
         "task_device.c",
@@ -171,6 +192,7 @@ iree_runtime_cc_library(
         ":block_command_buffer",
         ":block_command_ops",
         ":block_processor",
+        ":compute_schedule",
         "//runtime/src/iree/async",
         "//runtime/src/iree/async/util:proactor_pool",
         "//runtime/src/iree/base",
@@ -182,6 +204,7 @@ iree_runtime_cc_library(
         "//runtime/src/iree/base/threading:thread",
         "//runtime/src/iree/hal",
         "//runtime/src/iree/hal/local",
+        "//runtime/src/iree/hal/local:collective_world",
         "//runtime/src/iree/hal/local:executable_environment",
         "//runtime/src/iree/hal/local:executable_library",
         "//runtime/src/iree/hal/local:profile",

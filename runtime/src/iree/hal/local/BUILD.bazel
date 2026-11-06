@@ -17,6 +17,39 @@ package(
 )
 
 iree_runtime_cc_library(
+    name = "collective_world",
+    srcs = [
+        "collective_channel.c",
+        "collective_round.c",
+        "collective_world.c",
+        "collective_world_internal.h",
+    ],
+    hdrs = [
+        "collective_channel.h",
+        "collective_round.h",
+        "collective_world.h",
+    ],
+    deps = [
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal",
+        "//runtime/src/iree/base/threading",
+        "//runtime/src/iree/hal",
+    ],
+)
+
+# Private to the collective world and its tests.
+iree_runtime_cc_library(
+    name = "collective_world_internal",
+    hdrs = ["collective_world_internal.h"],
+    visibility = ["//runtime/src/iree/hal/local/test:__pkg__"],
+    deps = [
+        ":collective_world",
+        "//runtime/src/iree/base/internal",
+        "//runtime/src/iree/base/threading",
+    ],
+)
+
+iree_runtime_cc_library(
     name = "executable_environment",
     srcs = ["executable_environment.c"],
     hdrs = ["executable_environment.h"],
@@ -188,6 +221,7 @@ iree_runtime_cc_library(
         "local_executable_cache.h",
     ],
     deps = [
+        ":collective_world",
         ":executable_environment",
         ":executable_library",
         ":profile",

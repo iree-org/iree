@@ -4,6 +4,13 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+iree_py_test(
+  NAME
+    test_utils_test
+  SRCS
+    "test_utils_test.py"
+)
+
 if(NOT IREE_BUILD_COMPILER OR NOT IREE_ENABLE_COLLECTIVE_RUNTIME_TESTS)
   return()
 endif()

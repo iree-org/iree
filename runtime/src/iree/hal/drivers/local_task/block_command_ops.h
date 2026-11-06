@@ -110,6 +110,22 @@ iree_status_t iree_hal_cmd_build_copy(iree_hal_cmd_block_builder_t* builder,
                                       iree_hal_cmd_build_token_t* out_token);
 
 //===----------------------------------------------------------------------===//
+// COLLECTIVE
+//===----------------------------------------------------------------------===//
+
+// Builds a COLLECTIVE command into the builder.
+//
+// Returns one fixup per used buffer via |out_fixups|, send first:
+//   fixups[0]: send buffer if |has_send|, else the receive buffer
+//   fixups[1]: receive buffer if both are used
+// data_index is pre-filled; the caller resolves bindings.
+iree_status_t iree_hal_cmd_build_collective(
+    iree_hal_cmd_block_builder_t* builder, iree_hal_channel_t* channel,
+    iree_hal_collective_op_t op, uint32_t param, uint64_t element_count,
+    bool has_send, bool has_recv, iree_hal_cmd_fixup_t** out_fixups,
+    iree_hal_cmd_build_token_t* out_token);
+
+//===----------------------------------------------------------------------===//
 // UPDATE
 //===----------------------------------------------------------------------===//
 

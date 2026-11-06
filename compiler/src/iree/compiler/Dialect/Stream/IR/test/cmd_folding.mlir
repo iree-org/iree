@@ -120,13 +120,13 @@ util.func private @CloneCapturedCmdExecuteSubviewOps(%arg0: !stream.resource<tra
 
 // -----
 
+// An empty region completes when its await does; an allocation may hide there.
 // CHECK-LABEL: @ElideNoOpCmdExecuteOp
 util.func private @ElideNoOpCmdExecuteOp(%arg0: !stream.resource<transient>, %arg1: index, %arg2: !stream.timepoint) -> !stream.timepoint {
   // CHECK-NOT: stream.cmd.execute
   %0 = stream.cmd.execute await(%arg2) => with(%arg0 as %arg3: !stream.resource<transient>{%arg1}) {
   } => !stream.timepoint
-  // CHECK: %[[IMM:.+]] = stream.timepoint.immediate
-  // CHECK: util.return %[[IMM]]
+  // CHECK: util.return %arg2
   util.return %0 : !stream.timepoint
 }
 
@@ -139,6 +139,52 @@ util.func private @ElideUnusedCmdExecuteOp(%arg0: !stream.resource<transient>, %
   // CHECK-NOT: stream.cmd.execute
   %0 = stream.cmd.execute await(%arg2) => with(%arg0 as %arg3: !stream.resource<transient>{%arg1}) {
     stream.cmd.discard %arg3[%c0 for %c128] : !stream.resource<transient>{%arg1}
+  } => !stream.timepoint
+  util.return
+}
+// -----
+
+// A chained operand wait joins the region's own await.
+// CHECK-LABEL: @ChainCmdExecuteWaitsJoinsAwait
+// CHECK-SAME: (%{{.+}}: !stream.resource<transient>, %{{.+}}: index, %[[OPERAND_READY:.+]]: !stream.timepoint, %[[ORDER:.+]]: !stream.timepoint)
+util.func private @ChainCmdExecuteWaitsJoinsAwait(%arg0: !stream.resource<transient>, %arg1: index, %arg2: !stream.timepoint, %arg3: !stream.timepoint) -> !stream.timepoint {
+  %c0 = arith.constant 0 : index
+  %c128 = arith.constant 128 : index
+  // CHECK-NOT: stream.timepoint.await
+  %0 = stream.timepoint.await %arg2 => %arg0 : !stream.resource<transient>{%arg1}
+  // CHECK: %[[JOIN:.+]] = stream.timepoint.join max(%[[ORDER]], %[[OPERAND_READY]]) => !stream.timepoint
+  // CHECK: stream.cmd.execute await(%[[JOIN]]) => with
+  %1 = stream.cmd.execute await(%arg3) => with(%0 as %arg4: !stream.resource<transient>{%arg1}) {
+    stream.cmd.discard %arg4[%c0 for %c128] : !stream.resource<transient>{%arg1}
+  } => !stream.timepoint
+  util.return %1 : !stream.timepoint
+}
+
+// -----
+
+// CHECK-LABEL: @ElideNoOpCmdExecuteOpWithoutAwait
+util.func private @ElideNoOpCmdExecuteOpWithoutAwait(%arg0: !stream.resource<transient>, %arg1: index) -> !stream.timepoint {
+  // CHECK-NOT: stream.cmd.execute
+  %0 = stream.cmd.execute with(%arg0 as %arg2: !stream.resource<transient>{%arg1}) {
+  } => !stream.timepoint
+  // CHECK: %[[IMM:.+]] = stream.timepoint.immediate
+  // CHECK: util.return %[[IMM]]
+  util.return %0 : !stream.timepoint
+}
+
+// -----
+
+// A peer transfer is one half of an exchange, so it stays without users.
+// CHECK-LABEL: @KeepUnusedCmdExecutePeerTransfer
+util.func private @KeepUnusedCmdExecutePeerTransfer(%arg0: !stream.resource<transient>, %arg1: index, %channel: !stream.channel) {
+  %c0 = arith.constant 0 : index
+  %c128 = arith.constant 128 : index
+  // CHECK: stream.cmd.execute
+  // CHECK-NEXT: stream.cmd.collective<send : f32>
+  %0 = stream.cmd.execute with(%arg0 as %arg2: !stream.resource<transient>{%arg1}) {
+    stream.cmd.collective<send : f32>[%c128] channel(%channel) {
+      ro %arg2[%c0 for %c128] : !stream.resource<transient>{%arg1}
+    }
   } => !stream.timepoint
   util.return
 }

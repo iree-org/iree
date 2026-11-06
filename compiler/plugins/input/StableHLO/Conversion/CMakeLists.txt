@@ -65,6 +65,7 @@ iree_cc_library(
     "StableHLOToLinalgExt.cpp"
     "VerifyCompilerInputLegality.cpp"
   DEPS
+    ::HALUtils
     ::PaddingUtils
     ::PassHeaders
     ::SignatureMetadata
@@ -74,6 +75,7 @@ iree_cc_library(
     MLIRAffineUtils
     MLIRAnalysis
     MLIRArithDialect
+    MLIRArithUtils
     MLIRBufferizationDialect
     MLIRComplexDialect
     MLIRControlFlowDialect
@@ -103,8 +105,10 @@ iree_cc_library(
     StablehloBroadcastUtils
     StablehloLinalgTransforms
     StablehloOps
+    StablehloReplicaGroupUtils
     VhloOps
     iree::compiler::Dialect::Flow::IR
+    iree::compiler::Dialect::HAL::IR
     iree::compiler::Dialect::LinalgExt::IR
     iree::compiler::Dialect::LinalgExt::Transforms
     iree::compiler::Dialect::LinalgExt::Utils
@@ -285,6 +289,21 @@ iree_cc_library(
     iree::compiler::Dialect::HAL::IR
     iree::compiler::Dialect::HAL::Target
     iree::compiler::Dialect::Stream::IR
+    iree::compiler::Dialect::Util::IR
+  PUBLIC
+)
+
+iree_cc_library(
+  NAME
+    HALUtils
+  HDRS
+    "StableHLOHALUtils.h"
+  SRCS
+    "StableHLOHALUtils.cpp"
+  DEPS
+    MLIRArithDialect
+    MLIRIR
+    iree::compiler::Dialect::HAL::IR
     iree::compiler::Dialect::Util::IR
   PUBLIC
 )

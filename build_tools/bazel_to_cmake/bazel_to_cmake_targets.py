@@ -107,6 +107,9 @@ class TargetConverter:
                 "@stablehlo//:stablehlo_passes": [
                     "StablehloPasses",
                 ],
+                "@stablehlo//:replica_group_utils": [
+                    "StablehloReplicaGroupUtils",
+                ],
                 "@stablehlo//:linalg_passes": [
                     "StablehloLinalgTransforms",
                 ],

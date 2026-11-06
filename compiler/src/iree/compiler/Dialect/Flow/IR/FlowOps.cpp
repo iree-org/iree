@@ -2002,16 +2002,37 @@ void CollectiveReduceScatterOp::build(OpBuilder &builder, OperationState &state,
 //===----------------------------------------------------------------------===//
 
 Value CollectiveSendRecvOp::getTiedResult(unsigned resultIndex) {
+  if (resultIndex != 0) {
+    return {};
+  }
   return IREE::Util::TiedOpInterface::findTiedBaseValue(getTarget());
 }
 
 std::optional<unsigned>
 CollectiveSendRecvOp::getTiedResultOperandIndex(unsigned resultIndex) {
+  if (resultIndex != 0) {
+    return std::nullopt;
+  }
   return {0}; // target
 }
 
 SmallVector<int64_t> CollectiveSendRecvOp::getTiedResultOperandIndices() {
-  return {0}; // target
+  SmallVector<int64_t> indices = {0}; // target
+  if (getResultTimepoint()) {
+    indices.push_back(IREE::Util::TiedOpInterface::kUntiedIndex);
+  }
+  return indices;
+}
+
+LogicalResult CollectiveSendRecvOp::verify() {
+  // A completion is only meaningful relative to the timepoint it awaits.
+  if (static_cast<bool>(getAwaitTimepoint()) !=
+      static_cast<bool>(getResultTimepoint())) {
+    return emitOpError()
+           << "requires an await timepoint exactly when it has a completion "
+              "timepoint";
+  }
+  return success();
 }
 
 void CollectiveSendRecvOp::build(OpBuilder &builder, OperationState &state,
@@ -2021,8 +2042,21 @@ void CollectiveSendRecvOp::build(OpBuilder &builder, OperationState &state,
   auto targetDims =
       IREE::Util::buildDynamicDimsForValue(state.location, target, builder);
 
-  build(builder, state, elementType, target, targetDims, source, channel, send,
-        recv, builder.getIndexArrayAttr({0}));
+  build(builder, state, target.getType(), /*result_timepoint=*/Type{},
+        elementType, target, targetDims, source, channel, send, recv,
+        /*await_timepoint=*/Value{}, builder.getIndexArrayAttr({0}));
+}
+
+void CollectiveSendRecvOp::build(OpBuilder &builder, OperationState &state,
+                                 CollectiveElementTypeAttr elementType,
+                                 Value target, Value source, Value channel,
+                                 Value send, Value recv, Value awaitTimepoint) {
+  auto targetDims =
+      IREE::Util::buildDynamicDimsForValue(state.location, target, builder);
+
+  build(builder, state, target.getType(), awaitTimepoint.getType(), elementType,
+        target, targetDims, source, channel, send, recv, awaitTimepoint,
+        builder.getIndexArrayAttr({0}));
 }
 
 } // namespace mlir::iree_compiler::IREE::Flow

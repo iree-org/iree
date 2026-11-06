@@ -55,6 +55,7 @@ iree_cc_library(
     iree::base::internal::arena
     iree::hal
     iree::hal::local
+    iree::hal::local::collective_world
     iree::hal::local::executable_library
     iree::hal::local::executable_loader
     iree::hal::local::transient_buffer
@@ -87,6 +88,7 @@ iree_cc_library(
   DEPS
     iree::async
     iree::base
+    iree::hal
     iree::hal::local::executable_library
   PUBLIC
 )
@@ -116,6 +118,7 @@ iree_cc_library(
     iree::base::internal::cpu
     iree::base::threading
     iree::base::threading::thread
+    iree::hal::local::collective_world
     iree::hal::local::executable_loader
     iree::hal::local::profile
     iree::task
@@ -140,6 +143,23 @@ iree_cc_test(
 
 iree_cc_library(
   NAME
+    compute_schedule
+  HDRS
+    "compute_schedule.h"
+  SRCS
+    "compute_schedule.c"
+  DEPS
+    ::block_isa
+    ::block_processor
+    iree::base
+    iree::base::internal
+    iree::base::internal::atomic_slist
+    iree::base::threading
+  PUBLIC
+)
+
+iree_cc_library(
+  NAME
     task_driver
   HDRS
     "task_device.h"
@@ -158,6 +178,7 @@ iree_cc_library(
     ::block_command_buffer
     ::block_command_ops
     ::block_processor
+    ::compute_schedule
     iree::async
     iree::async::util::proactor_pool
     iree::base
@@ -169,6 +190,7 @@ iree_cc_library(
     iree::base::threading::thread
     iree::hal
     iree::hal::local
+    iree::hal::local::collective_world
     iree::hal::local::executable_environment
     iree::hal::local::executable_library
     iree::hal::local::profile

@@ -21,6 +21,8 @@
 #include "iree/hal/drivers/local_task/task_event.h"
 #include "iree/hal/drivers/local_task/task_queue.h"
 #include "iree/hal/drivers/local_task/task_semaphore.h"
+#include "iree/hal/local/collective_channel.h"
+#include "iree/hal/local/collective_world.h"
 #include "iree/hal/local/executable_environment.h"
 #include "iree/hal/local/local_executable_cache.h"
 #include "iree/hal/local/profile.h"
@@ -122,6 +124,8 @@ static bool iree_hal_task_device_query_pool_epoch(void* user_data,
                                                   iree_async_axis_t axis,
                                                   uint64_t epoch) {
   iree_hal_task_device_t* device = (iree_hal_task_device_t*)user_data;
+  // Without a tracker nothing proves the epoch completed.
+  if (!device->frontier_tracker) return false;
   return iree_async_frontier_tracker_query_epoch(device->frontier_tracker, axis,
                                                  epoch);
 }
@@ -399,6 +403,16 @@ static void iree_hal_task_device_destroy(iree_hal_device_t* base_device) {
   IREE_ASSERT(!device->profile_recorder,
               "profiling sessions must be ended before device destruction");
 
+  // Collectives waiting on peers would hold the queues forever; failing this
+  // participant completes them and stops peers waiting on it.
+  if (device->channel_provider &&
+      iree_hal_local_channel_provider_isa(device->channel_provider)) {
+    iree_hal_local_collective_participant_abort(
+        device->channel_provider,
+        iree_make_status(IREE_STATUS_CANCELLED,
+                         "device destroyed with collectives in flight"));
+  }
+
   for (iree_host_size_t i = 0; i < device->queue_count; ++i) {
     iree_hal_task_queue_deinitialize(&device->queues[i]);
   }
@@ -601,8 +615,9 @@ static iree_host_size_t iree_hal_task_device_select_queue(
 static iree_status_t iree_hal_task_device_create_channel(
     iree_hal_device_t* base_device, iree_hal_queue_affinity_t queue_affinity,
     iree_hal_channel_params_t params, iree_hal_channel_t** out_channel) {
-  return iree_make_status(IREE_STATUS_UNIMPLEMENTED,
-                          "collectives not implemented");
+  iree_hal_task_device_t* device = iree_hal_task_device_cast(base_device);
+  return iree_hal_local_collective_channel_create_from_provider(
+      device->channel_provider, params, device->host_allocator, out_channel);
 }
 
 static iree_status_t iree_hal_task_device_create_command_buffer(

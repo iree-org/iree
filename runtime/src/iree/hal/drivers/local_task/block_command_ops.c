@@ -122,6 +122,58 @@ iree_status_t iree_hal_cmd_build_copy(iree_hal_cmd_block_builder_t* builder,
 }
 
 //===----------------------------------------------------------------------===//
+// COLLECTIVE
+//===----------------------------------------------------------------------===//
+
+iree_status_t iree_hal_cmd_build_collective(
+    iree_hal_cmd_block_builder_t* builder, iree_hal_channel_t* channel,
+    iree_hal_collective_op_t op, uint32_t param, uint64_t element_count,
+    bool has_send, bool has_recv, iree_hal_cmd_fixup_t** out_fixups,
+    iree_hal_cmd_build_token_t* out_token) {
+  IREE_ASSERT_ARGUMENT(builder);
+  IREE_ASSERT_ARGUMENT(channel);
+  IREE_ASSERT_ARGUMENT(out_fixups);
+  IREE_ASSERT_ARGUMENT(out_token);
+  if (IREE_UNLIKELY(builder->collective_count == UINT16_MAX)) {
+    return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                            "too many collectives in one command buffer");
+  }
+  const uint16_t binding_count =
+      (uint16_t)((has_send ? 1 : 0) + (has_recv ? 1 : 0));
+  iree_hal_cmd_collective_t* cmd = NULL;
+  iree_hal_cmd_fixup_t* fixups = NULL;
+  out_token->command = NULL;
+  out_token->cmd_bytes = sizeof(iree_hal_cmd_collective_t);
+  out_token->flags = IREE_HAL_CMD_FLAG_NONE;
+  out_token->fixup_count = binding_count;
+  out_token->binding_count = binding_count;
+  out_token->tile_count = 1;
+  IREE_RETURN_IF_ERROR(iree_hal_cmd_block_builder_append_cmd(
+      builder, IREE_HAL_CMD_COLLECTIVE, IREE_HAL_CMD_FLAG_NONE,
+      sizeof(iree_hal_cmd_collective_t), binding_count, binding_count,
+      /*tile_count=*/1, (void**)&cmd, &fixups));
+
+  const uint16_t binding_data_base =
+      (uint16_t)(builder->total_binding_count - binding_count);
+  uint16_t next_binding = binding_data_base;
+  cmd->send_binding = has_send ? next_binding++ : IREE_HAL_CMD_BINDING_NONE;
+  cmd->recv_binding = has_recv ? next_binding++ : IREE_HAL_CMD_BINDING_NONE;
+  cmd->op = op;
+  cmd->param = param;
+  cmd->channel = channel;
+  cmd->element_count = element_count;
+  cmd->collective_index = builder->collective_count++;
+  memset(cmd->reserved, 0, sizeof(cmd->reserved));
+  for (uint16_t i = 0; i < binding_count; ++i) {
+    fixups[i].data_index = (uint16_t)(binding_data_base + i);
+  }
+
+  out_token->command = &cmd->header;
+  *out_fixups = fixups;
+  return iree_ok_status();
+}
+
+//===----------------------------------------------------------------------===//
 // UPDATE
 //===----------------------------------------------------------------------===//
 

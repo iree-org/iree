@@ -755,6 +755,19 @@ static iree_status_t iree_hal_deferred_command_buffer_apply_collective(
                                             recv_ref, cmd->element_count);
 }
 
+IREE_API_EXPORT void iree_hal_deferred_command_buffer_visit_channels(
+    iree_hal_command_buffer_t* base_command_buffer,
+    iree_hal_deferred_command_buffer_channel_fn_t fn, void* user_data) {
+  iree_hal_deferred_command_buffer_t* command_buffer =
+      iree_hal_deferred_command_buffer_cast(base_command_buffer);
+  for (const iree_hal_cmd_header_t* cmd = command_buffer->cmd_list.head; cmd;
+       cmd = cmd->next) {
+    if (cmd->type == IREE_HAL_CMD_COLLECTIVE) {
+      fn(user_data, ((const iree_hal_cmd_collective_t*)cmd)->channel);
+    }
+  }
+}
+
 //===----------------------------------------------------------------------===//
 // IREE_HAL_CMD_DISPATCH
 //===----------------------------------------------------------------------===//

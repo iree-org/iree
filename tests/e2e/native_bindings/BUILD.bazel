@@ -1,0 +1,78 @@
+# Copyright 2026 The IREE Authors
+#
+# Licensed under the Apache License v2.0 with LLVM Exceptions.
+# See https://llvm.org/LICENSE.txt for license information.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+load("//build_tools/bazel:build_defs.oss.bzl", "iree_cmake_extra_content", "iree_runtime_cc_binary")
+load("//build_tools/bazel:iree_bytecode_module.bzl", "iree_bytecode_module")
+load("//build_tools/bazel:native_binary.bzl", "native_test")
+
+package(
+    default_visibility = ["//visibility:public"],
+    features = ["layering_check"],
+    licenses = ["notice"],
+)
+
+iree_cmake_extra_content(
+    content = """
+if(NOT IREE_HAL_DRIVER_LOCAL_TASK OR
+   (NOT IREE_HOST_BIN_DIR AND
+    (NOT IREE_BUILD_COMPILER OR NOT IREE_TARGET_BACKEND_LLVM_CPU)))
+  return()
+endif()
+""",
+    inline = True,
+)
+
+iree_cmake_extra_content(
+    content = """
+if(IREE_HAL_EXECUTABLE_LOADER_EMBEDDED_ELF)
+""",
+    inline = True,
+)
+
+iree_bytecode_module(
+    name = "multirank_collectives_module",
+    testonly = True,
+    src = "multirank_collectives.mlir",
+    c_identifier = "iree_tests_e2e_native_bindings_multirank_collectives",
+    flags = [
+        "--iree-hal-target-backends=llvm-cpu",
+        "--iree-llvmcpu-target-cpu=generic",
+    ],
+)
+
+iree_runtime_cc_binary(
+    name = "multirank_collectives_test",
+    testonly = True,
+    srcs = ["multirank_collectives_test.cc"],
+    deps = [
+        ":multirank_collectives_module_c",
+        "//runtime/src/iree/async/util:proactor_pool",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/hal",
+        "//runtime/src/iree/hal/drivers/local_task:task_driver",
+        "//runtime/src/iree/hal/local:collective_world",
+        "//runtime/src/iree/hal/local/loaders:embedded_elf_loader",
+        "//runtime/src/iree/modules/hal",
+        "//runtime/src/iree/modules/hal:types",
+        "//runtime/src/iree/runtime",
+        "//runtime/src/iree/task",
+        "//runtime/src/iree/task:api",
+        "//runtime/src/iree/vm",
+        "//runtime/src/iree/vm/bytecode:module",
+    ],
+)
+
+native_test(
+    name = "multirank_collectives_test_run",
+    src = ":multirank_collectives_test",
+)
+
+iree_cmake_extra_content(
+    content = """
+endif()
+""",
+    inline = True,
+)

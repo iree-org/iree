@@ -269,6 +269,9 @@ struct ConvertToStreamPass final
       if (isa<IREE::Flow::ChannelType>(type)) {
         return IREE::Stream::ChannelType::get(context);
       }
+      if (isa<IREE::Flow::TimepointType>(type)) {
+        return IREE::Stream::TimepointType::get(context);
+      }
       return !isa<TensorType>(type) ? type : Type{};
     });
 

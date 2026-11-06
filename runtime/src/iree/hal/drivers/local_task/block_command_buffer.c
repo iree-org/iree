@@ -14,6 +14,7 @@
 #include "iree/hal/drivers/local_task/block_builder.h"
 #include "iree/hal/drivers/local_task/block_command_ops.h"
 #include "iree/hal/drivers/local_task/block_isa.h"
+#include "iree/hal/local/collective_channel.h"
 #include "iree/hal/local/executable_library.h"
 #include "iree/hal/local/local_executable.h"
 #include "iree/hal/local/transient_buffer.h"
@@ -435,7 +436,7 @@ static iree_status_t iree_hal_block_command_buffer_get_late_binding_slot(
           .buffer = buffer_ref.buffer,
           .offset = buffer_ref.offset,
           .length = buffer_ref.length,
-      };
+  };
   *out_slot = (uint16_t)slot;
   return iree_ok_status();
 }
@@ -758,6 +759,20 @@ static iree_status_t iree_hal_block_command_buffer_fill_buffer(
   iree_hal_block_command_buffer_t* command_buffer =
       iree_hal_block_command_buffer_cast(base_command_buffer);
 
+  // The block ISA sizes transfer tiles when recording.
+  if (target_ref.length == IREE_HAL_WHOLE_BUFFER) {
+    if (!target_ref.buffer) {
+      return iree_make_status(IREE_STATUS_UNIMPLEMENTED,
+                              "local-task sizes fill tiles when recording; an "
+                              "indirect fill needs an explicit length");
+    }
+    iree_device_size_t adjusted_offset = 0;
+    IREE_RETURN_IF_ERROR(iree_hal_buffer_calculate_range(
+        /*base_offset=*/0, iree_hal_buffer_byte_length(target_ref.buffer),
+        target_ref.offset, target_ref.length, &adjusted_offset,
+        &target_ref.length));
+  }
+
   IREE_RETURN_IF_ERROR(iree_hal_resource_set_insert_strided(
       command_buffer->resource_set, 1, &target_ref,
       offsetof(iree_hal_buffer_ref_t, buffer), sizeof(iree_hal_buffer_ref_t)));
@@ -856,12 +871,51 @@ static iree_status_t iree_hal_block_command_buffer_copy_buffer(
 // iree_hal_command_buffer_collective
 //===----------------------------------------------------------------------===//
 
+// Returns true if |ref| names a buffer, directly or through a binding slot.
+static bool iree_hal_block_command_buffer_ref_is_used(
+    iree_hal_buffer_ref_t ref) {
+  return ref.buffer != NULL || ref.length != 0;
+}
+
 static iree_status_t iree_hal_block_command_buffer_collective(
     iree_hal_command_buffer_t* base_command_buffer, iree_hal_channel_t* channel,
     iree_hal_collective_op_t op, uint32_t param, iree_hal_buffer_ref_t send_ref,
     iree_hal_buffer_ref_t recv_ref, iree_device_size_t element_count) {
-  return iree_make_status(IREE_STATUS_UNIMPLEMENTED,
-                          "collectives not yet implemented on the block ISA");
+  iree_hal_block_command_buffer_t* command_buffer =
+      iree_hal_block_command_buffer_cast(base_command_buffer);
+  if (!iree_hal_local_collective_channel_isa(channel)) {
+    return iree_make_status(IREE_STATUS_UNIMPLEMENTED,
+                            "collectives not implemented on local-task "
+                            "without an in-process channel");
+  }
+
+  // Retain the channel and direct buffers; indirect refs (buffer == NULL) are
+  // skipped by the strided insert.
+  const iree_hal_buffer_ref_t refs[2] = {send_ref, recv_ref};
+  IREE_RETURN_IF_ERROR(iree_hal_resource_set_insert(
+      command_buffer->resource_set, 1, (iree_hal_resource_t**)&channel));
+  IREE_RETURN_IF_ERROR(iree_hal_resource_set_insert_strided(
+      command_buffer->resource_set, IREE_ARRAYSIZE(refs), refs,
+      offsetof(iree_hal_buffer_ref_t, buffer), sizeof(iree_hal_buffer_ref_t)));
+
+  const bool has_send = iree_hal_block_command_buffer_ref_is_used(send_ref);
+  const bool has_recv = iree_hal_block_command_buffer_ref_is_used(recv_ref);
+  iree_hal_buffer_ref_t used_refs[2];
+  iree_host_size_t used_count = 0;
+  if (has_send) used_refs[used_count++] = send_ref;
+  if (has_recv) used_refs[used_count++] = recv_ref;
+
+  iree_hal_cmd_fixup_t* fixups = NULL;
+  iree_hal_cmd_build_token_t token;
+  IREE_RETURN_IF_ERROR(iree_hal_cmd_build_collective(
+      &command_buffer->builder, channel, op, param, (uint64_t)element_count,
+      has_send, has_recv, &fixups, &token));
+  iree_status_t status = iree_hal_block_command_buffer_resolve_refs(
+      command_buffer, used_count, used_refs, fixups);
+  if (!iree_status_is_ok(status)) {
+    iree_hal_cmd_build_rollback(&command_buffer->builder, token);
+  }
+  return status;
 }
 
 //===----------------------------------------------------------------------===//

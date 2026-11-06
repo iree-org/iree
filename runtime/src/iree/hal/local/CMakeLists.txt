@@ -12,6 +12,38 @@ iree_add_all_subdirs()
 
 iree_cc_library(
   NAME
+    collective_world
+  HDRS
+    "collective_channel.h"
+    "collective_round.h"
+    "collective_world.h"
+  SRCS
+    "collective_channel.c"
+    "collective_round.c"
+    "collective_world.c"
+    "collective_world_internal.h"
+  DEPS
+    iree::base
+    iree::base::internal
+    iree::base::threading
+    iree::hal
+  PUBLIC
+)
+
+iree_cc_library(
+  NAME
+    collective_world_internal
+  HDRS
+    "collective_world_internal.h"
+  DEPS
+    ::collective_world
+    iree::base::internal
+    iree::base::threading
+  PUBLIC
+)
+
+iree_cc_library(
+  NAME
     executable_environment
   HDRS
     "executable_environment.h"
@@ -211,6 +243,7 @@ iree_cc_library(
     "inline_command_buffer.c"
     "local_executable_cache.c"
   DEPS
+    ::collective_world
     ::executable_environment
     ::executable_library
     ::profile
