@@ -58,6 +58,7 @@ iree_cc_library(
     "LowerBounds.cpp"
     "LowerComplex.cpp"
     "Passes.cpp"
+    "ReportResultAccuracy.cpp"
     "SpecializeCompositeAffinities.cpp"
     "StableHLOToStableHLO.cpp"
     "UnfuseBatchNorm.cpp"

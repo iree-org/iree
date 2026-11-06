@@ -14,6 +14,7 @@
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/Verifier.h"
 #include "mlir/Parser/Parser.h"
 #include "mlir/Pass/PassManager.h"
@@ -138,6 +139,47 @@ TEST_F(CustomCallAndCompositePreprocessingTest,
   module->print(afterStream);
   EXPECT_EQ(before, after);
   original->destroy();
+}
+
+TEST_F(CustomCallAndCompositePreprocessingTest,
+       RejectsAccuracyBeforeUnusedOperationsAreDiscarded) {
+  for (bool serializeToVhlo : {false, true}) {
+    SCOPED_TRACE(serializeToVhlo);
+    auto module = parseSourceString<ModuleOp>(R"mlir(
+      module {
+        func.func @run(%x: tensor<3xf32>) -> tensor<3xf32> {
+          %unused = stablehlo.cosine %x {
+            result_accuracy = #stablehlo.result_accuracy<mode = #stablehlo.result_accuracy_mode<HIGHEST>>
+          } : tensor<3xf32>
+          return %x : tensor<3xf32>
+        }
+      }
+    )mlir",
+                                              &context);
+    ASSERT_TRUE(module);
+    if (serializeToVhlo) {
+      PassManager serialization(&context);
+      serialization.addPass(
+          mlir::stablehlo::createStablehloLegalizeToVhloPass());
+      ASSERT_TRUE(succeeded(serialization.run(*module)));
+    }
+    std::string diagnostic;
+    ScopedDiagnosticHandler handler(&context, [&diagnostic](Diagnostic &error) {
+      diagnostic += error.str();
+      return success();
+    });
+    TargetRegistry registry;
+    PassManager preprocessing(&context);
+    buildCustomCallAndCompositePreprocessingPassPipeline(preprocessing,
+                                                         registry);
+    EXPECT_TRUE(failed(preprocessing.run(*module)));
+    EXPECT_NE(diagnostic.find("result_accuracy HIGHEST is not supported"),
+              std::string::npos);
+    unsigned requests = 0;
+    module->walk([&requests](mlir::stablehlo::CosineOp) { ++requests; });
+    EXPECT_EQ(requests, 1u);
+    EXPECT_TRUE(succeeded(verify(*module)));
+  }
 }
 
 TEST_F(CustomCallAndCompositePreprocessingTest, FlattensPublicTupleSignatures) {

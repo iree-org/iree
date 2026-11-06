@@ -18,6 +18,17 @@ def StableHLOToStableHLOPreprocessing :
   ];
 }
 
+def ReportResultAccuracyPass :
+    Pass<"iree-stablehlo-preprocessing-report-result-accuracy", "func::FuncOp"> {
+  let summary = "Rejects result_accuracy requests other than DEFAULT";
+  let description = [{
+    Accepts DEFAULT or absent result_accuracy requests on StableHLO operations.
+    Diagnoses explicit HIGHEST and TOLERANCE requests, whose accuracy contracts
+    are unsupported. Attributes on operations from other dialects and
+    dot/convolution precision_config are unaffected.
+  }];
+}
+
 def StableHLOCanonicalize :
     InterfacePass<"iree-stablehlo-canonicalize", "mlir::FunctionOpInterface"> {
   let summary = "Canonicalizes StableHLO operations";

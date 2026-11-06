@@ -14,8 +14,9 @@ namespace mlir::iree_compiler::stablehlo {
 
 // For plugin preprocessing hooks: normalize raw VHLO and public tuple
 // signatures before rewriting registered custom calls and composites.
-// Unhandled operations remain available
-// to later handlers or decomposition.
+// Explicit non-default StableHLO accuracy requests are diagnosed before
+// rewriting can discard them. Unhandled operations remain available to later
+// handlers or decomposition.
 void buildCustomCallAndCompositePreprocessingPassPipeline(
     OpPassManager &passManager, const TargetRegistry &registry);
 

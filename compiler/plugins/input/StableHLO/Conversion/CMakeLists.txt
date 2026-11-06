@@ -246,6 +246,7 @@ iree_cc_library(
     ::PassHeaders
     ::StableHLOLegalization
     ::TargetRegistry
+    MLIRFuncDialect
     MLIRPass
     StablehloPasses
     iree::compiler::plugins::input::StableHLO::Conversion::Preprocessing
