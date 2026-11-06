@@ -157,6 +157,7 @@ iree_cc_test(
   SRCS
     "TargetPipelineTest.cpp"
   DEPS
+    ::TestCustomCallHandlers
     LLVMSupport
     MLIRArithDialect
     MLIRControlFlowDialect
@@ -172,13 +173,17 @@ iree_cc_test(
     StablehloPasses
     gmock
     gtest
+    iree::compiler::Dialect::HAL::IR
     iree::compiler::Dialect::HAL::Target
+    iree::compiler::Dialect::Util::IR
     iree::compiler::Pipelines
     iree::compiler::Pipelines::Options
     iree::compiler::PluginAPI
     iree::compiler::plugins::input::StableHLO::Conversion
     iree::compiler::plugins::input::StableHLO::Conversion::CustomCallAndCompositePreprocessing
     iree::compiler::plugins::input::StableHLO::Conversion::CustomCallMetadata
+    iree::compiler::plugins::input::StableHLO::Conversion::PrivateTuples
+    iree::compiler::plugins::input::StableHLO::Conversion::StableHLOSynchronousTokens
     iree::compiler::plugins::input::StableHLO::Conversion::TargetRegistry
     iree::testing::gtest_main
 )
@@ -340,6 +345,56 @@ iree_cc_test(
     iree::compiler::plugins::input::StableHLO::Conversion::BufferTargets
     iree::compiler::plugins::input::StableHLO::Conversion::PassHeaders
     iree::testing::gtest_main
+)
+
+if(IREE_BUILD_TESTS AND IREE_EXPERIMENTAL_COMPILER_DYNAMIC_PLUGINS AND
+   (CMAKE_SYSTEM_NAME STREQUAL "Linux" OR APPLE))
+
+iree_cc_library(
+  NAME
+    NativeAliasTestPluginRegistration
+  SRCS
+    "NativeAliasTestPlugin.cpp"
+  DEPS
+    ::TestCustomCallHandlers
+    LLVMSupport
+    MLIRFuncDialect
+    MLIRIR
+    MLIRTensorDialect
+    iree::compiler::PluginAPI
+    iree::compiler::PluginAPI::PluginEntryPoint
+    iree::compiler::plugins::input::StableHLO::Conversion::CustomCallAndCompositePreprocessing
+    iree::compiler::plugins::input::StableHLO::Conversion::TargetRegistry
+  TESTONLY
+  PUBLIC
+)
+
+iree_compiler_register_dynamic_plugin(
+  PLUGIN_ID
+    stablehlo_native_alias_test
+  TARGET
+    ::NativeAliasTestPluginRegistration
+)
+
+endif()
+
+iree_cc_library(
+  NAME
+    TestCustomCallHandlers
+  HDRS
+    "TestCustomCallHandlers.h"
+  SRCS
+    "TestCustomCallHandlers.cpp"
+  DEPS
+    LLVMSupport
+    MLIRFuncDialect
+    MLIRIR
+    MLIRTensorDialect
+    StablehloOps
+    iree::compiler::plugins::input::StableHLO::Conversion::CustomCallMetadata
+    iree::compiler::plugins::input::StableHLO::Conversion::TargetRegistry
+  TESTONLY
+  PUBLIC
 )
 
 iree_cc_test(

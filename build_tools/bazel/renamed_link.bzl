@@ -484,6 +484,7 @@ def iree_compiler_register_experimental_dynamic_plugin(plugin_id, target, compil
     name = "iree_compiler_plugin_" + plugin_id
     renamed_cc_info(
         name = name + "_renamed_deps",
+        testonly = kwargs.get("testonly", False),
         deps = [target],
         compiler = compiler,
         force_alwayslink = True,
@@ -496,6 +497,7 @@ def iree_compiler_register_experimental_dynamic_plugin(plugin_id, target, compil
     if extra_deps:
         renamed_cc_info(
             name = name + "_renamed_extra_deps",
+            testonly = kwargs.get("testonly", False),
             deps = extra_deps,
             compiler = compiler,
             direct_only = True,

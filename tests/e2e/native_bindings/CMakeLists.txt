@@ -155,4 +155,125 @@ iree_native_test(
     ::owned_alias_test
 )
 
+iree_bytecode_module(
+  NAME
+    result_dims_module
+  SRC
+    "result_dims.mlir"
+  C_IDENTIFIER
+    "iree_tests_e2e_native_bindings_result_dims"
+  FLAGS
+    "--iree-hal-target-backends=llvm-cpu"
+    "--iree-llvmcpu-target-cpu=generic"
+  TESTONLY
+  PUBLIC
+)
+
+iree_cc_binary(
+  NAME
+    result_dims_test
+  SRCS
+    "result_dims_test.cc"
+  DEPS
+    ::result_dims_module_c
+    iree::base
+    iree::hal
+    iree::hal::drivers
+    iree::modules::hal::types
+    iree::runtime
+    iree::vm::cc
+  TESTONLY
+)
+
+iree_native_test(
+  NAME
+    "result_dims_test_run"
+  SRC
+    ::result_dims_test
+)
+
+iree_bytecode_module(
+  NAME
+    synchronous_control_flow_module
+  SRC
+    "synchronous_control_flow.mlir"
+  C_IDENTIFIER
+    "iree_tests_e2e_native_bindings_synchronous_control_flow"
+  FLAGS
+    "--iree-hal-target-backends=llvm-cpu"
+    "--iree-llvmcpu-target-cpu=generic"
+  TESTONLY
+  PUBLIC
+)
+
+iree_cc_binary(
+  NAME
+    synchronous_control_flow_test
+  SRCS
+    "synchronous_control_flow_test.cc"
+  DEPS
+    ::synchronous_control_flow_module_c
+    iree::base
+    iree::hal
+    iree::hal::drivers
+    iree::runtime
+    iree::vm::cc
+  TESTONLY
+)
+
+iree_native_test(
+  NAME
+    "synchronous_control_flow_test_run"
+  SRC
+    ::synchronous_control_flow_test
+)
+
+if(IREE_BUILD_TESTS AND IREE_EXPERIMENTAL_COMPILER_DYNAMIC_PLUGINS AND
+   IREE_INPUT_STABLEHLO AND (CMAKE_SYSTEM_NAME STREQUAL "Linux" OR APPLE))
+  iree_bytecode_module(
+    NAME
+      native_alias_nested_module
+    SRC
+      "${IREE_SOURCE_DIR}/compiler/plugins/input/StableHLO/Conversion/test/native_alias/native_alias_nested.mlir"
+    C_IDENTIFIER
+      "iree_tests_e2e_native_bindings_native_alias_nested"
+    FLAGS
+      "--iree-load-plugin=$<TARGET_FILE:iree_compiler_plugin_stablehlo_native_alias_test>"
+      "--iree-plugin=stablehlo_native_alias_test"
+      "--iree-input-type=stablehlo"
+      "--iree-hal-target-device=local"
+      "--iree-hal-local-target-device-backends=llvm-cpu"
+      "--iree-llvmcpu-target-cpu=generic"
+    DEPENDS
+      iree_compiler_plugin_stablehlo_native_alias_test
+    TESTONLY
+    PUBLIC
+  )
+  iree_cc_binary(
+    NAME
+      owned_alias_nested_test
+    SRCS
+      "owned_alias_test.cc"
+    DEFINES
+      "IREE_TESTS_NATIVE_ALIAS_NESTED"
+    DEPS
+      ::native_alias_nested_module_c
+      ::owned_alias_module_c
+      iree::async
+      iree::base
+      iree::hal
+      iree::hal::drivers
+      iree::modules::hal::types
+      iree::runtime
+      iree::vm::cc
+    TESTONLY
+  )
+  iree_native_test(
+    NAME
+      "owned_alias_nested_test_run"
+    SRC
+      ::owned_alias_nested_test
+  )
+endif()
+
 ### BAZEL_TO_CMAKE_PRESERVES_ALL_CONTENT_BELOW_THIS_LINE ###

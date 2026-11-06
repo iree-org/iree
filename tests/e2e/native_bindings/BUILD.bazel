@@ -7,6 +7,7 @@
 load("//build_tools/bazel:build_defs.oss.bzl", "iree_cmake_extra_content", "iree_runtime_cc_binary")
 load("//build_tools/bazel:iree_bytecode_module.bzl", "iree_bytecode_module")
 load("//build_tools/bazel:native_binary.bzl", "native_test")
+load("//build_tools/embed_data:build_defs.bzl", "iree_c_embed_data")
 
 package(
     default_visibility = ["//visibility:public"],
@@ -151,4 +152,195 @@ iree_runtime_cc_binary(
 native_test(
     name = "owned_alias_test_run",
     src = ":owned_alias_test",
+)
+
+iree_bytecode_module(
+    name = "result_dims_module",
+    testonly = True,
+    src = "result_dims.mlir",
+    c_identifier = "iree_tests_e2e_native_bindings_result_dims",
+    flags = [
+        "--iree-hal-target-backends=llvm-cpu",
+        "--iree-llvmcpu-target-cpu=generic",
+    ],
+)
+
+iree_runtime_cc_binary(
+    name = "result_dims_test",
+    testonly = True,
+    srcs = ["result_dims_test.cc"],
+    deps = [
+        ":result_dims_module_c",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/hal",
+        "//runtime/src/iree/hal/drivers",
+        "//runtime/src/iree/modules/hal:types",
+        "//runtime/src/iree/runtime",
+        "//runtime/src/iree/vm:cc",
+    ],
+)
+
+native_test(
+    name = "result_dims_test_run",
+    src = ":result_dims_test",
+)
+
+iree_bytecode_module(
+    name = "synchronous_control_flow_module",
+    testonly = True,
+    src = "synchronous_control_flow.mlir",
+    c_identifier = "iree_tests_e2e_native_bindings_synchronous_control_flow",
+    flags = [
+        "--iree-hal-target-backends=llvm-cpu",
+        "--iree-llvmcpu-target-cpu=generic",
+    ],
+)
+
+iree_runtime_cc_binary(
+    name = "synchronous_control_flow_test",
+    testonly = True,
+    srcs = ["synchronous_control_flow_test.cc"],
+    deps = [
+        ":synchronous_control_flow_module_c",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/hal",
+        "//runtime/src/iree/hal/drivers",
+        "//runtime/src/iree/runtime",
+        "//runtime/src/iree/vm:cc",
+    ],
+)
+
+native_test(
+    name = "synchronous_control_flow_test_run",
+    src = ":synchronous_control_flow_test",
+)
+
+# Nested aliases compiled from original StableHLO through the explicitly
+# activated test plugin. iree_bytecode_module has no slot for the plugin, so a
+# genrule builds the module; CMake gets the same targets below.
+_NATIVE_ALIAS_PLUGIN = "//compiler/plugins/input/StableHLO/Conversion/test:iree_compiler_plugin_stablehlo_native_alias_test"
+
+_NATIVE_ALIAS_FIXTURE = "//compiler/plugins/input/StableHLO/Conversion/test/native_alias:native_alias_nested.mlir"
+
+_DYNAMIC_PLUGIN_PLATFORMS = select({
+    "@platforms//os:linux": [],
+    "@platforms//os:macos": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
+
+genrule(
+    name = "native_alias_nested_vmfb",
+    testonly = True,
+    srcs = [_NATIVE_ALIAS_FIXTURE],
+    outs = ["native_alias_nested.vmfb"],
+    cmd = " ".join([
+        "$(location //tools:iree-compile)",
+        "--iree-load-plugin=$(location %s)" % _NATIVE_ALIAS_PLUGIN,
+        "--iree-plugin=stablehlo_native_alias_test",
+        "--iree-input-type=stablehlo",
+        "--iree-hal-target-device=local",
+        "--iree-hal-local-target-device-backends=llvm-cpu",
+        "--iree-llvmcpu-target-cpu=generic",
+        "--iree-llvmcpu-embedded-linker-path=$(location @llvm-project//lld:lld)",
+        "$(location %s)" % _NATIVE_ALIAS_FIXTURE,
+        "-o $@",
+    ]),
+    tags = ["skip-bazel_to_cmake"],
+    target_compatible_with = _DYNAMIC_PLUGIN_PLATFORMS,
+    tools = [
+        "//tools:iree-compile",
+        "@llvm-project//lld:lld",
+        _NATIVE_ALIAS_PLUGIN,
+    ],
+)
+
+iree_c_embed_data(
+    name = "native_alias_nested_module_c",
+    testonly = True,
+    srcs = [":native_alias_nested.vmfb"],
+    c_file_output = "native_alias_nested_module_c.c",
+    flatten = True,
+    h_file_output = "native_alias_nested_module_c.h",
+    identifier = "iree_tests_e2e_native_bindings_native_alias_nested",
+    tags = ["skip-bazel_to_cmake"],
+    target_compatible_with = _DYNAMIC_PLUGIN_PLATFORMS,
+)
+
+iree_runtime_cc_binary(
+    name = "owned_alias_nested_test",
+    testonly = True,
+    srcs = ["owned_alias_test.cc"],
+    local_defines = ["IREE_TESTS_NATIVE_ALIAS_NESTED"],
+    tags = ["skip-bazel_to_cmake"],
+    target_compatible_with = _DYNAMIC_PLUGIN_PLATFORMS,
+    deps = [
+        ":native_alias_nested_module_c",
+        ":owned_alias_module_c",
+        "//runtime/src/iree/async",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/hal",
+        "//runtime/src/iree/hal/drivers",
+        "//runtime/src/iree/modules/hal:types",
+        "//runtime/src/iree/runtime",
+        "//runtime/src/iree/vm:cc",
+    ],
+)
+
+native_test(
+    name = "owned_alias_nested_test_run",
+    src = ":owned_alias_nested_test",
+    tags = ["skip-bazel_to_cmake"],
+)
+
+iree_cmake_extra_content(
+    content = """
+if(IREE_BUILD_TESTS AND IREE_EXPERIMENTAL_COMPILER_DYNAMIC_PLUGINS AND
+   IREE_INPUT_STABLEHLO AND (CMAKE_SYSTEM_NAME STREQUAL "Linux" OR APPLE))
+  iree_bytecode_module(
+    NAME
+      native_alias_nested_module
+    SRC
+      "${IREE_SOURCE_DIR}/compiler/plugins/input/StableHLO/Conversion/test/native_alias/native_alias_nested.mlir"
+    C_IDENTIFIER
+      "iree_tests_e2e_native_bindings_native_alias_nested"
+    FLAGS
+      "--iree-load-plugin=$<TARGET_FILE:iree_compiler_plugin_stablehlo_native_alias_test>"
+      "--iree-plugin=stablehlo_native_alias_test"
+      "--iree-input-type=stablehlo"
+      "--iree-hal-target-device=local"
+      "--iree-hal-local-target-device-backends=llvm-cpu"
+      "--iree-llvmcpu-target-cpu=generic"
+    DEPENDS
+      iree_compiler_plugin_stablehlo_native_alias_test
+    TESTONLY
+    PUBLIC
+  )
+  iree_cc_binary(
+    NAME
+      owned_alias_nested_test
+    SRCS
+      "owned_alias_test.cc"
+    DEFINES
+      "IREE_TESTS_NATIVE_ALIAS_NESTED"
+    DEPS
+      ::native_alias_nested_module_c
+      ::owned_alias_module_c
+      iree::async
+      iree::base
+      iree::hal
+      iree::hal::drivers
+      iree::modules::hal::types
+      iree::runtime
+      iree::vm::cc
+    TESTONLY
+  )
+  iree_native_test(
+    NAME
+      "owned_alias_nested_test_run"
+    SRC
+      ::owned_alias_nested_test
+  )
+endif()
+""",
+    inline = True,
 )

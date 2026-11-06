@@ -1928,6 +1928,12 @@ class BuildFileFunctions(object):
         else:
             self._converter.header += f"\n{content}\n"
 
+    def genrule(self, name, tags=None, **kwargs):
+        # Only Bazel-only genrules are supported; CMake writes its own rule.
+        if self._should_skip_target(tags=tags, **kwargs):
+            return
+        self._convert_unimplemented_function("genrule", name)
+
     def iree_genrule(self, name, srcs, outs, cmd):
         name_block = self._convert_string_arg_block("NAME", name, quote=False)
         srcs_block = self._convert_srcs_block(srcs)

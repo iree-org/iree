@@ -61,6 +61,8 @@ for _key in sorted(config.environment, key=len, reverse=True):
 # Only set when the build carries the loadable test plugins.
 if config.environment.get("IREE_TEST_DEPS_PLUGIN"):
     config.available_features.add("iree_dynamic_plugins")
+if config.environment.get("IREE_TEST_NATIVE_ALIAS_PLUGIN"):
+    config.available_features.add("iree_native_alias_plugin")
 
 # Use the most preferred temp directory.
 config.test_exec_root = (

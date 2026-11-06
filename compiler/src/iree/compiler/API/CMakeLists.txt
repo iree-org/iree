@@ -214,6 +214,14 @@ if(IREE_EXPERIMENTAL_COMPILER_DYNAMIC_PLUGINS)
   # Deferred to the end of the top-level directory, where every target exists:
   # the closure walk needs them, and most of the compiler tree is unconfigured
   # while this directory runs. The branch below defers to generate time instead.
+  # Keep the preprocessing API available to dynamic plugins even when no host
+  # caller references it.
+  if(IREE_INPUT_STABLEHLO)
+    list(APPEND _EXPORT_OBJECT_LIBS
+      iree_compiler_plugins_input_StableHLO_Conversion_TargetRegistry.objects
+      iree_compiler_plugins_input_StableHLO_Conversion_CustomCallAndCompositePreprocessing.objects
+    )
+  endif()
   set_property(GLOBAL PROPERTY
     IREE_RENAMED_SHARED_IMPL_OBJECT_LIBS "${_EXPORT_OBJECT_LIBS}")
   cmake_language(DEFER DIRECTORY "${IREE_ROOT_DIR}"
