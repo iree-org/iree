@@ -24,4 +24,15 @@ iree_cc_library(
   PUBLIC
 )
 
+iree_cc_library(
+  NAME
+    poisoning_allocator
+  HDRS
+    "poisoning_allocator.h"
+  DEPS
+    iree::base
+  TESTONLY
+  PUBLIC
+)
+
 ### BAZEL_TO_CMAKE_PRESERVES_ALL_CONTENT_BELOW_THIS_LINE ###

@@ -22,3 +22,12 @@ iree_runtime_cc_library(
         "//runtime/src/iree/hal",
     ],
 )
+
+iree_runtime_cc_library(
+    name = "poisoning_allocator",
+    testonly = True,
+    hdrs = ["poisoning_allocator.h"],
+    deps = [
+        "//runtime/src/iree/base",
+    ],
+)
