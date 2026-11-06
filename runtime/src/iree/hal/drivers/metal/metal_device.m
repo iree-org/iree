@@ -8,6 +8,7 @@
 
 #include "iree/async/frontier.h"
 #include "iree/async/frontier_tracker.h"
+#include "iree/async/semaphore.h"
 #include "iree/async/util/proactor_pool.h"
 #include "iree/base/api.h"
 #include "iree/base/tracing.h"
@@ -533,16 +534,117 @@ static iree_status_t iree_hal_metal_replay_command_buffer(
   return status;
 }
 
-// Resolve HOST_ONLY waits before recording native Metal shared events.
-static iree_status_t iree_hal_metal_wait_host_semaphores(
-    const iree_hal_semaphore_list_t wait_semaphore_list) {
-  for (iree_host_size_t i = 0; i < wait_semaphore_list.count; ++i) {
-    if (iree_hal_metal_shared_event_isa(wait_semaphore_list.semaphores[i])) continue;
-    IREE_RETURN_IF_ERROR(iree_hal_semaphore_wait(
-        wait_semaphore_list.semaphores[i], wait_semaphore_list.payload_values[i],
-        iree_infinite_timeout(), IREE_ASYNC_WAIT_FLAG_NONE));
+// Metal event values cannot distinguish a successful prerequisite from the
+// failure sentinel that wakes GPU waits. Resolve prerequisites in the async
+// semaphore layer before committing commands, so failed waits suppress writes.
+typedef struct iree_hal_metal_submission_t {
+  iree_atomic_ref_count_t ref_count;
+  iree_hal_metal_device_t* device;
+  iree_hal_resource_set_t* resources;
+  iree_hal_semaphore_list_t waits;
+  iree_hal_semaphore_list_t signals;
+  id<MTLCommandBuffer> command_buffer;
+  iree_atomic_int32_t remaining_waits;
+  iree_atomic_int32_t registration_complete;
+  iree_atomic_int32_t scheduled;
+  iree_atomic_intptr_t failure_status;
+  iree_async_semaphore_timepoint_t timepoints[];
+} iree_hal_metal_submission_t;
+
+static void iree_hal_metal_submission_release(iree_hal_metal_submission_t* submission) {
+  if (iree_atomic_ref_count_dec(&submission->ref_count) != 1) return;
+  iree_hal_metal_device_t* device = submission->device;
+  iree_status_free(
+      (iree_status_t)iree_atomic_load(&submission->failure_status, iree_memory_order_relaxed));
+  [submission->command_buffer release];
+  iree_hal_semaphore_list_free(submission->waits, device->host_allocator);
+  iree_hal_semaphore_list_free(submission->signals, device->host_allocator);
+  iree_hal_resource_set_free(submission->resources);
+  iree_allocator_free(device->host_allocator, submission);
+  iree_hal_device_release((iree_hal_device_t*)device);
+}
+
+// Runs on the notification queue. A failed prerequisite cancels every other
+// wait, releasing storage even when those semaphores will never be signalled.
+// Registered callbacks and this worker each hold a reference until done.
+static void iree_hal_metal_submission_commit(iree_hal_metal_submission_t* submission) {
+  iree_status_t failure =
+      (iree_status_t)iree_atomic_load(&submission->failure_status, iree_memory_order_acquire);
+  if (!iree_status_is_ok(failure)) {
+    iree_hal_semaphore_list_fail(submission->signals, iree_status_clone(failure));
+    for (iree_host_size_t i = 0; i < submission->waits.count; ++i) {
+      if (iree_async_semaphore_cancel_timepoint(
+              (iree_async_semaphore_t*)submission->waits.semaphores[i],
+              &submission->timepoints[i])) {
+        // Cancellation transfers the callback's reference back to us.
+        iree_atomic_fetch_sub(&submission->remaining_waits, 1, iree_memory_order_acq_rel);
+        iree_hal_metal_submission_release(submission);
+      }
+    }
+    iree_hal_metal_submission_release(submission);
+    return;
   }
-  return iree_ok_status();
+  @autoreleasepool {
+    // The completed handler may run before commit returns. Its reference is
+    // independent of this worker's reference through frontier advancement.
+    iree_atomic_ref_count_inc(&submission->ref_count);
+    [submission->command_buffer addCompletedHandler:^(id<MTLCommandBuffer> command_buffer) {
+      if (command_buffer.status == MTLCommandBufferStatusCompleted) {
+        iree_status_t status = iree_hal_semaphore_list_signal(submission->signals,
+                                                              /*frontier=*/NULL);
+        if (!iree_status_is_ok(status)) {
+          iree_hal_semaphore_list_fail(submission->signals, status);
+        }
+      } else {
+        iree_hal_semaphore_list_fail(
+            submission->signals,
+            iree_make_status(IREE_STATUS_INTERNAL, "Metal command buffer failed (status %d)",
+                             (int)command_buffer.status));
+      }
+      iree_hal_metal_submission_release(submission);
+    }];
+    [submission->command_buffer commit];
+    iree_hal_metal_device_advance_frontier(submission->device);
+  }
+  iree_hal_metal_submission_release(submission);
+}
+
+// Defer driver calls and cancellation to the notification queue: semaphore
+// callbacks must not take driver locks. Registration keeps its own reference
+// and publishes completion before a worker can cancel any timepoint.
+static void iree_hal_metal_submission_schedule(iree_hal_metal_submission_t* submission) {
+  if (!iree_atomic_load(&submission->registration_complete, iree_memory_order_acquire)) return;
+  if (iree_status_is_ok((iree_status_t)iree_atomic_load(&submission->failure_status,
+                                                        iree_memory_order_acquire)) &&
+      iree_atomic_load(&submission->remaining_waits, iree_memory_order_acquire) != 0) {
+    return;
+  }
+  int32_t expected = 0;
+  if (iree_atomic_compare_exchange_strong(&submission->scheduled, &expected, 1,
+                                          iree_memory_order_acq_rel, iree_memory_order_relaxed)) {
+    iree_atomic_ref_count_inc(&submission->ref_count);
+    dispatch_async(submission->device->semaphore_notification_queue, ^{
+      iree_hal_metal_submission_commit(submission);
+    });
+  }
+}
+
+static void iree_hal_metal_submission_wait_resolved(void* user_data,
+                                                    iree_async_semaphore_timepoint_t* timepoint,
+                                                    iree_status_t status) {
+  (void)timepoint;
+  iree_hal_metal_submission_t* submission = user_data;
+  if (!iree_status_is_ok(status)) {
+    intptr_t expected = 0;
+    if (!iree_atomic_compare_exchange_strong(&submission->failure_status, &expected,
+                                             (intptr_t)status, iree_memory_order_acq_rel,
+                                             iree_memory_order_relaxed)) {
+      iree_status_free(status);
+    }
+  }
+  iree_atomic_fetch_sub(&submission->remaining_waits, 1, iree_memory_order_acq_rel);
+  iree_hal_metal_submission_schedule(submission);
+  iree_hal_metal_submission_release(submission);
 }
 
 static iree_status_t iree_hal_metal_device_queue_execute(
@@ -558,17 +660,9 @@ static iree_status_t iree_hal_metal_device_queue_execute(
   IREE_RETURN_AND_END_ZONE_IF_ERROR(
       z0, iree_hal_resource_set_allocate(&device->block_pool, &resource_set));
 
-  // Put the full semaphore list into a resource set, which retains them--we will need to access
-  // them until the command buffer completes.
-  iree_status_t status = iree_hal_resource_set_insert(resource_set, wait_semaphore_list.count,
-                                                      wait_semaphore_list.semaphores);
-  if (iree_status_is_ok(status)) {
-    status = iree_hal_resource_set_insert(resource_set, signal_semaphore_list.count,
-                                          signal_semaphore_list.semaphores);
-  }
-  if (iree_status_is_ok(status)) {
-    status = iree_hal_metal_wait_host_semaphores(wait_semaphore_list);
-  }
+  // The submission owns cloned semaphore lists; this set retains the native
+  // command buffer and its recorded buffer resources.
+  iree_status_t status = iree_ok_status();
 
   // Translate deferred command buffers into real Metal command buffers.
   // We do this prior to beginning execution so that if we fail we don't leave the system in an
@@ -595,97 +689,79 @@ static iree_status_t iree_hal_metal_device_queue_execute(
     iree_hal_command_buffer_release(direct_command_buffer);  // retained in resource set
   }
 
-  // Clone the signal semaphore list onto the heap for the completion handler.
-  // The caller's arrays may be stack-allocated and will not survive until GPU
-  // completion.
-  iree_hal_semaphore_list_t signal_list_clone = iree_hal_semaphore_list_empty();
-  iree_allocator_t host_allocator = device->host_allocator;
+  iree_hal_metal_submission_t* submission = NULL;
+  iree_host_size_t submission_size = 0;
   if (iree_status_is_ok(status)) {
-    status =
-        iree_hal_semaphore_list_clone(&signal_semaphore_list, host_allocator, &signal_list_clone);
+    if (wait_semaphore_list.count >= INT32_MAX ||
+        !iree_host_size_checked_mul_add(sizeof(*submission), wait_semaphore_list.count,
+                                        sizeof(iree_async_semaphore_timepoint_t),
+                                        &submission_size)) {
+      status = iree_make_status(IREE_STATUS_OUT_OF_RANGE, "too many Metal submission waits");
+    } else {
+      status = iree_allocator_malloc(device->host_allocator, submission_size, (void**)&submission);
+    }
   }
-
+  if (iree_status_is_ok(status)) {
+    memset(submission, 0, submission_size);
+    iree_atomic_ref_count_init(&submission->ref_count);
+    submission->device = device;
+    iree_hal_device_retain(base_device);
+    submission->resources = resource_set;
+    iree_atomic_store(&submission->remaining_waits, (int32_t)wait_semaphore_list.count,
+                      iree_memory_order_relaxed);
+    status = iree_hal_semaphore_list_clone(&wait_semaphore_list, device->host_allocator,
+                                           &submission->waits);
+    if (iree_status_is_ok(status)) {
+      status = iree_hal_semaphore_list_clone(&signal_semaphore_list, device->host_allocator,
+                                             &submission->signals);
+    }
+  }
   if (iree_status_is_ok(status)) {
     @autoreleasepool {
-      // Encode native waits; HOST_ONLY waits have already completed.
-      if (wait_semaphore_list.count > 0) {
-        id<MTLCommandBuffer> wait_command_buffer = [device->queue
-            commandBufferWithDescriptor:device->command_buffer_descriptor];  // autoreleased
-        for (iree_host_size_t i = 0; i < wait_semaphore_list.count; ++i) {
-          if (!iree_hal_metal_shared_event_isa(wait_semaphore_list.semaphores[i])) continue;
-          id<MTLSharedEvent> handle =
-              iree_hal_metal_shared_event_handle(wait_semaphore_list.semaphores[i]);
-          [wait_command_buffer encodeWaitForEvent:handle
-                                            value:wait_semaphore_list.payload_values[i]];
-        }
-        [wait_command_buffer commit];
-      }
-
-      // Then commit all recorded compute command buffers, except the last one, which we will patch
-      // up with semaphore signaling.
-      id<MTLCommandBuffer> signal_command_buffer = nil;
-      if (direct_command_buffer) {
-        // NOTE: translation happens above such that we always know these are direct command
-        // buffers.
-        //
-        // TODO(indirect-cmd): support indirect command buffers and switch here, or only use
-        // indirect command buffers and assume that instead.
-        id<MTLCommandBuffer> handle =
-            iree_hal_metal_direct_command_buffer_handle(direct_command_buffer);
-        signal_command_buffer = handle;
-      }
-      if (signal_command_buffer == nil) {
-        signal_command_buffer = [device->queue
-            commandBufferWithDescriptor:device->command_buffer_descriptor];  // autoreleased
-      }
-
-      // Encode device-side signals for Metal events. The completion handler
-      // signals both native and foreign semaphores through HAL.
-      for (iree_host_size_t i = 0; i < signal_list_clone.count; ++i) {
-        if (!iree_hal_metal_shared_event_isa(signal_list_clone.semaphores[i])) continue;
-        id<MTLSharedEvent> handle =
-            iree_hal_metal_shared_event_handle(signal_list_clone.semaphores[i]);
-        [signal_command_buffer encodeSignalEvent:handle value:signal_list_clone.payload_values[i]];
-      }
-
-      // Retain the device to keep the block pool alive past the resource set.
-      iree_hal_device_retain(base_device);
-      [signal_command_buffer addCompletedHandler:^(id<MTLCommandBuffer> cb) {
-        // Advance HAL timelines and dispatch waiting timepoints. Metal events
-        // already have their hardware values; foreign semaphores are signaled
-        // here on the host.
-        if (cb.status == MTLCommandBufferStatusCompleted) {
-          iree_status_t signal_status = iree_hal_semaphore_list_signal(signal_list_clone,
-                                                                       /*frontier=*/NULL);
-          if (IREE_UNLIKELY(!iree_status_is_ok(signal_status))) {
-            // Each timeline value must be signaled exactly once. Signal failure
-            // indicates a structural error — fail all semaphores so waiters get
-            // a proper diagnostic.
-            iree_hal_semaphore_list_fail(signal_list_clone, signal_status);
+      id<MTLCommandBuffer> handle =
+          direct_command_buffer
+              ? iree_hal_metal_direct_command_buffer_handle(direct_command_buffer)
+              : [device->queue commandBufferWithDescriptor:device->command_buffer_descriptor];
+      if (handle == nil) {
+        status = iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                                  "could not create Metal submission command buffer");
+      } else {
+        submission->command_buffer = [handle retain];
+        for (iree_host_size_t i = 0; i < signal_semaphore_list.count; ++i) {
+          // Host-only semaphores are signalled by the completion handler.
+          if (iree_hal_metal_shared_event_isa(signal_semaphore_list.semaphores[i])) {
+            id<MTLSharedEvent> event =
+                iree_hal_metal_shared_event_handle(signal_semaphore_list.semaphores[i]);
+            [handle encodeSignalEvent:event value:signal_semaphore_list.payload_values[i]];
           }
-        } else {
-          // GPU command buffer failed — fail all signal semaphores so waiters
-          // get a proper error instead of timing out.
-          iree_hal_semaphore_list_fail(
-              signal_list_clone,
-              iree_make_status(IREE_STATUS_INTERNAL, "Metal command buffer failed (status %d)",
-                               (int)cb.status));
         }
-        iree_hal_semaphore_list_free(signal_list_clone, host_allocator);
-        // Release all retained resources, then the device handle separately
-        // to avoid destroying the block pool before the resource set is done.
-        iree_hal_resource_set_free(resource_set);
-        iree_hal_device_release(base_device);
-      }];
-      [signal_command_buffer commit];
-      iree_hal_metal_device_advance_frontier(device);
+      }
+    }
+  }
+  if (!iree_status_is_ok(status)) {
+    iree_hal_semaphore_list_fail(signal_semaphore_list, iree_status_clone(status));
+    if (submission) {
+      iree_hal_metal_submission_release(submission);
+    } else {
+      iree_hal_resource_set_free(resource_set);
     }
   } else {
-    // Fail all signal semaphores so downstream waiters see the error instead
-    // of hanging indefinitely.
-    iree_hal_semaphore_list_fail(signal_semaphore_list, iree_status_clone(status));
-    iree_hal_semaphore_list_free(signal_list_clone, host_allocator);
-    iree_hal_resource_set_free(resource_set);
+    for (iree_host_size_t i = 0; i < submission->waits.count; ++i) {
+      iree_async_semaphore_timepoint_t* wait = &submission->timepoints[i];
+      wait->callback = iree_hal_metal_submission_wait_resolved;
+      wait->user_data = submission;
+      iree_atomic_ref_count_inc(&submission->ref_count);
+      iree_status_t wait_status = iree_async_semaphore_acquire_timepoint(
+          (iree_async_semaphore_t*)submission->waits.semaphores[i],
+          submission->waits.payload_values[i], wait);
+      if (!iree_status_is_ok(wait_status)) {
+        // An unsuccessful registration transfers no timepoint ownership.
+        iree_hal_metal_submission_wait_resolved(submission, wait, wait_status);
+      }
+    }
+    iree_atomic_store(&submission->registration_complete, 1, iree_memory_order_release);
+    iree_hal_metal_submission_schedule(submission);
+    iree_hal_metal_submission_release(submission);
   }
 
   IREE_TRACE_ZONE_END(z0);
@@ -694,7 +770,7 @@ static iree_status_t iree_hal_metal_device_queue_execute(
 
 static iree_status_t iree_hal_metal_device_queue_flush(iree_hal_device_t* base_device,
                                                        iree_hal_queue_affinity_t queue_affinity) {
-  // Nothing to do for now given we immediately release workload to the GPU on queue execute.
+  // Ready submissions are dispatched automatically when their prerequisites resolve.
   return iree_ok_status();
 }
 

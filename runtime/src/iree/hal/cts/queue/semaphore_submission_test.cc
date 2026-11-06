@@ -957,6 +957,55 @@ TEST_P(SemaphoreSubmissionTest, PropagateFailSignal) {
   iree_hal_command_buffer_release(command_buffer);
 }
 
+// Keep this regression independent of multi-queue topology support. Both an
+// already failed wait and a failure after admission must suppress the write.
+class FailedWaitSubmissionTest : public CtsTestBase<> {};
+
+TEST_P(FailedWaitSubmissionTest, FailedWaitSuppressesBufferWrite) {
+  for (bool fail_before_submit : {false, true}) {
+    SCOPED_TRACE(fail_before_submit);
+    Ref<iree_hal_buffer_t> output;
+    IREE_ASSERT_OK(CreateZeroedDeviceBuffer(sizeof(uint32_t), output.out()));
+    Ref<iree_hal_command_buffer_t> command_buffer;
+    IREE_ASSERT_OK(iree_hal_command_buffer_create(
+        device_, IREE_HAL_COMMAND_BUFFER_MODE_ONE_SHOT,
+        IREE_HAL_COMMAND_CATEGORY_TRANSFER, IREE_HAL_QUEUE_AFFINITY_ANY,
+        /*binding_capacity=*/0, command_buffer.out()));
+    IREE_ASSERT_OK(iree_hal_command_buffer_begin(command_buffer));
+    uint32_t pattern = 0xA55A1337u;
+    IREE_ASSERT_OK(iree_hal_command_buffer_fill_buffer(
+        command_buffer, iree_hal_make_buffer_ref(output, 0, sizeof(pattern)),
+        &pattern, sizeof(pattern), IREE_HAL_FILL_FLAG_NONE));
+    IREE_ASSERT_OK(iree_hal_command_buffer_end(command_buffer));
+    SemaphoreList wait(device_, {0}, {1});
+    SemaphoreList signal(device_, {0}, {1});
+    if (fail_before_submit) {
+      iree_hal_semaphore_fail(
+          wait.semaphores[0],
+          iree_make_status(IREE_STATUS_CANCELLED, "failed prerequisite"));
+    }
+    iree_status_t submitted = iree_hal_device_queue_execute(
+        device_, IREE_HAL_QUEUE_AFFINITY_ANY, wait, signal, command_buffer,
+        iree_hal_buffer_binding_table_empty(), IREE_HAL_EXECUTE_FLAG_NONE);
+    if (!fail_before_submit) {
+      iree_hal_semaphore_fail(
+          wait.semaphores[0],
+          iree_make_status(IREE_STATUS_CANCELLED, "failed prerequisite"));
+    }
+    if (!iree_status_is_ok(submitted)) {
+      IREE_EXPECT_STATUS_IS(IREE_STATUS_CANCELLED, submitted);
+    }
+    IREE_EXPECT_STATUS_IS(
+        IREE_STATUS_CANCELLED,
+        iree_hal_semaphore_list_wait(signal, iree_make_timeout_ms(5000),
+                                     IREE_ASYNC_WAIT_FLAG_NONE));
+    EXPECT_THAT(ReadBufferData<uint32_t>(output), ::testing::Each(0u));
+  }
+}
+
+CTS_REGISTER_TEST_SUITE_WITH_TAGS(FailedWaitSubmissionTest, {"async_queue"},
+                                  {});
+
 // Requires "async_queue" because most tests submit work that waits on
 // semaphores signaled after queue_execute returns. Synchronous drivers
 // (local_sync) would deadlock on the inline wait.
