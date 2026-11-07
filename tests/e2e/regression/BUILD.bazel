@@ -278,3 +278,10 @@ iree_check_single_backend_test_suite(
     ],
     target_backend = "vmvx",
 )
+
+iree_check_single_backend_test_suite(
+    name = "check_regression_metal_trigonometry",
+    srcs = ["metal_trigonometry.mlir"],
+    driver = "metal",
+    target_backend = "metal-spirv",
+)

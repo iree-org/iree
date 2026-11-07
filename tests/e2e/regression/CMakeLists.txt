@@ -294,6 +294,17 @@ iree_check_single_backend_test_suite(
     "--iree-vmvx-enable-microkernels"
 )
 
+iree_check_single_backend_test_suite(
+  NAME
+    check_regression_metal_trigonometry
+  SRCS
+    "metal_trigonometry.mlir"
+  TARGET_BACKEND
+    "metal-spirv"
+  DRIVER
+    "metal"
+)
+
 ### BAZEL_TO_CMAKE_PRESERVES_ALL_CONTENT_BELOW_THIS_LINE ###
 
 if(IREE_HAL_DRIVER_HIP AND IREE_ROCM_TEST_TARGET_CHIP MATCHES "^gfx1250")

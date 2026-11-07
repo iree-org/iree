@@ -414,3 +414,79 @@ func.func @roundeven_expanded_without_target(%arg0: f32) -> f32 {
   %0 = math.roundeven %arg0 : f32
   return %0 : f32
 }
+
+// -----
+
+// CHECK-LABEL: @native_metal_trigonometry
+// CHECK-SAME: %[[X:.*]]: f32
+func.func @native_metal_trigonometry(%x: f32) -> (f32, f32) attributes {
+  hal.executable.target = #hal.executable.target<"metal-spirv", "metal-msl-fb", {}>
+} {
+  // CHECK: %[[SIN:.*]] = math.sin %[[X]] : f32
+  // CHECK: %[[COS:.*]] = math.cos %[[X]] : f32
+  // CHECK: return %[[SIN]], %[[COS]] : f32, f32
+  %sin = math.sin %x : f32
+  %cos = math.cos %x : f32
+  return %sin, %cos : f32, f32
+}
+
+// -----
+
+// CHECK-LABEL: @native_metal_sin_f16
+// CHECK-SAME: %[[X:.*]]: vector<4xf16>
+func.func @native_metal_sin_f16(%x: vector<4xf16>) -> vector<4xf16> attributes {
+  hal.executable.target = #hal.executable.target<"metal-spirv", "metal-msl-fb", {}>
+} {
+  // CHECK: %[[EXT:.*]] = arith.extf %[[X]] : vector<4xf16> to vector<4xf32>
+  // CHECK: %[[SIN:.*]] = math.sin %[[EXT]] : vector<4xf32>
+  // CHECK: %[[SIN16:.*]] = arith.truncf %[[SIN]] : vector<4xf32> to vector<4xf16>
+  // CHECK: return %[[SIN16]] : vector<4xf16>
+  %sin = math.sin %x : vector<4xf16>
+  return %sin : vector<4xf16>
+}
+
+// -----
+
+// CHECK-LABEL: @native_metal_cos_f16
+// CHECK-SAME: %[[X:.*]]: vector<4xf16>
+func.func @native_metal_cos_f16(%x: vector<4xf16>) -> vector<4xf16> attributes {
+  hal.executable.target = #hal.executable.target<"metal-spirv", "metal-msl-fb", {}>
+} {
+  // CHECK: %[[EXT:.*]] = arith.extf %[[X]] : vector<4xf16> to vector<4xf32>
+  // CHECK: %[[COS:.*]] = math.cos %[[EXT]] : vector<4xf32>
+  // CHECK: %[[COS16:.*]] = arith.truncf %[[COS]] : vector<4xf32> to vector<4xf16>
+  // CHECK: return %[[COS16]] : vector<4xf16>
+  %cos = math.cos %x : vector<4xf16>
+  return %cos : vector<4xf16>
+}
+
+// -----
+
+// CHECK-LABEL: @approximate_metal_exp
+func.func @approximate_metal_exp(%x: f32) -> f32 attributes {
+  hal.executable.target = #hal.executable.target<"metal-spirv", "metal-msl-fb", {}>
+} {
+  // CHECK-NOT: math.exp
+  // CHECK: math.fma
+  // CHECK-NOT: math.exp
+  // CHECK: return
+  %result = math.exp %x : f32
+  return %result : f32
+}
+
+// -----
+
+// CHECK-LABEL: @approximate_vulkan_trigonometry
+func.func @approximate_vulkan_trigonometry(%x: f32) -> (f32, f32) attributes {
+  hal.executable.target = #hal.executable.target<"vulkan-spirv", "vulkan-spirv-fb", {}>
+} {
+  // CHECK-NOT: math.sin
+  // CHECK-NOT: math.cos
+  // CHECK: math.fma
+  // CHECK-NOT: math.sin
+  // CHECK-NOT: math.cos
+  // CHECK: return
+  %sin = math.sin %x : f32
+  %cos = math.cos %x : f32
+  return %sin, %cos : f32, f32
+}

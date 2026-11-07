@@ -93,8 +93,22 @@ static bool predicateF32Cast(StringRef name,
       name);
 }
 
+static bool
+shouldUseNativeMetalTrigonometry(StringRef name,
+                                 IREE::HAL::ExecutableTargetAttr target) {
+  // The polynomial range reduction loses accuracy for large finite arguments.
+  // Keep these operations for the precise native Metal functions instead.
+  return target && target.getBackend().getValue() == "metal-spirv" &&
+         llvm::is_contained(
+             {math::SinOp::getOperationName(), math::CosOp::getOperationName()},
+             name);
+}
+
 static bool predicateApprox(StringRef name,
                             IREE::HAL::ExecutableTargetAttr target) {
+  if (shouldUseNativeMetalTrigonometry(name, target)) {
+    return false;
+  }
   if (isROCMBackend(target)) {
     // On ROCm, we do not need most rewrites as we can generally bottom out on
     // either device library functions, or handling of intrinsics in AMDGPU.
