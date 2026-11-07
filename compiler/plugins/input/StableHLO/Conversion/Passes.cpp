@@ -49,8 +49,8 @@ void buildStableHLOInputConversionPassPipelineImpl(
   // If the input is StableHLO, this pass is considered a NOP.
   passManager.addPass(stablehlo::createCheckVHLOStableHloMixUsage());
   ::mlir::stablehlo::createStablehloDeserializePipeline(passManager);
-  // Reject explicit accuracy requests before registry rewrites can discard
-  // unused operations, even when no registry target matches.
+  // Reject explicit accuracy requests before normalisation or registry rewrites
+  // can discard the attribute, even when no registry target matches.
   passManager.addNestedPass<func::FuncOp>(createReportResultAccuracyPass());
   passManager.addPass(createFlattenPublicTupleSignatures());
   TargetRegistry torchTargets;

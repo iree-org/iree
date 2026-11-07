@@ -48,3 +48,25 @@ func.func @other_dialect_metadata(%x: tensor<3x5xf32>) -> tensor<3x5xf32> {
   %sum = arith.addf %x, %x {result_accuracy = #stablehlo.result_accuracy<mode = #stablehlo.result_accuracy_mode<HIGHEST>>} : tensor<3x5xf32>
   return %sum : tensor<3x5xf32>
 }
+
+
+// -----
+
+// Deprecated dot normalisation discards unknown attributes. Diagnose the live
+// operation's request before replacing it with dot_general.
+func.func @highest_on_legacy_dot(%lhs: tensor<2x3xf32>, %rhs: tensor<3x4xf32>) -> tensor<2x4xf32> {
+  // expected-error @+1 {{result_accuracy HIGHEST is not supported}}
+  %r = stablehlo.dot %lhs, %rhs {result_accuracy = #stablehlo.result_accuracy<mode = #stablehlo.result_accuracy_mode<HIGHEST>>} : (tensor<2x3xf32>, tensor<3x4xf32>) -> tensor<2x4xf32>
+  return %r : tensor<2x4xf32>
+}
+
+// -----
+
+// CHECK-LABEL: @default_on_legacy_dot
+// CHECK: stablehlo.dot
+// PIPELINE-LABEL: @default_on_legacy_dot
+// PIPELINE: linalg.matmul
+func.func @default_on_legacy_dot(%lhs: tensor<2x3xf32>, %rhs: tensor<3x4xf32>) -> tensor<2x4xf32> {
+  %r = stablehlo.dot %lhs, %rhs {result_accuracy = #stablehlo.result_accuracy<mode = #stablehlo.result_accuracy_mode<DEFAULT>>} : (tensor<2x3xf32>, tensor<3x4xf32>) -> tensor<2x4xf32>
+  return %r : tensor<2x4xf32>
+}
