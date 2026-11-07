@@ -411,6 +411,7 @@ endfunction()
 #       TARGET_BACKENDS argument (due to cmake limitations they are separate list
 #       arguments). The lengths must exactly match. If no backends or drivers are
 #       specified, a test will be generated for every supported pair.
+#   COMPILER_FLAGS: additional flags passed to every backend's compiler invocation.
 #   RUNNER_ARGS: additional args to pass to the underlying iree-check-module tests. The
 #       driver and input file are passed automatically. To use different args per
 #       test, create a separate suite or iree_check_test.
@@ -437,7 +438,7 @@ function(iree_check_test_suite)
     _RULE
     ""
     "NAME;INPUT_TYPE;WILL_FAIL"
-    "SRCS;TARGET_BACKENDS;DRIVERS;RUNNER_ARGS;LABELS;TARGET_CPU_FEATURES_VARIANTS;TIMEOUT"
+    "SRCS;TARGET_BACKENDS;DRIVERS;COMPILER_FLAGS;RUNNER_ARGS;LABELS;TARGET_CPU_FEATURES_VARIANTS;TIMEOUT"
     ${ARGN}
   )
 
