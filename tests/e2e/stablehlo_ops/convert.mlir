@@ -128,3 +128,15 @@ func.func @f32_bf16_round_trip() {
   check.expect_eq_const(%wide, dense<256.0> : tensor<f32>) : tensor<f32>
   return
 }
+
+// Fractional values must truncate toward zero before the VM's rounding casts.
+func.func @float_to_integer_truncates_toward_zero() {
+  %input = util.unfoldable_constant dense<[1.9, -1.9, 0.9, -0.9]> : tensor<4xf32>
+  %signed = stablehlo.convert %input : (tensor<4xf32>) -> tensor<4xi32>
+  check.expect_eq_const(%signed, dense<[1, -1, 0, 0]> : tensor<4xi32>) : tensor<4xi32>
+  %nonnegative = util.unfoldable_constant dense<[1.9, 0.9, -0.9]> : tensor<3xf32>
+  %unsigned_typed = stablehlo.convert %nonnegative : (tensor<3xf32>) -> tensor<3xui32>
+  %unsigned = stablehlo.bitcast_convert %unsigned_typed : (tensor<3xui32>) -> tensor<3xi32>
+  check.expect_eq_const(%unsigned, dense<[1, 0, 0]> : tensor<3xi32>) : tensor<3xi32>
+  return
+}

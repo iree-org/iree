@@ -5,6 +5,10 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 #include "iree/compiler/Dialect/LinalgExt/IR/LinalgExtInterfaces.h"
+
+#include <functional>
+#include <limits>
+
 #include "iree/compiler/Dialect/LinalgExt/IR/LinalgExtOps.h"
 #include "iree/compiler/Dialect/LinalgExt/Utils/IndexingUtils.h"
 #include "iree/compiler/Dialect/LinalgExt/Utils/Utils.h"
@@ -22,6 +26,7 @@
 #include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "mlir/IR/IRMapping.h"
 #include "mlir/IR/OpDefinition.h"
+#include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Interfaces/ValueBoundsOpInterface.h"
 
 #define DEBUG_TYPE "linalg-ext-tiling"
@@ -453,8 +458,174 @@ LogicalResult ScatterOp::generateScalarImplementation(OpBuilder &b,
 }
 
 //===----------------------------------------------------------------------===//
-// GeneralScatterOp
+// GeneralSelectAndScatterOp
 //===----------------------------------------------------------------------===//
+
+// A static partition into complete, disjoint windows needs no shared output
+// updates. Restrict this path to pure scalar regions so bufferization cannot
+// introduce captured tensor accesses that change the independence proof.
+static bool supportsDisjointWindowTiling(GeneralSelectAndScatterOp op) {
+  auto operandType = cast<ShapedType>(op.getOperand().getType());
+  auto sourceType = cast<ShapedType>(op.getSource().getType());
+  auto outputType = cast<ShapedType>(op.getOutput().getType());
+  if (!operandType.hasStaticShape() || !sourceType.hasStaticShape() ||
+      !outputType.hasStaticShape()) {
+    return false;
+  }
+  for (int64_t dim = 0; dim < operandType.getRank(); ++dim) {
+    int64_t window = op.getWindowDimensions()[dim];
+    if (window != op.getWindowStrides()[dim] || op.getPaddingLow()[dim] != 0 ||
+        op.getPaddingHigh()[dim] != 0 ||
+        operandType.getDimSize(dim) % window != 0) {
+      return false;
+    }
+  }
+  auto isScalar = [](Type type) { return !isa<ShapedType>(type); };
+  for (Region &region : op->getRegions()) {
+    WalkResult result = region.walk([isScalar](Operation *nested) {
+      if (!isMemoryEffectFree(nested) ||
+          !llvm::all_of(nested->getOperandTypes(), isScalar) ||
+          !llvm::all_of(nested->getResultTypes(), isScalar)) {
+        return WalkResult::interrupt();
+      }
+      return WalkResult::advance();
+    });
+    if (result.wasInterrupted()) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// Complete windows map source tiles to equally shaped operand/output blocks.
+static void buildDisjointWindowTileBounds(
+    OpBuilder &builder, Location loc, ArrayRef<int64_t> windows,
+    ArrayRef<OpFoldResult> offsets, ArrayRef<OpFoldResult> sizes,
+    SmallVectorImpl<OpFoldResult> &operandOffsets,
+    SmallVectorImpl<OpFoldResult> &operandSizes) {
+  AffineExpr index = getAffineDimExpr(0, builder.getContext());
+  for (auto [dim, window] : llvm::enumerate(windows)) {
+    AffineMap scale = AffineMap::get(1, 0, index * window);
+    operandOffsets.push_back(affine::makeComposedFoldedAffineApply(
+        builder, loc, scale, offsets[dim]));
+    operandSizes.push_back(
+        affine::makeComposedFoldedAffineApply(builder, loc, scale, sizes[dim]));
+  }
+}
+
+SmallVector<utils::IteratorType>
+GeneralSelectAndScatterOp::getLoopIteratorTypes() {
+  utils::IteratorType iterator = supportsDisjointWindowTiling(*this)
+                                     ? utils::IteratorType::parallel
+                                     : utils::IteratorType::reduction;
+  return SmallVector<utils::IteratorType>(
+      cast<ShapedType>(getSource().getType()).getRank(), iterator);
+}
+
+SmallVector<Range>
+GeneralSelectAndScatterOp::getIterationDomain(OpBuilder &builder) {
+  Location loc = getLoc();
+  OpFoldResult zero = builder.getIndexAttr(0);
+  OpFoldResult one = builder.getIndexAttr(1);
+  SmallVector<Range> ranges;
+  auto updateRank = cast<ShapedType>(getSource().getType()).getRank();
+  for (int64_t dim = 0; dim < updateRank; ++dim) {
+    ranges.push_back(Range{zero, getDim(builder, loc, getSource(), dim), one});
+  }
+  return ranges;
+}
+
+FailureOr<TilingResult> GeneralSelectAndScatterOp::getTiledImplementation(
+    OpBuilder &builder, ArrayRef<OpFoldResult> offsets,
+    ArrayRef<OpFoldResult> sizes) {
+  // Overlapping or otherwise unpartitioned windows require the full source
+  // domain and output. A complete disjoint partition may slice both together.
+  auto updateRank = cast<ShapedType>(getSource().getType()).getRank();
+  if (offsets.size() != updateRank || sizes.size() != updateRank) {
+    return failure();
+  }
+  Location loc = getLoc();
+  if (supportsDisjointWindowTiling(*this)) {
+    SmallVector<OpFoldResult> operandOffsets, operandSizes;
+    buildDisjointWindowTileBounds(builder, loc, getWindowDimensions(), offsets,
+                                  sizes, operandOffsets, operandSizes);
+    SmallVector<OpFoldResult> strides(updateRank, builder.getIndexAttr(1));
+    Operation *operandSlice = getSlice(builder, loc, getOperand(),
+                                       operandOffsets, operandSizes, strides);
+    Operation *sourceSlice =
+        getSlice(builder, loc, getSource(), offsets, sizes, strides);
+    Operation *outputSlice = getSlice(builder, loc, getOutput(), operandOffsets,
+                                      operandSizes, strides);
+    SmallVector<Type> resultTypes;
+    if (getNumResults()) {
+      resultTypes.push_back(outputSlice->getResult(0).getType());
+    }
+    Operation *tiled = mlir::clone(builder, getOperation(), resultTypes,
+                                   ValueRange{operandSlice->getResult(0),
+                                              sourceSlice->getResult(0),
+                                              outputSlice->getResult(0)});
+    return TilingResult{{tiled},
+                        SmallVector<Value>(tiled->getResults()),
+                        {operandSlice, sourceSlice, outputSlice}};
+  }
+
+  for (int64_t dim = 0; dim < updateRank; ++dim) {
+    auto offset = getConstantIntValue(offsets[dim]);
+    auto size = getConstantIntValue(sizes[dim]);
+    int64_t staticExtent =
+        cast<ShapedType>(getSource().getType()).getDimSize(dim);
+    OpFoldResult extent = getDim(builder, loc, getSource(), dim);
+    if (!offset || *offset != 0 ||
+        (staticExtent != ShapedType::kDynamic
+             ? (!size || *size != staticExtent)
+             : !isEqualConstantIntOrValue(sizes[dim], extent))) {
+      return failure();
+    }
+  }
+  Operation *tiledOp = builder.clone(*getOperation());
+  return TilingResult{{tiledOp}, SmallVector<Value>(tiledOp->getResults()), {}};
+}
+
+LogicalResult GeneralSelectAndScatterOp::getResultTilePosition(
+    OpBuilder &builder, unsigned resultNumber, ArrayRef<OpFoldResult> offsets,
+    ArrayRef<OpFoldResult> sizes, SmallVector<OpFoldResult> &resultOffsets,
+    SmallVector<OpFoldResult> &resultSizes) {
+  if (resultNumber >= getNumResults()) {
+    return failure();
+  }
+  resultOffsets.clear();
+  resultSizes.clear();
+  if (supportsDisjointWindowTiling(*this)) {
+    int64_t rank = cast<ShapedType>(getSource().getType()).getRank();
+    if (offsets.size() != rank || sizes.size() != rank) {
+      return failure();
+    }
+    buildDisjointWindowTileBounds(builder, getLoc(), getWindowDimensions(),
+                                  offsets, sizes, resultOffsets, resultSizes);
+    return success();
+  }
+
+  auto resultType = cast<ShapedType>(getResults()[resultNumber].getType());
+  for (int64_t dim = 0; dim < resultType.getRank(); ++dim) {
+    resultOffsets.push_back(builder.getIndexAttr(0));
+    resultSizes.push_back(getDim(builder, getLoc(), getOutput(), dim));
+  }
+  return success();
+}
+
+LogicalResult GeneralSelectAndScatterOp::getIterationDomainTileFromOperandTiles(
+    OpBuilder &, ArrayRef<unsigned>, ArrayRef<SmallVector<OpFoldResult>>,
+    ArrayRef<SmallVector<OpFoldResult>>, SmallVectorImpl<OpFoldResult> &,
+    SmallVectorImpl<OpFoldResult> &) {
+  return failure();
+}
+
+FailureOr<TilingResult>
+GeneralSelectAndScatterOp::getTiledImplementationFromOperandTiles(
+    OpBuilder &, ArrayRef<unsigned>, ArrayRef<SmallVector<OpFoldResult>>,
+    ArrayRef<SmallVector<OpFoldResult>>) {
+  return failure();
+}
 
 SmallVector<utils::IteratorType> GeneralScatterOp::getLoopIteratorTypes() {
   // Use a sequential update schedule because expanded window coordinates may
@@ -549,6 +720,150 @@ GeneralScatterOp::getTiledImplementationFromOperandTiles(
     OpBuilder &, ArrayRef<unsigned>, ArrayRef<SmallVector<OpFoldResult>>,
     ArrayRef<SmallVector<OpFoldResult>>) {
   return failure();
+}
+
+LogicalResult GeneralSelectAndScatterOp::generateScalarImplementation(
+    OpBuilder &b, Location loc, ValueRange ivs) {
+  int64_t rank = cast<ShapedType>(getOperand().getType()).getRank();
+  if (ivs.size() != rank) {
+    return failure();
+  }
+  Type wideType = b.getI64Type();
+  auto constant = [&](uint64_t value) -> Value {
+    return arith::ConstantOp::create(
+        b, loc, b.getIntegerAttr(wideType, APInt(64, value)));
+  };
+  Value zero = constant(0);
+  Value one = constant(1);
+  Value zeroIndex = arith::ConstantIndexOp::create(b, loc, 0);
+  Value oneIndex = arith::ConstantIndexOp::create(b, loc, 1);
+  Value falseValue = arith::ConstantIntOp::create(b, loc, 0, 1);
+  Value trueValue = arith::ConstantIntOp::create(b, loc, 1, 1);
+  SmallVector<Value> lowerBounds, upperBounds;
+  for (int64_t dim = 0; dim < rank; ++dim) {
+    uint64_t stride = getWindowStrides()[dim];
+    int64_t padding = getPaddingLow()[dim];
+    int64_t window = getWindowDimensions()[dim];
+    Value sourceIndex = arith::IndexCastOp::create(b, loc, wideType, ivs[dim]);
+    Value extent = arith::IndexCastOp::create(
+        b, loc, wideType, memref::DimOp::create(b, loc, getOperand(), dim));
+    Value product =
+        arith::MulIOp::create(b, loc, sourceIndex, constant(stride));
+    Value valid = arith::CmpIOp::create(
+        b, loc, arith::CmpIPredicate::ule, sourceIndex,
+        constant(std::numeric_limits<uint64_t>::max() / stride));
+    Value extentNonzero =
+        arith::CmpIOp::create(b, loc, arith::CmpIPredicate::sgt, extent, zero);
+    valid = arith::AndIOp::create(b, loc, valid, extentNonzero);
+    if (padding >= 0) {
+      // These unsigned bounds remain representable even when their sum exceeds
+      // INT64_MAX.
+      Value upper = arith::SubIOp::create(
+          b, loc, arith::AddIOp::create(b, loc, constant(padding), extent),
+          one);
+      Value belowUpper = arith::CmpIOp::create(
+          b, loc, arith::CmpIPredicate::ule, product, upper);
+      int64_t lower = std::max<int64_t>(0, padding - window + 1);
+      Value aboveLower = arith::CmpIOp::create(
+          b, loc, arith::CmpIPredicate::uge, product, constant(lower));
+      valid = arith::AndIOp::create(
+          b, loc, valid, arith::AndIOp::create(b, loc, belowUpper, aboveLower));
+    } else {
+      Value end = arith::AddIOp::create(b, loc, extent, constant(padding));
+      Value endPositive =
+          arith::CmpIOp::create(b, loc, arith::CmpIPredicate::sgt, end, zero);
+      Value belowUpper =
+          arith::CmpIOp::create(b, loc, arith::CmpIPredicate::ule, product,
+                                arith::SubIOp::create(b, loc, end, one));
+      valid = arith::AndIOp::create(
+          b, loc, valid,
+          arith::AndIOp::create(b, loc, endPositive, belowUpper));
+    }
+    // Only an intersecting window has a representable signed start and positive
+    // end.
+    Value start = arith::SubIOp::create(b, loc, product, constant(padding));
+    Value lower = arith::SelectOp::create(
+        b, loc,
+        arith::CmpIOp::create(b, loc, arith::CmpIPredicate::sgt, start, zero),
+        start, zero);
+    Value end = arith::AddIOp::create(b, loc, start, constant(window));
+    Value upper = arith::SelectOp::create(
+        b, loc,
+        arith::CmpIOp::create(b, loc, arith::CmpIPredicate::ult, end, extent),
+        end, extent);
+    lower = arith::SelectOp::create(b, loc, valid, lower, zero);
+    upper = arith::SelectOp::create(b, loc, valid, upper, zero);
+    lowerBounds.push_back(
+        arith::IndexCastOp::create(b, loc, b.getIndexType(), lower));
+    upperBounds.push_back(
+        arith::IndexCastOp::create(b, loc, b.getIndexType(), upper));
+  }
+  auto cloneBody = [](OpBuilder &builder, Region &region, Value lhs,
+                      Value rhs) -> Value {
+    Block &body = region.front();
+    IRMapping mapping;
+    mapping.map(body.getArgument(0), lhs);
+    mapping.map(body.getArgument(1), rhs);
+    for (Operation &operation : body.without_terminator()) {
+      builder.clone(operation, mapping);
+    }
+    return mapping.lookupOrDefault(body.getTerminator()->getOperand(0));
+  };
+  SmallVector<Value> initialState{falseValue};
+  initialState.append(rank, zeroIndex);
+  SmallVector<Value> coordinates;
+  std::function<SmallVector<Value>(OpBuilder &, int64_t, ValueRange)> visit;
+  // Recursion is bounded by the operand rank. Keep the coordinates and loop
+  // state together so each nested builder observes only enclosing indices.
+  visit = [&](OpBuilder &builder, int64_t dim,
+              ValueRange state) -> SmallVector<Value> {
+    if (dim < rank) {
+      auto loop = scf::ForOp::create(
+          builder, loc, lowerBounds[dim], upperBounds[dim], oneIndex, state,
+          [&](OpBuilder &nested, Location nestedLoc, Value iv,
+              ValueRange arguments) {
+            coordinates.push_back(iv);
+            SmallVector<Value> result = visit(nested, dim + 1, arguments);
+            coordinates.pop_back();
+            scf::YieldOp::create(nested, nestedLoc, result);
+          });
+      return SmallVector<Value>(loop.getResults());
+    }
+    Value candidate =
+        memref::LoadOp::create(builder, loc, getOperand(), coordinates);
+    auto selected = scf::IfOp::create(
+        builder, loc, state.front(),
+        [&](OpBuilder &nested, Location nestedLoc) {
+          Value current = memref::LoadOp::create(
+              nested, nestedLoc, getOperand(), state.drop_front());
+          Value keep = cloneBody(nested, getSelect(), current, candidate);
+          scf::YieldOp::create(nested, nestedLoc, keep);
+        },
+        [&](OpBuilder &nested, Location nestedLoc) {
+          scf::YieldOp::create(nested, nestedLoc, falseValue);
+        });
+    SmallVector<Value> result{trueValue};
+    for (int64_t axis = 0; axis < rank; ++axis) {
+      result.push_back(
+          arith::SelectOp::create(builder, loc, selected.getResult(0),
+                                  state[axis + 1], coordinates[axis]));
+    }
+    return result;
+  };
+  SmallVector<Value> selected = visit(b, 0, initialState);
+  scf::IfOp::create(
+      b, loc, selected.front(), [&](OpBuilder &nested, Location nestedLoc) {
+        ValueRange destination = ValueRange(selected).drop_front();
+        Value current =
+            memref::LoadOp::create(nested, nestedLoc, getOutput(), destination);
+        Value source =
+            memref::LoadOp::create(nested, nestedLoc, getSource(), ivs);
+        Value result = cloneBody(nested, getScatter(), current, source);
+        memref::StoreOp::create(nested, nestedLoc, result, getOutput(),
+                                destination);
+        scf::YieldOp::create(nested, nestedLoc);
+      });
+  return success();
 }
 
 namespace {
@@ -5376,6 +5691,34 @@ void registerGroupMatmulTilingInterfaceExternalModel(MLIRContext *ctx) {
 
 void registerConcatOpTilingInterfaceExternalModel(MLIRContext *ctx) {
   tensor::ConcatOp::attachInterface<ConcatOpTilingExternalModel>(*ctx);
+}
+
+FailureOr<TilingResult> GeneralSelectAndScatterOp::getTiledImplementation(
+    OpBuilder &builder, ArrayRef<OpFoldResult> offsets,
+    ArrayRef<OpFoldResult> sizes, ArrayRef<mlir::InnerTileAlignment>) {
+  return getTiledImplementation(builder, offsets, sizes);
+}
+
+FailureOr<TilingResult>
+GeneralSelectAndScatterOp::getTiledImplementationFromOperandTiles(
+    OpBuilder &b, ArrayRef<unsigned> operandNumbers,
+    ArrayRef<SmallVector<OpFoldResult>> allOffsets,
+    ArrayRef<SmallVector<OpFoldResult>> allSizes,
+    ArrayRef<mlir::InnerTileAlignment>) {
+  return getTiledImplementationFromOperandTiles(b, operandNumbers, allOffsets,
+                                                allSizes);
+}
+
+LogicalResult GeneralSelectAndScatterOp::getIterationDomainTileFromOperandTiles(
+    OpBuilder &b, ArrayRef<unsigned> operandNumbers,
+    ArrayRef<SmallVector<OpFoldResult>> allOffsets,
+    ArrayRef<SmallVector<OpFoldResult>> allSizes,
+    SmallVectorImpl<OpFoldResult> &iterDomainOffsets,
+    SmallVectorImpl<OpFoldResult> &iterDomainSizes,
+    ArrayRef<mlir::InnerTileAlignment>) {
+  return getIterationDomainTileFromOperandTiles(b, operandNumbers, allOffsets,
+                                                allSizes, iterDomainOffsets,
+                                                iterDomainSizes);
 }
 
 } // namespace mlir::iree_compiler::IREE::LinalgExt

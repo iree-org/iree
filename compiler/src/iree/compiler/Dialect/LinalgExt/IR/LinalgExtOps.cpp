@@ -6,6 +6,8 @@
 
 #include "iree/compiler/Dialect/LinalgExt/IR/LinalgExtOps.h"
 
+#include <limits>
+
 #include "iree/compiler/Dialect/LinalgExt/IR/LinalgExtInterfaces.h"
 #include "iree/compiler/Dialect/LinalgExt/Utils/IndexingUtils.h"
 #include "iree/compiler/Dialect/LinalgExt/Utils/Utils.h"
@@ -528,6 +530,143 @@ SmallVector<AffineMap> ScatterOp::getIndexingMapsForOperands() {
 
 SmallVector<AffineMap> ScatterOp::getIndexingMapsForResults() {
   return {AffineMap(nullptr)};
+}
+
+//===----------------------------------------------------------------------===//
+// GeneralSelectAndScatterOp
+//===----------------------------------------------------------------------===//
+
+// A dimension whose windows all lie outside the operand makes every window
+// empty. Use wide arithmetic because padding and source offsets can exceed the
+// index range even when both tensor shapes are representable.
+static bool hasNoIntersectingWindows(GeneralSelectAndScatterOp op) {
+  auto operandType = cast<ShapedType>(op.getOperand().getType());
+  auto sourceType = cast<ShapedType>(op.getSource().getType());
+  if (hasNoElements(sourceType) || hasNoElements(operandType)) {
+    return true;
+  }
+  for (int64_t dim = 0; dim < operandType.getRank(); ++dim) {
+    if (operandType.isDynamicDim(dim) || sourceType.isDynamicDim(dim)) {
+      continue;
+    }
+    APInt firstStart = -APInt(128, op.getPaddingLow()[dim], true);
+    if (firstStart.sge(APInt(128, operandType.getDimSize(dim)))) {
+      return true;
+    }
+    APInt lastEnd = firstStart +
+                    APInt(128, sourceType.getDimSize(dim) - 1) *
+                        APInt(128, op.getWindowStrides()[dim]) +
+                    APInt(128, op.getWindowDimensions()[dim]);
+    if (lastEnd.sle(APInt(128, 0))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+LogicalResult
+GeneralSelectAndScatterOp::fold(FoldAdaptor adaptor,
+                                SmallVectorImpl<OpFoldResult> &results) {
+  if (!hasPureTensorSemantics() || !hasNoIntersectingWindows(*this)) {
+    return failure();
+  }
+  results.push_back(getOutput());
+  return success();
+}
+
+LogicalResult GeneralSelectAndScatterOp::verify() {
+  auto operandType = cast<ShapedType>(getOperand().getType());
+  auto sourceType = cast<ShapedType>(getSource().getType());
+  auto outputType = cast<ShapedType>(getOutput().getType());
+  bool tensorForm = isa<TensorType>(getOutput().getType());
+  if (isa<TensorType>(getOperand().getType()) != tensorForm ||
+      isa<TensorType>(getSource().getType()) != tensorForm ||
+      getNumResults() != (tensorForm ? 1 : 0)) {
+    return emitOpError("requires all tensor operands and one result, or all "
+                       "memref operands and no results");
+  }
+  if (tensorForm && getResult(0).getType() != getOutput().getType()) {
+    return emitOpError("result type must match output type");
+  }
+  int64_t rank = operandType.getRank();
+  if (sourceType.getRank() != rank || outputType.getRank() != rank ||
+      static_cast<int64_t>(getWindowDimensions().size()) != rank ||
+      static_cast<int64_t>(getWindowStrides().size()) != rank ||
+      static_cast<int64_t>(getPaddingLow().size()) != rank ||
+      static_cast<int64_t>(getPaddingHigh().size()) != rank) {
+    return emitOpError("operand ranks and window attribute lengths must match");
+  }
+  if (sourceType.getElementType() != outputType.getElementType()) {
+    return emitOpError("source and output element types must match");
+  }
+  for (int64_t dim = 0; dim < rank; ++dim) {
+    if (getWindowDimensions()[dim] <= 0 || getWindowStrides()[dim] <= 0) {
+      return emitOpError("window dimensions and strides must be positive");
+    }
+    if (failed(verifyCompatibleDims(
+            {operandType.getDimSize(dim), outputType.getDimSize(dim)}))) {
+      return emitOpError("operand and output shapes must match");
+    }
+    if (!operandType.isDynamicDim(dim)) {
+      APInt padded(128, operandType.getDimSize(dim), true);
+      padded += APInt(128, getPaddingLow()[dim], true);
+      padded += APInt(128, getPaddingHigh()[dim], true);
+      APInt window(128, getWindowDimensions()[dim], true);
+      APInt count(128, 0);
+      if (padded.sgt(APInt(128, 0)) && padded.sge(window)) {
+        count = (padded - window).sdiv(APInt(128, getWindowStrides()[dim])) + 1;
+      }
+      if (count.sgt(APInt(128, std::numeric_limits<int64_t>::max())) ||
+          (!sourceType.isDynamicDim(dim) &&
+           count != APInt(128, sourceType.getDimSize(dim)))) {
+        return emitOpError("source shape must match window counts");
+      }
+    }
+  }
+  for (auto [region, elementType, yieldType] :
+       {std::tuple<Region *, Type, Type>(&getSelect(),
+                                         operandType.getElementType(),
+                                         IntegerType::get(getContext(), 1)),
+        std::tuple<Region *, Type, Type>(&getScatter(),
+                                         outputType.getElementType(),
+                                         outputType.getElementType())}) {
+    if (!region->hasOneBlock() || region->front().empty()) {
+      return emitOpError("expects single-block select and scatter regions");
+    }
+    Block &block = region->front();
+    auto yield = dyn_cast<YieldOp>(block.getTerminator());
+    if (block.getNumArguments() != 2 ||
+        block.getArgument(0).getType() != elementType ||
+        block.getArgument(1).getType() != elementType || !yield ||
+        yield.getNumOperands() != 1 ||
+        yield.getOperand(0).getType() != yieldType) {
+      return emitOpError(
+          "select or scatter scalar region signature is invalid");
+    }
+  }
+  return success();
+}
+
+LogicalResult GeneralSelectAndScatterOp::reifyResultShapes(
+    OpBuilder &b, ReifiedRankedShapedTypeDims &shapes) {
+  return cast<LinalgExtOp>(getOperation()).reifyResultShapes(b, shapes);
+}
+
+SmallVector<int64_t> GeneralSelectAndScatterOp::getStaticLoopRanges() {
+  return SmallVector<int64_t>(
+      cast<ShapedType>(getSource().getType()).getShape());
+}
+
+SmallVector<AffineMap> GeneralSelectAndScatterOp::getIndexingMapsForOperands() {
+  Builder builder(getContext());
+  return {AffineMap(),
+          builder.getMultiDimIdentityMap(
+              cast<ShapedType>(getSource().getType()).getRank()),
+          AffineMap()};
+}
+
+SmallVector<AffineMap> GeneralSelectAndScatterOp::getIndexingMapsForResults() {
+  return SmallVector<AffineMap>(getNumResults(), AffineMap());
 }
 
 //===----------------------------------------------------------------------===//
@@ -4437,6 +4576,7 @@ void remapAttentionScoreIndices(
   }
 
 DEFINE_OP_GET_EFFECTS(ScatterOp)
+DEFINE_OP_GET_EFFECTS(GeneralSelectAndScatterOp)
 DEFINE_OP_GET_EFFECTS(GeneralScatterOp)
 DEFINE_OP_GET_EFFECTS(GatherOp)
 DEFINE_OP_GET_EFFECTS(GroupMatmulOp)

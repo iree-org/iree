@@ -17,6 +17,7 @@
 #include "compiler/plugins/input/StableHLO/Conversion/PassDetail.h"
 #include "compiler/plugins/input/StableHLO/Conversion/Passes.h"
 #include "compiler/plugins/input/StableHLO/Conversion/Rewriters.h"
+#include "compiler/plugins/input/StableHLO/Conversion/StableHLOGeneralSelectAndScatter.h"
 #include "iree/compiler/Dialect/Flow/IR/FlowDialect.h"
 #include "iree/compiler/Dialect/Flow/IR/FlowOps.h"
 #include "iree/compiler/Dialect/LinalgExt/IR/LinalgExtDialect.h"
@@ -24,7 +25,9 @@
 #include "iree/compiler/Dialect/LinalgExt/Transforms/Transforms.h"
 #include "iree/compiler/Dialect/LinalgExt/Utils/Utils.h"
 #include "iree/compiler/Dialect/Util/IR/UtilOps.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/Repeated.h"
+#include "llvm/ADT/STLExtras.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlow.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
@@ -131,10 +134,9 @@ struct StableHloToStdTypeConverter final : TypeConverter {
 //===----------------------------------------------------------------------===//
 
 static bool isInBodyOfLinalgExtOps(Operation *op) {
-  auto parent_op = op->getParentRegion()->getParentOp();
-  return parent_op->getDialect() ==
-         parent_op->getContext()
-             ->getLoadedDialect<IREE::LinalgExt::IREELinalgExtDialect>();
+  Operation *parentOp = op->getParentOp();
+  return parentOp &&
+         isa<IREE::LinalgExt::IREELinalgExtDialect>(parentOp->getDialect());
 }
 
 static bool isNestedInLinalgExtOp(Operation *op) {
@@ -498,6 +500,162 @@ struct ScatterOpConversion final
       return op.emitError(generalBlocker);
     }
     rewriter.replaceOp(op, createGeneralScatter(op, adaptor, rewriter));
+    return success();
+  }
+};
+
+// Equal-width float formats can have different exponent and mantissa ranges.
+// The scalar lowering expresses their conversion through f32.
+static Value convertRegionTensor(OpBuilder &builder, Location loc, Value value,
+                                 RankedTensorType targetType) {
+  auto sourceType = cast<RankedTensorType>(value.getType());
+  if (sourceType == targetType) {
+    return value;
+  }
+  auto sourceFloat = dyn_cast<FloatType>(sourceType.getElementType());
+  auto targetFloat = dyn_cast<FloatType>(targetType.getElementType());
+  if (sourceFloat && targetFloat &&
+      sourceFloat.getWidth() == targetFloat.getWidth() &&
+      sourceFloat.getWidth() < 32) {
+    value = mlir::stablehlo::ConvertOp::create(
+        builder, loc, sourceType.clone(builder.getF32Type()), value);
+  }
+  return mlir::stablehlo::ConvertOp::create(builder, loc, targetType, value);
+}
+
+// Keep the region's written precision and signedness while exposing the scalar
+// storage arguments required by LinalgExt. In particular, StableHLO permits a
+// select region to compare f16 operand values using f32 arguments and
+// arithmetic.
+static void cloneSelectAndScatterRegion(PatternRewriter &rewriter,
+                                        Region &original, Region &destination,
+                                        Type storageType, Type logicalType,
+                                        Type yieldType) {
+  OpBuilder::InsertionGuard guard(rewriter);
+  Block &originalBlock = original.front();
+  Location loc = originalBlock.getArgument(0).getLoc();
+  Block *block =
+      rewriter.createBlock(&destination, {}, SmallVector<Type>(2, storageType),
+                           SmallVector<Location>(2, loc));
+  IRMapping mapping;
+  for (auto [argument, scalar] :
+       llvm::zip_equal(originalBlock.getArguments(), block->getArguments())) {
+    auto wrappedType = RankedTensorType::get({}, storageType);
+    Value wrapped = tensor::FromElementsOp::create(rewriter, loc, wrappedType,
+                                                   ValueRange{scalar});
+    auto logicalTensorType = RankedTensorType::get({}, logicalType);
+    wrapped = convertRegionTensor(rewriter, loc, wrapped, logicalTensorType);
+    wrapped = convertRegionTensor(rewriter, loc, wrapped,
+                                  cast<RankedTensorType>(argument.getType()));
+    mapping.map(argument, wrapped);
+  }
+  for (Operation &operation : originalBlock.without_terminator()) {
+    rewriter.clone(operation, mapping);
+  }
+  Value result =
+      mapping.lookupOrDefault(originalBlock.getTerminator()->getOperand(0));
+  auto yieldTensorType = RankedTensorType::get({}, yieldType);
+  result = convertRegionTensor(rewriter, loc, result, yieldTensorType);
+  Value scalar = tensor::ExtractOp::create(rewriter, loc, result);
+  IREE::LinalgExt::YieldOp::create(rewriter, loc, scalar);
+}
+
+struct SelectAndScatterOpConversion final
+    : OpConversionPattern<mlir::stablehlo::SelectAndScatterOp> {
+  SelectAndScatterOpConversion(TypeConverter &converter, MLIRContext *context)
+      : OpConversionPattern(converter, context) {}
+
+  LogicalResult
+  matchAndRewrite(mlir::stablehlo::SelectAndScatterOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    if (llvm::any_of(
+            op.getWindowDimensions().value_or(ArrayRef<int64_t>{}),
+            [](int64_t extent) { return ShapedType::isDynamic(extent); })) {
+      return rewriter.notifyMatchFailure(op,
+                                         "requires positive static windows");
+    }
+    Location loc = op.getLoc();
+    auto originalOperandType =
+        cast<RankedTensorType>(op.getOperand().getType());
+    auto originalSourceType = cast<RankedTensorType>(op.getSource().getType());
+    auto originalResultType = cast<RankedTensorType>(op.getType());
+    Type resultElementType = getTypeConverter()->convertType(
+        RankedTensorType::get({}, originalResultType.getElementType()));
+    if (!resultElementType || isa<ShapedType>(resultElementType)) {
+      return rewriter.notifyMatchFailure(op,
+                                         "requires scalar element conversion");
+    }
+    Type operandElementType = originalOperandType.getElementType();
+    if (!isa<IntegerType, FloatType, ComplexType>(operandElementType) ||
+        !isa<IntegerType, FloatType, ComplexType>(resultElementType)) {
+      return rewriter.notifyMatchFailure(
+          op, "requires lowered arithmetic element types");
+    }
+    auto asTensor = [&rewriter, loc](Value value,
+                                     RankedTensorType originalType) -> Value {
+      if (isa<RankedTensorType>(value.getType())) {
+        return value;
+      }
+      return tensor::FromElementsOp::create(rewriter, loc,
+                                            originalType.clone(value.getType()),
+                                            ValueRange{value});
+    };
+    Value operand = asTensor(adaptor.getOperand(), originalOperandType);
+    Value source = asTensor(adaptor.getSource(), originalSourceType);
+    auto sourceType = cast<RankedTensorType>(source.getType());
+    if (sourceType.getElementType() != resultElementType) {
+      SmallVector<Value> dynamicSizes;
+      for (int64_t dim = 0; dim < sourceType.getRank(); ++dim) {
+        if (sourceType.isDynamicDim(dim)) {
+          dynamicSizes.push_back(
+              tensor::DimOp::create(rewriter, loc, source, dim));
+        }
+      }
+      auto promotedType = sourceType.clone(resultElementType);
+      Value empty =
+          tensor::EmptyOp::create(rewriter, loc, promotedType, dynamicSizes);
+      AffineMap identity =
+          rewriter.getMultiDimIdentityMap(sourceType.getRank());
+      auto promotion = linalg::GenericOp::create(
+          rewriter, loc, TypeRange{promotedType}, ValueRange{source},
+          ValueRange{empty}, ArrayRef<AffineMap>{identity, identity},
+          SmallVector<utils::IteratorType>(sourceType.getRank(),
+                                           utils::IteratorType::parallel),
+          [originalResultType, resultElementType, originalSourceType](
+              OpBuilder &builder, Location bodyLoc, ValueRange values) {
+            Value converted = mlir::stablehlo::impl::mapConvertOpToStdScalarOp(
+                bodyLoc, {originalResultType.getElementType()},
+                {resultElementType}, {originalSourceType.getElementType()},
+                values.take_front(), &builder);
+            linalg::YieldOp::create(builder, bodyLoc, converted);
+          });
+      source = promotion.getResult(0);
+    }
+    Value init = adaptor.getInitValue();
+    if (isa<RankedTensorType>(init.getType())) {
+      init = tensor::ExtractOp::create(rewriter, loc, init);
+    }
+    if (init.getType() != resultElementType) {
+      init = mlir::stablehlo::impl::mapConvertOpToStdScalarOp(
+          loc, {originalResultType.getElementType()}, {resultElementType},
+          {getElementTypeOrSelf(op.getInitValue().getType())}, ValueRange{init},
+          &rewriter);
+    }
+    auto resultType = originalResultType.clone(resultElementType);
+    auto converted = createGeneralSelectAndScatter(rewriter, op, operand,
+                                                   source, init, resultType);
+    cloneSelectAndScatterRegion(rewriter, op.getSelect(), converted.getSelect(),
+                                getElementTypeOrSelf(operand.getType()),
+                                originalOperandType.getElementType(),
+                                rewriter.getI1Type());
+    cloneSelectAndScatterRegion(
+        rewriter, op.getScatter(), converted.getScatter(), resultElementType,
+        originalResultType.getElementType(), resultElementType);
+    Value result = converted.getResult(0);
+    if (originalResultType.getRank() == 0) {
+      result = tensor::ExtractOp::create(rewriter, loc, result);
+    }
+    rewriter.replaceOp(op, result);
     return success();
   }
 };
@@ -1385,9 +1543,11 @@ struct TopkOpConversion final : OpConversionPattern<chlo::TopKOp> {
 };
 
 // Converts StableHLO ops on 0-d tensors inside LinalgExt op regions.
-static void populateLinalgExtRegionPatterns(MLIRContext *context,
-                                            TypeConverter &typeConverter,
-                                            RewritePatternSet *patterns) {
+static void populateLinalgExtRegionPatterns(
+    MLIRContext *context, TypeConverter &typeConverter,
+    RewritePatternSet *patterns,
+    llvm::DenseSet<OperationName> *scalarRegionRoots = nullptr) {
+  size_t numEarlierPatterns = patterns->getNativePatterns().size();
   // FIXME: It shouldn't be necessary to list every matching StableHlo op
   // here, especially since they're already listed in
   // populateStableHloToLinalgConversionPattern and in
@@ -1435,6 +1595,25 @@ static void populateLinalgExtRegionPatterns(MLIRContext *context,
       LinalgExtRegionHLOOpConversion<mlir::stablehlo::TanhOp>,
       LinalgExtRegionHLOOpConversion<mlir::stablehlo::XorOp>,
       LinalgExtRegionReturnOpConversion>(typeConverter, context);
+  if (scalarRegionRoots) {
+    for (const auto &pattern :
+         llvm::drop_begin(patterns->getNativePatterns(), numEarlierPatterns)) {
+      if (auto root = pattern->getRootKind()) {
+        scalarRegionRoots->insert(*root);
+      }
+    }
+  }
+}
+
+static void populateStableHloToLinalgExtConversionPatternsImpl(
+    MLIRContext *context, TypeConverter &typeConverter,
+    RewritePatternSet *patterns,
+    llvm::DenseSet<OperationName> *scalarRegionRoots = nullptr) {
+  patterns->add<ScanOpConversion, SortOpConversion, ScatterOpConversion,
+                SelectAndScatterOpConversion, FftOpConversion,
+                ReverseOpConversion, TopkOpConversion>(typeConverter, context);
+  populateLinalgExtRegionPatterns(context, typeConverter, patterns,
+                                  scalarRegionRoots);
 }
 
 //===----------------------------------------------------------------------===//
@@ -1475,8 +1654,9 @@ struct ConvertStableHloToLinalgExt final
     RewritePatternSet patterns(context);
 
     StableHloToStdTypeConverter typeConverter;
-    populateStableHloToLinalgExtConversionPatterns(context, typeConverter,
-                                                   &patterns);
+    llvm::DenseSet<OperationName> scalarRegionRoots;
+    populateStableHloToLinalgExtConversionPatternsImpl(
+        context, typeConverter, &patterns, &scalarRegionRoots);
 
     ConversionTarget target(getContext());
     target.addLegalDialect<
@@ -1506,7 +1686,8 @@ struct ConvertStableHloToLinalgExt final
     // Scatter is not marked illegal: ScatterOpConversion converts every
     // scatter, and the walk above fails the pass for those it must reject.
     // Other supported operations must use their dedicated lowering.
-    target.addIllegalOp<mlir::stablehlo::SortOp, mlir::stablehlo::FftOp,
+    target.addIllegalOp<mlir::stablehlo::SelectAndScatterOp,
+                        mlir::stablehlo::SortOp, mlir::stablehlo::FftOp,
                         mlir::stablehlo::ReverseOp>();
     // FFT conversion creates complex ops which will be converted by the normal
     // StableHlo lowering, but these should still be converted if present inside
@@ -1514,6 +1695,28 @@ struct ConvertStableHloToLinalgExt final
     target.addDynamicallyLegalOp<mlir::stablehlo::ComplexOp>(
         [](mlir::stablehlo::ComplexOp complexOp) {
           return !isNestedInLinalgExtOp(complexOp);
+        });
+    // Keep registered conversions eligible for matching. Other region
+    // operations retain their normal lowering.
+    target.markUnknownOpDynamicallyLegal(
+        [scalarRegionRoots = std::move(scalarRegionRoots)](
+            Operation *op) -> std::optional<bool> {
+          bool isRegionScalarPattern =
+              scalarRegionRoots.contains(op->getName());
+          if (!isRegionScalarPattern) {
+            return isInBodyOfLinalgExtOps(op) ? std::optional<bool>(true)
+                                              : std::nullopt;
+          }
+          if (!isNestedInLinalgExtOp(op)) {
+            return true;
+          }
+          if (llvm::any_of(op->getResultTypes(), [](Type type) {
+                auto tensorType = dyn_cast<RankedTensorType>(type);
+                return tensorType && tensorType.getRank() != 0;
+              })) {
+            return true;
+          }
+          return std::nullopt;
         });
     // We deliberately allow unrealized casts to persist. These should fall away
     // when the rest of StableHlo is converted.
@@ -1588,11 +1791,8 @@ struct LegalizeDynamicReduceWindow final
 void populateStableHloToLinalgExtConversionPatterns(
     MLIRContext *context, TypeConverter &typeConverter,
     RewritePatternSet *patterns) {
-  patterns->add<ScanOpConversion, SortOpConversion, ScatterOpConversion,
-                FftOpConversion, ReverseOpConversion, TopkOpConversion>(
-      typeConverter, context);
-
-  populateLinalgExtRegionPatterns(context, typeConverter, patterns);
+  populateStableHloToLinalgExtConversionPatternsImpl(context, typeConverter,
+                                                     patterns);
 }
 
 } // namespace mlir::iree_compiler::stablehlo

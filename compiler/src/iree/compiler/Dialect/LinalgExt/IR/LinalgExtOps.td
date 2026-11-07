@@ -254,6 +254,55 @@ def IREELinalgExt_GeneralScatterOp : IREELinalgExt_Op<"general_scatter",
   }];
 }
 
+def IREELinalgExt_GeneralSelectAndScatterOp : IREELinalgExt_Op<"general_select_and_scatter",
+    [RecursiveMemoryEffects,
+     DeclareOpInterfaceMethods<ReifyRankedShapedTypeOpInterface, ["reifyResultShapes"]>,
+     DeclareOpInterfaceMethods<LinalgFusionInterface,
+      ["getIndexingMapsForResults", "getIndexingMapsForOperands", "getStaticLoopRanges"]>,
+     DeclareOpInterfaceMethods<TilingInterface,
+      ["generateScalarImplementation", "getIterationDomain", "getLoopIteratorTypes",
+       "getResultTilePosition", "getTiledImplementation",
+       "getIterationDomainTileFromOperandTiles", "getTiledImplementationFromOperandTiles"]>]> {
+  let summary = [{Selects an operand element per window and scatters source values.}];
+  let description = [{
+    Each source element corresponds to a window of the operand. Window origins
+    are `source_index * window_strides - padding_low`; window dimensions and
+    strides are positive. Padding positions do not participate in selection.
+    Source extents equal the number of windows in each padded operand dimension.
+
+    The select region compares two operand elements and yields an i1. A true
+    result keeps the first element; false keeps the second. Selection visits
+    operand coordinates in lexicographic order, starting with the first element
+    of the window. An empty window makes no update.
+
+    The scatter region receives the current output element and the corresponding
+    source element and yields the updated output element. Source coordinates are
+    visited in lexicographic order, including when windows select the same
+    destination. Output and source element types match; the operand may have a
+    different element type. The output supplies the initial values and has the
+    operand shape. Tensor form returns the updated tensor; memref form updates
+    the output in place. Behaviour is undefined if dynamic extents violate the
+    shape constraints, or if a memref output overlaps an operand or source.
+  }];
+  let arguments = (ins AnyRankedTensorOrMemRef:$operand,
+    AnyRankedTensorOrMemRef:$source, AnyRankedTensorOrMemRef:$output,
+    DenseI64ArrayAttr:$window_dimensions, DenseI64ArrayAttr:$window_strides,
+    DenseI64ArrayAttr:$padding_low, DenseI64ArrayAttr:$padding_high);
+  let results = (outs Variadic<AnyRankedTensor>:$results);
+  let regions = (region AnyRegion:$select, AnyRegion:$scatter);
+  let hasFolder = 1;
+  let hasVerifier = 1;
+  let assemblyFormat = [{
+    prop-dict attr-dict `ins` `(` $operand `,` $source `:` type($operand) `,` type($source) `)`
+    `outs` `(` $output `:` type($output) `)` $select $scatter
+    (`->` type($results)^)?
+  }];
+  let extraClassDeclaration = extraLinalgExtOpClassDeclaration # [{
+    using Op::getOperand;
+    MutableOperandRange getDpsInitsMutable() { return getOutputMutable(); }
+  }];
+}
+
 def IREELinalgExt_GatherOp : IREELinalgExt_Op<"gather",
     [DeclareOpInterfaceMethods<ReifyRankedShapedTypeOpInterface, ["reifyResultShapes"]>,
      DeclareOpInterfaceMethods<LinalgFusionInterface,

@@ -440,6 +440,48 @@ struct IREELinalgExtScatterTypePropagation
   }
 };
 
+/// Pattern to legalize `iree_linalg_ext.general_select_and_scatter` operations.
+struct IREELinalgExtSelectAndScatterTypePropagation final
+    : TypePropagationPattern<IREE::LinalgExt::GeneralSelectAndScatterOp> {
+  using TypePropagationPattern<
+      IREE::LinalgExt::GeneralSelectAndScatterOp>::TypePropagationPattern;
+
+  LogicalResult
+  matchAndRewrite(IREE::LinalgExt::GeneralSelectAndScatterOp op,
+                  OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const final {
+    SmallVector<Type> resultTypes;
+    for (Type type : op.getResultTypes()) {
+      resultTypes.push_back(getTypeConverter()->convertType(type));
+    }
+    auto modified = cast<IREE::LinalgExt::GeneralSelectAndScatterOp>(
+        mlir::cloneWithoutRegions(rewriter, op, resultTypes,
+                                  adaptor.getOperands()));
+    for (unsigned index = 0; index < 2; ++index) {
+      Region &region = modified->getRegion(index);
+      rewriter.inlineRegionBefore(op->getRegion(index), region, region.begin());
+      Type scalarType =
+          getElementTypeOrSelf(index == 0 ? modified.getOperand().getType()
+                                          : modified.getOutput().getType());
+      TypeConverter::SignatureConversion signature(2);
+      signature.addInputs(0, scalarType);
+      signature.addInputs(1, scalarType);
+      rewriter.applySignatureConversion(&region.front(), signature,
+                                        getTypeConverter());
+      if (index == 1) {
+        OpBuilder::InsertionGuard guard(rewriter);
+        Operation *yield = region.front().getTerminator();
+        rewriter.setInsertionPoint(yield);
+        Value result = convertElementType(rewriter, yield->getLoc(), scalarType,
+                                          yield->getOperand(0));
+        rewriter.replaceOpWithNewOp<IREE::LinalgExt::YieldOp>(yield, result);
+      }
+    }
+    rewriter.replaceOp(op, modified.getResults());
+    return success();
+  }
+};
+
 /// Pattern to legalize `iree_linalg_ext.sort` operations.
 struct IREELinalgExtSortTypePropagation
     : TypePropagationPattern<IREE::LinalgExt::SortOp> {
@@ -625,8 +667,9 @@ struct TypePropagationPass final
         NamedOpTypePropagation<linalg::MatmulOp>,
         NamedOpTypePropagation<linalg::MatvecOp>,
         NamedOpTypePropagation<linalg::DotOp>, TensorExtractTypePropagation,
-        IREELinalgExtScatterTypePropagation, IREELinalgExtSortTypePropagation>(
-        typeConverter, context);
+        IREELinalgExtScatterTypePropagation,
+        IREELinalgExtSelectAndScatterTypePropagation,
+        IREELinalgExtSortTypePropagation>(typeConverter, context);
 
     ConversionTarget target(*context);
     configureConversionTarget(target, typeConverter);

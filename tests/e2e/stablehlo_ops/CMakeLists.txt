@@ -65,6 +65,7 @@ iree_check_single_backend_test_suite(
     "pad_dynamic.mlir"
     "philox.mlir"
     "pow.mlir"
+    "quantized_reductions.mlir"
     "reduce.mlir"
     "reduce_window.mlir"
     "remainder.mlir"
@@ -77,6 +78,7 @@ iree_check_single_backend_test_suite(
     "scatter.mlir"
     "scatter_dynamic.mlir"
     "select.mlir"
+    "select_and_scatter_general.mlir"
     "shape_assertion.mlir"
     "sine.mlir"
     "slice.mlir"
@@ -152,6 +154,7 @@ iree_check_single_backend_test_suite(
     "pad_dynamic.mlir"
     "philox.mlir"
     "pow.mlir"
+    "quantized_reductions.mlir"
     "reduce.mlir"
     "reduce_window.mlir"
     "remainder.mlir"
@@ -164,6 +167,7 @@ iree_check_single_backend_test_suite(
     "scatter.mlir"
     "scatter_dynamic.mlir"
     "select.mlir"
+    "select_and_scatter_general.mlir"
     "shape_assertion.mlir"
     "sine.mlir"
     "slice.mlir"
@@ -238,6 +242,7 @@ iree_check_single_backend_test_suite(
     "pad_dynamic.mlir"
     "philox.mlir"
     "pow.mlir"
+    "quantized_reductions.mlir"
     "reduce.mlir"
     "reduce_window.mlir"
     "remainder.mlir"
@@ -250,6 +255,7 @@ iree_check_single_backend_test_suite(
     "scatter.mlir"
     "scatter_dynamic.mlir"
     "select.mlir"
+    "select_and_scatter_general.mlir"
     "shape_assertion.mlir"
     "sine.mlir"
     "slice.mlir"
@@ -375,6 +381,7 @@ iree_check_single_backend_test_suite(
     "pad_dynamic.mlir"
     "philox.mlir"
     "pow.mlir"
+    "quantized_reductions.mlir"
     "reduce.mlir"
     "reduce_window.mlir"
     "remainder.mlir"
@@ -387,6 +394,7 @@ iree_check_single_backend_test_suite(
     "scatter.mlir"
     "scatter_dynamic.mlir"
     "select.mlir"
+    "select_and_scatter_general.mlir"
     "shape_assertion.mlir"
     "sine.mlir"
     "slice.mlir"
@@ -481,6 +489,7 @@ iree_check_single_backend_test_suite(
     "pad_dynamic.mlir"
     "philox.mlir"
     "pow.mlir"
+    "quantized_reductions.mlir"
     "reduce.mlir"
     "reduce_window.mlir"
     "remainder.mlir"
@@ -493,6 +502,7 @@ iree_check_single_backend_test_suite(
     "scatter.mlir"
     "scatter_dynamic.mlir"
     "select.mlir"
+    "select_and_scatter_general.mlir"
     "shape_assertion.mlir"
     "sine.mlir"
     "slice.mlir"
@@ -574,6 +584,7 @@ iree_check_single_backend_test_suite(
     "pad_dynamic.mlir"
     "philox.mlir"
     "pow.mlir"
+    "quantized_reductions.mlir"
     "reduce.mlir"
     "reduce_window.mlir"
     "remainder.mlir"
@@ -586,6 +597,7 @@ iree_check_single_backend_test_suite(
     "scatter.mlir"
     "scatter_dynamic.mlir"
     "select.mlir"
+    "select_and_scatter_general.mlir"
     "shape_assertion.mlir"
     "sine.mlir"
     "slice.mlir"
@@ -666,6 +678,7 @@ iree_check_single_backend_test_suite(
     "pad_dynamic.mlir"
     "philox.mlir"
     "pow.mlir"
+    "quantized_reductions.mlir"
     "reduce.mlir"
     "reduce_window.mlir"
     "remainder.mlir"
@@ -678,6 +691,7 @@ iree_check_single_backend_test_suite(
     "scatter.mlir"
     "scatter_dynamic.mlir"
     "select.mlir"
+    "select_and_scatter_general.mlir"
     "shape_assertion.mlir"
     "sine.mlir"
     "slice.mlir"
@@ -750,6 +764,7 @@ iree_check_single_backend_test_suite(
     "pad_dynamic.mlir"
     "philox.mlir"
     "pow.mlir"
+    "quantized_reductions.mlir"
     "reduce.mlir"
     "remainder.mlir"
     "reshape.mlir"
@@ -761,6 +776,7 @@ iree_check_single_backend_test_suite(
     "scatter.mlir"
     "scatter_dynamic.mlir"
     "select.mlir"
+    "select_and_scatter_general.mlir"
     "shape_assertion.mlir"
     "sine.mlir"
     "slice.mlir"
@@ -832,6 +848,41 @@ iree_check_single_backend_test_suite(
     "local-task"
   COMPILER_FLAGS
     "--iree-input-demote-f64-to-f32=false"
+)
+
+iree_check_single_backend_test_suite(
+  NAME
+    check_llvm-cpu_local-task_quantized_native_f64
+  SRCS
+    "native_f64_conversions.mlir"
+    "quantized_reductions.mlir"
+    "select_and_scatter_general_f64_precision.mlir"
+  TARGET_BACKEND
+    "llvm-cpu"
+  DRIVER
+    "local-task"
+  COMPILER_FLAGS
+    "--iree-llvmcpu-target-cpu=generic"
+    "--iree-input-demote-f64-to-f32=false"
+    "--iree-vm-target-extension-f64"
+    "--iree-vm-target-truncate-unsupported-floats=false"
+)
+
+iree_check_single_backend_test_suite(
+  NAME
+    check_vmvx_local-task_quantized_native_f64
+  SRCS
+    "native_f64_conversions.mlir"
+    "quantized_reductions.mlir"
+    "select_and_scatter_general_f64_precision.mlir"
+  TARGET_BACKEND
+    "vmvx"
+  DRIVER
+    "local-task"
+  COMPILER_FLAGS
+    "--iree-input-demote-f64-to-f32=false"
+    "--iree-vm-target-extension-f64"
+    "--iree-vm-target-truncate-unsupported-floats=false"
 )
 
 ### BAZEL_TO_CMAKE_PRESERVES_ALL_CONTENT_BELOW_THIS_LINE ###

@@ -6,6 +6,8 @@
 
 #include "iree/compiler/Dialect/VM/Conversion/ArithToVM/Patterns.h"
 
+#include <limits>
+
 #include "iree/compiler/Dialect/Util/IR/UtilTypes.h"
 #include "iree/compiler/Dialect/VM/Conversion/ConversionTarget.h"
 #include "iree/compiler/Dialect/VM/Conversion/ImportUtils.h"
@@ -710,32 +712,21 @@ struct ExtendFOpConversion : OpConversionPattern<arith::ExtFOp> {
   }
 };
 
-struct SIToFPOpConversion : OpConversionPattern<arith::SIToFPOp> {
+struct SIToFPOpConversion final : OpConversionPattern<arith::SIToFPOp> {
   using Base::Base;
   LogicalResult
   matchAndRewrite(arith::SIToFPOp srcOp, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     auto input = srcOp.getIn();
     auto srcType = input.getType();
-    auto dstType = srcOp.getResult().getType();
-    auto resultType = getTypeConverter()->convertType(dstType);
+    auto resultType = getTypeConverter()->convertType(srcOp.getType());
 
-    if (!(dstType.isF32() || dstType.isF64())) {
+    if (!resultType || !(resultType.isF32() || resultType.isF64())) {
       return rewriter.notifyMatchFailure(srcOp, "unsupported type");
     }
 
-    if (srcType.isSignedInteger(32) || srcType.isSignlessInteger(32)) {
-      if (dstType.isF32()) {
-        rewriter.replaceOpWithNewOp<IREE::VM::CastSI32F32Op>(srcOp, resultType,
-                                                             input);
-        return success();
-      }
-      if (dstType.isF64()) {
-        return rewriter.notifyMatchFailure(srcOp, "unsupported type");
-      }
-    }
     if (srcType.isSignedInteger(64) || srcType.isSignlessInteger(64)) {
-      if (dstType.isF32()) {
+      if (resultType.isF32()) {
         rewriter.replaceOpWithNewOp<IREE::VM::CastSI64F32Op>(srcOp, resultType,
                                                              input);
       } else {
@@ -745,7 +736,19 @@ struct SIToFPOpConversion : OpConversionPattern<arith::SIToFPOp> {
       return success();
     }
 
-    if (srcType.getIntOrFloatBitWidth() < 32) {
+    unsigned srcBits = srcType.getIntOrFloatBitWidth();
+    if (srcBits > 32) {
+      return rewriter.notifyMatchFailure(srcOp, "unsupported integer width");
+    }
+    if (resultType.isF64()) {
+      input = arith::ExtSIOp::create(rewriter, srcOp.getLoc(),
+                                     IntegerType::get(this->getContext(), 64),
+                                     input);
+      rewriter.replaceOpWithNewOp<IREE::VM::CastSI64F64Op>(srcOp, resultType,
+                                                           input);
+      return success();
+    }
+    if (srcBits < 32) {
       input = arith::ExtSIOp::create(rewriter, srcOp.getLoc(),
                                      IntegerType::get(this->getContext(), 32),
                                      input);
@@ -757,32 +760,21 @@ struct SIToFPOpConversion : OpConversionPattern<arith::SIToFPOp> {
   }
 };
 
-struct UIToFPOpConversion : OpConversionPattern<arith::UIToFPOp> {
+struct UIToFPOpConversion final : OpConversionPattern<arith::UIToFPOp> {
   using Base::Base;
   LogicalResult
   matchAndRewrite(arith::UIToFPOp srcOp, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     auto input = srcOp.getIn();
     auto srcType = input.getType();
-    auto dstType = srcOp.getResult().getType();
+    auto resultType = getTypeConverter()->convertType(srcOp.getType());
 
-    if (!(dstType.isF32() || dstType.isF64())) {
+    if (!resultType || !(resultType.isF32() || resultType.isF64())) {
       return rewriter.notifyMatchFailure(srcOp, "unsupported type");
     }
 
-    auto resultType = getTypeConverter()->convertType(dstType);
-    if (srcType.isUnsignedInteger(32) || srcType.isSignlessInteger(32)) {
-      if (dstType.isF32()) {
-        rewriter.replaceOpWithNewOp<IREE::VM::CastUI32F32Op>(srcOp, resultType,
-                                                             input);
-        return success();
-      }
-      if (dstType.isF64()) {
-        return rewriter.notifyMatchFailure(srcOp, "unsupported type");
-      }
-    }
     if (srcType.isUnsignedInteger(64) || srcType.isSignlessInteger(64)) {
-      if (dstType.isF32()) {
+      if (resultType.isF32()) {
         rewriter.replaceOpWithNewOp<IREE::VM::CastUI64F32Op>(srcOp, resultType,
                                                              input);
         return success();
@@ -793,7 +785,19 @@ struct UIToFPOpConversion : OpConversionPattern<arith::UIToFPOp> {
       return success();
     }
 
-    if (srcType.getIntOrFloatBitWidth() < 32) {
+    unsigned srcBits = srcType.getIntOrFloatBitWidth();
+    if (srcBits > 32) {
+      return rewriter.notifyMatchFailure(srcOp, "unsupported integer width");
+    }
+    if (resultType.isF64()) {
+      input = arith::ExtUIOp::create(rewriter, srcOp.getLoc(),
+                                     IntegerType::get(this->getContext(), 64),
+                                     input);
+      rewriter.replaceOpWithNewOp<IREE::VM::CastUI64F64Op>(srcOp, resultType,
+                                                           input);
+      return success();
+    }
+    if (srcBits < 32) {
       input = arith::ExtUIOp::create(rewriter, srcOp.getLoc(),
                                      IntegerType::get(this->getContext(), 32),
                                      input);
@@ -805,55 +809,111 @@ struct UIToFPOpConversion : OpConversionPattern<arith::UIToFPOp> {
   }
 };
 
-struct FPToSIOpConversion : OpConversionPattern<arith::FPToSIOp> {
+template <typename CeilOp, typename FloorOp, typename CmpLTOp,
+          typename SelectOp, typename ZeroOp>
+static Value truncateFloat(Location loc, Value input,
+                           ConversionPatternRewriter &rewriter) {
+  Type type = input.getType();
+  auto zero = ZeroOp::create(rewriter, loc);
+  auto negative =
+      CmpLTOp::create(rewriter, loc, rewriter.getI32Type(), input, zero);
+  auto ceil = CeilOp::create(rewriter, loc, type, input);
+  auto floor = FloorOp::create(rewriter, loc, type, input);
+  return SelectOp::create(rewriter, loc, type, negative, ceil, floor);
+}
+
+// vm.cast.f64.ui64 rounds through a signed integer, so values from 2^63 up
+// convert without 2^63 and get the top bit back.
+static Value castF64ToUI64(Location loc, Value input,
+                           ConversionPatternRewriter &rewriter) {
+  Type i32Type = rewriter.getI32Type();
+  Type i64Type = rewriter.getI64Type();
+  Value limit = IREE::VM::ConstF64Op::create(rewriter, loc,
+                                             rewriter.getF64FloatAttr(0x1p63));
+  Value upper =
+      IREE::VM::CmpLTEF64OOp::create(rewriter, loc, i32Type, limit, input);
+  Value dropped =
+      IREE::VM::SubF64Op::create(rewriter, loc, input.getType(), input, limit);
+  Value low = IREE::VM::SelectF64Op::create(rewriter, loc, input.getType(),
+                                            upper, dropped, input);
+  Value integer = IREE::VM::CastF64UI64Op::create(rewriter, loc, i64Type, low);
+  Value topBit = IREE::VM::ConstI64Op::create(
+      rewriter, loc, std::numeric_limits<int64_t>::min());
+  Value restored =
+      IREE::VM::XorI64Op::create(rewriter, loc, i64Type, integer, topBit);
+  return IREE::VM::SelectI64Op::create(rewriter, loc, i64Type, upper, restored,
+                                       integer);
+}
+
+template <typename SourceOp, bool isUnsigned>
+struct FPToIntegerOpConversion final : OpConversionPattern<SourceOp> {
+  using Base = OpConversionPattern<SourceOp>;
   using Base::Base;
+  using OpAdaptor = typename SourceOp::Adaptor;
+
   LogicalResult
-  matchAndRewrite(arith::FPToSIOp srcOp, OpAdaptor adaptor,
+  matchAndRewrite(SourceOp srcOp, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    auto srcType = srcOp.getIn().getType();
-    auto dstType = srcOp.getResult().getType();
-    auto resultType = getTypeConverter()->convertType(dstType);
-    if (srcType.isF32()) {
-      // This uses the resultType rather than dstType as any truncation
-      // required will be handled via interpretation by consumer.
-      if (resultType.isSignlessInteger(32) || resultType.isSignedInteger(32)) {
-        rewriter.replaceOpWithNewOp<IREE::VM::CastF32SI32Op>(srcOp, resultType,
-                                                             adaptor.getIn());
-        return success();
+    Value input = adaptor.getIn();
+    Type sourceType = input.getType();
+    // This uses the resultType rather than dstType as any truncation
+    // required will be handled via interpretation by consumer.
+    Type resultType =
+        this->getTypeConverter()->convertType(srcOp.getResult().getType());
+    if ((!sourceType.isF32() && !sourceType.isF64()) || !resultType ||
+        (!resultType.isInteger(32) && !resultType.isInteger(64))) {
+      return rewriter.notifyMatchFailure(srcOp, "unsupported type");
+    }
+
+    // VM casts round away at ties; Arith requires rounding toward zero.
+    Location loc = srcOp.getLoc();
+    Value result;
+    if (sourceType.isF32()) {
+      input = truncateFloat<IREE::VM::CeilF32Op, IREE::VM::FloorF32Op,
+                            IREE::VM::CmpLTF32OOp, IREE::VM::SelectF32Op,
+                            IREE::VM::ConstF32ZeroOp>(loc, input, rewriter);
+      if (resultType.isInteger(32)) {
+        if constexpr (isUnsigned) {
+          result =
+              IREE::VM::CastF32UI32Op::create(rewriter, loc, resultType, input);
+        } else {
+          result =
+              IREE::VM::CastF32SI32Op::create(rewriter, loc, resultType, input);
+        }
+      } else {
+        if constexpr (isUnsigned) {
+          result =
+              IREE::VM::CastF32UI64Op::create(rewriter, loc, resultType, input);
+        } else {
+          result =
+              IREE::VM::CastF32SI64Op::create(rewriter, loc, resultType, input);
+        }
       }
-      if (resultType.isSignlessInteger(64) || resultType.isSignedInteger(64)) {
-        rewriter.replaceOpWithNewOp<IREE::VM::CastF32SI64Op>(srcOp, resultType,
-                                                             adaptor.getIn());
-        return success();
+    } else {
+      input = truncateFloat<IREE::VM::CeilF64Op, IREE::VM::FloorF64Op,
+                            IREE::VM::CmpLTF64OOp, IREE::VM::SelectF64Op,
+                            IREE::VM::ConstF64ZeroOp>(loc, input, rewriter);
+      if constexpr (isUnsigned) {
+        result = resultType.isInteger(64)
+                     ? castF64ToUI64(loc, input, rewriter)
+                     : IREE::VM::CastF64UI64Op::create(
+                           rewriter, loc, rewriter.getI64Type(), input);
+      } else {
+        result = IREE::VM::CastF64SI64Op::create(rewriter, loc,
+                                                 rewriter.getI64Type(), input);
+      }
+      if (resultType.isInteger(32)) {
+        result =
+            IREE::VM::TruncI64I32Op::create(rewriter, loc, resultType, result);
       }
     }
-    return rewriter.notifyMatchFailure(srcOp, "unsupported type");
+    rewriter.replaceOp(srcOp, result);
+    return success();
   }
 };
 
-struct FPToUIOpConversion : OpConversionPattern<arith::FPToUIOp> {
-  using Base::Base;
-  LogicalResult
-  matchAndRewrite(arith::FPToUIOp srcOp, OpAdaptor adaptor,
-                  ConversionPatternRewriter &rewriter) const override {
-    auto srcType = srcOp.getIn().getType();
-    auto dstType = srcOp.getResult().getType();
-    auto resultType = getTypeConverter()->convertType(dstType);
-    if (srcType.isF32()) {
-      if (dstType.isSignlessInteger(32) || dstType.isUnsignedInteger(32)) {
-        rewriter.replaceOpWithNewOp<IREE::VM::CastF32UI32Op>(srcOp, resultType,
-                                                             adaptor.getIn());
-        return success();
-      }
-      if (dstType.isSignlessInteger(64) || dstType.isUnsignedInteger(64)) {
-        rewriter.replaceOpWithNewOp<IREE::VM::CastF32UI64Op>(srcOp, resultType,
-                                                             adaptor.getIn());
-        return success();
-      }
-    }
-    return rewriter.notifyMatchFailure(srcOp, "unsupported type");
-  }
-};
+using FPToSIOpConversion = FPToIntegerOpConversion<arith::FPToSIOp, false>;
+using FPToUIOpConversion = FPToIntegerOpConversion<arith::FPToUIOp, true>;
 
 struct BitcastOpConversion : OpConversionPattern<arith::BitcastOp> {
   using Base::Base;

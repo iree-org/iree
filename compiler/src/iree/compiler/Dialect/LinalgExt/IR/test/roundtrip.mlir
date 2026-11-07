@@ -3222,3 +3222,40 @@ func.func @gather_indices_static_output_dynamic(
 //       CHECK:   iree_linalg_ext.gather
 //  CHECK-SAME:     ins(%{{.+}}, %{{.+}} : tensor<8xf32>, tensor<2x1xi32>)
 //  CHECK-SAME:     outs(%{{.+}} : tensor<?xf32>)
+
+// -----
+
+// CHECK-LABEL: func.func @general_select_and_scatter_tensor
+// CHECK: iree_linalg_ext.general_select_and_scatter
+func.func @general_select_and_scatter_tensor(%operand: tensor<3xf32>, %source: tensor<2xf32>, %output: tensor<3xf32>) -> tensor<3xf32> {
+ %result = iree_linalg_ext.general_select_and_scatter <padding_high = [0], padding_low = [0], window_dimensions = [2], window_strides = [1]>
+ ins(%operand, %source : tensor<3xf32>, tensor<2xf32>) outs(%output : tensor<3xf32>) {
+  ^bb0(%lhs: f32, %rhs: f32):
+    %keep = arith.cmpf oge, %lhs, %rhs : f32
+    iree_linalg_ext.yield %keep : i1
+} {
+  ^bb0(%lhs: f32, %rhs: f32):
+    %sum = arith.addf %lhs, %rhs : f32
+    iree_linalg_ext.yield %sum : f32
+} -> tensor<3xf32>
+ return %result : tensor<3xf32>
+}
+
+// -----
+
+// CHECK-LABEL: func.func @general_select_and_scatter_tensor_2d
+// CHECK: iree_linalg_ext.general_select_and_scatter
+// CHECK-SAME: tensor<5x4xf32>, tensor<5x3xf32>
+func.func @general_select_and_scatter_tensor_2d(%operand: tensor<5x4xf32>, %source: tensor<5x3xf32>, %output: tensor<5x4xf32>) -> tensor<5x4xf32> {
+ %result = iree_linalg_ext.general_select_and_scatter <padding_high = [1, 2], padding_low = [0, 1], window_dimensions = [2, 3], window_strides = [1, 2]>
+ ins(%operand, %source : tensor<5x4xf32>, tensor<5x3xf32>) outs(%output : tensor<5x4xf32>) {
+  ^bb0(%lhs: f32, %rhs: f32):
+    %keep = arith.cmpf oge, %lhs, %rhs : f32
+    iree_linalg_ext.yield %keep : i1
+} {
+  ^bb0(%lhs: f32, %rhs: f32):
+    %sum = arith.addf %lhs, %rhs : f32
+    iree_linalg_ext.yield %sum : f32
+} -> tensor<5x4xf32>
+ return %result : tensor<5x4xf32>
+}

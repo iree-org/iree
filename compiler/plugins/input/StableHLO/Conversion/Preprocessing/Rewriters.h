@@ -12,6 +12,11 @@
 
 namespace mlir::iree_compiler::stablehlo {
 
+/// Lowers per-tensor quantized arithmetic with explicit floating-point
+/// operations.
+void populateQuantizedMathToStableHLOPatterns(MLIRContext *context,
+                                              RewritePatternSet *patterns);
+
 //===----------------------------------------------------------------------===//
 // General StableHLO/CHLO preprocessing patterns.
 //===----------------------------------------------------------------------===//

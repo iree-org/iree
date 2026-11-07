@@ -27,6 +27,7 @@ iree_lit_test_suite(
     "flatten_tuples_in_scf.mlir"
     "gather_to_torch_index_select.mlir"
     "lower_bounds.mlir"
+    "quantized_reductions.mlir"
     "report_result_accuracy.mlir"
     "specialize_composite_affinities.mlir"
     "stablehlo_to_stablehlo.mlir"

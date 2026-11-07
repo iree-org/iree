@@ -465,7 +465,10 @@ module @uitofp_i64_f32 {
 module @fptosi_fp32_i8 {
   // CHECK: vm.func private @fn(%[[ARG0:.+]]: f32)
   func.func @fn(%arg0: f32) -> i8 {
-    // CHECK: vm.cast.f32.si32 %[[ARG0]] : f32 -> i32
+    // CHECK: %[[CEIL:.+]] = vm.ceil.f32 %[[ARG0]] : f32
+    // CHECK: %[[FLOOR:.+]] = vm.floor.f32 %[[ARG0]] : f32
+    // CHECK: %[[TRUNC:.+]] = vm.select.f32 %{{.+}}, %[[CEIL]], %[[FLOOR]] : f32
+    // CHECK: vm.cast.f32.si32 %[[TRUNC]] : f32 -> i32
     %0 = arith.fptosi %arg0 : f32 to i8
     return %0 : i8
   }
@@ -477,7 +480,10 @@ module @fptosi_fp32_i8 {
 module @fptosi_fp32_i32 {
   // CHECK: vm.func private @fn(%[[ARG0:.+]]: f32)
   func.func @fn(%arg0: f32) -> i32 {
-    // CHECK: vm.cast.f32.si32 %[[ARG0]] : f32 -> i32
+    // CHECK: %[[CEIL:.+]] = vm.ceil.f32 %[[ARG0]] : f32
+    // CHECK: %[[FLOOR:.+]] = vm.floor.f32 %[[ARG0]] : f32
+    // CHECK: %[[TRUNC:.+]] = vm.select.f32 %{{.+}}, %[[CEIL]], %[[FLOOR]] : f32
+    // CHECK: vm.cast.f32.si32 %[[TRUNC]] : f32 -> i32
     %0 = arith.fptosi %arg0 : f32 to i32
     return %0 : i32
   }
@@ -489,7 +495,10 @@ module @fptosi_fp32_i32 {
 module @fptosi_fp32_i64 {
   // CHECK: vm.func private @fn(%[[ARG0:.+]]: f32)
   func.func @fn(%arg0: f32) -> i64 {
-    // CHECK: vm.cast.f32.si64 %[[ARG0]] : f32 -> i64
+    // CHECK: %[[CEIL:.+]] = vm.ceil.f32 %[[ARG0]] : f32
+    // CHECK: %[[FLOOR:.+]] = vm.floor.f32 %[[ARG0]] : f32
+    // CHECK: %[[TRUNC:.+]] = vm.select.f32 %{{.+}}, %[[CEIL]], %[[FLOOR]] : f32
+    // CHECK: vm.cast.f32.si64 %[[TRUNC]] : f32 -> i64
     %0 = arith.fptosi %arg0 : f32 to i64
     return %0 : i64
   }
@@ -497,10 +506,14 @@ module @fptosi_fp32_i64 {
 
 // -----
 
-// expected-error@+1 {{conversion to vm.module failed}}
+// CHECK-LABEL: @fptoui_fp32_i8
 module @fptoui_fp32_i8 {
+  // CHECK: vm.func private @fn(%[[ARG0:.+]]: f32)
   func.func @fn(%arg0: f32) -> i8 {
-    // expected-error@+1 {{failed to legalize}}
+    // CHECK: %[[CEIL:.+]] = vm.ceil.f32 %[[ARG0]] : f32
+    // CHECK: %[[FLOOR:.+]] = vm.floor.f32 %[[ARG0]] : f32
+    // CHECK: %[[TRUNC:.+]] = vm.select.f32 %{{.+}}, %[[CEIL]], %[[FLOOR]] : f32
+    // CHECK: vm.cast.f32.ui32 %[[TRUNC]] : f32 -> i32
     %0 = arith.fptoui %arg0 : f32 to i8
     return %0 : i8
   }
@@ -512,7 +525,10 @@ module @fptoui_fp32_i8 {
 module @fptoui_fp32_i32 {
   // CHECK: vm.func private @fn(%[[ARG0:.+]]: f32)
   func.func @fn(%arg0: f32) -> i32 {
-    // CHECK: vm.cast.f32.ui32 %[[ARG0]] : f32 -> i32
+    // CHECK: %[[CEIL:.+]] = vm.ceil.f32 %[[ARG0]] : f32
+    // CHECK: %[[FLOOR:.+]] = vm.floor.f32 %[[ARG0]] : f32
+    // CHECK: %[[TRUNC:.+]] = vm.select.f32 %{{.+}}, %[[CEIL]], %[[FLOOR]] : f32
+    // CHECK: vm.cast.f32.ui32 %[[TRUNC]] : f32 -> i32
     %0 = arith.fptoui %arg0 : f32 to i32
     return %0 : i32
   }
@@ -524,7 +540,10 @@ module @fptoui_fp32_i32 {
 module @fptoui_fp32_i64 {
   // CHECK: vm.func private @fn(%[[ARG0:.+]]: f32)
   func.func @fn(%arg0: f32) -> i64 {
-    // CHECK: vm.cast.f32.ui64 %[[ARG0]] : f32 -> i64
+    // CHECK: %[[CEIL:.+]] = vm.ceil.f32 %[[ARG0]] : f32
+    // CHECK: %[[FLOOR:.+]] = vm.floor.f32 %[[ARG0]] : f32
+    // CHECK: %[[TRUNC:.+]] = vm.select.f32 %{{.+}}, %[[CEIL]], %[[FLOOR]] : f32
+    // CHECK: vm.cast.f32.ui64 %[[TRUNC]] : f32 -> i64
     %0 = arith.fptoui %arg0 : f32 to i64
     return %0 : i64
   }
@@ -602,5 +621,49 @@ module @bitcast_i8_f8 {
     // CHECK: vm.return %[[ARG0]] : i32
     %0 = arith.bitcast %arg0 : i8 to f8E5M2FNUZ
     return %0 : f8E5M2FNUZ
+  }
+}
+
+// -----
+
+// CHECK-LABEL: @sitofp_i32_f64
+module @sitofp_i32_f64 {
+  func.func @fn(%arg: i32) -> f64 {
+    // CHECK: vm.cast.si64.f64
+    %result = arith.sitofp %arg : i32 to f64
+    return %result : f64
+  }
+}
+
+// -----
+
+// CHECK-LABEL: @uitofp_i32_f64
+module @uitofp_i32_f64 {
+  func.func @fn(%arg: i32) -> f64 {
+    // CHECK: vm.cast.ui64.f64
+    %result = arith.uitofp %arg : i32 to f64
+    return %result : f64
+  }
+}
+
+// -----
+
+// CHECK-LABEL: @fptosi_f64_i64
+module @fptosi_f64_i64 {
+  func.func @fn(%arg: f64) -> i64 {
+    // CHECK: vm.cast.f64.si64
+    %result = arith.fptosi %arg : f64 to i64
+    return %result : i64
+  }
+}
+
+// -----
+
+// CHECK-LABEL: @fptoui_f64_i64
+module @fptoui_f64_i64 {
+  func.func @fn(%arg: f64) -> i64 {
+    // CHECK: vm.xor.i64
+    %result = arith.fptoui %arg : f64 to i64
+    return %result : i64
   }
 }

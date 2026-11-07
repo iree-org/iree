@@ -18,6 +18,27 @@ def StableHLOToStableHLOPreprocessing :
   ];
 }
 
+def QuantizedReductionToStoragePass :
+    Pass<"iree-stablehlo-quantized-reduction-to-storage", "func::FuncOp"> {
+  let summary = "Preserves quantized storage and rounding";
+  let description = [{
+    Expresses per-tensor quantized reductions and selection/scatter regions with
+    integer storage boundaries and explicit floating-point quantization steps.
+    Equal parameter types retain their storage bits without requantization.
+    Data-movement collectives and peer transfers carry storage values, retaining
+    quantized types at their boundaries. Unmatched collective participants receive
+    the quantized representation of zero.
+  }];
+  let dependentDialects = [
+    "mlir::chlo::ChloDialect",
+    "mlir::iree_compiler::IREE::LinalgExt::IREELinalgExtDialect",
+    "mlir::linalg::LinalgDialect",
+    "mlir::shape::ShapeDialect",
+    "mlir::stablehlo::StablehloDialect",
+    "mlir::tensor::TensorDialect",
+  ];
+}
+
 def ReportResultAccuracyPass :
     Pass<"iree-stablehlo-preprocessing-report-result-accuracy", "func::FuncOp"> {
   let summary = "Rejects result_accuracy requests other than DEFAULT";

@@ -16,3 +16,21 @@ func.func @scatter_unsigned_batched_indices(%input: tensor<2x5xi32>, %indices: t
   } : (tensor<2x5xi32>, tensor<2x3x1xui32>, tensor<2x3xi32>) -> tensor<2x5xi32>
   return %result : tensor<2x5xi32>
 }
+
+// -----
+
+// A dynamic window attribute is verifier-valid upstream, but cannot drive the
+// static-window LinalgExt operation.
+func.func @select_and_scatter_dynamic_window(%operand: tensor<3xf32>, %source: tensor<?xf32>, %init: tensor<f32>) -> tensor<3xf32> {
+  // expected-error @+1 {{failed to legalize operation 'stablehlo.select_and_scatter'}}
+  %result = "stablehlo.select_and_scatter"(%operand, %source, %init) ({
+    ^bb0(%a: tensor<f32>, %b: tensor<f32>):
+      %keep = stablehlo.compare GE, %a, %b : (tensor<f32>, tensor<f32>) -> tensor<i1>
+      stablehlo.return %keep : tensor<i1>
+  }, {
+    ^bb0(%a: tensor<f32>, %b: tensor<f32>):
+      %sum = stablehlo.add %a, %b : tensor<f32>
+      stablehlo.return %sum : tensor<f32>
+  }) {window_dimensions = array<i64: -9223372036854775808>} : (tensor<3xf32>, tensor<?xf32>, tensor<f32>) -> tensor<3xf32>
+  return %result : tensor<3xf32>
+}

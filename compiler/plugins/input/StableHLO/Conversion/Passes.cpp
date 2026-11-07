@@ -74,6 +74,8 @@ void buildStableHLOInputConversionPassPipelineImpl(
           ::mlir::stablehlo::StablehloLegalizeCompositeToCallPassOptions{
               /*exceptListOption=*/{}}));
   passManager.addNestedPass<func::FuncOp>(
+      createQuantizedReductionToStoragePass());
+  passManager.addNestedPass<func::FuncOp>(
       ::mlir::stablehlo::createStablehloLegalizeQuantToMathPass());
   passManager.addNestedPass<func::FuncOp>(
       ::mlir::stablehlo::createChloLegalizeToStablehloPass());

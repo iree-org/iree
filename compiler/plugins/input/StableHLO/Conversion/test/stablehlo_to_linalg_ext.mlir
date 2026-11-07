@@ -1477,6 +1477,31 @@ func.func @scatter_dynamic_window(%input: tensor<?x?x7xf32>, %indices: tensor<?x
 
 // -----
 
+// CHECK-LABEL: func.func @select_and_scatter_overlap(
+// CHECK: linalg.fill
+// CHECK: iree_linalg_ext.general_select_and_scatter
+// CHECK-SAME: window_dimensions = [3]
+// CHECK-SAME: padding_low = [1]
+// CHECK-SAME: stream.affinity = #hal.device.affinity<@device>
+// CHECK: arith.cmpf oge
+// CHECK: iree_linalg_ext.yield
+// CHECK: arith.addf
+// CHECK: iree_linalg_ext.yield
+func.func @select_and_scatter_overlap(%operand: tensor<?xf32>, %source: tensor<?xf32>, %init: tensor<f32>) -> tensor<?xf32> {
+  %result = "stablehlo.select_and_scatter"(%operand, %source, %init) ({
+    ^bb0(%lhs: tensor<f32>, %rhs: tensor<f32>):
+      %cmp = stablehlo.compare GE, %lhs, %rhs : (tensor<f32>, tensor<f32>) -> tensor<i1>
+      stablehlo.return %cmp : tensor<i1>
+  }, {
+    ^bb0(%lhs: tensor<f32>, %rhs: tensor<f32>):
+      %sum = stablehlo.add %lhs, %rhs : tensor<f32>
+      stablehlo.return %sum : tensor<f32>
+  }) {stream.affinity = #hal.device.affinity<@device>, window_dimensions = array<i64: 3>, window_strides = array<i64: 1>, padding = dense<[[1, 1]]> : tensor<1x2xi64>} : (tensor<?xf32>, tensor<?xf32>, tensor<f32>) -> tensor<?xf32>
+  return %result : tensor<?xf32>
+}
+
+// -----
+
 // Window extents read from the operand itself are equal without a runtime
 // check.
 // CHECK-LABEL: func.func @scatter_dynamic_window_proven
@@ -1493,4 +1518,100 @@ func.func @scatter_dynamic_window_proven(%input: tensor<?x?xf32>, %indices: tens
     indices_are_sorted = false, unique_indices = false
   } : (tensor<?x?xf32>, tensor<?x1xi32>, tensor<?x?xf32>) -> tensor<?x?xf32>
   return %0 : tensor<?x?xf32>
+}
+
+// -----
+
+// NHWC with a non-square window and per-dim strides and padding.
+// CHECK-LABEL: func.func @select_and_scatter_nhwc(
+// CHECK: linalg.fill
+// CHECK: iree_linalg_ext.general_select_and_scatter <window_dimensions = [1, 3, 2, 1], window_strides = [1, 2, 1, 1], padding_low = [0, 1, 0, 0], padding_high = [0, 0, 0, 0]>
+// CHECK-SAME: ins(%{{.+}}, %{{.+}} : tensor<2x9x7x3xf32>, tensor<2x4x6x3xf32>)
+// CHECK: arith.cmpf oge
+// CHECK: arith.addf
+// CHECK: -> tensor<2x9x7x3xf32>
+func.func @select_and_scatter_nhwc(%operand: tensor<2x9x7x3xf32>, %source: tensor<2x4x6x3xf32>, %init: tensor<f32>) -> tensor<2x9x7x3xf32> {
+  %result = "stablehlo.select_and_scatter"(%operand, %source, %init) ({
+    ^bb0(%lhs: tensor<f32>, %rhs: tensor<f32>):
+      %cmp = stablehlo.compare GE, %lhs, %rhs : (tensor<f32>, tensor<f32>) -> tensor<i1>
+      stablehlo.return %cmp : tensor<i1>
+  }, {
+    ^bb0(%lhs: tensor<f32>, %rhs: tensor<f32>):
+      %sum = stablehlo.add %lhs, %rhs : tensor<f32>
+      stablehlo.return %sum : tensor<f32>
+  }) {window_dimensions = array<i64: 1, 3, 2, 1>, window_strides = array<i64: 1, 2, 1, 1>, padding = dense<[[0, 0], [1, 0], [0, 0], [0, 0]]> : tensor<4x2xi64>} : (tensor<2x9x7x3xf32>, tensor<2x4x6x3xf32>, tensor<f32>) -> tensor<2x9x7x3xf32>
+  return %result : tensor<2x9x7x3xf32>
+}
+
+// -----
+
+// CHECK-LABEL: func.func @select_and_scatter_promoted(
+// CHECK: linalg.generic
+// CHECK: arith.extsi
+// CHECK: arith.extsi
+// CHECK: iree_linalg_ext.general_select_and_scatter
+// CHECK: arith.cmpi sge
+// CHECK: arith.addi
+func.func @select_and_scatter_promoted(%operand: tensor<3xi8>, %source: tensor<2xi8>, %init: tensor<i8>) -> tensor<3xi32> {
+  %result = "stablehlo.select_and_scatter"(%operand, %source, %init) ({
+    ^bb0(%lhs: tensor<i8>, %rhs: tensor<i8>):
+      %cmp = stablehlo.compare GE, %lhs, %rhs : (tensor<i8>, tensor<i8>) -> tensor<i1>
+      stablehlo.return %cmp : tensor<i1>
+  }, {
+    ^bb0(%lhs: tensor<i32>, %rhs: tensor<i32>):
+      %sum = stablehlo.add %lhs, %rhs : tensor<i32>
+      stablehlo.return %sum : tensor<i32>
+  }) {window_dimensions = array<i64: 2>, window_strides = array<i64: 1>, padding = dense<[[0, 0]]> : tensor<1x2xi64>} : (tensor<3xi8>, tensor<2xi8>, tensor<i8>) -> tensor<3xi32>
+  return %result : tensor<3xi32>
+}
+
+// -----
+
+// CHECK-LABEL: func.func @promoted_select_region
+// CHECK: iree_linalg_ext.general_select_and_scatter
+// CHECK: ^bb0(%[[A:.+]]: f16, %[[B:.+]]: f16):
+// CHECK: arith.extf %[[A]] : f16 to f32
+// CHECK: arith.extf %[[B]] : f16 to f32
+// CHECK: arith.addf %{{.+}}, %{{.+}} : f32
+func.func @promoted_select_region() {
+  %operand = util.unfoldable_constant dense<[1.0, 1.0]> : tensor<2xf16>
+  %source = util.unfoldable_constant dense<[5.0]> : tensor<1xf16>
+  %init = stablehlo.constant dense<0.0> : tensor<f16>
+  %result = "stablehlo.select_and_scatter"(%operand, %source, %init) ({
+    ^bb0(%a: tensor<f32>, %b: tensor<f32>):
+      %epsilon = stablehlo.constant dense<0.0001> : tensor<f32>
+      %biased = stablehlo.add %a, %epsilon : tensor<f32>
+      %keep = stablehlo.compare GT, %biased, %b : (tensor<f32>, tensor<f32>) -> tensor<i1>
+      stablehlo.return %keep : tensor<i1>
+  }, {
+    ^bb0(%a: tensor<f16>, %b: tensor<f16>):
+      %sum = stablehlo.add %a, %b : tensor<f16>
+      stablehlo.return %sum : tensor<f16>
+  }) {window_dimensions = array<i64: 2>, window_strides = array<i64: 1>} : (tensor<2xf16>, tensor<1xf16>, tensor<f16>) -> tensor<2xf16>
+  return
+}
+
+// -----
+
+// CHECK-LABEL: func.func @select_region_bf16_rounding
+// CHECK: iree_linalg_ext.general_select_and_scatter
+// CHECK: arith.extf %{{.+}} : f16 to f32
+// CHECK: arith.truncf %{{.+}} : f32 to bf16
+// CHECK: arith.addf %{{.+}}, %{{.+}} : bf16
+func.func @select_region_bf16_rounding() {
+  %operand = util.unfoldable_constant dense<[1.0, 1.0]> : tensor<2xf16>
+  %source = util.unfoldable_constant dense<[5.0]> : tensor<1xf16>
+  %init = stablehlo.constant dense<0.0> : tensor<f16>
+  %result = "stablehlo.select_and_scatter"(%operand, %source, %init) ({
+    ^bb0(%a: tensor<bf16>, %b: tensor<bf16>):
+      %epsilon = stablehlo.constant dense<0.001> : tensor<bf16>
+      %biased = stablehlo.add %a, %epsilon : tensor<bf16>
+      %keep = stablehlo.compare GT, %biased, %b : (tensor<bf16>, tensor<bf16>) -> tensor<i1>
+      stablehlo.return %keep : tensor<i1>
+  }, {
+    ^bb0(%a: tensor<f16>, %b: tensor<f16>):
+      %sum = stablehlo.add %a, %b : tensor<f16>
+      stablehlo.return %sum : tensor<f16>
+  }) {window_dimensions = array<i64: 2>, window_strides = array<i64: 1>} : (tensor<2xf16>, tensor<1xf16>, tensor<f16>) -> tensor<2xf16>
+  return
 }

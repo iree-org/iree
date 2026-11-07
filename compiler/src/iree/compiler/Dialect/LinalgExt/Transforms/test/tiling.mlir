@@ -4845,3 +4845,36 @@ module attributes { transform.with_named_sequence } {
 // CHECK:              %[[Q_GLOBAL:.+]] = affine.apply #{{.+}}(%[[OUTER]], %[[INNER]])[%[[Q]]]
 // CHECK:              %[[K:.+]] = iree_linalg_ext.index 2 : index
 // CHECK:              arith.cmpi ugt, %[[K]], %[[Q_GLOBAL]] : index
+
+// -----
+
+// CHECK-LABEL: func.func @general_select_and_scatter_disjoint_tiling
+// CHECK: scf.for %[[I:[a-zA-Z0-9_]+]] =
+// CHECK: %[[OFFSET:.+]] = affine.apply {{.*}}(%[[I]])
+// CHECK-DAG: %[[OPERAND:.+]] = tensor.extract_slice %{{.+}}[%[[OFFSET]]] [4] [1] : tensor<8xf32> to tensor<4xf32>
+// CHECK-DAG: %[[SOURCE:.+]] = tensor.extract_slice %{{.+}}[%[[I]]] [2] [1] : tensor<4xf32> to tensor<2xf32>
+// CHECK-DAG: %[[OUTPUT:.+]] = tensor.extract_slice %{{.+}}[%[[OFFSET]]] [4] [1] : tensor<8xf32> to tensor<4xf32>
+// CHECK: %[[TILE:.+]] = iree_linalg_ext.general_select_and_scatter
+// CHECK: ins(%[[OPERAND]], %[[SOURCE]] : tensor<4xf32>, tensor<2xf32>)
+// CHECK: outs(%[[OUTPUT]] : tensor<4xf32>)
+// CHECK: tensor.insert_slice %[[TILE]] into %{{.+}}[%[[OFFSET]]] [4] [1]
+func.func @general_select_and_scatter_disjoint_tiling(%operand: tensor<8xf32>, %source: tensor<4xf32>, %output: tensor<8xf32>) -> tensor<8xf32> {
+  %result = iree_linalg_ext.general_select_and_scatter <window_dimensions = [2], window_strides = [2], padding_low = [0], padding_high = [0]>
+      ins(%operand, %source : tensor<8xf32>, tensor<4xf32>) outs(%output : tensor<8xf32>) {
+    ^bb0(%a: f32, %b: f32):
+      %keep = arith.cmpf oge, %a, %b : f32
+      iree_linalg_ext.yield %keep : i1
+  } {
+    ^bb0(%a: f32, %b: f32):
+      %sum = arith.addf %a, %b : f32
+      iree_linalg_ext.yield %sum : f32
+  } -> tensor<8xf32>
+  return %result : tensor<8xf32>
+}
+module attributes {transform.with_named_sequence} {
+  transform.named_sequence @__transform_main(%module: !transform.any_op {transform.readonly}) {
+    %op = transform.structured.match ops{["iree_linalg_ext.general_select_and_scatter"]} in %module : (!transform.any_op) -> !transform.any_op
+    %tiled, %loop = transform.structured.tile_using_for %op tile_sizes [2] : (!transform.any_op) -> (!transform.any_op, !transform.any_op)
+    transform.yield
+  }
+}

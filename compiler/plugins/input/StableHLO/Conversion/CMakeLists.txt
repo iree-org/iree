@@ -49,6 +49,23 @@ iree_cc_library(
 
 iree_cc_library(
   NAME
+    GeneralSelectAndScatter
+  HDRS
+    "StableHLOGeneralSelectAndScatter.h"
+  SRCS
+    "StableHLOGeneralSelectAndScatter.cpp"
+  DEPS
+    LLVMSupport
+    MLIRIR
+    MLIRLinalgDialect
+    MLIRTensorDialect
+    StablehloOps
+    iree::compiler::Dialect::LinalgExt::IR
+  PUBLIC
+)
+
+iree_cc_library(
+  NAME
     StableHLOLegalization
   SRCS
     "CheckVHLOStableHloMixUsage.cpp"
@@ -70,6 +87,7 @@ iree_cc_library(
   DEPS
     ::BufferTargets
     ::CarriedFenceAnalysis
+    ::GeneralSelectAndScatter
     ::HALUtils
     ::PaddingUtils
     ::PassHeaders

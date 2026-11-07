@@ -1078,3 +1078,63 @@ func.func @retain_unknown_encoding() {
   %0 = tensor.empty() : tensor<8xi8, #iree_encoding.unknown>
   return
 }
+
+// -----
+
+// CHECK-LABEL: func.func @general_select_and_scatter_bool
+// CHECK: iree_linalg_ext.general_select_and_scatter
+// CHECK-SAME: tensor<3xi8>, tensor<2xi8>
+// CHECK: arith.trunci
+// CHECK: arith.cmpi uge
+// CHECK: iree_linalg_ext.yield {{.*}} : i1
+// CHECK: arith.trunci
+// CHECK: arith.ori
+// CHECK: arith.extui
+// CHECK: iree_linalg_ext.yield {{.*}} : i8
+func.func @general_select_and_scatter_bool() -> tensor<3xi8> {
+  %operand = arith.constant dense<[false, true, false]> : tensor<3xi1>
+  %source = arith.constant dense<[true, true]> : tensor<2xi1>
+  %output = arith.constant dense<false> : tensor<3xi1>
+  %result = iree_linalg_ext.general_select_and_scatter
+    <padding_high = [0], padding_low = [0], window_dimensions = [2], window_strides = [1]>
+    ins(%operand, %source : tensor<3xi1>, tensor<2xi1>) outs(%output : tensor<3xi1>) {
+    ^bb0(%lhs: i1, %rhs: i1):
+      %keep = arith.cmpi uge, %lhs, %rhs : i1
+      iree_linalg_ext.yield %keep : i1
+    } {
+    ^bb0(%lhs: i1, %rhs: i1):
+      %sum = arith.ori %lhs, %rhs : i1
+      iree_linalg_ext.yield %sum : i1
+    } -> tensor<3xi1>
+  %bytes = arith.extui %result : tensor<3xi1> to tensor<3xi8>
+  return %bytes : tensor<3xi8>
+}
+
+// -----
+
+// CHECK-LABEL: func.func @general_select_and_scatter_bool_2d
+// CHECK: iree_linalg_ext.general_select_and_scatter
+// CHECK-SAME: window_dimensions = [2, 3], window_strides = [1, 2], padding_low = [0, 1], padding_high = [1, 2]
+// CHECK-SAME: tensor<5x4xi8>, tensor<5x3xi8>
+// CHECK: arith.cmpi uge
+// CHECK: iree_linalg_ext.yield {{.*}} : i1
+// CHECK: arith.ori
+// CHECK: iree_linalg_ext.yield {{.*}} : i8
+func.func @general_select_and_scatter_bool_2d() -> tensor<5x4xi8> {
+  %operand = arith.constant dense<false> : tensor<5x4xi1>
+  %source = arith.constant dense<true> : tensor<5x3xi1>
+  %output = arith.constant dense<false> : tensor<5x4xi1>
+  %result = iree_linalg_ext.general_select_and_scatter
+    <padding_high = [1, 2], padding_low = [0, 1], window_dimensions = [2, 3], window_strides = [1, 2]>
+    ins(%operand, %source : tensor<5x4xi1>, tensor<5x3xi1>) outs(%output : tensor<5x4xi1>) {
+    ^bb0(%lhs: i1, %rhs: i1):
+      %keep = arith.cmpi uge, %lhs, %rhs : i1
+      iree_linalg_ext.yield %keep : i1
+    } {
+    ^bb0(%lhs: i1, %rhs: i1):
+      %sum = arith.ori %lhs, %rhs : i1
+      iree_linalg_ext.yield %sum : i1
+    } -> tensor<5x4xi1>
+  %bytes = arith.extui %result : tensor<5x4xi1> to tensor<5x4xi8>
+  return %bytes : tensor<5x4xi8>
+}

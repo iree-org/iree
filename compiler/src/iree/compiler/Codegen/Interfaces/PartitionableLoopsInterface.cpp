@@ -295,6 +295,9 @@ void registerPartitionableLoopsInterfaceModels(DialectRegistry &registry) {
     IREE::LinalgExt::GeneralScatterOp::attachInterface<
         AllParallelAsPartitionableLoops<IREE::LinalgExt::GeneralScatterOp>>(
         *ctx);
+    IREE::LinalgExt::GeneralSelectAndScatterOp::attachInterface<
+        AllParallelAsPartitionableLoops<
+            IREE::LinalgExt::GeneralSelectAndScatterOp>>(*ctx);
     IREE::LinalgExt::GatherOp::attachInterface<
         AllParallelAsPartitionableLoops<IREE::LinalgExt::GatherOp>>(*ctx);
     IREE::LinalgExt::SortOp::attachInterface<

@@ -61,6 +61,7 @@ ALL_SRCS = enforce_glob(
         "pad_dynamic.mlir",
         "philox.mlir",
         "pow.mlir",
+        "quantized_reductions.mlir",
         "reduce.mlir",
         "reduce_window.mlir",
         "remainder.mlir",
@@ -73,6 +74,7 @@ ALL_SRCS = enforce_glob(
         "scatter.mlir",
         "scatter_dynamic.mlir",
         "select.mlir",
+        "select_and_scatter_general.mlir",
         "shape_assertion.mlir",
         "sine.mlir",
         "slice.mlir",
@@ -92,6 +94,9 @@ ALL_SRCS = enforce_glob(
     exclude = [
         "scatter_general.mlir",
         "scatter_general_complex.mlir",
+        # Native f64 precision is checked in the explicit profiles below.
+        "native_f64_conversions.mlir",
+        "select_and_scatter_general_f64_precision.mlir",
         "buffer_custom_calls_f64_precision.mlir",
     ],
 )
@@ -179,6 +184,7 @@ iree_check_single_backend_test_suite(
             "pad_dynamic.mlir",
             "philox.mlir",
             "pow.mlir",
+            "quantized_reductions.mlir",
             "reduce.mlir",
             "reduce_window.mlir",
             "remainder.mlir",
@@ -191,6 +197,7 @@ iree_check_single_backend_test_suite(
             "scatter.mlir",
             "scatter_dynamic.mlir",
             "select.mlir",
+            "select_and_scatter_general.mlir",
             "shape_assertion.mlir",
             "sine.mlir",
             "slice.mlir",
@@ -208,6 +215,9 @@ iree_check_single_backend_test_suite(
         ],
         include = ["*.mlir"],
         exclude = [
+            # Native f64 precision is checked in the explicit profiles below.
+            "native_f64_conversions.mlir",
+            "select_and_scatter_general_f64_precision.mlir",
             "buffer_custom_calls_f64_precision.mlir",
             "exponential_fp16.mlir",
             "fft_complex.mlir",
@@ -309,6 +319,7 @@ iree_check_single_backend_test_suite(
             "pad_dynamic.mlir",
             "philox.mlir",
             "pow.mlir",
+            "quantized_reductions.mlir",
             "reduce.mlir",
             "reduce_window.mlir",
             "remainder.mlir",
@@ -321,6 +332,7 @@ iree_check_single_backend_test_suite(
             "scatter.mlir",
             "scatter_dynamic.mlir",
             "select.mlir",
+            "select_and_scatter_general.mlir",
             "shape_assertion.mlir",
             "sine.mlir",
             "slice.mlir",
@@ -338,6 +350,9 @@ iree_check_single_backend_test_suite(
         ],
         include = ["*.mlir"],
         exclude = [
+            # Native f64 precision is checked in the explicit profiles below.
+            "native_f64_conversions.mlir",
+            "select_and_scatter_general_f64_precision.mlir",
             "buffer_custom_calls_f64_precision.mlir",
             "exponential_fp16.mlir",
             "fft.mlir",  # TODO(#9583)
@@ -477,6 +492,7 @@ iree_check_single_backend_test_suite(
             "pad_dynamic.mlir",
             "philox.mlir",
             "pow.mlir",
+            "quantized_reductions.mlir",
             "reduce.mlir",
             "remainder.mlir",
             "reshape.mlir",
@@ -488,6 +504,7 @@ iree_check_single_backend_test_suite(
             "scatter.mlir",
             "scatter_dynamic.mlir",
             "select.mlir",
+            "select_and_scatter_general.mlir",
             "shape_assertion.mlir",
             "sine.mlir",
             "slice.mlir",
@@ -505,6 +522,9 @@ iree_check_single_backend_test_suite(
         ],
         include = ["*.mlir"],
         exclude = [
+            # Native f64 precision is checked in the explicit profiles below.
+            "native_f64_conversions.mlir",
+            "select_and_scatter_general_f64_precision.mlir",
             "buffer_custom_calls_f64_precision.mlir",
             "reduce_window.mlir",  # TODO(#15012): fix test crash
             "scatter_general.mlir",
@@ -550,6 +570,39 @@ iree_check_single_backend_test_suite(
         "buffer_custom_calls_f64_precision.mlir",
     ],
     compiler_flags = ["--iree-input-demote-f64-to-f32=false"],
+    driver = "local-task",
+    target_backend = "vmvx",
+)
+
+iree_check_single_backend_test_suite(
+    name = "check_llvm-cpu_local-task_quantized_native_f64",
+    srcs = [
+        "native_f64_conversions.mlir",
+        "quantized_reductions.mlir",
+        "select_and_scatter_general_f64_precision.mlir",
+    ],
+    compiler_flags = [
+        "--iree-llvmcpu-target-cpu=generic",
+        "--iree-input-demote-f64-to-f32=false",
+        "--iree-vm-target-extension-f64",
+        "--iree-vm-target-truncate-unsupported-floats=false",
+    ],
+    driver = "local-task",
+    target_backend = "llvm-cpu",
+)
+
+iree_check_single_backend_test_suite(
+    name = "check_vmvx_local-task_quantized_native_f64",
+    srcs = [
+        "native_f64_conversions.mlir",
+        "quantized_reductions.mlir",
+        "select_and_scatter_general_f64_precision.mlir",
+    ],
+    compiler_flags = [
+        "--iree-input-demote-f64-to-f32=false",
+        "--iree-vm-target-extension-f64",
+        "--iree-vm-target-truncate-unsupported-floats=false",
+    ],
     driver = "local-task",
     target_backend = "vmvx",
 )

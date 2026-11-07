@@ -920,3 +920,70 @@ func.func @unused_effectful_general_scatter(%updates: tensor<3x4xi32>, %indices:
   } -> tensor<5x4xi32>
   return
 }
+
+// -----
+
+// An effect in the scatter region keeps an unused general_select_and_scatter
+// alive.
+// CHECK-LABEL: func.func @unused_effectful_general_select_and_scatter(
+//       CHECK:   iree_linalg_ext.general_select_and_scatter
+//       CHECK:     util.status.check_ok
+func.func @unused_effectful_general_select_and_scatter(%operand: tensor<5x4xf32>, %source: tensor<2x3xf32>, %init: tensor<5x4xf32>, %status: i32) {
+  %0 = iree_linalg_ext.general_select_and_scatter <window_dimensions = [3, 2], window_strides = [2, 1], padding_low = [1, 0], padding_high = [0, 0]> ins(%operand, %source : tensor<5x4xf32>, tensor<2x3xf32>) outs(%init : tensor<5x4xf32>) {
+  ^bb0(%a: f32, %b: f32):
+    %cmp = arith.cmpf oge, %a, %b : f32
+    iree_linalg_ext.yield %cmp : i1
+  } {
+  ^bb0(%a: f32, %b: f32):
+    util.status.check_ok %status, "scatter check"
+    %sum = arith.addf %a, %b : f32
+    iree_linalg_ext.yield %sum : f32
+  } -> tensor<5x4xf32>
+  return
+}
+
+// -----
+
+// A zero source invokes neither region, even if the regions have effects.
+// CHECK-LABEL: func.func @empty_select_and_scatter_source(
+// CHECK-SAME: %[[OPERAND:.+]]: tensor<3xf32>, %[[SOURCE:.+]]: tensor<0xf32>, %[[INIT:.+]]: tensor<3xf32>,
+// CHECK-NOT: iree_linalg_ext.general_select_and_scatter
+// CHECK-NOT: util.status.check
+// CHECK: return %[[INIT]] : tensor<3xf32>
+func.func @empty_select_and_scatter_source(%operand: tensor<3xf32>, %source: tensor<0xf32>, %init: tensor<3xf32>, %status: i32) -> tensor<3xf32> {
+  %result = iree_linalg_ext.general_select_and_scatter <window_dimensions = [4], window_strides = [1], padding_low = [0], padding_high = [0]>
+      ins(%operand, %source : tensor<3xf32>, tensor<0xf32>) outs(%init : tensor<3xf32>) {
+    ^bb0(%a: f32, %b: f32):
+      %keep = arith.cmpf oge, %a, %b : f32
+      iree_linalg_ext.yield %keep : i1
+  } {
+    ^bb0(%a: f32, %b: f32):
+      util.status.check_ok %status, "unreachable empty scatter region"
+      %sum = arith.addf %a, %b : f32
+      iree_linalg_ext.yield %sum : f32
+  } -> tensor<3xf32>
+  return %result : tensor<3xf32>
+}
+
+// -----
+
+// Cropped windows outside the operand invoke neither region.
+// CHECK-LABEL: func.func @select_and_scatter_windows_outside_operand(
+// CHECK-SAME: %[[OPERAND:.+]]: tensor<3xf32>, %[[SOURCE:.+]]: tensor<2xf32>, %[[INIT:.+]]: tensor<3xf32>,
+// CHECK-NOT: iree_linalg_ext.general_select_and_scatter
+// CHECK-NOT: util.status.check
+// CHECK: return %[[INIT]] : tensor<3xf32>
+func.func @select_and_scatter_windows_outside_operand(%operand: tensor<3xf32>, %source: tensor<2xf32>, %init: tensor<3xf32>, %status: i32) -> tensor<3xf32> {
+  %result = iree_linalg_ext.general_select_and_scatter <window_dimensions = [2], window_strides = [1], padding_low = [-9223372036854775807], padding_high = [9223372036854775807]>
+      ins(%operand, %source : tensor<3xf32>, tensor<2xf32>) outs(%init : tensor<3xf32>) {
+    ^bb0(%a: f32, %b: f32):
+      %keep = arith.cmpf oge, %a, %b : f32
+      iree_linalg_ext.yield %keep : i1
+  } {
+    ^bb0(%a: f32, %b: f32):
+      util.status.check_ok %status, "unreachable empty scatter region"
+      %sum = arith.addf %a, %b : f32
+      iree_linalg_ext.yield %sum : f32
+  } -> tensor<3xf32>
+  return %result : tensor<3xf32>
+}

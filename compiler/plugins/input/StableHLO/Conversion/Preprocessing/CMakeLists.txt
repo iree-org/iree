@@ -58,6 +58,8 @@ iree_cc_library(
     "LowerBounds.cpp"
     "LowerComplex.cpp"
     "Passes.cpp"
+    "QuantizedMathToStableHLO.cpp"
+    "QuantizedReductionToStorage.cpp"
     "ReportResultAccuracy.cpp"
     "SpecializeCompositeAffinities.cpp"
     "StableHLOToStableHLO.cpp"
@@ -75,6 +77,7 @@ iree_cc_library(
     MLIRLinalgDialect
     MLIRMathDialect
     MLIRPass
+    MLIRQuantDialect
     MLIRSCFDialect
     MLIRShapeDialect
     MLIRSideEffectInterfaces
@@ -91,6 +94,7 @@ iree_cc_library(
     iree::compiler::Dialect::HAL::IR::HALDialect
     iree::compiler::Dialect::Stream::IR
     iree::compiler::Dialect::Util::IR
+    iree::compiler::plugins::input::StableHLO::Conversion::GeneralSelectAndScatter
     iree::compiler::plugins::input::StableHLO::Conversion::PaddingUtils
     iree::compiler::plugins::input::StableHLO::Conversion::PrivateTuples
     iree::compiler::plugins::input::StableHLO::Conversion::SignatureMetadata

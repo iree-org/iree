@@ -53,6 +53,20 @@ iree_compiler_cc_library(
 )
 
 iree_compiler_cc_library(
+    name = "GeneralSelectAndScatter",
+    srcs = ["StableHLOGeneralSelectAndScatter.cpp"],
+    hdrs = ["StableHLOGeneralSelectAndScatter.h"],
+    deps = [
+        "//compiler/src/iree/compiler/Dialect/LinalgExt/IR",
+        "@llvm-project//llvm:Support",
+        "@llvm-project//mlir:IR",
+        "@llvm-project//mlir:LinalgDialect",
+        "@llvm-project//mlir:TensorDialect",
+        "@stablehlo//:stablehlo_ops",
+    ],
+)
+
+iree_compiler_cc_library(
     name = "StableHLOLegalization",
     srcs = [
         "CheckVHLOStableHloMixUsage.cpp",
@@ -75,6 +89,7 @@ iree_compiler_cc_library(
     deps = [
         ":BufferTargets",
         ":CarriedFenceAnalysis",
+        ":GeneralSelectAndScatter",
         ":HALUtils",
         ":PaddingUtils",
         ":PassHeaders",

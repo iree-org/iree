@@ -2817,3 +2817,105 @@ func.func @attention_index_beyond_score_rank(%query: tensor<3x12x8xf32>, %key: t
                      } -> tensor<3x12x5xf32>
   return %result : tensor<3x12x5xf32>
 }
+
+// -----
+
+func.func @general_select_and_scatter_invalid_source(%operand: tensor<3xf32>, %source: tensor<3xf32>, %output: tensor<3xf32>) -> tensor<3xf32> {
+ // expected-error @+1 {{source shape must match window counts}}
+ %result = iree_linalg_ext.general_select_and_scatter <padding_high = [0], padding_low = [0], window_dimensions = [2], window_strides = [1]>
+ ins(%operand, %source : tensor<3xf32>, tensor<3xf32>) outs(%output : tensor<3xf32>) {
+  ^bb0(%lhs: f32, %rhs: f32):
+    %keep = arith.cmpf oge, %lhs, %rhs : f32
+    iree_linalg_ext.yield %keep : i1
+} {
+  ^bb0(%lhs: f32, %rhs: f32):
+    %sum = arith.addf %lhs, %rhs : f32
+    iree_linalg_ext.yield %sum : f32
+} -> tensor<3xf32>
+ return %result : tensor<3xf32>
+}
+
+// -----
+
+func.func @general_select_and_scatter_zero_window(%operand: tensor<3xf32>, %source: tensor<2xf32>, %output: tensor<3xf32>) -> tensor<3xf32> {
+  // expected-error @+1 {{window dimensions and strides must be positive}}
+  %result = iree_linalg_ext.general_select_and_scatter <window_dimensions = [0], window_strides = [1], padding_low = [0], padding_high = [0]>
+      ins(%operand, %source : tensor<3xf32>, tensor<2xf32>) outs(%output : tensor<3xf32>) {
+    ^bb0(%a: f32, %b: f32):
+      %keep = arith.cmpf oge, %a, %b : f32
+      iree_linalg_ext.yield %keep : i1
+  } {
+    ^bb0(%a: f32, %b: f32):
+      %sum = arith.addf %a, %b : f32
+      iree_linalg_ext.yield %sum : f32
+  } -> tensor<3xf32>
+  return %result : tensor<3xf32>
+}
+
+// -----
+
+func.func @general_select_and_scatter_zero_stride(%operand: tensor<3xf32>, %source: tensor<2xf32>, %output: tensor<3xf32>) -> tensor<3xf32> {
+  // expected-error @+1 {{window dimensions and strides must be positive}}
+  %result = iree_linalg_ext.general_select_and_scatter <window_dimensions = [2], window_strides = [0], padding_low = [0], padding_high = [0]>
+      ins(%operand, %source : tensor<3xf32>, tensor<2xf32>) outs(%output : tensor<3xf32>) {
+    ^bb0(%a: f32, %b: f32):
+      %keep = arith.cmpf oge, %a, %b : f32
+      iree_linalg_ext.yield %keep : i1
+  } {
+    ^bb0(%a: f32, %b: f32):
+      %sum = arith.addf %a, %b : f32
+      iree_linalg_ext.yield %sum : f32
+  } -> tensor<3xf32>
+  return %result : tensor<3xf32>
+}
+
+// -----
+
+func.func @general_select_and_scatter_attribute_rank(%operand: tensor<3xf32>, %source: tensor<2xf32>, %output: tensor<3xf32>) -> tensor<3xf32> {
+  // expected-error @+1 {{operand ranks and window attribute lengths must match}}
+  %result = iree_linalg_ext.general_select_and_scatter <window_dimensions = [2], window_strides = [1], padding_low = [], padding_high = [0]>
+      ins(%operand, %source : tensor<3xf32>, tensor<2xf32>) outs(%output : tensor<3xf32>) {
+    ^bb0(%a: f32, %b: f32):
+      %keep = arith.cmpf oge, %a, %b : f32
+      iree_linalg_ext.yield %keep : i1
+  } {
+    ^bb0(%a: f32, %b: f32):
+      %sum = arith.addf %a, %b : f32
+      iree_linalg_ext.yield %sum : f32
+  } -> tensor<3xf32>
+  return %result : tensor<3xf32>
+}
+
+// -----
+
+func.func @general_select_and_scatter_output_shape(%operand: tensor<3xf32>, %source: tensor<2xf32>, %output: tensor<4xf32>) -> tensor<4xf32> {
+  // expected-error @+1 {{operand and output shapes must match}}
+  %result = iree_linalg_ext.general_select_and_scatter <window_dimensions = [2], window_strides = [1], padding_low = [0], padding_high = [0]>
+      ins(%operand, %source : tensor<3xf32>, tensor<2xf32>) outs(%output : tensor<4xf32>) {
+    ^bb0(%a: f32, %b: f32):
+      %keep = arith.cmpf oge, %a, %b : f32
+      iree_linalg_ext.yield %keep : i1
+  } {
+    ^bb0(%a: f32, %b: f32):
+      %sum = arith.addf %a, %b : f32
+      iree_linalg_ext.yield %sum : f32
+  } -> tensor<4xf32>
+  return %result : tensor<4xf32>
+}
+
+// -----
+
+func.func @general_select_and_scatter_select_result(%operand: tensor<3xf32>, %source: tensor<2xf32>, %output: tensor<3xf32>) -> tensor<3xf32> {
+  // expected-error @+1 {{select or scatter scalar region signature is invalid}}
+  %result = iree_linalg_ext.general_select_and_scatter <window_dimensions = [2], window_strides = [1], padding_low = [0], padding_high = [0]>
+      ins(%operand, %source : tensor<3xf32>, tensor<2xf32>) outs(%output : tensor<3xf32>) {
+    ^bb0(%a: f32, %b: f32):
+      %keep = arith.constant 0 : i32
+      iree_linalg_ext.yield %keep : i32
+  } {
+    ^bb0(%a: f32, %b: f32):
+      %sum = arith.addf %a, %b : f32
+      iree_linalg_ext.yield %sum : f32
+  } -> tensor<3xf32>
+  return %result : tensor<3xf32>
+}
