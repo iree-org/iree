@@ -13,7 +13,9 @@
 #include "mlir/Transforms/DialectConversion.h"
 
 // Forward declare from iree/compiler/PluginAPI/Client.h.
+namespace mlir::iree_compiler {
 class PipelineExtensions;
+} // namespace mlir::iree_compiler
 
 namespace mlir::iree_compiler::InputConversion {
 
@@ -39,6 +41,12 @@ void buildCommonInputConversionPassPipeline(
 
 std::unique_ptr<OperationPass<ModuleOp>>
 createAutoInputConversionPipelinePass(PipelineExtensions *pipelineExtensions);
+
+// Copies the effective precision configuration into the automatic pass so that
+// independently constructed pipelines do not share mutable plugin settings.
+std::unique_ptr<OperationPass<ModuleOp>> createAutoInputConversionPipelinePass(
+    PipelineExtensions *pipelineExtensions,
+    const InputConversionPrecisionOptions &precisionOptions);
 
 //===----------------------------------------------------------------------===//
 // Register all Passes

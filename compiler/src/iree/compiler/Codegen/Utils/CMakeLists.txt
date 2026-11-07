@@ -93,6 +93,7 @@ iree_cc_library(
     "VectorOpUtils.cpp"
   DEPS
     LLVMSupport
+    MLIRArithDialect
     MLIRIR
     MLIRLinalgDialect
     MLIRLinalgInterfacesIncGenLib

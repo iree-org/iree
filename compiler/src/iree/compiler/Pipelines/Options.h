@@ -158,6 +158,14 @@ struct ParameterOptions {
   using FromFlags = OptionsFromFlags<ParameterOptions>;
 };
 
+namespace GlobalOptimization {
+// Enum for selecting the target type for demotion
+enum class DemoteType { F16, BF16 };
+
+// Enum for selecting which operations to demote
+enum class DemoteOperation { All, Conv, Matmul, None };
+} // namespace GlobalOptimization
+
 // Options controlling high level optimizations.
 struct GlobalOptimizationOptions {
   llvm::OptimizationLevel optLevel = llvm::OptimizationLevel::O0;
@@ -194,8 +202,35 @@ struct GlobalOptimizationOptions {
   // Enables converting convolution operations to im2col + matmul form.
   bool useIm2colForConvs = false;
 
+  // Narrow type and op class for demoting f32 contraction inputs.
+  GlobalOptimization::DemoteType demoteContractionInputsType =
+      GlobalOptimization::DemoteType::F16;
+  GlobalOptimization::DemoteOperation demoteContractionInputsOperations =
+      GlobalOptimization::DemoteOperation::None;
+
   void bindOptions(OptionsBinder &binder);
   using FromFlags = OptionsFromFlags<GlobalOptimizationOptions>;
+};
+
+// Precision transformations planned after custom input conversion. Keep this
+// snapshot limited to the settings an input lowering must preserve or reject.
+struct InputConversionPrecisionOptions {
+  InputConversionPrecisionOptions() = default;
+  InputConversionPrecisionOptions(const InputDialectOptions &input,
+                                  const GlobalOptimizationOptions &global)
+      : demoteF32ToF16(input.demoteF32ToF16),
+        demoteF64ToF32(input.demoteF64ToF32),
+        promoteF16ToF32(input.promoteF16ToF32),
+        promoteBF16ToF32(input.promoteBF16ToF32),
+        demoteContractionInputsOperations(
+            global.demoteContractionInputsOperations) {}
+
+  bool demoteF32ToF16 = false;
+  bool demoteF64ToF32 = false;
+  bool promoteF16ToF32 = false;
+  bool promoteBF16ToF32 = false;
+  GlobalOptimization::DemoteOperation demoteContractionInputsOperations =
+      GlobalOptimization::DemoteOperation::None;
 };
 
 // Options controlling scheduling across host/device.

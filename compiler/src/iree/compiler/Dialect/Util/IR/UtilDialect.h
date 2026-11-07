@@ -12,6 +12,12 @@
 
 namespace mlir::iree_compiler::IREE::Util {
 
+/// Module-scoped obligation to preserve F32 contraction inputs. Input
+/// lowerings set this unit attribute when explicit arithmetic requires it;
+/// passes and nested compilations must retain it until demotion is impossible.
+inline constexpr StringLiteral kPreserveF32ContractionInputsAttrName =
+    "util.preserve_f32_contraction_inputs";
+
 class UtilDialect : public Dialect {
 public:
   explicit UtilDialect(MLIRContext *context);
@@ -27,6 +33,9 @@ public:
                                  Location loc) override;
 
   void getCanonicalizationPatterns(RewritePatternSet &results) const override;
+
+  LogicalResult verifyOperationAttribute(Operation *op,
+                                         NamedAttribute attr) override;
 
 private:
   void registerAttributes();

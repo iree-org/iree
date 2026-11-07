@@ -14,7 +14,30 @@ def StableHLOToStableHLOPreprocessing :
   let summary = "Applies IREE-specific stablehlo to stablehlo preprocessing transformations";
   let options = [
     Option<"orderConvFeatures", "order-conv-features", "bool", /*default=*/"true",
-           "Guarantees input/output features ordered from conv kernel">
+           "Guarantees input/output features ordered from conv kernel">,
+    Option<"demoteF32ToF16", "demote-f32-to-f16", "bool", /*default=*/"false",
+           "Whether IREE later demotes f32 to f16">,
+    Option<"demoteF64ToF32", "demote-f64-to-f32", "bool", /*default=*/"false",
+           "Whether IREE later demotes f64 to f32">,
+    Option<"promoteF16ToF32", "promote-f16-to-f32", "bool", /*default=*/"false",
+           "Whether IREE later promotes f16 to f32">,
+    Option<"promoteBF16ToF32", "promote-bf16-to-f32", "bool", /*default=*/"false",
+           "Whether IREE later promotes bf16 to f32">,
+    Option<"demoteContractionInputsOperations",
+           "demote-contraction-inputs-operations",
+           "mlir::iree_compiler::GlobalOptimization::DemoteOperation",
+           /*default=*/
+           "mlir::iree_compiler::GlobalOptimization::DemoteOperation::None",
+           "Contraction ops whose f32 inputs IREE later demotes",
+           [{::llvm::cl::values(
+             clEnumValN(mlir::iree_compiler::GlobalOptimization::DemoteOperation::All,
+                        "all", "Demote all contraction ops."),
+             clEnumValN(mlir::iree_compiler::GlobalOptimization::DemoteOperation::Conv,
+                        "conv", "Only demote convolution ops."),
+             clEnumValN(mlir::iree_compiler::GlobalOptimization::DemoteOperation::Matmul,
+                        "matmul", "Only demote matmul ops."),
+             clEnumValN(mlir::iree_compiler::GlobalOptimization::DemoteOperation::None,
+                        "none", "Demote no contraction ops."))}]>
   ];
 }
 
@@ -58,6 +81,7 @@ def StableHLOCanonicalize :
 def DotGeneralToDot :
     InterfacePass<"iree-stablehlo-preprocessing-dot-general-to-dot", "mlir::FunctionOpInterface"> {
   let summary = "Lowers general dot to a non-batched dot when possible";
+  let dependentDialects = ["mlir::chlo::ChloDialect"];
 }
 
 def EinsumToDotGeneral :

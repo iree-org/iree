@@ -18,6 +18,7 @@ iree_lit_test_suite(
     "failing.mlir"
     "jit_globals.mlir"
     "jit_globals_vmvx_errors.mlir"
+    "preserve_contraction_precision.mlir"
     "scalar_values.mlir"
   TOOLS
     ${IREE_LLD_TARGET}

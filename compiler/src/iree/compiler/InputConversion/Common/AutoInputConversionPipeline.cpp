@@ -23,8 +23,10 @@ class AutoInputConversionPipelinePass final
           AutoInputConversionPipelinePass> {
 public:
   using Base::Base;
-  AutoInputConversionPipelinePass(PipelineExtensions *pipelineExtensions)
-      : pipelineExtensions(pipelineExtensions) {}
+  AutoInputConversionPipelinePass(
+      PipelineExtensions *pipelineExtensions,
+      const AutoInputConversionPipelinePassOptions &options)
+      : Base(options), pipelineExtensions(pipelineExtensions) {}
   void runOnOperation() override;
   void getDependentDialects(DialectRegistry &registry) const override;
 
@@ -60,9 +62,16 @@ void AutoInputConversionPipelinePass::runOnOperation() {
 
   auto typeMnemonic = detectedTypeMnemonics.begin()->getKey();
   OpPassManager passManager(moduleOp.getOperationName());
+  InputConversionPrecisionOptions precisionOptions;
+  precisionOptions.demoteF32ToF16 = demoteF32ToF16;
+  precisionOptions.demoteF64ToF32 = demoteF64ToF32;
+  precisionOptions.promoteF16ToF32 = promoteF16ToF32;
+  precisionOptions.promoteBF16ToF32 = promoteBF16ToF32;
+  precisionOptions.demoteContractionInputsOperations =
+      demoteContractionInputsOperations;
   bool foundExtension =
-      pipelineExtensions->extendCustomInputConversionPassPipeline(passManager,
-                                                                  typeMnemonic);
+      pipelineExtensions->extendCustomInputConversionPassPipeline(
+          passManager, typeMnemonic, precisionOptions);
   if (!foundExtension) {
     // We expect that callers properly validate supported extensions and
     // that if a plugin advertises support, it actually provides it.
@@ -86,7 +95,22 @@ void AutoInputConversionPipelinePass::getDependentDialects(
 
 std::unique_ptr<OperationPass<ModuleOp>>
 createAutoInputConversionPipelinePass(PipelineExtensions *pipelineExtensions) {
-  return std::make_unique<AutoInputConversionPipelinePass>(pipelineExtensions);
+  return std::make_unique<AutoInputConversionPipelinePass>(
+      pipelineExtensions, AutoInputConversionPipelinePassOptions{});
+}
+
+std::unique_ptr<OperationPass<ModuleOp>> createAutoInputConversionPipelinePass(
+    PipelineExtensions *pipelineExtensions,
+    const InputConversionPrecisionOptions &precisionOptions) {
+  AutoInputConversionPipelinePassOptions options;
+  options.demoteF32ToF16 = precisionOptions.demoteF32ToF16;
+  options.demoteF64ToF32 = precisionOptions.demoteF64ToF32;
+  options.promoteF16ToF32 = precisionOptions.promoteF16ToF32;
+  options.promoteBF16ToF32 = precisionOptions.promoteBF16ToF32;
+  options.demoteContractionInputsOperations =
+      precisionOptions.demoteContractionInputsOperations;
+  return std::make_unique<AutoInputConversionPipelinePass>(pipelineExtensions,
+                                                           options);
 }
 
 } // namespace mlir::iree_compiler::InputConversion

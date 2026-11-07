@@ -81,6 +81,16 @@ public:
     return false;
   }
 
+  // Adds a custom input pipeline with the precision transformations planned
+  // for its result. The options are borrowed only for this
+  // call; implementations must copy any settings captured by their passes.
+  // The default preserves plugins implementing the original overload.
+  virtual bool extendCustomInputConversionPassPipeline(
+      OpPassManager &passManager, std::string_view typeMnemonic,
+      const InputConversionPrecisionOptions &precisionOptions) {
+    return extendCustomInputConversionPassPipeline(passManager, typeMnemonic);
+  }
+
   // Adds passes to the |buildPreprocessingPassPipeline| pipeline at the end.
   virtual void extendPreprocessingPassPipeline(OpPassManager &passManager) {}
 };

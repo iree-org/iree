@@ -140,6 +140,29 @@ struct TransformOptions : PassPipelineOptions<TransformOptions> {
           "matmul form to leverage optimized matmul implementations."),
       llvm::cl::init(false),
   };
+  Option<DemoteType> demoteContractionInputsType{
+      *this,
+      "demote-contraction-inputs-type",
+      llvm::cl::desc(
+          "Demotes inputs (LHS, RHS) of contraction ops to a narrow type."),
+      llvm::cl::init(DemoteType::F16),
+      llvm::cl::values(clEnumValN(DemoteType::F16, "f16", "Demote to f16."),
+                       clEnumValN(DemoteType::BF16, "bf16", "Demote to bf16.")),
+  };
+  Option<DemoteOperation> demoteContractionInputsOperations{
+      *this,
+      "demote-contraction-inputs-operations",
+      llvm::cl::desc("Select the type of contraction ops to demote."),
+      llvm::cl::init(DemoteOperation::None),
+      llvm::cl::values(clEnumValN(DemoteOperation::All, "all",
+                                  "Demote all contraction ops."),
+                       clEnumValN(DemoteOperation::Conv, "conv",
+                                  "Only demote convolution ops."),
+                       clEnumValN(DemoteOperation::Matmul, "matmul",
+                                  "Only demote matmul ops."),
+                       clEnumValN(DemoteOperation::None, "none",
+                                  "Demote no contraction ops.")),
+  };
   Option<bool> constExprHoisting{
       *this,
       "const-expr-hoisting",
@@ -172,12 +195,6 @@ void buildGlobalOptimizationPassPipeline(
 //------------------------------------------------------------------------------
 
 std::unique_ptr<Pass> createDecomposeConcatPass(bool enableConcatTransposition);
-
-// Enum for selecting the target type for demotion
-enum class DemoteType { F16, BF16 };
-
-// Enum for selecting which operations to demote
-enum class DemoteOperation { All, Conv, Matmul, None };
 
 // Unified pass for demoting contraction inputs
 std::unique_ptr<Pass>

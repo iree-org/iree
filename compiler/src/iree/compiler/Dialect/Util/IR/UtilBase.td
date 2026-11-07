@@ -24,6 +24,21 @@ def Util_Dialect : Dialect {
     A dialect used for types common across IREE subdialects.
   }];
 
+  let description = [{
+    The unit dialect attribute `util.preserve_f32_contraction_inputs` is valid
+    on `builtin.module`. It requires F32 contraction inputs to retain their
+    precision throughout that module, including nested modules. Lowerings of
+    explicit arithmetic algorithms use it when discarding their source
+    representation. Contraction input demotion to F16 or BF16 must diagnose
+    an incompatible request. Convolution-only demotion is permitted.
+
+    The obligation survives textual serialisation, module cloning, and
+    extraction into nested compilations. A transformation that moves code to
+    another module must copy the obligation to that module. It may be removed
+    only once no later transformation can demote contraction inputs. Its scope
+    is deliberately conservative: it protects every contraction in the module.
+  }];
+
   let useDefaultTypePrinterParser = 1;
   let useDefaultAttributePrinterParser = 1;
 }

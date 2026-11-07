@@ -47,6 +47,7 @@ iree_lit_test_suite(
             "optimize_numerics.mlir",
             "pack_sub_byte_quantized_constants.mlir",
             "pack_sub_byte_quantized_constants_pipeline.mlir",
+            "preserve_contraction_precision.mlir",
             "propagate_affine_quantization.mlir",
             "propagate_linalg_transpose.mlir",
             "propagate_linalg_transpose_for_targets.mlir",

@@ -10,7 +10,16 @@
 #include "mlir/Dialect/Linalg/IR/LinalgInterfaces.h"
 #include "mlir/Support/LogicalResult.h"
 
+namespace mlir {
+class RewritePatternSet;
+}
+
 namespace mlir::iree_compiler {
+
+/// Fold paired float or signed integer extensions into contractions when the
+/// input element types agree. Preserve contraction properties and attributes.
+void populateFoldContractionInputExtensionsPatterns(
+    RewritePatternSet &patterns);
 
 /// A class for querying information about a contract op.
 class VectorContractOpInfo {

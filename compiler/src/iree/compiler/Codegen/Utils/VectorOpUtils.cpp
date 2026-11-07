@@ -7,10 +7,57 @@
 #include "iree/compiler/Codegen/Utils/VectorOpUtils.h"
 
 #include "llvm/ADT/STLExtras.h"
+#include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/Vector/IR/VectorOps.h"
 #include "mlir/IR/AffineExpr.h"
 #include "mlir/IR/AffineMap.h"
+#include "mlir/IR/PatternMatch.h"
 
 namespace mlir::iree_compiler {
+namespace {
+
+// vector.contract implicitly extends both inputs to its accumulator type,
+// but requires the input element types to match. Folding unlike FP8 casts
+// would create invalid IR, even though the original F32 contraction is valid.
+// For matching sources, this changes
+//   vector.contract ... (arith.extf %a), (arith.extf %b), %acc
+// into
+//   vector.contract ... %a, %b, %acc
+// while retaining the accumulator type and all contraction properties.
+template <typename ExtOp>
+struct FoldContractionInputExtensions final
+    : OpRewritePattern<vector::ContractionOp> {
+  using OpRewritePattern<vector::ContractionOp>::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(vector::ContractionOp op,
+                                PatternRewriter &rewriter) const override {
+    auto lhsCast = op.getLhs().template getDefiningOp<ExtOp>();
+    auto rhsCast = op.getRhs().template getDefiningOp<ExtOp>();
+    if (!lhsCast || !rhsCast) {
+      return rewriter.notifyMatchFailure(op, "expected paired extensions");
+    }
+    Value lhs = lhsCast.getIn();
+    Value rhs = rhsCast.getIn();
+    if (cast<VectorType>(lhs.getType()).getElementType() !=
+        cast<VectorType>(rhs.getType()).getElementType()) {
+      return rewriter.notifyMatchFailure(op, "unlike input element types");
+    }
+    rewriter.modifyOpInPlace(op, [&op, lhs, rhs] {
+      op.getLhsMutable().assign(lhs);
+      op.getRhsMutable().assign(rhs);
+    });
+    return success();
+  }
+};
+
+} // namespace
+
+void populateFoldContractionInputExtensionsPatterns(
+    RewritePatternSet &patterns) {
+  patterns.add<FoldContractionInputExtensions<arith::ExtFOp>,
+               FoldContractionInputExtensions<arith::ExtSIOp>>(
+      patterns.getContext());
+}
 
 std::pair<int, int> VectorContractOpInfo::getOperandMNIndex() const {
   return std::make_pair(lhsMDims.back(), rhsNDims.back());

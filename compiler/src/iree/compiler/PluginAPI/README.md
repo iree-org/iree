@@ -135,9 +135,10 @@ plugin's own release; it is not checked for compatibility.
 `IREE_COMPILER_PLUGIN_ABI_HASH` is the single compatibility ID. The build
 calculates it from `Client.h`, `PluginEntryPoint.h`, `Pipelines/Options.h`, and
 `Utils/OptionUtils.h`, covering both the entry-point layout and the selected
-C++ API headers. There is no manual API or ABI version to bump. IREE maintainers
-must keep the registration contract in `PluginEntryPoint.h` current so contract
-changes also change the ID.
+C++ API headers. Changes to plugin virtual methods or option layouts require
+rebuilding compiler plugins. There is no manual API or ABI version to bump. IREE
+maintainers must keep the registration contract in `PluginEntryPoint.h` current
+so contract changes also change the ID.
 
 `IREE_COMPILER_ABI_PREFIX` is a symbol namespace, not a compatibility version.
 Keep its default value; the installed CMake package supplies the host's value.
@@ -180,8 +181,21 @@ Input dialects:
   assigned before these passes run, so a pass reads `hal.device.targets` and
   operation affinities, including for devices another plugin contributes
   through `populateHALTargetDevices()`.
-* `extendCustomInputConversionPassPipeline()`: Called to extend a pass pipeline
-  with conversion passes for a given conversion type.
+* `extendCustomInputConversionPassPipeline()`: Adds conversion passes for a
+  given conversion type. The contextual overload receives an
+  `InputConversionPrecisionOptions` snapshot of the input type transformations
+  and contraction input demotion planned for that compilation. Implementations
+  must copy settings into their passes rather than retain references or mutate
+  shared session configuration. Automatic input detection retains its precision
+  options when the pass is copied or its pipeline is constructed before another
+  compilation. The original overload remains supported through the default
+  contextual implementation; plugins that depend on precision options should
+  override the contextual overload. `iree-compile` retains the contraction
+  demotion flags and defaults as per-compilation options. For `iree-opt`,
+  configure each `iree-global-optimization-transformation-pipeline` instance
+  with `demote-contraction-inputs-type` and
+  `demote-contraction-inputs-operations`; the process-wide flag configuration
+  is replaced by these pipeline options.
 * `populateCustomInputConversionTypes()`: Called to get a list of all
   conversion types this plugin _can_ support.
 * `populateDetectedCustomInputConversionTypes()`: Called to get a list of all

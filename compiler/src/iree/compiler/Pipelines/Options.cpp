@@ -324,6 +324,29 @@ void GlobalOptimizationOptions::bindOptions(OptionsBinder &binder) {
           "Enables converting convolution operations to im2col + "
           "matmul form to leverage optimized matmul implementations."),
       llvm::cl::cat(category));
+  binder.opt<GlobalOptimization::DemoteType>(
+      "iree-global-opt-demote-contraction-inputs-type",
+      demoteContractionInputsType,
+      llvm::cl::desc(
+          "Demotes inputs (LHS, RHS) of contraction ops to a narrow type."),
+      llvm::cl::values(clEnumValN(GlobalOptimization::DemoteType::F16, "f16",
+                                  "Demote to f16."),
+                       clEnumValN(GlobalOptimization::DemoteType::BF16, "bf16",
+                                  "Demote to bf16.")),
+      llvm::cl::cat(category));
+  binder.opt<GlobalOptimization::DemoteOperation>(
+      "iree-global-opt-demote-contraction-inputs-operations",
+      demoteContractionInputsOperations,
+      llvm::cl::desc("Select the type of contraction ops to demote."),
+      llvm::cl::values(clEnumValN(GlobalOptimization::DemoteOperation::All,
+                                  "all", "Demote all contraction ops."),
+                       clEnumValN(GlobalOptimization::DemoteOperation::Conv,
+                                  "conv", "Only demote convolution ops."),
+                       clEnumValN(GlobalOptimization::DemoteOperation::Matmul,
+                                  "matmul", "Only demote matmul ops."),
+                       clEnumValN(GlobalOptimization::DemoteOperation::None,
+                                  "none", "Demote no contraction ops.")),
+      llvm::cl::cat(category));
 }
 
 void SchedulingOptions::bindOptions(OptionsBinder &binder) {

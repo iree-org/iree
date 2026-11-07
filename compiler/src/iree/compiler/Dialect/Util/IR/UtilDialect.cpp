@@ -17,6 +17,7 @@
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/Dialect/UB/IR/UBOps.h"
 #include "mlir/IR/Attributes.h"
+#include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/DialectImplementation.h"
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/Matchers.h"
@@ -137,6 +138,18 @@ UtilDialect::UtilDialect(MLIRContext *context)
   addOperations<
 #include "iree/compiler/Dialect/Util/IR/UtilOps.cpp.inc"
       >();
+}
+
+LogicalResult UtilDialect::verifyOperationAttribute(Operation *op,
+                                                    NamedAttribute attr) {
+  if (attr.getName() != kPreserveF32ContractionInputsAttrName) {
+    return success();
+  }
+  if (!isa<ModuleOp>(op) || !isa<UnitAttr>(attr.getValue())) {
+    return op->emitOpError() << kPreserveF32ContractionInputsAttrName
+                             << " requires a unit attribute on builtin.module";
+  }
+  return success();
 }
 
 Operation *UtilDialect::materializeConstant(OpBuilder &builder, Attribute value,

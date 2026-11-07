@@ -1065,8 +1065,9 @@ static void addLowerToLLVMGPUPasses(OpPassManager &modulePassManager,
       })
       .addPass(createIREEAffineExpandIndexOpsPass)
       .addPass(createIREELowerAffinePass)
-      // Software emulation for small float types (fp4/fp8).
-      .addPredicatedPass(forROCDL, [] {
+      // ROCDL always needs small-float arithmetic emulation. NVPTX also
+      // needs software conversions when the user requests emulation.
+      .addPredicatedPass(forROCDL || clLLVMGPUEnableSmallFloatEmulation, [] {
         ConvertUnsupportedFloatArithPassOptions options;
         options.enableExtTruncEmulation = clLLVMGPUEnableSmallFloatEmulation;
         return createConvertUnsupportedFloatArithPass(options);

@@ -40,6 +40,9 @@ iree_check_single_backend_test_suite(
     "cosine.mlir"
     "divide.mlir"
     "dot.mlir"
+    "dot_algorithm_cast_operands.mlir"
+    "dot_algorithm_split.mlir"
+    "dot_algorithm_tf32.mlir"
     "dot_bf16.mlir"
     "dot_general.mlir"
     "dynamic_slice.mlir"
@@ -129,6 +132,9 @@ iree_check_single_backend_test_suite(
     "cosine.mlir"
     "divide.mlir"
     "dot.mlir"
+    "dot_algorithm_cast_operands.mlir"
+    "dot_algorithm_split.mlir"
+    "dot_algorithm_tf32.mlir"
     "dot_bf16.mlir"
     "dot_general.mlir"
     "dynamic_slice.mlir"
@@ -219,6 +225,9 @@ iree_check_single_backend_test_suite(
     "cosine.mlir"
     "divide.mlir"
     "dot.mlir"
+    "dot_algorithm_cast_operands.mlir"
+    "dot_algorithm_split.mlir"
+    "dot_algorithm_tf32.mlir"
     "dot_bf16.mlir"
     "dot_general.mlir"
     "dynamic_slice.mlir"
@@ -359,6 +368,9 @@ iree_check_single_backend_test_suite(
     "cosine.mlir"
     "divide.mlir"
     "dot.mlir"
+    "dot_algorithm_cast_operands.mlir"
+    "dot_algorithm_split.mlir"
+    "dot_algorithm_tf32.mlir"
     "dot_bf16.mlir"
     "dot_general.mlir"
     "dynamic_slice.mlir"
@@ -464,6 +476,9 @@ iree_check_single_backend_test_suite(
     "cosine.mlir"
     "divide.mlir"
     "dot.mlir"
+    "dot_algorithm_cast_operands.mlir"
+    "dot_algorithm_split.mlir"
+    "dot_algorithm_tf32.mlir"
     "dot_bf16.mlir"
     "dot_general.mlir"
     "dynamic_slice.mlir"
@@ -559,6 +574,9 @@ iree_check_single_backend_test_suite(
     "cosine.mlir"
     "divide.mlir"
     "dot.mlir"
+    "dot_algorithm_cast_operands.mlir"
+    "dot_algorithm_split.mlir"
+    "dot_algorithm_tf32.mlir"
     "dot_bf16.mlir"
     "dot_general.mlir"
     "dynamic_slice.mlir"
@@ -653,6 +671,9 @@ iree_check_single_backend_test_suite(
     "cosine.mlir"
     "divide.mlir"
     "dot.mlir"
+    "dot_algorithm_cast_operands.mlir"
+    "dot_algorithm_split.mlir"
+    "dot_algorithm_tf32.mlir"
     "dot_bf16.mlir"
     "dot_general.mlir"
     "dynamic_slice.mlir"
@@ -739,6 +760,9 @@ iree_check_single_backend_test_suite(
     "cosine.mlir"
     "divide.mlir"
     "dot.mlir"
+    "dot_algorithm_cast_operands.mlir"
+    "dot_algorithm_split.mlir"
+    "dot_algorithm_tf32.mlir"
     "dot_bf16.mlir"
     "dot_general.mlir"
     "dynamic_slice.mlir"
@@ -885,6 +909,30 @@ iree_check_single_backend_test_suite(
     "--iree-vm-target-truncate-unsupported-floats=false"
 )
 
+iree_check_test_suite(
+  NAME
+    check_dot_algorithm_f8
+  SRCS
+    "dot_algorithm_f8.mlir"
+  TARGET_BACKENDS
+    "llvm-cpu"
+    "vmvx"
+    "vulkan-spirv"
+    "metal-spirv"
+    "cuda"
+    "rocm"
+  DRIVERS
+    "local-task"
+    "local-task"
+    "vulkan"
+    "metal"
+    "cuda"
+    "hip"
+  COMPILER_FLAGS
+    "--iree-llvmgpu-enable-small-float-emulation"
+    "--iree-stream-emulate-memset"
+)
+
 ### BAZEL_TO_CMAKE_PRESERVES_ALL_CONTENT_BELOW_THIS_LINE ###
 
 iree_check_single_backend_test_suite(
@@ -908,6 +956,10 @@ iree_check_single_backend_test_suite(
     "cosine.mlir"
     "divide.mlir"
     "dot.mlir"
+    "dot_algorithm_cast_operands.mlir"
+    "dot_algorithm_f8.mlir"
+    "dot_algorithm_split.mlir"
+    "dot_algorithm_tf32.mlir"
     "dot_general.mlir"
     # "dynamic_slice.mlir"  # TODO(#13702): update WebGPU to simplified bindings.
     # "dynamic_update_slice.mlir"  # TODO(#13702): update WebGPU to simplified bindings.

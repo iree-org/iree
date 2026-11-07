@@ -81,3 +81,17 @@ util.func public @string_format_index_overflow() -> !util.buffer {
   %0 = util.string.format "{4294967295}"() : () -> !util.buffer
   util.return %0 : !util.buffer
 }
+
+// -----
+
+// expected-error @+1 {{util.preserve_f32_contraction_inputs requires a unit attribute on builtin.module}}
+builtin.module attributes {util.preserve_f32_contraction_inputs = false} {}
+
+// -----
+
+// expected-error @+1 {{util.preserve_f32_contraction_inputs requires a unit attribute on builtin.module}}
+util.func public @invalid_contraction_precision_scope() attributes {
+  util.preserve_f32_contraction_inputs
+} {
+  util.return
+}

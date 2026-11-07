@@ -18,11 +18,13 @@
 #include "iree/compiler/Dialect/HAL/Target/TargetRegistry.h"
 #include "iree/compiler/Dialect/Util/IR/UtilOps.h"
 #include "iree/compiler/Dialect/Util/IR/UtilTypes.h"
+#include "iree/compiler/InputConversion/Common/Passes.h"
 #include "iree/compiler/Pipelines/Pipelines.h"
 #include "iree/compiler/PluginAPI/Client.h"
 
 #include <gtest/gtest.h>
 #include <atomic>
+#include <tuple>
 
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/Support/raw_ostream.h"
@@ -343,6 +345,87 @@ runInputPipeline(ModuleOp module, TargetExtension &extension,
       targets, {}, {}, inputOptions, {}, {}, {}, {}, {}, halOptions, hooks,
       manager, IREEVMPipelinePhase::Start, end);
   return manager.run(module);
+}
+
+// Each automatic pipeline must retain the options in effect at construction,
+// including when a later pipeline is constructed through the same extension.
+struct PrecisionPipelineExtension final : PipelineExtensions {
+  using Configuration =
+      std::tuple<bool, bool, bool, bool, GlobalOptimization::DemoteOperation>;
+  SmallVector<Configuration> observed;
+
+  void populateDetectedCustomInputConversionTypes(
+      ModuleOp &, llvm::StringSet<> &mnemonics) override {
+    mnemonics.insert("test.precision");
+  }
+
+  bool extendCustomInputConversionPassPipeline(
+      OpPassManager &manager, std::string_view mnemonic,
+      const InputConversionPrecisionOptions &precision) override {
+    if (mnemonic != "test.precision") {
+      return false;
+    }
+    observed.emplace_back(precision.demoteF32ToF16, precision.demoteF64ToF32,
+                          precision.promoteF16ToF32, precision.promoteBF16ToF32,
+                          precision.demoteContractionInputsOperations);
+    manager.addPass(createCanonicalizerPass());
+    return true;
+  }
+};
+
+TEST(TargetPipelineOptionsTest, AutomaticPrecisionConfigurationIsIndependent) {
+  MLIRContext context;
+  PrecisionPipelineExtension extension;
+  InputDialectOptions input;
+  input.demoteF64ToF32 = true;
+  input.promoteBF16ToF32 = true;
+  GlobalOptimizationOptions global;
+  global.demoteContractionInputsOperations =
+      GlobalOptimization::DemoteOperation::Matmul;
+  auto first = InputConversion::createAutoInputConversionPipelinePass(
+      &extension, InputConversionPrecisionOptions(input, global));
+  PassManager firstManager(&context);
+  firstManager.addPass(std::move(first));
+  PassManager clonedManager(&context);
+  static_cast<OpPassManager &>(clonedManager) = firstManager;
+
+  input.demoteF32ToF16 = true;
+  input.demoteF64ToF32 = false;
+  input.promoteF16ToF32 = true;
+  input.promoteBF16ToF32 = false;
+  global.demoteContractionInputsOperations =
+      GlobalOptimization::DemoteOperation::Conv;
+  auto second = InputConversion::createAutoInputConversionPipelinePass(
+      &extension, InputConversionPrecisionOptions(input, global));
+
+  std::string pipeline;
+  llvm::raw_string_ostream stream(pipeline);
+  firstManager.printAsTextualPipeline(stream);
+  stream.flush();
+  EXPECT_NE(pipeline.find("demote-f64-to-f32=true"), std::string::npos);
+  EXPECT_NE(pipeline.find("promote-bf16-to-f32=true"), std::string::npos);
+  EXPECT_NE(pipeline.find("demote-contraction-inputs-operations=matmul"),
+            std::string::npos);
+
+  PassManager secondManager(&context);
+  secondManager.addPass(std::move(second));
+  auto run = [&context](PassManager &manager) {
+    auto module = ModuleOp::create(UnknownLoc::get(&context));
+    LogicalResult result = manager.run(module);
+    module.erase();
+    return result;
+  };
+  ASSERT_TRUE(succeeded(run(firstManager)));
+  ASSERT_TRUE(succeeded(run(secondManager)));
+  ASSERT_TRUE(succeeded(run(clonedManager)));
+  ASSERT_EQ(extension.observed.size(), 3u);
+  auto firstConfiguration = std::make_tuple(
+      false, true, false, true, GlobalOptimization::DemoteOperation::Matmul);
+  auto secondConfiguration = std::make_tuple(
+      true, false, true, false, GlobalOptimization::DemoteOperation::Conv);
+  EXPECT_EQ(extension.observed[0], firstConfiguration);
+  EXPECT_EQ(extension.observed[1], secondConfiguration);
+  EXPECT_EQ(extension.observed[2], firstConfiguration);
 }
 
 class TargetPipelineTest : public ::testing::Test {

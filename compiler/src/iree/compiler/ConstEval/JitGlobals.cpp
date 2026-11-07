@@ -10,6 +10,7 @@
 #include "iree/compiler/Dialect/HAL/Target/TargetOptions.h"
 #include "iree/compiler/Dialect/Util/Analysis/Constant/ConstExpr.h"
 #include "iree/compiler/Dialect/Util/Analysis/Constant/OpOracle.h"
+#include "iree/compiler/Dialect/Util/IR/UtilDialect.h"
 #include "iree/compiler/Dialect/Util/IR/UtilOps.h"
 #include "iree/compiler/Pipelines/Pipelines.h"
 #include "iree/compiler/Utils/PassUtils.h"
@@ -507,6 +508,10 @@ private:
     OpBuilder builder = OpBuilder::atBlockEnd(sourceModuleOp.getBody());
     auto m = ModuleOp::create(builder, sourceModuleOp.getLoc());
     m->setAttr("iree.consteval", builder.getUnitAttr());
+    if (auto attr = sourceModuleOp->getAttr(
+            IREE::Util::kPreserveF32ContractionInputsAttrName)) {
+      m->setAttr(IREE::Util::kPreserveF32ContractionInputsAttrName, attr);
+    }
     return m;
   }
 

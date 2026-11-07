@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 #include "iree/compiler/Dialect/LinalgExt/Utils/Utils.h"
+#include "iree/compiler/Dialect/Util/IR/UtilDialect.h"
 #include "iree/compiler/Dialect/Util/IR/UtilOps.h"
 #include "iree/compiler/GlobalOptimization/Passes.h"
 #include "llvm/Support/Debug.h"
@@ -145,7 +146,31 @@ private:
   DemoteOperation demoteOperation;
 };
 
-class DemoteContractionInputsPass
+// Check the enclosing scopes as well as nested modules: this pass may be
+// scheduled on a function or a module, including a resumed compilation.
+static LogicalResult validateContractionInputDemotion(Operation *op,
+                                                      DemoteOperation ops) {
+  if (ops != DemoteOperation::All && ops != DemoteOperation::Matmul) {
+    return success();
+  }
+  auto validateScope = [](Operation *scope) -> WalkResult {
+    if (scope->hasAttr(IREE::Util::kPreserveF32ContractionInputsAttrName)) {
+      scope->emitError("F32 contraction precision requirement conflicts with "
+                       "contraction input demotion");
+      return WalkResult::interrupt();
+    }
+    return WalkResult::advance();
+  };
+  for (Operation *parent = op->getParentOp(); parent;
+       parent = parent->getParentOp()) {
+    if (validateScope(parent).wasInterrupted()) {
+      return failure();
+    }
+  }
+  return failure(op->walk(validateScope).wasInterrupted());
+}
+
+class DemoteContractionInputsPass final
     : public impl::DemoteContractionInputsPassBase<
           DemoteContractionInputsPass> {
 public:
@@ -155,6 +180,9 @@ public:
     RewritePatternSet patterns(context);
 
     DemoteOperation ops = demoteOperation.getValue();
+    if (failed(validateContractionInputDemotion(getOperation(), ops))) {
+      return signalPassFailure();
+    }
 
     switch (demoteType.getValue()) {
     case DemoteType::F16:

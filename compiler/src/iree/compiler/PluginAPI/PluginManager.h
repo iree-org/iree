@@ -184,6 +184,17 @@ public:
     return matched;
   }
 
+  bool extendCustomInputConversionPassPipeline(
+      OpPassManager &passManager, std::string_view typeMnemonic,
+      const InputConversionPrecisionOptions &precisionOptions) override {
+    bool matched = false;
+    for (auto *session : initializedSessions) {
+      matched |= session->extendCustomInputConversionPassPipeline(
+          passManager, typeMnemonic, precisionOptions);
+    }
+    return matched;
+  }
+
   void extendPreprocessingPassPipeline(OpPassManager &passManager) override {
     for (auto *s : initializedSessions) {
       s->extendPreprocessingPassPipeline(passManager);

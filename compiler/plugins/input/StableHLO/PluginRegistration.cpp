@@ -58,8 +58,27 @@ struct StableHLOSession
 
   bool extendCustomInputConversionPassPipeline(
       OpPassManager &passManager, std::string_view typeMnemonic) override {
-    StableHloOptions stableHloOptions;
+    return buildInputConversionPipeline(passManager, typeMnemonic,
+                                        StableHloOptions{});
+  }
 
+  bool extendCustomInputConversionPassPipeline(
+      OpPassManager &passManager, std::string_view typeMnemonic,
+      const InputConversionPrecisionOptions &precisionOptions) override {
+    StableHloOptions options;
+    options.demoteF32ToF16 = precisionOptions.demoteF32ToF16;
+    options.demoteF64ToF32 = precisionOptions.demoteF64ToF32;
+    options.promoteF16ToF32 = precisionOptions.promoteF16ToF32;
+    options.promoteBF16ToF32 = precisionOptions.promoteBF16ToF32;
+    options.demoteContractionInputsOperations =
+        precisionOptions.demoteContractionInputsOperations;
+    return buildInputConversionPipeline(passManager, typeMnemonic, options);
+  }
+
+  static bool
+  buildInputConversionPipeline(OpPassManager &passManager,
+                               std::string_view typeMnemonic,
+                               const StableHloOptions &stableHloOptions) {
     // VHLO is converted to StableHLO. The conversion function is called
     // automatically, and if the input is fully stablehlo the function
     // acts as Nop.

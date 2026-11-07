@@ -42,12 +42,15 @@
 #include "mlir/Dialect/Quant/IR/QuantTypes.h"
 #include "mlir/Dialect/SCF/Transforms/Patterns.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
+#include "mlir/IR/AffineMap.h"
 #include "mlir/IR/BuiltinTypes.h"
+#include "mlir/IR/ImplicitLocOpBuilder.h"
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/TypeUtilities.h"
 #include "mlir/Transforms/DialectConversion.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
+#include "stablehlo/conversions/linalg/transforms/LegalizeToLinalgUtils.h"
 #include "stablehlo/conversions/linalg/transforms/Rewriters.h"
 #include "stablehlo/conversions/linalg/transforms/TypeConversion.h"
 #include "stablehlo/dialect/ChloOps.h"
@@ -263,6 +266,170 @@ struct FftOpConversion final : OpConversionPattern<mlir::stablehlo::FftOp> {
     // Pack the results back to mlir::stablehlo::ComplexOp.
     rewriter.replaceOpWithNewOp<mlir::stablehlo::ComplexOp>(op, op.getType(),
                                                             real, imag);
+    return success();
+  }
+};
+
+static bool isSupportedLowPrecisionDotAlgorithm(
+    mlir::stablehlo::DotAlgorithmAttr algorithm) {
+  Type lhsPrecision = algorithm.getLhsPrecisionType();
+  Type rhsPrecision = algorithm.getRhsPrecisionType();
+  auto isF8 = [](Type type) {
+    auto floatType = dyn_cast<FloatType>(type);
+    return floatType && floatType.getWidth() == 8;
+  };
+  // Any two f8 types may allow imprecise accumulation, which exact f32
+  // accumulation satisfies; f16 and bf16 must match and accumulate exactly.
+  bool f8Inputs = isF8(lhsPrecision) && isF8(rhsPrecision);
+  bool halfInputs = isa<Float16Type, BFloat16Type>(lhsPrecision) &&
+                    rhsPrecision == lhsPrecision;
+  return (f8Inputs || halfInputs) && algorithm.getAccumulationType().isF32() &&
+         algorithm.getLhsComponentCount() == 1 &&
+         algorithm.getRhsComponentCount() == 1 &&
+         algorithm.getNumPrimitiveOperations() == 1 &&
+         (!algorithm.getAllowImpreciseAccumulation() || f8Inputs);
+}
+
+// StableHLO orders the result axes as batch, lhs free, then rhs free axes.
+// Contraction axes follow the result axes in the Linalg iteration space.
+static AffineMap computeDotOperandIndexingMap(MLIRContext *context,
+                                              int64_t rank,
+                                              ArrayRef<int64_t> batchingDims,
+                                              ArrayRef<int64_t> contractingDims,
+                                              int64_t resultRank,
+                                              int64_t firstFreeDim) {
+  SmallVector<AffineExpr> indices(rank);
+  for (auto [i, dim] : llvm::enumerate(batchingDims)) {
+    indices[dim] = getAffineDimExpr(i, context);
+  }
+  for (auto [i, dim] : llvm::enumerate(contractingDims)) {
+    indices[dim] = getAffineDimExpr(i + resultRank, context);
+  }
+  for (int64_t dim = 0; dim < rank; ++dim) {
+    if (!indices[dim]) {
+      indices[dim] = getAffineDimExpr(firstFreeDim++, context);
+    }
+  }
+  return AffineMap::get(resultRank + contractingDims.size(), 0, indices,
+                        context);
+}
+
+static SmallVector<AffineMap, 3>
+computeDotIndexingMaps(mlir::stablehlo::DotGeneralOp op, int64_t lhsRank,
+                       int64_t rhsRank, int64_t resultRank) {
+  auto dims = op.getDotDimensionNumbers();
+  auto lhsBatching = dims.getLhsBatchingDimensions();
+  auto rhsBatching = dims.getRhsBatchingDimensions();
+  auto lhsContracting = dims.getLhsContractingDimensions();
+  auto rhsContracting = dims.getRhsContractingDimensions();
+  int64_t lhsFreeDims = lhsRank - lhsBatching.size() - lhsContracting.size();
+  MLIRContext *context = op->getContext();
+  SmallVector<AffineMap, 3> maps{
+      computeDotOperandIndexingMap(context, lhsRank, lhsBatching,
+                                   lhsContracting, resultRank,
+                                   lhsBatching.size()),
+      computeDotOperandIndexingMap(context, rhsRank, rhsBatching,
+                                   rhsContracting, resultRank,
+                                   rhsBatching.size() + lhsFreeDims)};
+  SmallVector<AffineExpr> outputIndices;
+  for (int64_t i = 0; i < resultRank; ++i) {
+    outputIndices.push_back(getAffineDimExpr(i, context));
+  }
+  maps.push_back(AffineMap::get(resultRank + lhsContracting.size(), 0,
+                                outputIndices, context));
+  return maps;
+}
+
+// Lowers supported low-precision dot algorithms with explicit F32 accumulation.
+// For example, a BF16 dot_general with F32 accumulation and a BF16 result
+// becomes a linalg.matmul with an F32 output followed by:
+//   arith.truncf %accum : tensor<3x7xf32> to tensor<3x7xbf16>
+// Thus the final result rounds once, after the full contraction.
+struct LowPrecisionF32AccumDotGeneralOpConversion final
+    : OpConversionPattern<mlir::stablehlo::DotGeneralOp> {
+  using Base::Base;
+
+  LogicalResult
+  matchAndRewrite(mlir::stablehlo::DotGeneralOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto algorithm = op.getAlgorithm();
+    if (!algorithm) {
+      return failure();
+    }
+    auto algorithmAttr = *algorithm;
+    Type f32 = rewriter.getF32Type();
+    Type lhsPrecision = algorithmAttr.getLhsPrecisionType();
+    Type rhsPrecision = algorithmAttr.getRhsPrecisionType();
+    if (!isSupportedLowPrecisionDotAlgorithm(algorithmAttr)) {
+      return rewriter.notifyMatchFailure(op, "unsupported dot algorithm");
+    }
+
+    auto lhsType = dyn_cast<RankedTensorType>(adaptor.getLhs().getType());
+    auto rhsType = dyn_cast<RankedTensorType>(adaptor.getRhs().getType());
+    auto resultType =
+        getTypeConverter()->convertType<RankedTensorType>(op.getType());
+    if (!lhsType || !rhsType || !resultType ||
+        lhsType.getElementType() != lhsPrecision ||
+        rhsType.getElementType() != rhsPrecision ||
+        (resultType.getElementType() != f32 &&
+         (lhsPrecision != rhsPrecision ||
+          resultType.getElementType() != lhsPrecision))) {
+      return rewriter.notifyMatchFailure(
+          op, "expected operands of the precision types and an F32 result, or "
+              "a result of their shared type");
+    }
+
+    auto dims = op.getDotDimensionNumbers();
+    auto lhsBatching = dims.getLhsBatchingDimensions();
+    auto rhsBatching = dims.getRhsBatchingDimensions();
+    auto lhsContracting = dims.getLhsContractingDimensions();
+    auto rhsContracting = dims.getRhsContractingDimensions();
+
+    Location loc = op.getLoc();
+    auto accumType = RankedTensorType::get(resultType.getShape(), f32,
+                                           resultType.getEncoding());
+    Value empty = mlir::stablehlo::getEmptyTensorFor(rewriter, loc, accumType,
+                                                     op, adaptor.getOperands());
+    Value zero = arith::ConstantOp::create(rewriter, loc,
+                                           rewriter.getFloatAttr(f32, 0.0));
+    Value init =
+        linalg::FillOp::create(rewriter, loc, zero, empty).getResult(0);
+
+    Value accum;
+    // Preserve the named matmul fast path for the common unbatched layout.
+    if (lhsType.getRank() == 2 && rhsType.getRank() == 2 &&
+        lhsBatching.empty() && rhsBatching.empty() &&
+        lhsContracting.size() == 1 && lhsContracting.front() == 1 &&
+        rhsContracting.size() == 1 && rhsContracting.front() == 0) {
+      accum =
+          linalg::MatmulOp::create(
+              rewriter, loc, TypeRange{accumType},
+              ValueRange{adaptor.getLhs(), adaptor.getRhs()}, ValueRange{init})
+              .getResult(0);
+    } else {
+      int64_t numContracting = lhsContracting.size();
+      int64_t targetRank = accumType.getRank();
+      int64_t totalLoopCount = numContracting + targetRank;
+      auto indexingMaps = computeDotIndexingMaps(op, lhsType.getRank(),
+                                                 rhsType.getRank(), targetRank);
+
+      Operation *generic = linalg::GenericOp::create(
+          rewriter, loc, TypeRange{accumType},
+          ValueRange{adaptor.getLhs(), adaptor.getRhs()}, ValueRange{init},
+          indexingMaps,
+          getParallelAndReductionIterators(totalLoopCount, numContracting),
+          [](OpBuilder &b, Location loc, ValueRange) {
+            ImplicitLocOpBuilder builder(loc, b);
+            linalg::MatmulOp::regionBuilder(builder, *b.getInsertionBlock(), {},
+                                            /*emitError=*/{});
+          });
+      accum = generic->getResult(0);
+    }
+    Value result = accum;
+    if (resultType.getElementType() != f32) {
+      result = arith::TruncFOp::create(rewriter, loc, resultType, result);
+    }
+    rewriter.replaceOp(op, result);
     return success();
   }
 };
@@ -941,6 +1108,18 @@ struct ConvertStableHloToIreeInputDialects final
       results.push_back(IREE::HAL::FenceType::get(type.getContext()));
       return success();
     });
+    WalkResult algorithms =
+        getOperation()->walk([](mlir::stablehlo::DotGeneralOp op) {
+          auto algorithm = op.getAlgorithm();
+          if (algorithm && !isSupportedLowPrecisionDotAlgorithm(*algorithm)) {
+            op.emitError() << "unsupported dot algorithm " << *algorithm;
+            return WalkResult::interrupt();
+          }
+          return WalkResult::advance();
+        });
+    if (algorithms.wasInterrupted()) {
+      return signalPassFailure();
+    }
     WalkResult signatureValidation = getOperation()->walk([&typeConverter](
                                                               Operation *op) {
       if (auto function = dyn_cast<func::FuncOp>(op)) {
@@ -1002,6 +1181,8 @@ struct ConvertStableHloToIreeInputDialects final
                  ConcatenateOpConversion, FftOpConversion,
                  OptimizationBarrierOpConversion>(*typeConverter, context,
                                                   PatternBenefit{1000});
+    patterns.add<LowPrecisionF32AccumDotGeneralOpConversion>(
+        *typeConverter, context, PatternBenefit{1000});
     populateDynamicShapeConversionPatterns(context, *typeConverter, &patterns);
 
     // Run upstream stablehlo patterns with a default benefit.

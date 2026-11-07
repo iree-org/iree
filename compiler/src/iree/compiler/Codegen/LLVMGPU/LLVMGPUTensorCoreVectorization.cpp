@@ -10,6 +10,7 @@
 #include "iree/compiler/Codegen/Utils/GPUUtils.h"
 #include "iree/compiler/Codegen/Utils/MarkerUtils.h"
 #include "iree/compiler/Codegen/Utils/Utils.h"
+#include "iree/compiler/Codegen/Utils/VectorOpUtils.h"
 #include "iree/compiler/Dialect/LinalgExt/Transforms/Passes.h"
 #include "llvm/Support/Debug.h"
 #include "mlir/Conversion/VectorToGPU/VectorToGPU.h"
@@ -118,7 +119,7 @@ public:
       // operands of vector contraction ops for mixed precision computation.
       // This pattern folds the arithmetic extensions into the vector.contract.
       RewritePatternSet foldArithExtPatterns(context);
-      vector::populateFoldArithExtensionPatterns(foldArithExtPatterns);
+      populateFoldContractionInputExtensionsPatterns(foldArithExtPatterns);
       if (failed(
               applyPatternsGreedily(funcOp, std::move(foldArithExtPatterns)))) {
         return signalPassFailure();

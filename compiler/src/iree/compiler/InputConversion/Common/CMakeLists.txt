@@ -30,6 +30,7 @@ iree_cc_library(
     MLIRPass
     MLIRTransformUtils
     MLIRTransforms
+    iree::compiler::Pipelines::Options
   PUBLIC
 )
 

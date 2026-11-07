@@ -81,3 +81,11 @@ builtin.module @preprocessing_pipeline {
     util.return
   }
 }
+
+// -----
+
+// CHECK-LABEL: @preserve_contraction_precision
+// CHECK-SAME: util.preserve_f32_contraction_inputs
+builtin.module @preserve_contraction_precision attributes {
+  util.preserve_f32_contraction_inputs
+} {}

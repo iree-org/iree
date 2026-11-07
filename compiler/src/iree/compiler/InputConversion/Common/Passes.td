@@ -31,6 +31,31 @@ def AutoInputConversionPipelinePass :
     Analyzes the input program to determine which input pipeline, or part of input
     conversion to run, then run that conversion.
   }];
+  let options = [
+    Option<"demoteF32ToF16", "demote-f32-to-f16", "bool", /*default=*/"false",
+           "Whether IREE later demotes f32 to f16">,
+    Option<"demoteF64ToF32", "demote-f64-to-f32", "bool", /*default=*/"false",
+           "Whether IREE later demotes f64 to f32">,
+    Option<"promoteF16ToF32", "promote-f16-to-f32", "bool", /*default=*/"false",
+           "Whether IREE later promotes f16 to f32">,
+    Option<"promoteBF16ToF32", "promote-bf16-to-f32", "bool", /*default=*/"false",
+           "Whether IREE later promotes bf16 to f32">,
+    Option<"demoteContractionInputsOperations",
+           "demote-contraction-inputs-operations",
+           "mlir::iree_compiler::GlobalOptimization::DemoteOperation",
+           /*default=*/
+           "mlir::iree_compiler::GlobalOptimization::DemoteOperation::None",
+           "Contraction ops whose f32 inputs IREE later demotes",
+           [{::llvm::cl::values(
+             clEnumValN(mlir::iree_compiler::GlobalOptimization::DemoteOperation::All,
+                        "all", "Demote all contraction ops."),
+             clEnumValN(mlir::iree_compiler::GlobalOptimization::DemoteOperation::Conv,
+                        "conv", "Only demote convolution ops."),
+             clEnumValN(mlir::iree_compiler::GlobalOptimization::DemoteOperation::Matmul,
+                        "matmul", "Only demote matmul ops."),
+             clEnumValN(mlir::iree_compiler::GlobalOptimization::DemoteOperation::None,
+                        "none", "Demote no contraction ops."))}]>
+  ];
 }
 
 //===----------------------------------------------------------------------===//

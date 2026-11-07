@@ -59,26 +59,6 @@ static llvm::cl::opt<bool> clEnableEarlyMaterialization(
         "false eventually. This does not work for heterogeneous computing."),
     llvm::cl::init(true));
 
-static llvm::cl::opt<DemoteType> clDemoteContractionInputsType(
-    "iree-global-opt-demote-contraction-inputs-type",
-    llvm::cl::desc(
-        "Demotes inputs (LHS, RHS) of contraction ops to a narrow type."),
-    llvm::cl::values(clEnumValN(DemoteType::F16, "f16", "Demote to f16."),
-                     clEnumValN(DemoteType::BF16, "bf16", "Demote to bf16.")));
-
-static llvm::cl::opt<DemoteOperation> clDemoteContractionInputsOperations(
-    "iree-global-opt-demote-contraction-inputs-operations",
-    llvm::cl::desc("Select the type of contraction ops to demote."),
-    llvm::cl::values(clEnumValN(DemoteOperation::All, "all",
-                                "Demote all contraction ops."),
-                     clEnumValN(DemoteOperation::Conv, "conv",
-                                "Only demote convolution ops."),
-                     clEnumValN(DemoteOperation::Matmul, "matmul",
-                                "Only demote matmul ops."),
-                     clEnumValN(DemoteOperation::None, "none",
-                                "Demote no contraction ops.")),
-    llvm::cl::init(DemoteOperation::None));
-
 static llvm::cl::opt<DispatchCreation::EncodingOptions> clSetEncodingStrategy(
     "iree-global-opt-set-encoding-strategy",
     llvm::cl::desc("Set the encoding strategy for operations."),
@@ -233,7 +213,8 @@ void buildGlobalOptimizationPassPipeline(
                          createConvertConvToIm2ColPass)
       .addPass([&]() {
         return createDemoteContractionInputsPass(
-            clDemoteContractionInputsType, clDemoteContractionInputsOperations);
+            transformOptions.demoteContractionInputsType,
+            transformOptions.demoteContractionInputsOperations);
       })
       .addPass(IREE::Flow::createCanonicalizePass)
       .addPass(mlir::createCSEPass);

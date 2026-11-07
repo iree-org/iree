@@ -14,6 +14,7 @@
 #include "mlir/IR/Value.h"
 #include "mlir/Interfaces/FunctionInterfaces.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
+#include "stablehlo/dialect/ChloOps.h"
 #include "stablehlo/dialect/StablehloOps.h"
 
 namespace mlir::iree_compiler::stablehlo {
@@ -208,6 +209,205 @@ struct GeneralDotRemoveBatch final
         newDimNumbers, op.getPrecisionConfigAttr(), op.getAlgorithmAttr());
     rewriter.replaceOpWithNewOp<mlir::stablehlo::ReshapeOp>(op, ty,
                                                             dot.getResult());
+    return success();
+  }
+};
+
+// TF32 and multi-pass BF16 split f32 operands into rounded components,
+// x = c0 + c1 + c2. A profile selects the products (i, j) by i + j.
+struct SplitDotAlgorithm {
+  int64_t mantissaBits;
+  int64_t componentCount;
+  int64_t maxIndexSum;
+};
+
+static std::optional<SplitDotAlgorithm>
+getSplitDotAlgorithm(mlir::stablehlo::DotAlgorithmAttr algorithm) {
+  Type precision = algorithm.getLhsPrecisionType();
+  if (algorithm.getRhsPrecisionType() != precision ||
+      !algorithm.getAccumulationType().isF32() ||
+      algorithm.getLhsComponentCount() != 1 ||
+      algorithm.getRhsComponentCount() != 1 ||
+      algorithm.getAllowImpreciseAccumulation()) {
+    return std::nullopt;
+  }
+  int64_t products = algorithm.getNumPrimitiveOperations();
+  if (isa<FloatTF32Type>(precision) && (products == 1 || products == 3)) {
+    int64_t components = products == 1 ? 1 : 2;
+    return SplitDotAlgorithm{10, components, components - 1};
+  }
+  if (isa<BFloat16Type>(precision) &&
+      (products == 3 || products == 6 || products == 9)) {
+    int64_t components = products == 3 ? 2 : 3;
+    int64_t maxIndexSum = products == 9 ? 4 : components - 1;
+    return SplitDotAlgorithm{7, components, maxIndexSum};
+  }
+  return std::nullopt;
+}
+
+struct SplitDotComponents {
+  SmallVector<Value> parts;
+  Value finiteLeading;
+
+  // Cross terms use a finite leading component so infinity meets a zero
+  // remainder only in the leading product, never as inf * 0.
+  Value getProductComponent(int64_t index, int64_t otherIndex) const {
+    return index == 0 && otherIndex != 0 ? finiteLeading : parts[index];
+  }
+};
+
+// Classify F32 through its exponent bits. The floating-point is_finite
+// lowering introduces an infinity constant that WGSL cannot represent.
+static Value buildF32FinitePredicate(PatternRewriter &rewriter, Location loc,
+                                     Value value) {
+  auto bitsType =
+      cast<RankedTensorType>(value.getType()).clone(rewriter.getI32Type());
+  Value bits =
+      mlir::stablehlo::BitcastConvertOp::create(rewriter, loc, bitsType, value);
+  Value exponentMask = mlir::chlo::ConstantLikeOp::create(
+      rewriter, loc, rewriter.getI32IntegerAttr(0x7f800000), bits);
+  Value exponent =
+      mlir::stablehlo::AndOp::create(rewriter, loc, bits, exponentMask);
+  return mlir::stablehlo::CompareOp::create(
+      rewriter, loc, exponent, exponentMask,
+      mlir::stablehlo::ComparisonDirection::NE,
+      mlir::stablehlo::ComparisonType::SIGNED);
+}
+
+// reduce_precision models TF32 and BF16: both retain f32's 8 exponent bits.
+static SplitDotComponents
+buildSplitDotComponents(PatternRewriter &rewriter, Location loc, Value value,
+                        const SplitDotAlgorithm &algorithm) {
+  SplitDotComponents result;
+  Value rest = value;
+  Value zero = mlir::chlo::ConstantLikeOp::create(
+      rewriter, loc, rewriter.getF32FloatAttr(0.0f), value);
+  for (int64_t k = 0; k < algorithm.componentCount; ++k) {
+    Value part = mlir::stablehlo::ReducePrecisionOp::create(
+        rewriter, loc, rest, /*exponent_bits=*/8, algorithm.mantissaBits);
+    result.parts.push_back(part);
+    if (k + 1 == algorithm.componentCount) {
+      break;
+    }
+    Value finite = buildF32FinitePredicate(rewriter, loc, part);
+    if (k == 0) {
+      result.finiteLeading =
+          mlir::stablehlo::SelectOp::create(rewriter, loc, finite, part, zero);
+    }
+    // An infinite component leaves no remainder; inf - inf would be NaN.
+    Value remainder =
+        mlir::stablehlo::SubtractOp::create(rewriter, loc, rest, part);
+    rest = mlir::stablehlo::SelectOp::create(rewriter, loc, finite, remainder,
+                                             zero);
+  }
+  return result;
+}
+
+// Sum the selected partial products, smallest first, in f32. X3 includes
+// c0*c0, c0*c1, c1*c0; X6 every product with i + j < 3; X9 all products.
+static Value buildSplitDotProduct(PatternRewriter &rewriter,
+                                  mlir::stablehlo::DotGeneralOp op,
+                                  const SplitDotAlgorithm &algorithm,
+                                  const SplitDotComponents &lhs,
+                                  const SplitDotComponents &rhs) {
+  Value result;
+  for (int64_t indexSum = algorithm.maxIndexSum; indexSum >= 0; --indexSum) {
+    for (int64_t i = 0; i < algorithm.componentCount; ++i) {
+      int64_t j = indexSum - i;
+      if (j < 0 || j >= algorithm.componentCount) {
+        continue;
+      }
+      Value partial = mlir::stablehlo::DotGeneralOp::create(
+          rewriter, op.getLoc(), op.getType(), lhs.getProductComponent(i, j),
+          rhs.getProductComponent(j, i), op.getDotDimensionNumbersAttr(),
+          op.getPrecisionConfigAttr(),
+          /*algorithm=*/mlir::stablehlo::DotAlgorithmAttr());
+      result = result ? mlir::stablehlo::AddOp::create(rewriter, op.getLoc(),
+                                                       result, partial)
+                            .getResult()
+                      : partial;
+    }
+  }
+  return result;
+}
+
+// A TF32 X3 dot_general becomes:
+//   %p01 = stablehlo.dot_general %lhs0, %rhs1, ...
+//   %p10 = stablehlo.dot_general %lhs1, %rhs0, ...
+//   %p00 = stablehlo.dot_general %lhs0, %rhs0, ...
+//   %sum = stablehlo.add (stablehlo.add %p01, %p10), %p00
+// The rounded components are built before the partial products.
+struct LowerSplitDotAlgorithm final
+    : OpRewritePattern<mlir::stablehlo::DotGeneralOp> {
+  using Base::Base;
+
+  LogicalResult matchAndRewrite(mlir::stablehlo::DotGeneralOp op,
+                                PatternRewriter &rewriter) const override {
+    auto algorithmAttr = op.getAlgorithm();
+    if (!algorithmAttr) {
+      return rewriter.notifyMatchFailure(op, "no explicit dot algorithm");
+    }
+    auto algorithm = getSplitDotAlgorithm(*algorithmAttr);
+    if (!algorithm) {
+      return rewriter.notifyMatchFailure(op, "not a split f32 dot algorithm");
+    }
+    Type f32 = rewriter.getF32Type();
+    if (getElementTypeOrSelf(op.getLhs().getType()) != f32 ||
+        getElementTypeOrSelf(op.getRhs().getType()) != f32 ||
+        getElementTypeOrSelf(op.getType()) != f32) {
+      return rewriter.notifyMatchFailure(op,
+                                         "expected f32 operands and result");
+    }
+    auto lhs =
+        buildSplitDotComponents(rewriter, op.getLoc(), op.getLhs(), *algorithm);
+    auto rhs =
+        buildSplitDotComponents(rewriter, op.getLoc(), op.getRhs(), *algorithm);
+    rewriter.replaceOp(
+        op, buildSplitDotProduct(rewriter, op, *algorithm, lhs, rhs));
+    return success();
+  }
+};
+
+// BF16 and F16 algorithms cast wider float operands to the precision type;
+// the input conversion lowers the cast operands with f32 accumulation.
+struct CastDotAlgorithmOperands final
+    : OpRewritePattern<mlir::stablehlo::DotGeneralOp> {
+  using Base::Base;
+
+  LogicalResult matchAndRewrite(mlir::stablehlo::DotGeneralOp op,
+                                PatternRewriter &rewriter) const override {
+    std::optional<mlir::stablehlo::DotAlgorithmAttr> algorithm =
+        op.getAlgorithm();
+    if (!algorithm) {
+      return failure();
+    }
+    Type precisionType = algorithm->getLhsPrecisionType();
+    if (!isa<BFloat16Type, Float16Type>(precisionType) ||
+        algorithm->getRhsPrecisionType() != precisionType ||
+        algorithm->getNumPrimitiveOperations() != 1) {
+      return rewriter.notifyMatchFailure(
+          op, "not a single-pass BF16 or F16 algorithm");
+    }
+    auto castOperand = [precisionType, loc = op.getLoc(),
+                        &rewriter](Value value) -> Value {
+      auto type = cast<RankedTensorType>(value.getType());
+      auto elementType = dyn_cast<FloatType>(type.getElementType());
+      if (!elementType || elementType == precisionType ||
+          elementType.getWidth() <= precisionType.getIntOrFloatBitWidth()) {
+        return value;
+      }
+      return mlir::stablehlo::ConvertOp::create(
+          rewriter, loc, type.clone(precisionType), value);
+    };
+    Value lhs = castOperand(op.getLhs());
+    Value rhs = castOperand(op.getRhs());
+    if (lhs == op.getLhs() && rhs == op.getRhs()) {
+      return rewriter.notifyMatchFailure(op, "operands need no cast");
+    }
+    rewriter.modifyOpInPlace(op, [&op, lhs, rhs] {
+      op.getLhsMutable().assign(lhs);
+      op.getRhsMutable().assign(rhs);
+    });
     return success();
   }
 };
@@ -468,8 +668,8 @@ void populatePreprocessingDotGeneralToDotPatterns(mlir::MLIRContext *context,
                                                   RewritePatternSet *patterns,
                                                   PatternBenefit benefit) {
   patterns
-      ->add<GeneralDotConvert, GeneralDotRemoveBatch, DotVectorOptimization>(
-          context, benefit);
+      ->add<CastDotAlgorithmOperands, GeneralDotConvert, GeneralDotRemoveBatch,
+            DotVectorOptimization, LowerSplitDotAlgorithm>(context, benefit);
 }
 
 } // namespace mlir::iree_compiler::stablehlo

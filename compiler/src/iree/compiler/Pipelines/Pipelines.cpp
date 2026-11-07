@@ -120,6 +120,8 @@ void buildIREEPrecompileTransformPassPipeline(
           passManager, inputType);
     }
 
+    InputConversionPrecisionOptions precisionOptions(inputOptions,
+                                                     globalOptimizationOptions);
     switch (inputType) {
     case InputDialectOptions::Type::none:
       break;
@@ -127,7 +129,7 @@ void buildIREEPrecompileTransformPassPipeline(
       // Run the auto pipeline that chooses from plugins using module contents.
       passManager.addPass(
           InputConversion::createAutoInputConversionPipelinePass(
-              hooks.pipelineExtensions));
+              hooks.pipelineExtensions, precisionOptions));
       break;
     case InputDialectOptions::Type::plugin: {
       // Explicitly use a single plugin.
@@ -135,7 +137,7 @@ void buildIREEPrecompileTransformPassPipeline(
       if (hooks.pipelineExtensions) {
         foundExtension =
             hooks.pipelineExtensions->extendCustomInputConversionPassPipeline(
-                passManager, inputOptions.inputTypeMnemonic);
+                passManager, inputOptions.inputTypeMnemonic, precisionOptions);
       }
       // We expect that callers properly validate supported extensions and that
       // if a plugin advertises support, it actually provides it.
@@ -239,6 +241,10 @@ void buildIREEPrecompileTransformPassPipeline(
       globalOptimizationOptions.generalizeMatmul;
   globalTransformOptions.useIm2colForConvs =
       globalOptimizationOptions.useIm2colForConvs;
+  globalTransformOptions.demoteContractionInputsType =
+      globalOptimizationOptions.demoteContractionInputsType;
+  globalTransformOptions.demoteContractionInputsOperations =
+      globalOptimizationOptions.demoteContractionInputsOperations;
   globalTransformOptions.constExprHoisting = pipelineOptions.constExprHoisting;
   globalTransformOptions.constExprMaxSizeIncreaseThreshold =
       pipelineOptions.constExprMaxSizeIncreaseThreshold;

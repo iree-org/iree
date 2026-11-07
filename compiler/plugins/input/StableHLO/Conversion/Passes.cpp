@@ -102,7 +102,15 @@ void buildStableHLOInputConversionPassPipelineImpl(
   // tuple argument.
   passManager.addNestedPass<func::FuncOp>(createLowerBounds());
 
-  passManager.addPass(createStableHLOToStableHLOPreprocessing());
+  StableHLOToStableHLOPreprocessingOptions preprocessingOptions;
+  preprocessingOptions.demoteF32ToF16 = options.demoteF32ToF16;
+  preprocessingOptions.demoteF64ToF32 = options.demoteF64ToF32;
+  preprocessingOptions.promoteF16ToF32 = options.promoteF16ToF32;
+  preprocessingOptions.promoteBF16ToF32 = options.promoteBF16ToF32;
+  preprocessingOptions.demoteContractionInputsOperations =
+      options.demoteContractionInputsOperations;
+  passManager.addPass(
+      createStableHLOToStableHLOPreprocessing(preprocessingOptions));
   passManager.addNestedPass<func::FuncOp>(createStableHLOCanonicalize());
 
   // Various shape functions may have been materialized in the `shape.shape_of`

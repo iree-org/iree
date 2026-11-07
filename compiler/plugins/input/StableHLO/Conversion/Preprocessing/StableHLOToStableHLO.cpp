@@ -3523,6 +3523,16 @@ struct ApproxTopK final : OpRewritePattern<mlir::stablehlo::CustomCallOp> {
   }
 };
 
+static bool
+needsF32ContractionInputs(mlir::stablehlo::DotAlgorithmAttr algorithm) {
+  Type lhs = algorithm.getLhsPrecisionType();
+  Type rhs = algorithm.getRhsPrecisionType();
+  return algorithm.getAccumulationType().isF32() &&
+         (lhs.isF32() || rhs.isF32() || isa<FloatTF32Type>(lhs) ||
+          isa<FloatTF32Type>(rhs) ||
+          algorithm.getNumPrimitiveOperations() != 1);
+}
+
 struct StableHLOToStableHLOPreprocessing final
     : impl::StableHLOToStableHLOPreprocessingBase<
           StableHLOToStableHLOPreprocessing> {
@@ -3536,8 +3546,112 @@ struct StableHLOToStableHLOPreprocessing final
                     IREE::Util::UtilDialect, IREE::Flow::FlowDialect>();
   }
 
+  // Explicit algorithm types remain obligations even when later compiler
+  // options would normally change input arithmetic. Single-pass casts can be
+  // erased by promotion; split algorithms need their f32 partial contractions.
+  LogicalResult
+  validateDotAlgorithmPrecision(mlir::stablehlo::DotGeneralOp op) {
+    auto algorithm = op.getAlgorithm();
+    if (!algorithm) {
+      return success();
+    }
+    Type lhs = algorithm->getLhsPrecisionType();
+    Type rhs = algorithm->getRhsPrecisionType();
+    Type accumulation = algorithm->getAccumulationType();
+    if (demoteF64ToF32 &&
+        (lhs.isF64() || rhs.isF64() || accumulation.isF64())) {
+      return op.emitError()
+             << "exact f64 dot algorithm conflicts with f64 to f32 input "
+                "demotion; compile with --iree-input-demote-f64-to-f32=false";
+    }
+    if (demoteF64ToF32 &&
+        (getElementTypeOrSelf(op.getLhs().getType()).isF64() ||
+         getElementTypeOrSelf(op.getRhs().getType()).isF64())) {
+      // F64 -> F32 -> precisionType can round differently from the required
+      // direct conversion, even when precisionType is only F16 or BF16.
+      return op.emitError()
+             << "dot algorithm with f64 storage conflicts with f64 to f32 "
+                "input demotion; compile with "
+                "--iree-input-demote-f64-to-f32=false";
+    }
+    if (demoteF32ToF16 && accumulation.isF32()) {
+      return op.emitError()
+             << "dot algorithm with f32 accumulation conflicts with f32 to "
+                "f16 input demotion; compile without "
+                "--iree-input-demote-f32-to-f16";
+    }
+    bool singlePass = algorithm->getNumPrimitiveOperations() == 1;
+    if (singlePass && promoteF16ToF32 && (lhs.isF16() || rhs.isF16())) {
+      return op.emitError()
+             << "f16 dot algorithm conflicts with f16 to f32 input promotion; "
+                "compile without --iree-input-promote-f16-to-f32";
+    }
+    if (singlePass && promoteBF16ToF32 && (lhs.isBF16() || rhs.isBF16())) {
+      return op.emitError()
+             << "bf16 dot algorithm conflicts with bf16 to f32 input "
+                "promotion; "
+                "compile without --iree-input-promote-bf16-to-f32";
+    }
+    using GlobalOptimization::DemoteOperation;
+    bool demoteMatmul =
+        demoteContractionInputsOperations == DemoteOperation::All ||
+        demoteContractionInputsOperations == DemoteOperation::Matmul;
+    if (demoteMatmul && needsF32ContractionInputs(*algorithm)) {
+      return op.emitError()
+             << "dot algorithm conflicts with contraction input demotion; set "
+                "--iree-global-opt-demote-contraction-inputs-operations to "
+                "none or conv";
+    }
+    return success();
+  }
+
+  // A same-type f32 or f64 algorithm is the ordinary dot once its later
+  // precision requirements have been validated. Other profiles keep their
+  // algorithm until the matching precision-specific lowering consumes it.
+  LogicalResult dischargeExactDotAlgorithms() {
+    bool preserveF32Inputs = false;
+    WalkResult result = getOperation().walk(
+        [this, &preserveF32Inputs](mlir::stablehlo::DotGeneralOp op) {
+          if (failed(validateDotAlgorithmPrecision(op))) {
+            return WalkResult::interrupt();
+          }
+          auto algorithm = op.getAlgorithm();
+          if (!algorithm) {
+            return WalkResult::advance();
+          }
+          preserveF32Inputs |= needsF32ContractionInputs(*algorithm);
+          Type type = algorithm->getLhsPrecisionType();
+          if ((!type.isF32() && !type.isF64()) ||
+              algorithm->getRhsPrecisionType() != type ||
+              algorithm->getAccumulationType() != type ||
+              algorithm->getLhsComponentCount() != 1 ||
+              algorithm->getRhsComponentCount() != 1 ||
+              algorithm->getNumPrimitiveOperations() != 1 ||
+              algorithm->getAllowImpreciseAccumulation() ||
+              getElementTypeOrSelf(op.getLhs().getType()) != type ||
+              getElementTypeOrSelf(op.getRhs().getType()) != type ||
+              getElementTypeOrSelf(op.getType()) != type) {
+            return WalkResult::advance();
+          }
+          op.removeAlgorithmAttr();
+          return WalkResult::advance();
+        });
+    if (result.wasInterrupted()) {
+      return failure();
+    }
+    if (preserveF32Inputs) {
+      getOperation()->setAttr(IREE::Util::kPreserveF32ContractionInputsAttrName,
+                              UnitAttr::get(&getContext()));
+    }
+    return success();
+  }
+
   void runOnOperation() override {
     MLIRContext *context = &getContext();
+    if (failed(dischargeExactDotAlgorithms())) {
+      return signalPassFailure();
+    }
+
     ConversionTarget conversionTarget(*context);
     RewritePatternSet conversionPatterns(context);
     conversionTarget

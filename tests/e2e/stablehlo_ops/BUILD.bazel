@@ -5,7 +5,7 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 load("//build_tools/bazel:enforce_glob.bzl", "enforce_glob")
-load("//build_tools/bazel:iree_check_test.bzl", "iree_check_single_backend_test_suite")
+load("//build_tools/bazel:iree_check_test.bzl", "iree_check_single_backend_test_suite", "iree_check_test_suite")
 
 package(
     features = ["layering_check"],
@@ -36,6 +36,9 @@ ALL_SRCS = enforce_glob(
         "cosine.mlir",
         "divide.mlir",
         "dot.mlir",
+        "dot_algorithm_cast_operands.mlir",
+        "dot_algorithm_split.mlir",
+        "dot_algorithm_tf32.mlir",
         "dot_bf16.mlir",
         "dot_general.mlir",
         "dynamic_slice.mlir",
@@ -92,6 +95,7 @@ ALL_SRCS = enforce_glob(
     ],
     include = ["*.mlir"],
     exclude = [
+        "dot_algorithm_f8.mlir",
         "scatter_general.mlir",
         "scatter_general_complex.mlir",
         # Native f64 precision is checked in the explicit profiles below.
@@ -161,6 +165,9 @@ iree_check_single_backend_test_suite(
             "cosine.mlir",
             "divide.mlir",
             "dot.mlir",
+            "dot_algorithm_cast_operands.mlir",
+            "dot_algorithm_split.mlir",
+            "dot_algorithm_tf32.mlir",
             "dot_bf16.mlir",
             "dot_general.mlir",
             "dynamic_slice.mlir",
@@ -216,6 +223,7 @@ iree_check_single_backend_test_suite(
         include = ["*.mlir"],
         exclude = [
             # Native f64 precision is checked in the explicit profiles below.
+            "dot_algorithm_f8.mlir",
             "native_f64_conversions.mlir",
             "select_and_scatter_general_f64_precision.mlir",
             "buffer_custom_calls_f64_precision.mlir",
@@ -297,6 +305,9 @@ iree_check_single_backend_test_suite(
             "cosine.mlir",
             "divide.mlir",
             "dot.mlir",
+            "dot_algorithm_cast_operands.mlir",
+            "dot_algorithm_split.mlir",
+            "dot_algorithm_tf32.mlir",
             "dot_bf16.mlir",
             "dot_general.mlir",
             "dynamic_slice.mlir",
@@ -351,6 +362,7 @@ iree_check_single_backend_test_suite(
         include = ["*.mlir"],
         exclude = [
             # Native f64 precision is checked in the explicit profiles below.
+            "dot_algorithm_f8.mlir",
             "native_f64_conversions.mlir",
             "select_and_scatter_general_f64_precision.mlir",
             "buffer_custom_calls_f64_precision.mlir",
@@ -467,6 +479,9 @@ iree_check_single_backend_test_suite(
             "cosine.mlir",
             "divide.mlir",
             "dot.mlir",
+            "dot_algorithm_cast_operands.mlir",
+            "dot_algorithm_split.mlir",
+            "dot_algorithm_tf32.mlir",
             "dot_bf16.mlir",
             "dot_general.mlir",
             "dynamic_slice.mlir",
@@ -523,6 +538,7 @@ iree_check_single_backend_test_suite(
         include = ["*.mlir"],
         exclude = [
             # Native f64 precision is checked in the explicit profiles below.
+            "dot_algorithm_f8.mlir",
             "native_f64_conversions.mlir",
             "select_and_scatter_general_f64_precision.mlir",
             "buffer_custom_calls_f64_precision.mlir",
@@ -605,4 +621,22 @@ iree_check_single_backend_test_suite(
     ],
     driver = "local-task",
     target_backend = "vmvx",
+)
+
+# FP8 algorithms retain their numerical contract on profiles without native FP8.
+iree_check_test_suite(
+    name = "check_dot_algorithm_f8",
+    srcs = ["dot_algorithm_f8.mlir"],
+    compiler_flags = [
+        "--iree-llvmgpu-enable-small-float-emulation",
+        "--iree-stream-emulate-memset",
+    ],
+    target_backends_and_drivers = [
+        ("llvm-cpu", "local-task"),
+        ("vmvx", "local-task"),
+        ("vulkan-spirv", "vulkan"),
+        ("metal-spirv", "metal"),
+        ("cuda", "cuda"),
+        ("rocm", "hip"),
+    ],
 )
