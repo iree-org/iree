@@ -22,6 +22,8 @@ iree_lit_test_suite(
     "buffer_placement.mlir"
     "buffer_target_effects_invalid.mlir"
     "canonicalize_dynamism.mlir"
+    "cholesky_quantized.mlir"
+    "collectives_quantized.mlir"
     "composite_placement_configuration.mlir"
     "composite_placement_devices.mlir"
     "composite_placement_fallback.mlir"
@@ -65,6 +67,7 @@ iree_lit_test_suite(
     "quantization_precision_options.mlir"
     "reject_unsized_create_buffer.mlir"
     "reject_unsupported_dot_algorithm.mlir"
+    "reject_unsupported_fft.mlir"
     "scatter_region_captures.mlir"
     "send_recv_device_to_device.mlir"
     "shape_assertion_dispatch.mlir"
@@ -476,6 +479,80 @@ iree_cc_test(
     gmock
     gtest
     iree::compiler::plugins::input::StableHLO::Conversion::PaddingUtils
+    iree::testing::gtest_main
+)
+
+iree_cc_test(
+  NAME
+    AllReducePlanningTest
+  SRCS
+    "AllReducePlanningTest.cpp"
+  DEPS
+    LLVMSupport
+    MLIRArithDialect
+    MLIRFuncDialect
+    MLIRIR
+    MLIRLinalgDialect
+    MLIRParser
+    MLIRSCFDialect
+    MLIRTensorDialect
+    MLIRTransforms
+    StablehloOps
+    gmock
+    gtest
+    iree::compiler::Dialect::Flow::IR
+    iree::compiler::Dialect::HAL::IR::HALDialect
+    iree::compiler::Dialect::Util::IR
+    iree::compiler::plugins::input::StableHLO::Conversion::PassHeaders
+    iree::compiler::plugins::input::StableHLO::Conversion::StableHLOLegalization
+    iree::testing::gtest_main
+)
+
+iree_cc_test(
+  NAME
+    ConversionPreflightTest
+  SRCS
+    "ConversionPreflightTest.cpp"
+  DEPS
+    LLVMSupport
+    MLIRArithDialect
+    MLIRFuncDialect
+    MLIRIR
+    MLIRLinalgDialect
+    MLIRParser
+    MLIRQuantDialect
+    MLIRSCFDialect
+    MLIRTensorDialect
+    MLIRTransforms
+    StablehloOps
+    gmock
+    gtest
+    iree::compiler::Dialect::Flow::IR
+    iree::compiler::Dialect::HAL::IR::HALDialect
+    iree::compiler::Dialect::Stream::IR
+    iree::compiler::Dialect::Util::IR
+    iree::compiler::plugins::input::StableHLO::Conversion::PassHeaders
+    iree::compiler::plugins::input::StableHLO::Conversion::StableHLOLegalization
+    iree::testing::gtest_main
+)
+
+iree_cc_test(
+  NAME
+    DeclinedRewriteTest
+  SRCS
+    "DeclinedRewriteTest.cpp"
+  DEPS
+    MLIRArithDialect
+    MLIRFuncDialect
+    MLIRIR
+    MLIRParser
+    StablehloOps
+    gmock
+    gtest
+    iree::compiler::Dialect::HAL::IR::HALDialect
+    iree::compiler::Dialect::Util::IR
+    iree::compiler::plugins::input::StableHLO::Conversion::TargetRegistry
+    iree::compiler::plugins::input::StableHLO::Conversion::TorchAttention
     iree::testing::gtest_main
 )
 

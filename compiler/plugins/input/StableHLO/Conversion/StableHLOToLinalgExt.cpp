@@ -31,6 +31,7 @@
 #include "mlir/Dialect/ControlFlow/IR/ControlFlow.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
+#include "mlir/Dialect/Quant/IR/QuantTypes.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/SCF/Transforms/Patterns.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
@@ -42,6 +43,7 @@
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Matchers.h"
 #include "mlir/IR/PatternMatch.h"
+#include "mlir/IR/TypeUtilities.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Interfaces/ValueBoundsOpInterface.h"
 #include "mlir/Transforms/DialectConversion.h"
@@ -1854,6 +1856,21 @@ struct ConvertStableHloToLinalgExt final
           return WalkResult::advance();
         });
     if (unsupportedScatter.wasInterrupted()) {
+      return signalPassFailure();
+    }
+
+    // Quantized Cholesky must be decomposed by preprocessing first.
+    WalkResult quantizedFactorization =
+        getOperation().walk([](mlir::stablehlo::CholeskyOp op) {
+          if (isa<quant::QuantizedType>(
+                  getElementTypeOrSelf(op.getA().getType()))) {
+            op.emitError("cholesky with quantized types requires quantized "
+                         "preprocessing");
+            return WalkResult::interrupt();
+          }
+          return WalkResult::advance();
+        });
+    if (quantizedFactorization.wasInterrupted()) {
       return signalPassFailure();
     }
 
