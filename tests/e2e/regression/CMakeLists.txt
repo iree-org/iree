@@ -185,6 +185,32 @@ iree_check_single_backend_test_suite(
 
 iree_check_single_backend_test_suite(
   NAME
+    check_imported_oversized_direct_binding_vulkan-spirv
+  SRCS
+    "imported_oversized_binding.mlir"
+  TARGET_BACKEND
+    "vulkan-spirv"
+  DRIVER
+    "vulkan"
+  COMPILER_FLAGS
+    "--iree-hal-indirect-command-buffers=false"
+)
+
+iree_check_single_backend_test_suite(
+  NAME
+    check_imported_oversized_indirect_binding_vulkan-spirv
+  SRCS
+    "imported_oversized_binding.mlir"
+  TARGET_BACKEND
+    "vulkan-spirv"
+  DRIVER
+    "vulkan"
+  COMPILER_FLAGS
+    "--iree-hal-indirect-command-buffers=true"
+)
+
+iree_check_single_backend_test_suite(
+  NAME
     check_regression_cuda
   SRCS
     "check_dynamic_if.mlir"
