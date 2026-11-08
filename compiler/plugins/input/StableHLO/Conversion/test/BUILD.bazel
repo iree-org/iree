@@ -170,6 +170,7 @@ iree_compiler_cc_test(
         "//compiler/plugins/input/StableHLO/Conversion:PrivateTuples",
         "//compiler/plugins/input/StableHLO/Conversion:StableHLOSynchronousTokens",
         "//compiler/plugins/input/StableHLO/Conversion:TargetRegistry",
+        "//compiler/src/iree/compiler/Dialect/Flow/IR",
         "//compiler/src/iree/compiler/Dialect/HAL/IR",
         "//compiler/src/iree/compiler/Dialect/HAL/Target",
         "//compiler/src/iree/compiler/Dialect/Util/IR",

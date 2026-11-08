@@ -173,6 +173,7 @@ iree_cc_test(
     StablehloPasses
     gmock
     gtest
+    iree::compiler::Dialect::Flow::IR
     iree::compiler::Dialect::HAL::IR
     iree::compiler::Dialect::HAL::Target
     iree::compiler::Dialect::Util::IR

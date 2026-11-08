@@ -11,6 +11,7 @@
 #include "compiler/plugins/input/StableHLO/Conversion/StableHLOSynchronousTokens.h"
 #include "compiler/plugins/input/StableHLO/Conversion/TargetRegistry.h"
 #include "compiler/plugins/input/StableHLO/Conversion/test/TestCustomCallHandlers.h"
+#include "iree/compiler/Dialect/Flow/IR/FlowOps.h"
 #include "iree/compiler/Dialect/HAL/IR/HALDialect.h"
 #include "iree/compiler/Dialect/HAL/IR/HALOps.h"
 #include "iree/compiler/Dialect/HAL/IR/HALTypes.h"
@@ -803,7 +804,7 @@ TEST_F(TargetPipelineTest, PreservesEffectfulScalarCallsThroughInputPipeline) {
   IREE::Util::CallOp firstOrderedStep;
   module->walk([&](mlir::stablehlo::CustomCallOp) { ++customCallCount; });
   module->walk([&](Operation *op) {
-    if (op->getName().getStringRef() == "flow.call") {
+    if (isa<IREE::Flow::CallOp>(op)) {
       ++flowCallCount;
     }
   });
@@ -906,9 +907,8 @@ TEST_F(TargetPipelineTest, PreservesEffectfulTensorCompletionImports) {
   unsigned customCallCount = 0;
   unsigned flowCallCount = 0;
   module->walk([&](mlir::stablehlo::CustomCallOp) { ++customCallCount; });
-  module->walk([&](Operation *op) {
-    flowCallCount += op->getName().getStringRef() == "flow.call";
-  });
+  module->walk(
+      [&](Operation *op) { flowCallCount += isa<IREE::Flow::CallOp>(op); });
   EXPECT_EQ(customCallCount, 0u);
   EXPECT_EQ(flowCallCount, 0u);
 
@@ -1297,8 +1297,7 @@ TEST_F(TargetPipelineTest, NormalizesPrivateTupleHelperAtCustomCallBoundary) {
     foundTuple |= isa<mlir::stablehlo::TupleOp>(op);
     foundGetTupleElement |= isa<mlir::stablehlo::GetTupleElementOp>(op);
     foundCustomCall |= isa<mlir::stablehlo::CustomCallOp>(op);
-    foundUnrealizedCast |=
-        op->getName().getStringRef() == "builtin.unrealized_conversion_cast";
+    foundUnrealizedCast |= isa<UnrealizedConversionCastOp>(op);
   });
   EXPECT_FALSE(foundTuple);
   EXPECT_FALSE(foundGetTupleElement);
@@ -1402,8 +1401,7 @@ TEST_F(TargetPipelineTest, NormalizesPrivateTupleResultForFlatAliasTarget) {
     ASSERT_TRUE(funcOp);
     funcOp.walk([&](Operation *op) {
       foundCustomCall |= isa<mlir::stablehlo::CustomCallOp>(op);
-      foundUnrealizedCast |=
-          op->getName().getStringRef() == "builtin.unrealized_conversion_cast";
+      foundUnrealizedCast |= isa<UnrealizedConversionCastOp>(op);
     });
   }
   EXPECT_FALSE(foundCustomCall);
