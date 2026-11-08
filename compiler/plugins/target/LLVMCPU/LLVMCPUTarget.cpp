@@ -598,11 +598,12 @@ public:
              << targetTriple.str() << "'";
     }
 
-    if (target.getLinkEmbedded()) {
+    if (target.getLinkEmbedded() || targetTriple.isWasm()) {
       // Link musl last and pull in all of it - this is sad but LLVM will take
       // IR intrinsics and generate calls out to libc during code generation and
       // we have no control over that - if we don't provide the symbols here
       // then linking with ld will fail.
+      // Wasm also needs these definitions without the embedded ELF loader.
       if (failed(linkBitcodeModule(
               variantOp.getLoc(), moduleLinker, llvm::Linker::OverrideFromSrc,
               *targetMachine, "libmusl",

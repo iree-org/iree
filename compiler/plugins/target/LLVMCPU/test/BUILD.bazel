@@ -36,6 +36,7 @@ iree_lit_test_suite(
             "early_data_tiling_aarch64.mlir",
             "early_data_tiling_convolution_aarch64.mlir",
             "early_data_tiling_dynamic_aarch64.mlir",
+            "link_musl_wasm.mlir",
             "roundeven_native_aarch64.mlir",
             "roundeven_native_riscv64.mlir",
         ],
@@ -112,5 +113,26 @@ iree_cmake_extra_content(
     content = """
 endif()
 """,
+    inline = True,
+)
+
+iree_cmake_extra_content(
+    content = "if(IREE_TARGET_BACKEND_LLVM_CPU_WASM)",
+    inline = True,
+)
+
+iree_lit_test_suite(
+    name = "lit_wasm",
+    srcs = ["link_musl_wasm.mlir"],
+    cfg = "//compiler:lit.cfg.py",
+    tools = [
+        "//tools:iree-compile",
+        "@llvm-project//lld",
+        "@llvm-project//llvm:FileCheck",
+    ],
+)
+
+iree_cmake_extra_content(
+    content = "endif()",
     inline = True,
 )

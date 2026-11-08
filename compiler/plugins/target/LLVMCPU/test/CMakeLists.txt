@@ -71,5 +71,17 @@ iree_lit_test_suite(
 )
 
 endif()
+if(IREE_TARGET_BACKEND_LLVM_CPU_WASM)
+iree_lit_test_suite(
+  NAME
+    lit_wasm
+  SRCS
+    "link_musl_wasm.mlir"
+  TOOLS
+    ${IREE_LLD_TARGET}
+    FileCheck
+    iree-compile
+)
+endif()
 
 ### BAZEL_TO_CMAKE_PRESERVES_ALL_CONTENT_BELOW_THIS_LINE ###
