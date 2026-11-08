@@ -33,15 +33,15 @@ void populateStableHloToLinalgExtConversionPatterns(
     MLIRContext *context, TypeConverter &typeConverter,
     RewritePatternSet *patterns);
 
-/// Populates the patterns that convert from StableHLO collective ops to Flow
-/// ops.
-// Validates peer-transfer contracts before the conversion mutates IR.
+/// Validates peer-transfer contracts before the conversion mutates IR.
 LogicalResult verifyPeerTransfer(Operation *op);
 
-// Resolves mesh axes to explicit replica groups, declining invalid references
-// before replacing any group attribute.
+/// Resolves mesh axes to explicit replica groups, declining invalid references
+/// before replacing any group attribute.
 LogicalResult flattenMeshAxesReplicaGroups(Operation *root);
 
+/// Populates the patterns that convert from StableHLO collective ops to Flow
+/// ops.
 void populateStableHloCollectivesConversionPatterns(
     MLIRContext *context, TypeConverter &typeConverter,
     RewritePatternSet *patterns);
