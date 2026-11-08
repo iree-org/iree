@@ -10,6 +10,7 @@
 #include "iree/compiler/Dialect/VM/Conversion/TargetOptions.h"
 #include "iree/compiler/Dialect/VM/Conversion/TypeConverter.h"
 #include "iree/compiler/Dialect/VM/IR/VMOps.h"
+#include "llvm/ADT/APInt.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/IR/Attributes.h"
@@ -134,6 +135,39 @@ class CtPopOpConversion final : public OpConversionPattern<math::CtPopOp> {
   }
 };
 
+// Copy the sign bit without changing signed zeros or NaN payloads. The VM
+// represents narrow floats as integers; those require prior arithmetic
+// lowering.
+class CopySignOpConversion final
+    : public OpConversionPattern<math::CopySignOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(math::CopySignOp srcOp, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto type = dyn_cast<FloatType>(adaptor.getLhs().getType());
+    if (!type || (!type.isF32() && !type.isF64())) {
+      return rewriter.notifyMatchFailure(srcOp, "not a scalar f32 or f64");
+    }
+    Location loc = srcOp.getLoc();
+    IntegerType bitsType = rewriter.getIntegerType(type.getWidth());
+    APInt signMask = APInt::getSignMask(type.getWidth());
+    Value magnitude =
+        arith::BitcastOp::create(rewriter, loc, bitsType, adaptor.getLhs());
+    Value magnitudeMask = arith::ConstantOp::create(
+        rewriter, loc, bitsType, rewriter.getIntegerAttr(bitsType, ~signMask));
+    magnitude = arith::AndIOp::create(rewriter, loc, magnitude, magnitudeMask);
+    Value sign =
+        arith::BitcastOp::create(rewriter, loc, bitsType, adaptor.getRhs());
+    Value signMaskValue = arith::ConstantOp::create(
+        rewriter, loc, bitsType, rewriter.getIntegerAttr(bitsType, signMask));
+    sign = arith::AndIOp::create(rewriter, loc, sign, signMaskValue);
+    Value result = arith::OrIOp::create(rewriter, loc, magnitude, sign);
+    rewriter.replaceOpWithNewOp<arith::BitcastOp>(srcOp, type, result);
+    return success();
+  }
+};
+
 template <typename SrcOpTy, typename Dst32OpTy, typename Dst64OpTy>
 class BinaryArithmeticOpConversion final : public OpConversionPattern<SrcOpTy> {
   using OpConversionPattern<SrcOpTy>::OpConversionPattern;
@@ -211,6 +245,7 @@ void populateMathToVMPatterns(MLIRContext *context,
   patterns.insert<NarrowCountLeadingZerosOpConversion>(typeConverter, context,
                                                        /*benefit=*/2);
   patterns.insert<CtPopOpConversion>(typeConverter, context);
+  patterns.insert<CopySignOpConversion>(typeConverter, context);
   patterns.insert<
       UnaryArithmeticOpConversion<math::AbsIOp, IREE::VM::AbsI32Op,
                                   IREE::VM::AbsI64Op>,

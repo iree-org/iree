@@ -16,6 +16,7 @@
 #include "iree/compiler/Transforms/Passes.h"
 #include "iree/compiler/Utils/PassUtils.h"
 #include "mlir/Conversion/AffineToStandard/AffineToStandard.h"
+#include "mlir/Conversion/ComplexToStandard/ComplexToStandard.h"
 #include "mlir/Conversion/SCFToControlFlow/SCFToControlFlow.h"
 #include "mlir/Conversion/VectorToSCF/VectorToSCF.h"
 #include "mlir/Dialect/Affine/Transforms/Passes.h"
@@ -55,6 +56,9 @@ buildVectorVMVXTransformPassPipeline(OpPassManager &modulePassManager) {
       .addPass(createCanonicalizerPass)
       .addPass(createCSEPass)
       .addPass([]() { return createConvertVectorToSCFPass(); })
+      // Lower complex arithmetic before projecting complex values into scalars
+      // and expanding the floating-point operations required by the VM.
+      .addPass(createConvertComplexToStandardPass)
       .addPass(createCanonicalizerPass)
       .addPass([]() {
         arith::ArithExpandOpsPassOptions options;

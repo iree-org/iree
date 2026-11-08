@@ -56,6 +56,7 @@ iree_cc_library(
     MLIRArithUtils
     MLIRBufferizationDialect
     MLIRComplexDialect
+    MLIRComplexToStandard
     MLIRControlFlowTransforms
     MLIRFuncDialect
     MLIRFuncTransforms

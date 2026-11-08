@@ -14,9 +14,6 @@ include "stablehlo/dialect/StablehloOps.td"
 class ConstantSplat<string value> : NativeCodeCall<
     "::mlir::iree_compiler::stablehlo::getSplat(&$_builder, $0, " # value # ")">;
 
-def STABLEHLO_DEFAULT_RESULT_ACCURACY :
-  ConstantAttr<StableHLO_ResultAccuracyAttr, "::mlir::stablehlo::ResultAccuracyMode::DEFAULT">;
-
 //===----------------------------------------------------------------------===//
 // Binary op patterns.
 //===----------------------------------------------------------------------===//
@@ -47,32 +44,6 @@ def : Pat<(StableHLO_MulOp HLO_ComplexTensor:$lhs,
            (StableHLO_AddOp
             (StableHLO_MulOp $lhs_real, $rhs_imag),
             (StableHLO_MulOp $lhs_imag, $rhs_real)))>;
-
-
-// Division is performed by normalizing the denominator by multiplying by the
-// conjugate of the rhs.
-//   numerator = lhs * conj(rhs)
-//   denominator = rhs * conj(rhs)
-def : Pat<(StableHLO_DivOp HLO_ComplexTensor:$lhs, HLO_ComplexTensor:$rhs),
-          (StableHLO_ComplexOp
-            (StableHLO_DivOp
-             (StableHLO_RealOp (StableHLO_MulOp:$num $lhs,
-                          (StableHLO_ComplexOp:$conj
-                           (StableHLO_RealOp $rhs),
-                           (StableHLO_NegOp (StableHLO_ImagOp $rhs))))),
-              (StableHLO_AddOp:$den
-               (StableHLO_MulOp (StableHLO_RealOp $rhs), (StableHLO_RealOp $rhs)),
-               (StableHLO_MulOp (StableHLO_ImagOp $rhs), (StableHLO_ImagOp $rhs)))),
-            (StableHLO_DivOp (StableHLO_ImagOp $num), $den))>;
-
-// Absolute value is evaluated as:
-//   result = sqrt(val.real * val.real + val.imag * val.imag)
-def : Pat<(StableHLO_AbsOp HLO_ComplexTensor:$val),
-           (StableHLO_SqrtOp
-             (StableHLO_AddOp
-              (StableHLO_MulOp (StableHLO_RealOp:$real $val), $real),
-              (StableHLO_MulOp (StableHLO_ImagOp:$imag $val), $imag)),
-             STABLEHLO_DEFAULT_RESULT_ACCURACY)>;
 
 // Can deconstruct sin(a + ib) as follows:
 //   sin(a) * cosh(b) + icos(a) * sinh(b)

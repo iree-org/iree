@@ -49,57 +49,24 @@ func.func @mul(%arg0 : tensor<2xf32>, %arg1 : tensor<2xf32>, %arg2 : tensor<2xf3
   func.return %5, %6 : tensor<2xf32>, tensor<2xf32>
 }
 
+// The backends lower complex division with Smith's algorithm.
 // CHECK-LABEL: @div
-func.func @div(%arg0 : tensor<2xf32>, %arg1 : tensor<2xf32>, %arg2 : tensor<2xf32>, %arg3 : tensor<2xf32>) -> (tensor<2xf32>, tensor<2xf32>) {
-  %2 = "stablehlo.complex"(%arg0, %arg1) : (tensor<2xf32>, tensor<2xf32>) -> (tensor<2xcomplex<f32>>)
-  %3 = "stablehlo.complex"(%arg2, %arg3) : (tensor<2xf32>, tensor<2xf32>) -> (tensor<2xcomplex<f32>>)
-
-  // CHECK-DAG: [[VAL0:%.+]] = stablehlo.negate %arg3
-
-  // Compute the numerator's real component:
-  //   numerator.real = lhs.real * rhs.real  lhs.imag * rhs.imag
-  // CHECK-DAG: [[VAL1:%.+]] = stablehlo.multiply %arg0, %arg2
-  // CHECK-DAG: [[VAL2:%.+]] = stablehlo.multiply %arg1, [[VAL0]]
-  // CHECK-DAG: [[VAL3:%.+]] = stablehlo.subtract [[VAL1]], [[VAL2]]
-
-  // Compute the real valued denominator as rhs * con(rhs):
-  //   denominator = rhs.real * rhs.real + rhs.imag * rhs.imag
-  // CHECK-DAG: [[VAL4:%.+]] = stablehlo.multiply %arg2, %arg2
-  // CHECK-DAG: [[VAL5:%.+]] = stablehlo.multiply %arg3, %arg3
-  // CHECK-DAG: [[VAL6:%.+]] = stablehlo.add [[VAL4]], [[VAL5]]
-
-  // Compute the numerator's imaginary component:
-  //   numerator.imag = lhs.imag * rhs.real - lhs.real * rhs.imag
-  // CHECK-DAG: [[VAL7:%.+]] = stablehlo.multiply %arg1, %arg2
-  // CHECK-DAG: [[VAL8:%.+]] = stablehlo.multiply %arg0, [[VAL0]]
-  // CHECK-DAG: [[VAL9:%.+]] = stablehlo.add [[VAL8]], [[VAL7]]
-
-  // Divide the numerator by the real valued denominator.
-  // CHECK-DAG: [[VAL10:%.+]] = stablehlo.divide [[VAL3]], [[VAL6]]
-  // CHECK-DAG: [[VAL11:%.+]] = stablehlo.divide [[VAL9]], [[VAL6]]
-  %4 = "stablehlo.divide"(%2, %3) : (tensor<2xcomplex<f32>>, tensor<2xcomplex<f32>>) -> (tensor<2xcomplex<f32>>)
-
-  %5 = stablehlo.real %4 : (tensor<2xcomplex<f32>>) -> (tensor<2xf32>)
-  %6 = stablehlo.imag %4 : (tensor<2xcomplex<f32>>) -> (tensor<2xf32>)
-
-  // CHECK: return [[VAL10]], [[VAL11]]
-  func.return %5, %6 : tensor<2xf32>, tensor<2xf32>
+func.func @div(%lhs : tensor<2x3xcomplex<f32>>, %rhs : tensor<2x3xcomplex<f32>>) -> tensor<2x3xcomplex<f32>> {
+  // CHECK: %[[DIV:.+]] = stablehlo.divide %arg0, %arg1 : tensor<2x3xcomplex<f32>>
+  %0 = stablehlo.divide %lhs, %rhs : tensor<2x3xcomplex<f32>>
+  // CHECK: return %[[DIV]]
+  func.return %0 : tensor<2x3xcomplex<f32>>
 }
 
 // -----
 
+// The backends lower the complex modulus with a scaled hypot.
 // CHECK-LABEL: @abs
-func.func @abs(%arg0 : tensor<2xf32>, %arg1 : tensor<2xf32>) -> (tensor<2xf32>) {
-  %0 = "stablehlo.complex"(%arg0, %arg1) : (tensor<2xf32>, tensor<2xf32>) -> (tensor<2xcomplex<f32>>)
-
-  // CHECK-DAG: [[VAL0:%.+]] = stablehlo.multiply %arg0, %arg0
-  // CHECK-DAG: [[VAL1:%.+]] = stablehlo.multiply %arg1, %arg1
-  // CHECK-DAG: [[VAL2:%.+]] = stablehlo.add [[VAL0]], [[VAL1]]
-  // CHECK-DAG: [[VAL3:%.+]] = stablehlo.sqrt [[VAL2]]
-  %1 = "stablehlo.abs"(%0) : (tensor<2xcomplex<f32>>) -> (tensor<2xf32>)
-
-  // CHECK: return [[VAL3]]
-  func.return %1 : tensor<2xf32>
+func.func @abs(%arg0 : tensor<2x3xcomplex<f32>>) -> tensor<2x3xf32> {
+  // CHECK: %[[ABS:.+]] = stablehlo.abs %arg0 : (tensor<2x3xcomplex<f32>>) -> tensor<2x3xf32>
+  %0 = stablehlo.abs %arg0 : (tensor<2x3xcomplex<f32>>) -> tensor<2x3xf32>
+  // CHECK: return %[[ABS]]
+  func.return %0 : tensor<2x3xf32>
 }
 
 // CHECK-LABEL: @exp

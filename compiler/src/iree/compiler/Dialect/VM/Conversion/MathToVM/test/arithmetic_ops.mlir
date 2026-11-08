@@ -178,3 +178,41 @@ func.func @ctpop_i7(%a: i7) -> i7 {
   %count = math.ctpop %a : i7
   return %count : i7
 }
+
+// -----
+
+// CopySign changes only the sign bit, including for signed zeros and NaNs.
+// CHECK-LABEL: @copysign_f32
+// CHECK-SAME: %[[LHS:[a-zA-Z0-9$._-]+]]: f32, %[[RHS:[a-zA-Z0-9$._-]+]]: f32
+func.func @copysign_f32(%lhs: f32, %rhs: f32) -> f32 {
+  // CHECK: %[[MAG_BITS:.+]] = vm.bitcast.f32.i32 %[[LHS]]
+  // CHECK: %[[MAG_MASK:.+]] = vm.const.i32 2147483647
+  // CHECK: %[[MAG:.+]] = vm.and.i32 %[[MAG_BITS]], %[[MAG_MASK]]
+  // CHECK: %[[SIGN_BITS:.+]] = vm.bitcast.f32.i32 %[[RHS]]
+  // CHECK: %[[SIGN_MASK:.+]] = vm.const.i32 -2147483648
+  // CHECK: %[[SIGN:.+]] = vm.and.i32 %[[SIGN_BITS]], %[[SIGN_MASK]]
+  // CHECK: %[[BITS:.+]] = vm.or.i32 %[[MAG]], %[[SIGN]]
+  // CHECK: %[[RESULT:.+]] = vm.bitcast.i32.f32 %[[BITS]]
+  // CHECK: vm.return %[[RESULT]]
+  %result = math.copysign %lhs, %rhs : f32
+  return %result : f32
+}
+
+// -----
+
+// CopySign changes only the sign bit, including for signed zeros and NaNs.
+// CHECK-LABEL: @copysign_f64
+// CHECK-SAME: %[[LHS:[a-zA-Z0-9$._-]+]]: f64, %[[RHS:[a-zA-Z0-9$._-]+]]: f64
+func.func @copysign_f64(%lhs: f64, %rhs: f64) -> f64 {
+  // CHECK: %[[MAG_BITS:.+]] = vm.bitcast.f64.i64 %[[LHS]]
+  // CHECK: %[[MAG_MASK:.+]] = vm.const.i64 9223372036854775807
+  // CHECK: %[[MAG:.+]] = vm.and.i64 %[[MAG_BITS]], %[[MAG_MASK]]
+  // CHECK: %[[SIGN_BITS:.+]] = vm.bitcast.f64.i64 %[[RHS]]
+  // CHECK: %[[SIGN_MASK:.+]] = vm.const.i64 -9223372036854775808
+  // CHECK: %[[SIGN:.+]] = vm.and.i64 %[[SIGN_BITS]], %[[SIGN_MASK]]
+  // CHECK: %[[BITS:.+]] = vm.or.i64 %[[MAG]], %[[SIGN]]
+  // CHECK: %[[RESULT:.+]] = vm.bitcast.i64.f64 %[[BITS]]
+  // CHECK: vm.return %[[RESULT]]
+  %result = math.copysign %lhs, %rhs : f64
+  return %result : f64
+}
