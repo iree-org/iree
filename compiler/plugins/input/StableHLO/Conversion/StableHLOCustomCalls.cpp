@@ -176,12 +176,23 @@ struct HouseholderReflectorRewriter final
       return rewriter.notifyMatchFailure(
           op, "not ProductOfElementaryHouseholderReflectors");
     }
+    if (op.getNumOperands() != 2 || op.getNumResults() != 1 ||
+        !isa<RankedTensorType>(op.getResult(0).getType())) {
+      return rewriter.notifyMatchFailure(
+          op, "expects (matrix, tau) -> tensor, without futures");
+    }
+    if (op.getResultTilings() && !op.getResultTilings()->empty()) {
+      return rewriter.notifyMatchFailure(op, "result tilings are unsupported");
+    }
 
     ImplicitLocOpBuilder b(op.getLoc(), rewriter);
     auto matrix = op.getOperand(0);
     auto tau = op.getOperand(1);
-    auto matrixTy = cast<ShapedType>(matrix.getType());
-    auto tauTy = cast<ShapedType>(tau.getType());
+    auto matrixTy = dyn_cast<RankedTensorType>(matrix.getType());
+    auto tauTy = dyn_cast<RankedTensorType>(tau.getType());
+    if (!matrixTy || !tauTy) {
+      return rewriter.notifyMatchFailure(op, "expects ranked tensor operands");
+    }
     auto rank = matrixTy.getRank();
 
     if (isa<ComplexType>(matrixTy.getElementType())) {
@@ -1547,6 +1558,15 @@ struct ShapeAssertionDrop final
     if (op.getNumResults() != 0) {
       return rewriter.notifyMatchFailure(
           op, "shape_assertion must not return values");
+    }
+    for (Type type : op.getOperandTypes()) {
+      bool hasFuture = false;
+      type.walk([&hasFuture](Type nested) {
+        hasFuture |= isa<mlir::stablehlo::FutureType>(nested);
+      });
+      if (hasFuture) {
+        return rewriter.notifyMatchFailure(op, "future operands are unsupported");
+      }
     }
     rewriter.eraseOp(op);
     return success();

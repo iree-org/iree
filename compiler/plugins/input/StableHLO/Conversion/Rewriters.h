@@ -35,8 +35,8 @@ void populateStableHloToLinalgExtConversionPatterns(
 
 /// Populates patterns that lower StableHLO asynchronous operations.
 void populateStableHloAsyncConversionPatterns(MLIRContext *context,
-                                            TypeConverter &typeConverter,
-                                            RewritePatternSet *patterns);
+                                              TypeConverter &typeConverter,
+                                              RewritePatternSet *patterns);
 
 /// Validates peer-transfer contracts before the conversion mutates IR.
 LogicalResult verifyPeerTransfer(Operation *op);

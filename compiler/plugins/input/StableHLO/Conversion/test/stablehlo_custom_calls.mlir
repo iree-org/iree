@@ -365,3 +365,90 @@ func.func @shape_assertion_missing_message(%predicate: tensor<i1>) {
   } : (tensor<i1>) -> ()
   return
 }
+
+// -----
+
+// CHECK-LABEL: @buffer_pin_refines_shape
+// CHECK: tensor.dim %arg0, %{{.*}} : tensor<?xi32>
+// CHECK: arith.cmpi eq
+// CHECK: util.status.check_ok
+// CHECK: bufferization.to_buffer %{{.*}} read_only {{.*}} : tensor<?xi32> to memref<?xi32>
+// CHECK: memref.alloc() {iree.stablehlo.buffer} : memref<4xi32>
+// CHECK: memref.copy
+// CHECK: return
+func.func public @buffer_pin_refines_shape(%input: tensor<?xi32>) -> tensor<4xi32> {
+  %buffer = stablehlo.custom_call @Pin(%input) {api_version = 4 : i32, backend_config = {}, has_side_effect = true} : (tensor<?xi32>) -> memref<4xi32>
+  %result = stablehlo.custom_call @Unpin(%buffer) {api_version = 4 : i32, backend_config = {}, has_side_effect = true} : (memref<4xi32>) -> tensor<4xi32>
+  return %result : tensor<4xi32>
+}
+
+// -----
+
+// CHECK-LABEL: @buffer_unpin_refines_shape
+// CHECK: tensor.dim %{{.*}}, %{{.*}} : tensor<?xi32>
+// CHECK: arith.cmpi eq
+// CHECK: util.status.check_ok
+// CHECK: memref.alloc() {iree.stablehlo.buffer} : memref<4xi32>
+// CHECK: memref.copy
+// CHECK: bufferization.to_tensor {{.*}} restrict : memref<4xi32> to tensor<4xi32>
+// CHECK: memref.dealloc
+// CHECK: return
+func.func public @buffer_unpin_refines_shape(%input: tensor<?xi32>) -> tensor<4xi32> {
+  %buffer = stablehlo.custom_call @Pin(%input) {api_version = 4 : i32, backend_config = {}, has_side_effect = true} : (tensor<?xi32>) -> memref<?xi32>
+  %result = stablehlo.custom_call @Unpin(%buffer) {api_version = 4 : i32, backend_config = {}, has_side_effect = true} : (memref<?xi32>) -> tensor<4xi32>
+  return %result : tensor<4xi32>
+}
+
+// -----
+
+// The output's dynamic extent comes from input axis 1; axis 0 is checked
+// against the declared static output extent.
+// CHECK-LABEL: @buffer_mixed_shape_refinement
+// CHECK-DAG: %[[THREE:.*]] = arith.constant 3 : index
+// CHECK: tensor.dim %arg0, %{{.*}} : tensor<?x3xi32>
+// CHECK: arith.cmpi eq
+// CHECK: util.status.check_ok
+// CHECK: bufferization.to_buffer %{{.*}} read_only {{.*}} : tensor<?x3xi32> to memref<?x3xi32>
+// CHECK: memref.alloc(%[[THREE]]) {iree.stablehlo.buffer} : memref<2x?xi32>
+// CHECK: memref.copy
+// CHECK: return
+func.func public @buffer_mixed_shape_refinement(%input: tensor<?x3xi32>) -> tensor<2x?xi32> {
+  %buffer = stablehlo.custom_call @Pin(%input) {api_version = 4 : i32, backend_config = {}, has_side_effect = true} : (tensor<?x3xi32>) -> memref<2x?xi32>
+  %result = stablehlo.custom_call @Unpin(%buffer) {api_version = 4 : i32, backend_config = {}, has_side_effect = true} : (memref<2x?xi32>) -> tensor<2x?xi32>
+  return %result : tensor<2x?xi32>
+}
+
+// -----
+
+// Built-in targets decline result_tilings and futures.
+// CHECK-LABEL: @householder_result_tilings
+// CHECK: stablehlo.custom_call @ProductOfElementaryHouseholderReflectors
+// CHECK-NOT: linalg.generic
+func.func public @householder_result_tilings(%arg0: tensor<4x3xf32>, %arg1: tensor<2xf32>) -> tensor<4x3xf32> {
+  %0 = stablehlo.custom_call @ProductOfElementaryHouseholderReflectors(%arg0, %arg1) {
+    result_tilings = [[dense<[2, 1]> : tensor<2xindex>]]
+  } : (tensor<4x3xf32>, tensor<2xf32>) -> tensor<4x3xf32>
+  return %0 : tensor<4x3xf32>
+}
+
+// -----
+
+// CHECK-LABEL: @householder_future_result
+// CHECK: stablehlo.custom_call @ProductOfElementaryHouseholderReflectors
+// CHECK-NOT: linalg.generic
+func.func public @householder_future_result(%arg0: tensor<4x3xf32>, %arg1: tensor<2xf32>) -> !stablehlo.future<tensor<4x3xf32>> {
+  %0 = stablehlo.custom_call @ProductOfElementaryHouseholderReflectors(%arg0, %arg1) : (tensor<4x3xf32>, tensor<2xf32>) -> !stablehlo.future<tensor<4x3xf32>>
+  return %0 : !stablehlo.future<tensor<4x3xf32>>
+}
+
+// -----
+
+// CHECK-LABEL: @shape_assertion_future_operand
+// CHECK: stablehlo.custom_call @shape_assertion
+// CHECK-NOT: util.status.check_ok
+func.func @shape_assertion_future_operand(%predicate: tensor<i1>, %pending: !stablehlo.future<tensor<2x5xf32>>) {
+  stablehlo.custom_call @shape_assertion(%predicate, %pending) {
+    error_message = "pending", has_side_effect = true
+  } : (tensor<i1>, !stablehlo.future<tensor<2x5xf32>>) -> ()
+  return
+}

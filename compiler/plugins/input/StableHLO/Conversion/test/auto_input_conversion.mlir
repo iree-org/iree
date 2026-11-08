@@ -121,3 +121,14 @@ func.func @unused_bounded_input(%arg: tensor<?xf32, #stablehlo.bounds<16>>) -> i
 // External inputs have no entry block exposing their types.
 // CHECK-LABEL: util.func private @external_bounds_input(%{{.+}}: tensor<?xf32>)
 func.func private @external_bounds_input(tensor<?xf32, #stablehlo.bounds<16>>)
+
+// -----
+
+// A module whose only StableHLO construct is a type selects the plugin.
+
+// CHECK-LABEL: util.func public @token_only_signature
+//  CHECK-SAME:     (%[[TOKEN:.+]]: !hal.fence, %[[DATA:.+]]: tensor<3x5xf32>) -> (!hal.fence, tensor<3x5xf32>)
+//       CHECK:   util.return %[[TOKEN]], %[[DATA]]
+func.func @token_only_signature(%token: !stablehlo.token, %data: tensor<3x5xf32>) -> (!stablehlo.token, tensor<3x5xf32>) {
+  return %token, %data : !stablehlo.token, tensor<3x5xf32>
+}
