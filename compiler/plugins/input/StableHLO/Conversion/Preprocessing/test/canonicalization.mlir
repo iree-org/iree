@@ -881,6 +881,56 @@ func.func @generic_op(%arg0: tensor<2xf32>, %arg1: tensor<2xf32>) -> tensor<2xf3
 
 // -----
 
+// Integer constants convert to float as the runtime does, rounding to nearest
+// even: 16777217 is not representable in f32 and becomes 0x4B800000, 2^24.
+// CHECK-LABEL: func.func @convert_int_constant_to_float
+// CHECK-DAG: %[[F32:.+]] = stablehlo.constant dense<[1.000000e+00, -3.000000e+00, 0.000000e+00, 0x4B800000]> : tensor<4xf32>
+// CHECK-DAG: %[[F16:.+]] = stablehlo.constant dense<[2.000000e+00, 6.550400e+04]> : tensor<2xf16>
+// CHECK: return %[[F32]], %[[F16]]
+func.func @convert_int_constant_to_float() -> (tensor<4xf32>, tensor<2xf16>) {
+  %0 = stablehlo.constant dense<[1, -3, 0, 16777217]> : tensor<4xi32>
+  %1 = stablehlo.convert %0 : (tensor<4xi32>) -> tensor<4xf32>
+  %2 = stablehlo.constant dense<[2, 65504]> : tensor<2xui32>
+  %3 = stablehlo.convert %2 : (tensor<2xui32>) -> tensor<2xf16>
+  return %1, %3 : tensor<4xf32>, tensor<2xf16>
+}
+
+// -----
+
+// IEEE comparisons: signed zeros are equal, NaN is unordered.
+// CHECK-LABEL: func.func @compare_float_constants
+// CHECK-DAG: %[[TRUE:.+]] = stablehlo.constant dense<true> : tensor<i1>
+// CHECK-DAG: %[[FALSE:.+]] = stablehlo.constant dense<false> : tensor<i1>
+// CHECK: return %[[TRUE]], %[[TRUE]], %[[TRUE]], %[[FALSE]], %[[FALSE]]
+func.func @compare_float_constants() -> (tensor<i1>, tensor<i1>, tensor<i1>, tensor<i1>, tensor<i1>) {
+  %pos = stablehlo.constant dense<6.400000e+01> : tensor<f32>
+  %zero = stablehlo.constant dense<0.000000e+00> : tensor<f32>
+  %negZero = stablehlo.constant dense<-0.000000e+00> : tensor<f32>
+  %nan = stablehlo.constant dense<0x7FC00000> : tensor<f32>
+  %gt = stablehlo.compare GT, %pos, %zero, FLOAT : (tensor<f32>, tensor<f32>) -> tensor<i1>
+  %eqZero = stablehlo.compare EQ, %negZero, %zero, FLOAT : (tensor<f32>, tensor<f32>) -> tensor<i1>
+  %neNan = stablehlo.compare NE, %nan, %nan, FLOAT : (tensor<f32>, tensor<f32>) -> tensor<i1>
+  %eqNan = stablehlo.compare EQ, %nan, %nan, FLOAT : (tensor<f32>, tensor<f32>) -> tensor<i1>
+  %ltNan = stablehlo.compare LT, %zero, %nan, FLOAT : (tensor<f32>, tensor<f32>) -> tensor<i1>
+  return %gt, %eqZero, %neNan, %eqNan, %ltNan : tensor<i1>, tensor<i1>, tensor<i1>, tensor<i1>, tensor<i1>
+}
+
+// -----
+
+// A total-order comparison and a non-constant self comparison stay.
+// CHECK-LABEL: func.func @compare_float_kept
+// CHECK: stablehlo.compare EQ, %arg0, %arg0, FLOAT
+// CHECK: stablehlo.compare LT, %{{.+}}, %{{.+}}, TOTALORDER
+func.func @compare_float_kept(%arg0: tensor<2x3xf32>) -> (tensor<2x3xi1>, tensor<i1>) {
+  %self = stablehlo.compare EQ, %arg0, %arg0, FLOAT : (tensor<2x3xf32>, tensor<2x3xf32>) -> tensor<2x3xi1>
+  %negZero = stablehlo.constant dense<-0.000000e+00> : tensor<f32>
+  %zero = stablehlo.constant dense<0.000000e+00> : tensor<f32>
+  %total = stablehlo.compare LT, %negZero, %zero, TOTALORDER : (tensor<f32>, tensor<f32>) -> tensor<i1>
+  return %self, %total : tensor<2x3xi1>, tensor<i1>
+}
+
+// -----
+
 // A single-use inner concatenate on the same axis is absorbed.
 // CHECK-LABEL: func.func @concatenate_flatten
 // CHECK-SAME:    (%[[X:.+]]: tensor<2x5xf32>, %[[Y:.+]]: tensor<3x5xf32>, %[[Z:.+]]: tensor<4x5xf32>)
@@ -929,4 +979,234 @@ func.func @concatenate_flatten_shared(%x: tensor<2x5xf32>, %y: tensor<3x5xf32>, 
   %0 = stablehlo.concatenate %x, %y, dim = 0 : (tensor<2x5xf32>, tensor<3x5xf32>) -> tensor<5x5xf32>
   %1 = stablehlo.concatenate %0, %z, dim = 0 : (tensor<5x5xf32>, tensor<4x5xf32>) -> tensor<9x5xf32>
   return %0, %1 : tensor<5x5xf32>, tensor<9x5xf32>
+}
+
+// -----
+
+// Constant boolean reductions fold; i1 results are never hoisted for
+// constant evaluation.
+// CHECK-LABEL: func.func @boolean_reduce_fold
+// CHECK-DAG:     %[[OR_FALSE:.+]] = stablehlo.constant dense<false> : tensor<3xi1>
+// CHECK-DAG:     %[[OR_TRUE:.+]] = stablehlo.constant dense<true> : tensor<3xi1>
+// CHECK-DAG:     %[[AND:.+]] = stablehlo.constant dense<[true, false]> : tensor<2xi1>
+// CHECK-DAG:     %[[EMPTY:.+]] = stablehlo.constant dense<true> : tensor<4xi1>
+// CHECK-NOT:     stablehlo.reduce
+// CHECK:         return %[[OR_FALSE]], %[[OR_TRUE]], %[[AND]], %[[EMPTY]]
+func.func @boolean_reduce_fold() -> (tensor<3xi1>, tensor<3xi1>, tensor<2xi1>, tensor<4xi1>) {
+  %all_false = stablehlo.constant dense<false> : tensor<3x5xi1>
+  %false = stablehlo.constant dense<false> : tensor<i1>
+  %true = stablehlo.constant dense<true> : tensor<i1>
+  %0 = stablehlo.reduce(%all_false init: %false) applies stablehlo.or across dimensions = [1] : (tensor<3x5xi1>, tensor<i1>) -> tensor<3xi1>
+  %1 = stablehlo.reduce(%all_false init: %true) applies stablehlo.or across dimensions = [1] : (tensor<3x5xi1>, tensor<i1>) -> tensor<3xi1>
+  %mixed = stablehlo.constant dense<[[[true, true], [true, false], [true, true]]]> : tensor<1x3x2xi1>
+  %2 = stablehlo.reduce(%mixed init: %true) applies stablehlo.and across dimensions = [0, 1] : (tensor<1x3x2xi1>, tensor<i1>) -> tensor<2xi1>
+  %empty = stablehlo.constant dense<false> : tensor<4x0xi1>
+  %3 = stablehlo.reduce(%empty init: %true) applies stablehlo.and across dimensions = [1] : (tensor<4x0xi1>, tensor<i1>) -> tensor<4xi1>
+  return %0, %1, %2, %3 : tensor<3xi1>, tensor<3xi1>, tensor<2xi1>, tensor<4xi1>
+}
+
+// -----
+
+// A non-constant input or a non-boolean body keeps the reduction.
+// CHECK-LABEL: func.func @boolean_reduce_no_fold
+// CHECK:         stablehlo.reduce
+// CHECK:         stablehlo.reduce
+func.func @boolean_reduce_no_fold(%arg0: tensor<3x5xi1>) -> (tensor<3xi1>, tensor<2xi32>) {
+  %false = stablehlo.constant dense<false> : tensor<i1>
+  %0 = stablehlo.reduce(%arg0 init: %false) applies stablehlo.or across dimensions = [1] : (tensor<3x5xi1>, tensor<i1>) -> tensor<3xi1>
+  %ints = stablehlo.constant dense<[[1, 2], [3, 4], [5, 6]]> : tensor<3x2xi32>
+  %zero = stablehlo.constant dense<0> : tensor<i32>
+  %1 = stablehlo.reduce(%ints init: %zero) applies stablehlo.add across dimensions = [0] : (tensor<3x2xi32>, tensor<i32>) -> tensor<2xi32>
+  return %0, %1 : tensor<3xi1>, tensor<2xi32>
+}
+
+// -----
+
+// An integer constant converts to bool as x != 0.
+// CHECK-LABEL: func.func @convert_int_to_bool
+// CHECK:         %[[C:.+]] = stablehlo.constant dense<{{\[}}[false, true, true], [true, false, true]]> : tensor<2x3xi1>
+// CHECK:         %[[V:.+]] = stablehlo.convert %{{.+}} : (tensor<4x2xi32>) -> tensor<4x2xi1>
+// CHECK:         return %[[C]], %[[V]]
+func.func @convert_int_to_bool(%arg0: tensor<4x2xi32>) -> (tensor<2x3xi1>, tensor<4x2xi1>) {
+  %c = stablehlo.constant dense<[[0, 1, 10], [-3, 0, 7]]> : tensor<2x3xi32>
+  %0 = stablehlo.convert %c : (tensor<2x3xi32>) -> tensor<2x3xi1>
+  %1 = stablehlo.convert %arg0 : (tensor<4x2xi32>) -> tensor<4x2xi1>
+  return %0, %1 : tensor<2x3xi1>, tensor<4x2xi1>
+}
+
+// -----
+
+// CHECK-LABEL: func.func @compare_float_ge_le_constants
+// CHECK-DAG: %[[GE:.+]] = stablehlo.constant dense<[true, true, false, true, false]> : tensor<5xi1>
+// CHECK-DAG: %[[LE:.+]] = stablehlo.constant dense<[true, true, false, true, true]> : tensor<5xi1>
+// CHECK: return %[[GE]], %[[LE]]
+func.func @compare_float_ge_le_constants() -> (tensor<5xi1>, tensor<5xi1>) {
+  %a = stablehlo.constant dense<[0.0, -0.0, 0x7FC00000, 0x7F800000, 0xFF800000]> : tensor<5xf32>
+  %b = stablehlo.constant dense<[-0.0, 0.0, 1.0, 0x7F800000, 0.0]> : tensor<5xf32>
+  %ge = stablehlo.compare GE, %a, %b, FLOAT : (tensor<5xf32>, tensor<5xf32>) -> tensor<5xi1>
+  %le = stablehlo.compare LE, %a, %b, FLOAT : (tensor<5xf32>, tensor<5xf32>) -> tensor<5xi1>
+  return %ge, %le : tensor<5xi1>, tensor<5xi1>
+}
+
+// -----
+
+// A true predicate converts to positive one, and ui32 uses unsigned magnitude.
+// CHECK-LABEL: func.func @convert_predicate_and_unsigned_constants
+// CHECK-DAG: %[[PRED:.+]] = stablehlo.constant dense<[0.000000e+00, 1.000000e+00]> : tensor<2xf32>
+// CHECK-DAG: %[[UNSIGNED:.+]] = stablehlo.constant dense<4.2949673E+9> : tensor<f32>
+// CHECK: return %[[PRED]], %[[UNSIGNED]]
+func.func @convert_predicate_and_unsigned_constants() -> (tensor<2xf32>, tensor<f32>) {
+  %p = stablehlo.constant dense<[false, true]> : tensor<2xi1>
+  %u = stablehlo.constant dense<4294967295> : tensor<ui32>
+  %pf = stablehlo.convert %p : (tensor<2xi1>) -> tensor<2xf32>
+  %uf = stablehlo.convert %u : (tensor<ui32>) -> tensor<f32>
+  return %pf, %uf : tensor<2xf32>, tensor<f32>
+}
+
+// -----
+
+// A non-splat beyond the small float conversion budget stays. Folding a
+// constant with a dynamic declared result would change the result type.
+// CHECK-LABEL: func.func @convert_constant_boundaries
+// CHECK-DAG: %[[LARGE:.+]] = stablehlo.convert %{{.+}} : (tensor<17xi32>) -> tensor<17xf32>
+// CHECK-DAG: %[[DYNAMIC:.+]] = stablehlo.convert %{{.+}} : (tensor<2xi32>) -> tensor<?xf32>
+// CHECK: return %[[LARGE]], %[[DYNAMIC]]
+func.func @convert_constant_boundaries() -> (tensor<17xf32>, tensor<?xf32>) {
+  %a = stablehlo.constant dense<[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]> : tensor<17xi32>
+  %b = stablehlo.constant dense<[1, 2]> : tensor<2xi32>
+  %large = stablehlo.convert %a : (tensor<17xi32>) -> tensor<17xf32>
+  %dynamic = stablehlo.convert %b : (tensor<2xi32>) -> tensor<?xf32>
+  return %large, %dynamic : tensor<17xf32>, tensor<?xf32>
+}
+
+// -----
+
+// Known operand values do not make the declared comparison result static.
+// CHECK-LABEL: func.func @compare_dynamic_result
+// CHECK: %[[RESULT:.+]] = stablehlo.compare LT
+// CHECK-SAME: -> tensor<?xi1>
+// CHECK: return %[[RESULT]] : tensor<?xi1>
+func.func @compare_dynamic_result() -> tensor<?xi1> {
+  %a = stablehlo.constant dense<[0.0, 1.0]> : tensor<2xf32>
+  %b = stablehlo.constant dense<[1.0, 0.0]> : tensor<2xf32>
+  %r = stablehlo.compare LT, %a, %b, FLOAT : (tensor<2xf32>, tensor<2xf32>) -> tensor<?xi1>
+  return %r : tensor<?xi1>
+}
+
+// -----
+
+// FLOAT also names complex equality; APFloat element folding cannot consume it.
+// CHECK-LABEL: func.func @complex_comparison
+// CHECK: %[[RESULT:.+]] = stablehlo.compare EQ
+// CHECK: return %[[RESULT]] : tensor<i1>
+func.func @complex_comparison() -> tensor<i1> {
+  %c = stablehlo.constant dense<(0.0, 0.0)> : tensor<complex<f32>>
+  %r = stablehlo.compare EQ, %c, %c, FLOAT : (tensor<complex<f32>>, tensor<complex<f32>>) -> tensor<i1>
+  return %r : tensor<i1>
+}
+
+// -----
+
+// Nonconsecutive reduction axes, a reversed combiner, and an empty result.
+// CHECK-LABEL: func.func @boolean_reduce_coordinates
+// CHECK-DAG: %[[PARTIAL:.+]] = stablehlo.constant dense<[false, true]> : tensor<2xi1>
+// CHECK-DAG: %[[REVERSED:.+]] = stablehlo.constant dense<false> : tensor<i1>
+// CHECK-DAG: %[[EMPTY:.+]] = tensor.empty() : tensor<0xi1>
+// CHECK-NOT: stablehlo.reduce
+// CHECK: return %[[PARTIAL]], %[[REVERSED]], %[[EMPTY]]
+func.func @boolean_reduce_coordinates() -> (tensor<2xi1>, tensor<i1>, tensor<0xi1>) {
+  %c = stablehlo.constant dense<[[[true, false], [true, true]], [[false, false], [true, true]]]> : tensor<2x2x2xi1>
+  %true = stablehlo.constant dense<true> : tensor<i1>
+  %partial = stablehlo.reduce(%c init: %true) applies stablehlo.and across dimensions = [2, 0] : (tensor<2x2x2xi1>, tensor<i1>) -> tensor<2xi1>
+  %d = stablehlo.constant dense<[true, false, true]> : tensor<3xi1>
+  %reversed = stablehlo.reduce(%d init: %true) across dimensions = [0] : (tensor<3xi1>, tensor<i1>) -> tensor<i1>
+    reducer(%lhs: tensor<i1>, %rhs: tensor<i1>) {
+      %v = stablehlo.and %rhs, %lhs : tensor<i1>
+      stablehlo.return %v : tensor<i1>
+    }
+  %e = stablehlo.constant dense<> : tensor<0x2xi1>
+  %empty = stablehlo.reduce(%e init: %true) applies stablehlo.and across dimensions = [1] : (tensor<0x2xi1>, tensor<i1>) -> tensor<0xi1>
+  return %partial, %reversed, %empty : tensor<2xi1>, tensor<i1>, tensor<0xi1>
+}
+
+// -----
+
+// Both operands, including the initializer, must be constant.
+// CHECK-LABEL: func.func @boolean_reduce_dynamic_init
+// CHECK: %[[RESULT:.+]] = stablehlo.reduce
+// CHECK: return %[[RESULT]]
+func.func @boolean_reduce_dynamic_init(%init: tensor<i1>) -> tensor<i1> {
+  %c = stablehlo.constant dense<[false, true]> : tensor<2xi1>
+  %r = stablehlo.reduce(%c init: %init) applies stablehlo.or across dimensions = [0] : (tensor<2xi1>, tensor<i1>) -> tensor<i1>
+  return %r : tensor<i1>
+}
+
+// -----
+
+// A combiner that ignores one of its arguments is not a boolean fold.
+// CHECK-LABEL: func.func @boolean_reduce_repeated_argument
+// CHECK: %[[RESULT:.+]] = stablehlo.reduce
+// CHECK: stablehlo.or %[[ARG:.+]], %[[ARG]]
+// CHECK: return %[[RESULT]]
+func.func @boolean_reduce_repeated_argument() -> tensor<i1> {
+  %c = stablehlo.constant dense<[false, true]> : tensor<2xi1>
+  %init = stablehlo.constant dense<false> : tensor<i1>
+  %r = stablehlo.reduce(%c init: %init) across dimensions = [0] : (tensor<2xi1>, tensor<i1>) -> tensor<i1>
+    reducer(%lhs: tensor<i1>, %rhs: tensor<i1>) {
+      %v = stablehlo.or %lhs, %lhs : tensor<i1>
+      stablehlo.return %v : tensor<i1>
+    }
+  return %r : tensor<i1>
+}
+
+// -----
+
+// Valid boolean inputs can have a wider bitwise accumulator.
+// CHECK-LABEL: func.func @boolean_reduce_promoted_accumulator
+// CHECK: %[[RESULT:.+]] = stablehlo.reduce
+// CHECK-SAME: -> tensor<i32>
+// CHECK: stablehlo.and %{{.+}}, %{{.+}} : tensor<i32>
+// CHECK: return %[[RESULT]] : tensor<i32>
+func.func @boolean_reduce_promoted_accumulator() -> tensor<i32> {
+  %c = stablehlo.constant dense<true> : tensor<2xi1>
+  %init = stablehlo.constant dense<7> : tensor<i32>
+  %r = stablehlo.reduce(%c init: %init) across dimensions = [0] : (tensor<2xi1>, tensor<i32>) -> tensor<i32>
+    reducer(%lhs: tensor<i32>, %rhs: tensor<i32>) {
+      %v = stablehlo.and %lhs, %rhs : tensor<i32>
+      stablehlo.return %v : tensor<i32>
+    }
+  return %r : tensor<i32>
+}
+
+// -----
+
+// Iteration over even a splat must stay within the reduction folding budget.
+// CHECK-LABEL: func.func @boolean_reduce_above_budget
+// CHECK: %[[RESULT:.+]] = stablehlo.reduce
+// CHECK: return %[[RESULT]]
+func.func @boolean_reduce_above_budget() -> tensor<i1> {
+  %c = stablehlo.constant dense<true> : tensor<65537xi1>
+  %init = stablehlo.constant dense<true> : tensor<i1>
+  %r = stablehlo.reduce(%c init: %init) applies stablehlo.and across dimensions = [0] : (tensor<65537xi1>, tensor<i1>) -> tensor<i1>
+  return %r : tensor<i1>
+}
+
+// -----
+
+// One combiner may feed both results of a variadic reduction. It still needs
+// the ordinary reduction path and both returned values.
+// CHECK-LABEL: func.func @boolean_reduce_variadic
+// CHECK: %[[RESULT:.+]]:2 = stablehlo.reduce
+// CHECK: return %[[RESULT]]#0, %[[RESULT]]#1
+func.func @boolean_reduce_variadic() -> (tensor<i1>, tensor<i1>) {
+  %a = stablehlo.constant dense<[false, true]> : tensor<2xi1>
+  %b = stablehlo.constant dense<[true, false]> : tensor<2xi1>
+  %false = stablehlo.constant dense<false> : tensor<i1>
+  %true = stablehlo.constant dense<true> : tensor<i1>
+  %r:2 = "stablehlo.reduce"(%a, %b, %false, %true) ({
+    ^bb0(%a0: tensor<i1>, %b0: tensor<i1>, %a1: tensor<i1>, %b1: tensor<i1>):
+      %v = stablehlo.or %a0, %b0 : tensor<i1>
+      stablehlo.return %v, %v : tensor<i1>, tensor<i1>
+  }) {dimensions = array<i64: 0>} : (tensor<2xi1>, tensor<2xi1>, tensor<i1>, tensor<i1>) -> (tensor<i1>, tensor<i1>)
+  return %r#0, %r#1 : tensor<i1>, tensor<i1>
 }

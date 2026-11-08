@@ -17,6 +17,7 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Casting.h"
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/CommonFolders.h"
 #include "mlir/Dialect/Shape/IR/Shape.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
@@ -42,6 +43,25 @@ namespace {
 // This is an upper limit on how many elements canonicalization patterns are
 // allowed to materialize as new constants.
 constexpr int64_t kFoldOpEltLimit = 65536;
+
+// Tests the materialisation budget without overflowing a shape product. An
+// empty input can still have a large reduction result, so test each separately.
+static bool hasAtMostElements(RankedTensorType type, int64_t maxElementCount) {
+  if (!type.hasStaticShape()) {
+    return false;
+  }
+  if (llvm::is_contained(type.getShape(), 0)) {
+    return true;
+  }
+  int64_t elementCount = 1;
+  for (int64_t size : type.getShape()) {
+    if (size > maxElementCount / elementCount) {
+      return false;
+    }
+    elementCount *= size;
+  }
+  return elementCount <= maxElementCount;
+}
 
 static bool isIotaRange(ArrayRef<int64_t> dims) {
   for (auto [idx, value] : llvm::enumerate(dims)) {
@@ -335,6 +355,67 @@ static APInt calculateComp(mlir::stablehlo::ComparisonType kind,
   llvm_unreachable("Unhandled case");
 }
 
+static APInt calculateFloatComp(mlir::stablehlo::ComparisonDirection direction,
+                                const APFloat &lhs, const APFloat &rhs) {
+  using mlir::stablehlo::ComparisonDirection;
+  // StableHLO's FLOAT comparisons are ordered except NE.
+  arith::CmpFPredicate predicate = arith::CmpFPredicate::OEQ;
+  switch (direction) {
+  case ComparisonDirection::EQ:
+    predicate = arith::CmpFPredicate::OEQ;
+    break;
+  case ComparisonDirection::NE:
+    predicate = arith::CmpFPredicate::UNE;
+    break;
+  case ComparisonDirection::GE:
+    predicate = arith::CmpFPredicate::OGE;
+    break;
+  case ComparisonDirection::GT:
+    predicate = arith::CmpFPredicate::OGT;
+    break;
+  case ComparisonDirection::LE:
+    predicate = arith::CmpFPredicate::OLE;
+    break;
+  case ComparisonDirection::LT:
+    predicate = arith::CmpFPredicate::OLT;
+    break;
+  }
+  return APInt(1, arith::applyCmpPredicate(predicate, lhs, rhs));
+}
+
+// Computes an integer or real FLOAT comparison constant without changing IR.
+// The caller establishes the operand element types. A null result declines
+// dynamic results and floating-point materialisation beyond the budget.
+static Attribute
+foldComparisonConstants(mlir::stablehlo::ComparisonType kind,
+                        mlir::stablehlo::ComparisonDirection direction,
+                        TypedAttr lhs, TypedAttr rhs,
+                        RankedTensorType resultType) {
+  if (!resultType.hasStaticShape()) {
+    return nullptr;
+  }
+  using mlir::stablehlo::ComparisonType;
+  if (kind == ComparisonType::SIGNED || kind == ComparisonType::UNSIGNED) {
+    return constFoldBinaryOp<IntegerAttr, IntegerAttr, IntegerAttr::ValueType,
+                             IntegerAttr::ValueType, void>(
+        ArrayRef<Attribute>({lhs, rhs}), resultType,
+        [direction, kind](const APInt &a, const APInt &b) {
+          return calculateComp(kind, direction, a, b);
+        });
+  }
+  if (kind != ComparisonType::FLOAT ||
+      (!(isa<SplatElementsAttr>(lhs) && isa<SplatElementsAttr>(rhs)) &&
+       !hasAtMostElements(resultType, kFoldOpEltLimit))) {
+    return nullptr;
+  }
+  return constFoldBinaryOp<FloatAttr, FloatAttr, FloatAttr::ValueType,
+                           FloatAttr::ValueType, void, IntegerAttr>(
+      ArrayRef<Attribute>({lhs, rhs}), resultType,
+      [direction](const APFloat &a, const APFloat &b) {
+        return calculateFloatComp(direction, a, b);
+      });
+}
+
 struct CompareOpCanon final : OpRewritePattern<mlir::stablehlo::CompareOp> {
   using Base::Base;
 
@@ -345,13 +426,15 @@ struct CompareOpCanon final : OpRewritePattern<mlir::stablehlo::CompareOp> {
       return failure();
     }
 
-    // Bail out on non-integer comparison.
-    // TODO: Support more comparison types.
+    // Leave total-order, untyped and complex comparisons for ordinary lowering.
     using mlir::stablehlo::ComparisonType;
     std::optional<ComparisonType> compType = op.getCompareType();
-    if (!compType ||
-        !llvm::is_contained({ComparisonType::SIGNED, ComparisonType::UNSIGNED},
-                            *compType)) {
+    bool isInteger = compType && llvm::is_contained({ComparisonType::SIGNED,
+                                                     ComparisonType::UNSIGNED},
+                                                    *compType);
+    bool isFloat = compType && *compType == ComparisonType::FLOAT &&
+                   isa<FloatType>(op.getLhs().getType().getElementType());
+    if (!isInteger && !isFloat) {
       return failure();
     }
 
@@ -360,7 +443,8 @@ struct CompareOpCanon final : OpRewritePattern<mlir::stablehlo::CompareOp> {
     Value lhs = op.getLhs();
     Value rhs = op.getRhs();
 
-    if (lhs == rhs) {
+    // A NaN compares unequal to itself.
+    if (isInteger && lhs == rhs) {
       return foldSelfComparison(op, type, rewriter);
     }
 
@@ -413,28 +497,19 @@ private:
     llvm_unreachable("Unhandled case");
   }
 
-  // Replaces a comparison of two integer constants by its constant result.
+  // Replaces a comparison of two constants by its constant result.
   static LogicalResult
   foldConstantComparison(mlir::stablehlo::CompareOp op, RankedTensorType type,
                          mlir::stablehlo::ComparisonType kind,
                          TypedAttr lhsAttr, TypedAttr rhsAttr,
                          PatternRewriter &rewriter) {
-    if (!type.hasStaticShape()) {
-      return rewriter.notifyMatchFailure(op,
-                                         "requires a static constant result");
+    Attribute result = foldComparisonConstants(
+        kind, op.getComparisonDirection(), lhsAttr, rhsAttr, type);
+    if (!result) {
+      return rewriter.notifyMatchFailure(
+          op, "requires a static constant result within the budget");
     }
-    Attribute res =
-        constFoldBinaryOp<IntegerAttr, IntegerAttr, IntegerAttr::ValueType,
-                          IntegerAttr::ValueType, void>(
-            ArrayRef<Attribute>({lhsAttr, rhsAttr}), op.getType(),
-            [direction = op.getComparisonDirection(), kind](const APInt &a,
-                                                            const APInt &b) {
-              return calculateComp(kind, direction, a, b);
-            });
-    if (!res) {
-      return failure();
-    }
-    rewriter.replaceOpWithNewOp<mlir::stablehlo::ConstantOp>(op, res);
+    rewriter.replaceOpWithNewOp<mlir::stablehlo::ConstantOp>(op, result);
     return success();
   }
 };
@@ -650,12 +725,58 @@ struct ConvertOpCanon final : OpRewritePattern<mlir::stablehlo::ConvertOp> {
 
   LogicalResult matchAndRewrite(mlir::stablehlo::ConvertOp op,
                                 PatternRewriter &rewriter) const override {
-    // Check if this convert is a noop.
-    if (op.getOperand().getType() != op.getType()) {
-      return failure();
+    if (op.getOperand().getType() == op.getType()) {
+      rewriter.replaceOp(op, op.getOperand());
+      return success();
     }
 
-    rewriter.replaceOp(op, op.getOperand());
+    DenseIntElementsAttr input;
+    if (!matchPattern(op.getOperand(), m_Constant(&input))) {
+      return rewriter.notifyMatchFailure(op, "requires an integer constant");
+    }
+    auto resultType = cast<RankedTensorType>(op.getType());
+    Type resultElementType = resultType.getElementType();
+    // mapValues preserves the input shape and encoding. A differently declared
+    // result needs the ordinary tensor conversion to preserve its boundary.
+    if (input.getType().clone(resultElementType) != resultType) {
+      return rewriter.notifyMatchFailure(op, "constant result type differs");
+    }
+
+    // Integer-to-boolean conversion is x != 0. Sub-byte expressions cannot be
+    // hoisted for constant evaluation, so this would otherwise leave a
+    // dispatch.
+    auto inputType = cast<RankedTensorType>(input.getType());
+    if (resultElementType.isInteger(1)) {
+      if (!input.isSplat() && !hasAtMostElements(inputType, kFoldOpEltLimit)) {
+        return rewriter.notifyMatchFailure(op,
+                                           "constant result exceeds budget");
+      }
+      auto converted =
+          input.mapValues(resultElementType, [](const APInt &value) {
+            return APInt(1, !value.isZero());
+          });
+      rewriter.replaceOpWithNewOp<mlir::stablehlo::ConstantOp>(op, converted);
+      return success();
+    }
+
+    // Do not expand large integer weights into floating-point constants.
+    constexpr int64_t kMaxConvertedElements = 16;
+    auto floatType = dyn_cast<FloatType>(resultElementType);
+    if (!floatType || (!input.isSplat() &&
+                       !hasAtMostElements(inputType, kMaxConvertedElements))) {
+      return rewriter.notifyMatchFailure(op,
+                                         "not a small integer-to-float cast");
+    }
+    Type inputElementType = inputType.getElementType();
+    bool isSigned =
+        !inputElementType.isUnsignedInteger() && !inputElementType.isInteger(1);
+    auto converted = input.mapValues(floatType, [floatType,
+                                                 isSigned](const APInt &value) {
+      APFloat result(floatType.getFloatSemantics());
+      result.convertFromAPInt(value, isSigned, APFloat::rmNearestTiesToEven);
+      return result.bitcastToAPInt();
+    });
+    rewriter.replaceOpWithNewOp<mlir::stablehlo::ConstantOp>(op, converted);
     return success();
   }
 };
@@ -976,6 +1097,97 @@ struct NoopReduceOpCanon final : OpRewritePattern<mlir::stablehlo::ReduceOp> {
     }
 
     return failure();
+  }
+};
+
+// Recognises a lone and/or of the two scalar arguments, in either order.
+static Operation *getBooleanReductionCombiner(mlir::stablehlo::ReduceOp op) {
+  Block &body = op.getBody().front();
+  if (body.getOperations().size() != 2) {
+    return nullptr;
+  }
+  Operation *combiner = &body.front();
+  if (!isa<mlir::stablehlo::OrOp, mlir::stablehlo::AndOp>(combiner)) {
+    return nullptr;
+  }
+  Value lhs = combiner->getOperand(0), rhs = combiner->getOperand(1);
+  Value arg0 = body.getArgument(0), arg1 = body.getArgument(1);
+  if (!((lhs == arg0 && rhs == arg1) || (lhs == arg1 && rhs == arg0)) ||
+      body.getTerminator()->getOperand(0) != combiner->getResult(0)) {
+    return nullptr;
+  }
+  return combiner;
+}
+
+// Evaluates a static boolean reduction whose input and result element counts
+// have already been bounded. No IR is modified while computing the constant.
+static DenseElementsAttr
+calculateBooleanReduction(DenseIntElementsAttr input, bool initialValue,
+                          RankedTensorType resultType,
+                          ArrayRef<int64_t> reducedDimensions, bool useOr) {
+  ArrayRef<int64_t> shape = input.getType().getShape();
+  SmallVector<bool> isReduced(shape.size(), false);
+  for (int64_t dim : reducedDimensions) {
+    isReduced[dim] = true;
+  }
+  SmallVector<bool> values(resultType.getNumElements(), initialValue);
+  SmallVector<int64_t> index(shape.size(), 0);
+  for (APInt element : input.getValues<APInt>()) {
+    int64_t resultIndex = 0;
+    for (auto [dim, size] : llvm::enumerate(shape)) {
+      if (!isReduced[dim]) {
+        resultIndex = resultIndex * size + index[dim];
+      }
+    }
+    bool bit = !element.isZero();
+    values[resultIndex] =
+        useOr ? (values[resultIndex] || bit) : (values[resultIndex] && bit);
+    for (int64_t dim = static_cast<int64_t>(shape.size()) - 1; dim >= 0;
+         --dim) {
+      if (++index[dim] < shape[dim]) {
+        break;
+      }
+      index[dim] = 0;
+    }
+  }
+  return DenseElementsAttr::get(resultType, ArrayRef<bool>(values));
+}
+
+// Constant boolean reductions would otherwise survive constant evaluation:
+// sub-byte expressions are excluded from constant-evaluation hoisting.
+struct BooleanReduceOpFold final : OpRewritePattern<mlir::stablehlo::ReduceOp> {
+  using Base::Base;
+
+  LogicalResult matchAndRewrite(mlir::stablehlo::ReduceOp op,
+                                PatternRewriter &rewriter) const override {
+    if (op.getInputs().size() != 1 || op.getDimensions().empty()) {
+      return rewriter.notifyMatchFailure(op,
+                                         "not a single dimensional reduction");
+    }
+    auto inputType = cast<RankedTensorType>(op.getInputs()[0].getType());
+    auto resultType = cast<RankedTensorType>(op.getResult(0).getType());
+    // StableHLO reductions can promote i1 inputs to a wider accumulator.
+    if (!inputType.getElementType().isSignlessInteger(1) ||
+        !resultType.getElementType().isSignlessInteger(1) ||
+        !hasAtMostElements(inputType, kFoldOpEltLimit) ||
+        !hasAtMostElements(resultType, kFoldOpEltLimit)) {
+      return rewriter.notifyMatchFailure(op, "not a small static i1 reduction");
+    }
+    DenseIntElementsAttr input, init;
+    if (!matchPattern(op.getInputs()[0], m_Constant(&input)) ||
+        !matchPattern(op.getInitValues()[0], m_Constant(&init))) {
+      return rewriter.notifyMatchFailure(op, "operands are not constant");
+    }
+    Operation *combiner = getBooleanReductionCombiner(op);
+    if (!combiner) {
+      return rewriter.notifyMatchFailure(
+          op, "not a boolean fold of both arguments");
+    }
+    auto result = calculateBooleanReduction(
+        input, !init.getSplatValue<APInt>().isZero(), resultType,
+        op.getDimensions(), isa<mlir::stablehlo::OrOp>(combiner));
+    rewriter.replaceOpWithNewOp<mlir::stablehlo::ConstantOp>(op, result);
+    return success();
   }
 };
 
@@ -1463,6 +1675,7 @@ void populateCanonicalizationPatterns(MLIRContext *context,
       DynamicBroadcastInDimOfDynamicReshape,
       // Reduce op.
       NormalizeReduceOperandTypes, NoopReduceOpCanon, EmptyReduceOpCanon,
+      BooleanReduceOpFold,
       // Shape manipulation(-ish) ops.
       ConcatenateOpCanon, ConcatenateOpFlatten, ConvertOpCanon,
       DynamicReshapeOpCanon, GatherOpCanon, ReshapeOpCanon,
