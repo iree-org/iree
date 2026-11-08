@@ -3380,3 +3380,89 @@ func.func @cast_to_ragged_shape_workgroup_memory() -> tensor<10x20x30xf32> {
 //  CHECK-SAME:       -> memref<10x20x30xf32, #gpu.address_space<workgroup>>
 //       CHECK:   %[[RESULT:.+]] = bufferization.to_tensor %[[LINEARIZED]]
 //       CHECK:   return %[[RESULT]]
+
+// -----
+
+// The input is also the destination and is read afterwards: the factor goes
+// to a fresh buffer, which receives no copy of the input.
+// CHECK-LABEL: func.func @cholesky_input_as_destination(
+//       CHECK:   %[[A:.+]] = bufferization.to_buffer
+//       CHECK:   %[[ALLOC:.+]] = memref.alloc() : memref<3x5x5xf32>
+//   CHECK-NOT:   linalg.generic
+//   CHECK-NOT:   memref.copy
+//       CHECK:   iree_linalg_ext.cholesky lower(true) ins(%[[A]] : memref<3x5x5xf32>) outs(%[[ALLOC]] : memref<3x5x5xf32>)
+//       CHECK:   memref.load %[[A]]
+func.func @cholesky_input_as_destination(%a: tensor<3x5x5xf32>) -> (tensor<3x5x5xf32>, f32) {
+  %c0 = arith.constant 0 : index
+  %l = iree_linalg_ext.cholesky lower(true) ins(%a : tensor<3x5x5xf32>) outs(%a : tensor<3x5x5xf32>) -> tensor<3x5x5xf32>
+  %e = tensor.extract %a[%c0, %c0, %c0] : tensor<3x5x5xf32>
+  return %l, %e : tensor<3x5x5xf32>, f32
+}
+
+// -----
+
+// CHECK-LABEL: func.func @cholesky_disjoint_destination(
+//       CHECK:   %[[ALLOC:.+]] = memref.alloc() : memref<3x5x5xf32>
+//   CHECK-NOT:   linalg.generic
+//   CHECK-NOT:   memref.copy
+//       CHECK:   iree_linalg_ext.cholesky lower(false) ins(%{{.+}} : memref<3x5x5xf32>) outs(%[[ALLOC]] : memref<3x5x5xf32>)
+func.func @cholesky_disjoint_destination(%a: tensor<3x5x5xf32>, %init: tensor<3x5x5xf32>) -> tensor<3x5x5xf32> {
+  %l = iree_linalg_ext.cholesky lower(false) ins(%a : tensor<3x5x5xf32>) outs(%init : tensor<3x5x5xf32>) -> tensor<3x5x5xf32>
+  return %l : tensor<3x5x5xf32>
+}
+
+// -----
+
+// CHECK-LABEL: func.func @triangular_solve_rhs_as_destination(
+//   CHECK-DAG:   %[[A:.+]] = bufferization.to_buffer %{{.+}} : tensor<3x4x4xf32>
+//   CHECK-DAG:   %[[B:.+]] = bufferization.to_buffer %{{.+}} : tensor<3x4x6xf32>
+//       CHECK:   %[[ALLOC:.+]] = memref.alloc() : memref<3x4x6xf32>
+//   CHECK-NOT:   linalg.generic
+//   CHECK-NOT:   memref.copy
+//       CHECK:   iree_linalg_ext.triangular_solve
+//  CHECK-SAME:     ins(%[[A]], %[[B]] : memref<3x4x4xf32>, memref<3x4x6xf32>) outs(%[[ALLOC]] : memref<3x4x6xf32>)
+//       CHECK:   memref.load %[[B]]
+func.func @triangular_solve_rhs_as_destination(%a: tensor<3x4x4xf32>, %b: tensor<3x4x6xf32>) -> (tensor<3x4x6xf32>, f32) {
+  %c0 = arith.constant 0 : index
+  %x = iree_linalg_ext.triangular_solve left_side(true) lower(true) unit_diagonal(false) transpose_a(no_transpose)
+         ins(%a, %b : tensor<3x4x4xf32>, tensor<3x4x6xf32>) outs(%b : tensor<3x4x6xf32>) -> tensor<3x4x6xf32>
+  %e = tensor.extract %b[%c0, %c0, %c0] : tensor<3x4x6xf32>
+  return %x, %e : tensor<3x4x6xf32>, f32
+}
+
+// -----
+
+// CHECK-LABEL: func.func @triangular_solve_disjoint_destination(
+//       CHECK:   %[[ALLOC:.+]] = memref.alloc() : memref<3x6x4xf32>
+//   CHECK-NOT:   linalg.generic
+//   CHECK-NOT:   memref.copy
+//       CHECK:   iree_linalg_ext.triangular_solve
+//  CHECK-SAME:     outs(%[[ALLOC]] : memref<3x6x4xf32>)
+func.func @triangular_solve_disjoint_destination(%a: tensor<3x4x4xf32>, %b: tensor<3x6x4xf32>, %init: tensor<3x6x4xf32>) -> tensor<3x6x4xf32> {
+  %x = iree_linalg_ext.triangular_solve left_side(false) lower(false) unit_diagonal(true) transpose_a(adjoint)
+         ins(%a, %b : tensor<3x4x4xf32>, tensor<3x6x4xf32>) outs(%init : tensor<3x6x4xf32>) -> tensor<3x6x4xf32>
+  return %x : tensor<3x6x4xf32>
+}
+
+// -----
+
+// The destination binding is written in place.
+#pipeline_layout = #hal.pipeline.layout<bindings = [
+  #hal.pipeline.binding<storage_buffer, ReadOnly>,
+  #hal.pipeline.binding<storage_buffer>
+]>
+func.func @cholesky_reuses_destination_binding() {
+  %c0 = arith.constant 0 : index
+  %0 = hal.interface.binding.subspan layout(#pipeline_layout) binding(0) alignment(64) offset(%c0) flags(ReadOnly) : !iree_tensor_ext.dispatch.tensor<readonly:tensor<3x5x5xf32>>
+  %1 = hal.interface.binding.subspan layout(#pipeline_layout) binding(1) alignment(64) offset(%c0) : !iree_tensor_ext.dispatch.tensor<readwrite:tensor<3x5x5xf32>>
+  %a = iree_tensor_ext.dispatch.tensor.load %0, offsets = [0, 0, 0], sizes = [3, 5, 5], strides = [1, 1, 1] : !iree_tensor_ext.dispatch.tensor<readonly:tensor<3x5x5xf32>> -> tensor<3x5x5xf32>
+  %init = iree_tensor_ext.dispatch.tensor.load %1, offsets = [0, 0, 0], sizes = [3, 5, 5], strides = [1, 1, 1] : !iree_tensor_ext.dispatch.tensor<readwrite:tensor<3x5x5xf32>> -> tensor<3x5x5xf32>
+  %l = iree_linalg_ext.cholesky lower(true) ins(%a : tensor<3x5x5xf32>) outs(%init : tensor<3x5x5xf32>) -> tensor<3x5x5xf32>
+  iree_tensor_ext.dispatch.tensor.store %l, %1, offsets = [0, 0, 0], sizes = [3, 5, 5], strides = [1, 1, 1] : tensor<3x5x5xf32> -> !iree_tensor_ext.dispatch.tensor<readwrite:tensor<3x5x5xf32>>
+  return
+}
+// CHECK-LABEL: func.func @cholesky_reuses_destination_binding()
+//   CHECK-DAG:   %[[A:.+]] = hal.interface.binding.subspan layout({{.+}}) binding(0)
+//   CHECK-DAG:   %[[L:.+]] = hal.interface.binding.subspan layout({{.+}}) binding(1)
+//   CHECK-NOT:   memref.alloc
+//       CHECK:   iree_linalg_ext.cholesky lower(true) ins(%[[A]] : {{.+}}) outs(%[[L]] : {{.+}})

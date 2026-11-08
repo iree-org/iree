@@ -9,6 +9,7 @@
 #include "iree/compiler/Codegen/Utils/Utils.h"
 #include "iree/compiler/Dialect/Encoding/IR/EncodingDialect.h"
 #include "iree/compiler/Dialect/Encoding/IR/EncodingOps.h"
+#include "iree/compiler/Dialect/Encoding/Utils/ElementPackingUtils.h"
 #include "iree/compiler/Dialect/Flow/IR/FlowOps.h"
 #include "iree/compiler/Dialect/HAL/IR/HALTypes.h"
 #include "iree/compiler/Dialect/LinalgExt/IR/LinalgExtOps.h"
@@ -922,6 +923,12 @@ bool isCloneableIntoDispatchOp(Operation *op,
       return true;
     } else if (auto attr = dyn_cast<ElementsAttr>(constantValueAttr)) {
       auto shapedType = cast<ShapedType>(constantType);
+      // Codegen cannot emulate a packed sub-byte global; stream packs it.
+      auto tensorType = dyn_cast<RankedTensorType>(constantType);
+      if (!attr.isSplat() && tensorType &&
+          needToPackSubByteElements(tensorType)) {
+        return false;
+      }
       uint64_t estimatedByteLength =
           (shapedType.getNumElements() *
            IREE::Util::getTypeBitWidth(shapedType.getElementType())) /

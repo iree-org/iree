@@ -1013,3 +1013,78 @@ vm.module @module_predecessor_use_blockarg_move {
     vm.return
   }
 }
+
+// -----
+
+//===----------------------------------------------------------------------===//
+// Regression Test: Conditional Branch Ref Moves Are Successor-Specific
+//===----------------------------------------------------------------------===//
+
+// A value used in one successor is dead on another successor that only
+// receives it through a block argument. The transfer on the latter edge must
+// move the ref so that the source register does not retain an extra owner.
+// CHECK-LABEL: @module_successor_specific_ref_move
+vm.module @module_successor_specific_ref_move {
+
+  vm.import private @use_buffer(%buf : !vm.buffer)
+
+  // CHECK-LABEL: @false_edge_only_forward
+  // CHECK: vm.cond_br
+  // CHECK-SAME: remap_registers = {{\[}}{{\[\]}}, {{\[}}"R0->r1"{{\]}}{{\]}}
+  vm.func @false_edge_only_forward(%cond : i32, %buf : !vm.buffer) {
+    vm.cond_br %cond, ^use_true, ^drop_false(%buf : !vm.buffer)
+  ^drop_false(%arg : !vm.buffer):
+    vm.discard.refs %arg : !vm.buffer
+    vm.return
+  ^use_true:
+    vm.call @use_buffer(%buf) : (!vm.buffer) -> ()
+    vm.discard.refs %buf : !vm.buffer
+    vm.return
+  }
+  // The same lifetime on the true edge must receive the same transfer.
+  // CHECK-LABEL: @true_edge_only_forward
+  // CHECK: vm.cond_br
+  // CHECK-SAME: remap_registers = {{\[}}{{\[}}"R0->r1"{{\]}}, {{\[\]}}{{\]}}
+  vm.func @true_edge_only_forward(%cond : i32, %buf : !vm.buffer) {
+    vm.cond_br %cond, ^drop_true(%buf : !vm.buffer), ^use_false
+  ^drop_true(%arg : !vm.buffer):
+    vm.discard.refs %arg : !vm.buffer
+    vm.return
+  ^use_false:
+    vm.call @use_buffer(%buf) : (!vm.buffer) -> ()
+    vm.discard.refs %buf : !vm.buffer
+    vm.return
+  }
+  // Repeated operands retain into the first destination and move only into
+  // the last one, preserving one owner per block argument.
+  // CHECK-LABEL: @false_edge_repeated_source
+  // CHECK: vm.cond_br
+  // CHECK-SAME: remap_registers = {{\[}}{{\[\]}}, {{\[}}"r0->r1", "R0->r2"{{\]}}{{\]}}
+  vm.func @false_edge_repeated_source(%cond : i32, %buf : !vm.buffer) {
+    vm.cond_br %cond, ^use_true, ^drop_false(%buf, %buf : !vm.buffer, !vm.buffer)
+  ^drop_false(%a : !vm.buffer, %b : !vm.buffer):
+    vm.discard.refs %a, %b : !vm.buffer, !vm.buffer
+    vm.return
+  ^use_true:
+    vm.call @use_buffer(%buf) : (!vm.buffer) -> ()
+    vm.discard.refs %buf : !vm.buffer
+    vm.return
+  }
+  // If the original SSA value is directly used in the selected successor,
+  // keep that source owner while transferring the block argument.
+  // CHECK-LABEL: @false_edge_source_livein
+  // CHECK: vm.cond_br
+  // CHECK-SAME: remap_registers = {{\[}}{{\[\]}}, {{\[}}"r0->r1"{{\]}}{{\]}}
+  vm.func @false_edge_source_livein(%cond : i32, %buf : !vm.buffer) {
+    vm.cond_br %cond, ^use_true, ^use_and_drop_false(%buf : !vm.buffer)
+  ^use_and_drop_false(%arg : !vm.buffer):
+    vm.call @use_buffer(%buf) : (!vm.buffer) -> ()
+    vm.discard.refs %arg : !vm.buffer
+    vm.discard.refs %buf : !vm.buffer
+    vm.return
+  ^use_true:
+    vm.call @use_buffer(%buf) : (!vm.buffer) -> ()
+    vm.discard.refs %buf : !vm.buffer
+    vm.return
+  }
+}

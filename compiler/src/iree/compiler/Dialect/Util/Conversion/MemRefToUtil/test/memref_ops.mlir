@@ -176,3 +176,50 @@ util.func @dim_index(%buffer: memref<?xindex>, %idx0: index) -> index {
   // CHECK: util.return %[[DV]]
   util.return %0 : index
 }
+
+// -----
+// Complex elements retain their full element stride while loads and stores
+// address each component separately.
+// CHECK-LABEL: @load_store_complex_f32
+// CHECK-SAME: (%[[BUFFER:.+]]: !util.buffer, %[[IDX:.+]]: index, %[[VALUE:.+]]: complex<f32>) -> complex<f32> {
+util.func @load_store_complex_f32(%buffer: memref<?xcomplex<f32>>,
+                                  %idx: index, %value: complex<f32>)
+    -> complex<f32> {
+  // CHECK-DAG: %[[BUFFER_SIZE:.+]] = util.buffer.size %[[BUFFER]]
+  // CHECK-DAG: %[[IDX_BYTES:.+]] = arith.muli %[[IDX]], %c8 : index
+  // CHECK-DAG: %[[IMAG_OFFSET:.+]] = arith.addi %[[IDX_BYTES]], %c4 : index
+  // CHECK: %[[LOAD_REAL:.+]] = util.buffer.load %[[BUFFER]][%[[IDX_BYTES]] for %c4] : !util.buffer{%[[BUFFER_SIZE]]} -> f32
+  %loaded = memref.load %buffer[%idx] : memref<?xcomplex<f32>>
+  // CHECK: %[[LOAD_IMAG:.+]] = util.buffer.load %[[BUFFER]][%[[IMAG_OFFSET]] for %c4] : !util.buffer{%[[BUFFER_SIZE]]} -> f32
+  // CHECK: %[[LOADED_COMPLEX:.+]] = complex.create %[[LOAD_REAL]], %[[LOAD_IMAG]] : complex<f32>
+  // CHECK: %[[STORE_REAL:.+]] = complex.re %[[VALUE]] : complex<f32>
+  // CHECK: %[[STORE_IMAG:.+]] = complex.im %[[VALUE]] : complex<f32>
+  // CHECK: util.buffer.store %[[STORE_REAL]], %[[BUFFER]][%[[IDX_BYTES]] for %c4] : f32 -> !util.buffer{%[[BUFFER_SIZE]]}
+  memref.store %value, %buffer[%idx] : memref<?xcomplex<f32>>
+  // CHECK: util.buffer.store %[[STORE_IMAG]], %[[BUFFER]][%[[IMAG_OFFSET]] for %c4] : f32 -> !util.buffer{%[[BUFFER_SIZE]]}
+  // CHECK: util.return %[[LOADED_COMPLEX]] : complex<f32>
+  util.return %loaded : complex<f32>
+}
+
+// -----
+// A scalar complex<f64> element occupies 16 bytes; its two 8-byte components
+// are loaded and stored at offsets 0 and 8.
+// CHECK-LABEL: @load_store_complex_f64_rank0
+// CHECK-SAME: (%[[BUFFER:.+]]: !util.buffer, %[[VALUE:.+]]: complex<f64>) -> complex<f64> {
+util.func @load_store_complex_f64_rank0(%buffer: memref<complex<f64>>,
+                                        %value: complex<f64>) -> complex<f64> {
+  // CHECK-DAG: %[[BUFFER_SIZE:.+]] = util.buffer.size %[[BUFFER]]
+  // CHECK-DAG: %[[ZERO:.+]] = arith.constant 0 : index
+  // CHECK-DAG: %[[EIGHT:.+]] = arith.constant 8 : index
+  // CHECK: %[[LOAD_REAL:.+]] = util.buffer.load %[[BUFFER]][%[[ZERO]] for %[[EIGHT]]] : !util.buffer{%[[BUFFER_SIZE]]} -> f64
+  %loaded = memref.load %buffer[] : memref<complex<f64>>
+  // CHECK: %[[LOAD_IMAG:.+]] = util.buffer.load %[[BUFFER]][%[[EIGHT]] for %[[EIGHT]]] : !util.buffer{%[[BUFFER_SIZE]]} -> f64
+  // CHECK: %[[LOADED_COMPLEX:.+]] = complex.create %[[LOAD_REAL]], %[[LOAD_IMAG]] : complex<f64>
+  // CHECK: %[[STORE_REAL:.+]] = complex.re %[[VALUE]] : complex<f64>
+  // CHECK: %[[STORE_IMAG:.+]] = complex.im %[[VALUE]] : complex<f64>
+  // CHECK: util.buffer.store %[[STORE_REAL]], %[[BUFFER]][%[[ZERO]] for %[[EIGHT]]] : f64 -> !util.buffer{%[[BUFFER_SIZE]]}
+  memref.store %value, %buffer[] : memref<complex<f64>>
+  // CHECK: util.buffer.store %[[STORE_IMAG]], %[[BUFFER]][%[[EIGHT]] for %[[EIGHT]]] : f64 -> !util.buffer{%[[BUFFER_SIZE]]}
+  // CHECK: util.return %[[LOADED_COMPLEX]] : complex<f64>
+  util.return %loaded : complex<f64>
+}

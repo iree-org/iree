@@ -115,9 +115,9 @@ vm.module @check_folds {
     //  CHECK-DAG:   %c1 = vm.const.i32 1
     //  CHECK-DAG:   [[THRESHOLD:%.+]] = vm.const.i32 100
     //  CHECK-DAG:   %c9 = vm.const.i32 9
-    // CHECK-NEXT:   %0 = vm.cmp.lt.f32.o %arg0, %zero : f32
+    // CHECK-NEXT:   %0 = vm.cmp.lt.f32.u %arg0, %zero : f32
     // CHECK-NEXT:   %1 = vm.xor.i32 %0, %c1 : i32
-    // CHECK-NEXT:   %2 = vm.cmp.lt.f32.o %arg1, %zero : f32
+    // CHECK-NEXT:   %2 = vm.cmp.lt.f32.u %arg1, %zero : f32
     // CHECK-NEXT:   %3 = vm.xor.i32 %2, %c1 : i32
     // CHECK-NEXT:   %ne = vm.cmp.ne.i32 %1, %3 : i32
     // CHECK-NEXT:   vm.cond_br %ne, ^bb1, ^bb2

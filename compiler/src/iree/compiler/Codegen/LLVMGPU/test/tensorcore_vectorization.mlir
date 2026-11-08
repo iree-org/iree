@@ -1,4 +1,4 @@
-// RUN: iree-opt --pass-pipeline="builtin.module(func.func(iree-llvmgpu-tensorcore-vectorization))" %s | FileCheck %s
+// RUN: iree-opt --split-input-file --pass-pipeline="builtin.module(func.func(iree-llvmgpu-tensorcore-vectorization))" %s | FileCheck %s
 
 #pipeline_layout = #hal.pipeline.layout<bindings = [
   #hal.pipeline.binding<storage_buffer>,
@@ -49,3 +49,28 @@ func.func @dot() {
 // C-HECK-COUNT-8:     vector.contract {{.*}} : vector<16x8xf32>, vector<8x16xf32> into vector<16x16xf32>
 // C-HECK-COUNT-4:     vector.transfer_write {{.*}} : vector<16x16xf32>, memref<32x32xf32
 //    C-HECK-NEXT:   }
+
+// -----
+
+// Extensions from two fp8 types stay outside the contraction, whose operands
+// share one element type.
+func.func @matmul_mixed_fp8_sources(%lhs: tensor<16x8xf8E4M3FN>, %rhs: tensor<8x32xf8E5M2>, %out: tensor<16x32xf32>) -> tensor<16x32xf32> {
+  %0 = linalg.generic {
+      indexing_maps = [affine_map<(d0, d1, d2) -> (d0, d2)>,
+                       affine_map<(d0, d1, d2) -> (d2, d1)>,
+                       affine_map<(d0, d1, d2) -> (d0, d1)>],
+      iterator_types = ["parallel", "parallel", "reduction"]}
+      ins(%lhs, %rhs : tensor<16x8xf8E4M3FN>, tensor<8x32xf8E5M2>)
+      outs(%out : tensor<16x32xf32>) attrs = {__internal_linalg_transform__ = "vectorize"} {
+    ^bb0(%a: f8E4M3FN, %b: f8E5M2, %c: f32):
+      %ea = arith.extf %a : f8E4M3FN to f32
+      %eb = arith.extf %b : f8E5M2 to f32
+      %m = arith.mulf %ea, %eb : f32
+      %s = arith.addf %c, %m : f32
+      linalg.yield %s : f32
+  } -> tensor<16x32xf32>
+  return %0 : tensor<16x32xf32>
+}
+// CHECK-LABEL: func.func @matmul_mixed_fp8_sources
+//   CHECK-NOT:   vector.contract {{.+}} : vector<{{.+}}xf8E4M3FN>
+//       CHECK:   vector.contract {{.+}} : vector<{{.+}}xf32>, vector<{{.+}}xf32> into vector<{{.+}}xf32>

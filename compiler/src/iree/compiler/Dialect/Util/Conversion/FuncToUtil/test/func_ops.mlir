@@ -19,3 +19,28 @@ func.func @noinline_func() -> () attributes {noinline} {
 func.func @nosideeffects_func() -> () attributes {nosideeffects} {
   return
 }
+
+// -----
+// CHECK-LABEL: util.func public @source_declaration
+// CHECK-SAME: iree.abi.declaration = "sync func @source_declaration(%input0: tuple<tensor<2x3xf32>>) -> ()"
+func.func @source_declaration(%arg0: tensor<2x3xf32>) -> () attributes {iree.abi.declaration = "sync func @source_declaration(%input0: tuple<tensor<2x3xf32>>) -> ()"} {
+  return
+}
+
+// -----
+// CHECK-LABEL: util.func public @native_abi_completion
+// CHECK-SAME: iree.abi.await_completion
+// CHECK-SAME: iree.abi.model = "coarse-fences"
+func.func @native_abi_completion() -> () attributes {
+  iree.abi.model = "coarse-fences",
+  iree.abi.await_completion
+} {
+  return
+}
+
+// -----
+// An import already in native ABI form keeps the marker that stops the ABI
+// wrapping it again.
+// CHECK-LABEL: util.func private @native.submit
+// CHECK-SAME: iree.abi.stub
+func.func private @native.submit(!util.buffer, !hal.fence, !hal.fence) -> !util.list<?> attributes {iree.abi.stub}

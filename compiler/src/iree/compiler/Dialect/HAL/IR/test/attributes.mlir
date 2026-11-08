@@ -183,6 +183,158 @@ builtin.module attributes {
 
 // -----
 
+// A placed callee inlines only into a site whose execution affinity is the
+// same attribute: queue masks, kinds and optimal member order must all match.
+// A site without an affinity keeps every placed callee.
+
+builtin.module {
+  util.global private @device_a : !hal.device
+  util.global private @device_b : !hal.device
+  // CHECK-INLINE-LABEL: util.func public @unplaced_site
+  util.func public @unplaced_site() -> (i32, i32, i32) {
+    // CHECK-INLINE: util.call @affinity_callee
+    %a = util.call @affinity_callee() : () -> i32
+    // CHECK-INLINE: util.call @promise_callee
+    %b = util.call @promise_callee() : () -> i32
+    // CHECK-INLINE: util.call @optimal_callee
+    %c = util.call @optimal_callee() : () -> i32
+    util.return %a, %b, %c : i32, i32, i32
+  }
+  util.func private @affinity_callee() -> i32 attributes {
+    stream.affinity = #hal.device.affinity<@device_a>
+  } {
+    %c0 = arith.constant 0 : i32
+    util.return %c0 : i32
+  }
+  util.func private @promise_callee() -> i32 attributes {
+    stream.affinity = #hal.device.promise<@device_a>
+  } {
+    %c1 = arith.constant 1 : i32
+    util.return %c1 : i32
+  }
+  util.func private @optimal_callee() -> i32 attributes {
+    stream.affinity = #hal.device.optimal<[#hal.device.affinity<@device_a>]>
+  } {
+    %c2 = arith.constant 2 : i32
+    util.return %c2 : i32
+  }
+}
+
+// -----
+
+builtin.module {
+  util.global private @device_a : !hal.device
+  util.global private @device_b : !hal.device
+  // CHECK-INLINE-LABEL: util.func public @promise_site
+  util.func public @promise_site() -> (i32, i32, i32) attributes {
+    stream.affinity = #hal.device.promise<@device_a>
+  } {
+    // CHECK-INLINE-NOT: util.call @same_promise
+    // CHECK-INLINE: util.call @other_queue_promise
+    // CHECK-INLINE: util.call @affinity_of_promised_device
+    %a = util.call @same_promise() : () -> i32
+    %b = util.call @other_queue_promise() : () -> i32
+    %c = util.call @affinity_of_promised_device() : () -> i32
+    util.return %a, %b, %c : i32, i32, i32
+  }
+  util.func private @same_promise() -> i32 attributes {
+    stream.affinity = #hal.device.promise<@device_a>
+  } {
+    %c0 = arith.constant 0 : i32
+    util.return %c0 : i32
+  }
+  util.func private @other_queue_promise() -> i32 attributes {
+    stream.affinity = #hal.device.promise<@device_a, [1]>
+  } {
+    %c1 = arith.constant 1 : i32
+    util.return %c1 : i32
+  }
+  util.func private @affinity_of_promised_device() -> i32 attributes {
+    stream.affinity = #hal.device.affinity<@device_a>
+  } {
+    %c2 = arith.constant 2 : i32
+    util.return %c2 : i32
+  }
+}
+
+// -----
+
+builtin.module {
+  util.global private @device_a : !hal.device
+  util.global private @device_b : !hal.device
+  // CHECK-INLINE-LABEL: util.func public @optimal_site
+  util.func public @optimal_site() -> (i32, i32, i32, i32) attributes {
+    stream.affinity = #hal.device.optimal<[#hal.device.affinity<@device_a>, #hal.device.affinity<@device_b>]>
+  } {
+    // CHECK-INLINE-NOT: util.call @same_optimal
+    // CHECK-INLINE: util.call @reordered_optimal
+    // CHECK-INLINE: util.call @singleton_optimal
+    // CHECK-INLINE: util.call @member_affinity
+    %a = util.call @same_optimal() : () -> i32
+    %b = util.call @reordered_optimal() : () -> i32
+    %c = util.call @singleton_optimal() : () -> i32
+    %d = util.call @member_affinity() : () -> i32
+    util.return %a, %b, %c, %d : i32, i32, i32, i32
+  }
+  util.func private @same_optimal() -> i32 attributes {
+    stream.affinity = #hal.device.optimal<[#hal.device.affinity<@device_a>, #hal.device.affinity<@device_b>]>
+  } {
+    %c0 = arith.constant 0 : i32
+    util.return %c0 : i32
+  }
+  util.func private @reordered_optimal() -> i32 attributes {
+    stream.affinity = #hal.device.optimal<[#hal.device.affinity<@device_b>, #hal.device.affinity<@device_a>]>
+  } {
+    %c1 = arith.constant 1 : i32
+    util.return %c1 : i32
+  }
+  util.func private @singleton_optimal() -> i32 attributes {
+    stream.affinity = #hal.device.optimal<[#hal.device.affinity<@device_a>]>
+  } {
+    %c2 = arith.constant 2 : i32
+    util.return %c2 : i32
+  }
+  util.func private @member_affinity() -> i32 attributes {
+    stream.affinity = #hal.device.affinity<@device_a>
+  } {
+    %c3 = arith.constant 3 : i32
+    util.return %c3 : i32
+  }
+}
+
+// -----
+
+// A singleton optimal callee inlines into a site with the same singleton set,
+// but not into a site placed on its member alone or on another queue.
+
+builtin.module attributes {
+  stream.affinity = #hal.device.optimal<[#hal.device.affinity<@device_a, [0]>]>
+} {
+  util.global private @device_a : !hal.device
+  // CHECK-INLINE-LABEL: util.func public @singleton_site
+  util.func public @singleton_site() -> (i32, i32) {
+    // CHECK-INLINE-NOT: util.call @same_singleton
+    // CHECK-INLINE: util.call @other_queue_singleton
+    %a = util.call @same_singleton() : () -> i32
+    %b = util.call @other_queue_singleton() : () -> i32
+    util.return %a, %b : i32, i32
+  }
+  util.func private @same_singleton() -> i32 attributes {
+    stream.affinity = #hal.device.optimal<[#hal.device.affinity<@device_a, [0]>]>
+  } {
+    %c0 = arith.constant 0 : i32
+    util.return %c0 : i32
+  }
+  util.func private @other_queue_singleton() -> i32 attributes {
+    stream.affinity = #hal.device.optimal<[#hal.device.affinity<@device_a, [1]>]>
+  } {
+    %c1 = arith.constant 1 : i32
+    util.return %c1 : i32
+  }
+}
+
+// -----
+
 // CHECK-LABEL: "device.topology"
 "device.topology"() {
   // CHECK: topology = #hal.device.topology<links = [

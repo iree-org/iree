@@ -1179,3 +1179,27 @@ func.func @im2col_scalar_fallback_output_pad_low(
 //   CHECK-NOT:   iree_linalg_ext.im2col
 //       CHECK:   vector.transfer_read {{.*}} : tensor<2x34x34x640xf32>, vector<1xf32>
 //       CHECK:   vector.transfer_write {{.*}} : vector<1xf32>, tensor<2x2x4xf32>
+
+// -----
+
+// A strided and dilated non-channeled 1D convolution has no masked vector
+// form: it stays a linalg.generic.
+func.func @conv1d_non_channeled_strided_dilated(%input: tensor<7xf32>, %filter: tensor<2xf32>, %output: tensor<3xf32>) -> tensor<3xf32> {
+  %0 = linalg.generic {
+      indexing_maps = [affine_map<(d0, d1) -> (d0 * 2 + d1 * 2)>,
+                       affine_map<(d0, d1) -> (d1)>,
+                       affine_map<(d0, d1) -> (d0)>],
+      iterator_types = ["parallel", "reduction"]}
+      ins(%input, %filter : tensor<7xf32>, tensor<2xf32>)
+      outs(%output : tensor<3xf32>) {
+    ^bb0(%in: f32, %w: f32, %out: f32):
+      %mul = arith.mulf %in, %w : f32
+      %add = arith.addf %out, %mul : f32
+      linalg.yield %add : f32
+  } -> tensor<3xf32>
+  return %0 : tensor<3xf32>
+}
+// CHECK-LABEL: func.func @conv1d_non_channeled_strided_dilated
+//       CHECK:   linalg.generic
+//   CHECK-NOT:   vector.
+//       CHECK:   return

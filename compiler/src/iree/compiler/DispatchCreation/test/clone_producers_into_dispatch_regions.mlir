@@ -966,3 +966,87 @@ util.func public @dont_clone_gather_like(%arg0: tensor<4x1x4xi64>, %arg1: tensor
 //       CHECK:      %[[ATTENTION:.+]] = iree_linalg_ext.attention
 //       CHECK:        ins({{.*}}, %[[DISPATCHK]], %[[DISPATCHV]]
 //       CHECK:      flow.return %[[ATTENTION]]
+
+// -----
+
+// Non-splat sub-byte constants stay outside the dispatch; codegen cannot
+// emulate a packed sub-byte global. Splats are still cloned.
+util.func public @sub_byte_constants(%input: tensor<3x5xi4>) -> tensor<3x5xi4> {
+  %table = arith.constant dense<[[1, -2, 3, -4, 5], [-6, 7, -8, 0, 1], [2, 3, 4, 5, 6]]> : tensor<3x5xi4>
+  %ones = arith.constant dense<1> : tensor<3x5xi4>
+  %empty = tensor.empty() : tensor<3x5xi4>
+  %0 = flow.dispatch.region -> (tensor<3x5xi4>) {
+    %sum = linalg.generic {
+      indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d0, d1)>],
+      iterator_types = ["parallel", "parallel"]
+    } ins(%input, %table, %ones : tensor<3x5xi4>, tensor<3x5xi4>, tensor<3x5xi4>) outs(%empty : tensor<3x5xi4>) {
+    ^bb0(%a: i4, %b: i4, %c: i4, %out: i4):
+      %1 = arith.addi %a, %b : i4
+      %2 = arith.addi %1, %c : i4
+      linalg.yield %2 : i4
+    } -> tensor<3x5xi4>
+    flow.return %sum : tensor<3x5xi4>
+  }
+  util.return %0 : tensor<3x5xi4>
+}
+// CHECK-LABEL: util.func public @sub_byte_constants(
+//       CHECK:   %[[TABLE:.+]] = arith.constant dense<{{\[}}[1, -2, 3, -4, 5]{{.*}}> : tensor<3x5xi4>
+//       CHECK:   flow.dispatch.region
+//   CHECK-DAG:     %[[ONES:.+]] = arith.constant dense<1> : tensor<3x5xi4>
+//       CHECK:     linalg.generic
+//  CHECK-SAME:         ins(%{{.+}}, %[[TABLE]], %[[ONES]] :
+
+// -----
+
+// A bit extension read through tensor.extract is materialised whole inside the
+// dispatch, so it is cloned only when its shape is static.
+util.func public @extract_from_bit_extend(%dynamic: tensor<6x?xi8>, %static: tensor<6x5xi8>, %rows: tensor<4x3xi32>) -> tensor<4x3xi64> {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %dim = tensor.dim %dynamic, %c1 : tensor<6x?xi8>
+  %dynamic_empty = tensor.empty(%dim) : tensor<6x?xi64>
+  %dynamic_wide = linalg.generic {
+    indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d0, d1)>],
+    iterator_types = ["parallel", "parallel"]
+  } ins(%dynamic : tensor<6x?xi8>) outs(%dynamic_empty : tensor<6x?xi64>) {
+  ^bb0(%in: i8, %out: i64):
+    %ext = arith.extui %in : i8 to i64
+    linalg.yield %ext : i64
+  } -> tensor<6x?xi64>
+  %static_empty = tensor.empty() : tensor<6x5xi64>
+  %static_wide = linalg.generic {
+    indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d0, d1)>],
+    iterator_types = ["parallel", "parallel"]
+  } ins(%static : tensor<6x5xi8>) outs(%static_empty : tensor<6x5xi64>) {
+  ^bb0(%in: i8, %out: i64):
+    %ext = arith.extui %in : i8 to i64
+    linalg.yield %ext : i64
+  } -> tensor<6x5xi64>
+  %empty = tensor.empty() : tensor<4x3xi64>
+  %0 = flow.dispatch.region -> (tensor<4x3xi64>) {
+    %gather = linalg.generic {
+      indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d0, d1)>],
+      iterator_types = ["parallel", "parallel"]
+    } ins(%rows : tensor<4x3xi32>) outs(%empty : tensor<4x3xi64>) {
+    ^bb0(%in: i32, %out: i64):
+      %row = arith.index_cast %in : i32 to index
+      %col = linalg.index 1 : index
+      %a = tensor.extract %dynamic_wide[%row, %col] : tensor<6x?xi64>
+      %b = tensor.extract %static_wide[%row, %col] : tensor<6x5xi64>
+      %sum = arith.addi %a, %b : i64
+      linalg.yield %sum : i64
+    } -> tensor<4x3xi64>
+    flow.return %gather : tensor<4x3xi64>
+  }
+  util.return %0 : tensor<4x3xi64>
+}
+// CHECK-LABEL: util.func public @extract_from_bit_extend(
+//       CHECK:   %[[DYNAMIC_WIDE:.+]] = flow.dispatch.region -> (tensor<6x?xi64>
+//       CHECK:     linalg.generic
+//       CHECK:     } -> tensor<6x?xi64>
+//       CHECK:   flow.dispatch.region -> (tensor<4x3xi64>)
+//       CHECK:     %[[STATIC_WIDE:.+]] = linalg.generic
+//       CHECK:     } -> tensor<6x5xi64>
+//       CHECK:     linalg.generic
+//       CHECK:       tensor.extract %[[DYNAMIC_WIDE]]
+//       CHECK:       tensor.extract %[[STATIC_WIDE]]
