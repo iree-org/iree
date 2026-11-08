@@ -184,13 +184,44 @@ function(iree_compiler_register_dynamic_plugin)
 
   set(_NAME "iree_compiler_plugin_${_RULE_PLUGIN_ID}")
   iree_renamed_link_sanitize_name("${_NAME}" _BASE)
+
+  # MODULE libraries need a source.
+  set(_STUB "${CMAKE_CURRENT_BINARY_DIR}/${_NAME}_stub.c")
+  if(NOT EXISTS "${_STUB}")
+    file(WRITE "${_STUB}" "// Empty stub; content comes from the renamed archive.\n")
+  endif()
+  # Created now so later directories can depend on it; linked once the host
+  # closure is known (iree_renamed_shared_impl_finalize).
+  add_library(${_NAME} MODULE "${_STUB}")
+  set_property(GLOBAL PROPERTY "IREE_DYNAMIC_PLUGIN_${_NAME}_BASE" "${_BASE}")
+  set_property(GLOBAL PROPERTY
+    "IREE_DYNAMIC_PLUGIN_${_NAME}_TARGET" "${_TARGET_NAME}")
+  set_property(GLOBAL PROPERTY
+    "IREE_DYNAMIC_PLUGIN_${_NAME}_OBJECTS" "${_OBJECTS_NAME}")
+  # A superproject can register after the host is finalised; link it now.
+  get_property(_HOST_FINALIZED GLOBAL PROPERTY IREE_RENAMED_SHARED_IMPL_FINALIZED)
+  if(_HOST_FINALIZED)
+    get_property(_HOST_LIBS GLOBAL PROPERTY IREE_RENAMED_SHARED_IMPL_HOST_LIBS)
+    _iree_compiler_link_dynamic_plugin("${_NAME}" "${_HOST_LIBS}")
+  else()
+    set_property(GLOBAL APPEND PROPERTY IREE_DYNAMIC_PLUGIN_RECORDS "${_NAME}")
+  endif()
+endfunction()
+
+# Links a plugin registered by iree_compiler_register_dynamic_plugin.
+# HOST_LIBS: static libraries libIREECompiler already provides.
+function(_iree_compiler_link_dynamic_plugin _NAME HOST_LIBS)
+  get_property(_BASE GLOBAL PROPERTY "IREE_DYNAMIC_PLUGIN_${_NAME}_BASE")
+  get_property(_TARGET_NAME GLOBAL PROPERTY
+    "IREE_DYNAMIC_PLUGIN_${_NAME}_TARGET")
+  get_property(_OBJECTS_NAME GLOBAL PROPERTY
+    "IREE_DYNAMIC_PLUGIN_${_NAME}_OBJECTS")
   # Rename and include dependencies not provided by libIREECompiler.
   iree_collect_static_link_closure(_CLOSURE_LIBS _CLOSURE_OTHER "${_TARGET_NAME}")
-  get_property(_COMPILER_LIBS GLOBAL PROPERTY
-    IREE_RENAMED_SHARED_IMPL_OBJECT_LIBS)
   set(_CLOSURE_ARCHIVES)
   foreach(_LIB ${_CLOSURE_LIBS})
-    if(_LIB IN_LIST _COMPILER_LIBS)
+    # The registration objects are force-linked below.
+    if(_LIB IN_LIST HOST_LIBS OR _LIB STREQUAL _TARGET_NAME)
       continue()
     endif()
     iree_renamed_link_sanitize_name("${_NAME}_${_LIB}" _CLOSURE_BASE)
@@ -209,12 +240,6 @@ function(iree_compiler_register_dynamic_plugin)
       "${_OBJECTS_NAME}"
   )
 
-  # MODULE libraries need a source.
-  set(_STUB "${CMAKE_CURRENT_BINARY_DIR}/${_NAME}_stub.c")
-  if(NOT EXISTS "${_STUB}")
-    file(WRITE "${_STUB}" "// Empty stub; content comes from the renamed archive.\n")
-  endif()
-  add_library(${_NAME} MODULE "${_STUB}")
   target_link_libraries(${_NAME} PRIVATE ${_CLOSURE_OTHER})
   if(APPLE)
     target_link_options(${_NAME} PRIVATE

@@ -274,4 +274,24 @@ function(iree_renamed_shared_impl_finalize)
   set_property(TARGET ${_target} APPEND PROPERTY
     LINK_DEPENDS ${_whole_archives} ${_closure_archives}
   )
+
+  # Plugins link against this library, so they skip what it provides: its
+  # closure and the static counterparts of its exported object libraries.
+  set(_host_libs ${_closure_static_libs})
+  foreach(_object_lib ${_object_libs})
+    string(REGEX REPLACE "\\.objects$" "" _static_lib "${_object_lib}")
+    if(NOT _static_lib STREQUAL _object_lib AND TARGET "${_static_lib}")
+      get_target_property(_aliased "${_static_lib}" ALIASED_TARGET)
+      if(_aliased)
+        set(_static_lib "${_aliased}")
+      endif()
+      list(APPEND _host_libs "${_static_lib}")
+    endif()
+  endforeach()
+  set_property(GLOBAL PROPERTY IREE_RENAMED_SHARED_IMPL_HOST_LIBS "${_host_libs}")
+  set_property(GLOBAL PROPERTY IREE_RENAMED_SHARED_IMPL_FINALIZED TRUE)
+  get_property(_plugins GLOBAL PROPERTY IREE_DYNAMIC_PLUGIN_RECORDS)
+  foreach(_plugin ${_plugins})
+    _iree_compiler_link_dynamic_plugin("${_plugin}" "${_host_libs}")
+  endforeach()
 endfunction()
