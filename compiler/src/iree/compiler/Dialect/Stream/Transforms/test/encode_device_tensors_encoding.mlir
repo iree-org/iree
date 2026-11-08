@@ -103,3 +103,23 @@ stream.executable private @convert_store_i4 {
     }
   }
 }
+
+// -----
+
+// An i1 binding with a data-tiling layout widens to i8 and keeps the layout,
+// so the dispatch reads what the layout's producer wrote.
+#layout = #iree_encoding.layout<[#iree_cpu.cpu_encoding_resolver<configuration = {encoding_info = {innerDimsPos = [0, 1], innerTileSizes = [8, 16], outerDimsPerm = [0, 1]}}>]>
+// CHECK-LABEL: @load_i1_with_layout
+stream.executable private @load_i1_with_layout {
+  stream.executable.export public @dispatch
+  builtin.module {
+     util.func public @dispatch(%arg0: !stream.binding) {
+      %c0 = arith.constant 0 : index
+      // CHECK: stream.binding.subspan %arg0{{.+}} -> !iree_tensor_ext.dispatch.tensor<readonly:tensor<37x107xi8, #{{.+}}>>
+      %binding = stream.binding.subspan %arg0[%c0] : !stream.binding -> !iree_tensor_ext.dispatch.tensor<readonly:tensor<37x107xi1, #layout>>
+      %tile = iree_tensor_ext.dispatch.tensor.load %binding, offsets = [0, 0], sizes = [37, 107], strides = [1, 1] : !iree_tensor_ext.dispatch.tensor<readonly:tensor<37x107xi1, #layout>> -> tensor<37x107xi1, #layout>
+      util.optimization_barrier %tile : tensor<37x107xi1, #layout>
+      util.return
+    }
+  }
+}

@@ -86,8 +86,8 @@ Attribute convertAttribute(Location loc, Attribute oldAttr,
     auto newFloatType = cast<FloatType>(newType);
     APFloat value = floatAttr.getValue();
     bool losesInfo = false;
-    value.convert(newFloatType.getFloatSemantics(), APFloat::rmTowardZero,
-                  &losesInfo);
+    value.convert(newFloatType.getFloatSemantics(),
+                  APFloat::rmNearestTiesToEven, &losesInfo);
     return FloatAttr::get(newType, value);
   } else if (auto splatAttr = dyn_cast<SplatElementsAttr>(typedOldAttr)) {
     // NOTE: splats are also dense but this way we avoid needing to convert the
@@ -118,7 +118,7 @@ Attribute convertAttribute(Location loc, Attribute oldAttr,
     const auto &newFloatSemantics = newElementType.getFloatSemantics();
     return denseAttr.mapValues(newElementType, [&](APFloat src) {
       bool losesInfo = false;
-      src.convert(newFloatSemantics, APFloat::rmTowardZero, &losesInfo);
+      src.convert(newFloatSemantics, APFloat::rmNearestTiesToEven, &losesInfo);
       return src.bitcastToAPInt();
     });
   }

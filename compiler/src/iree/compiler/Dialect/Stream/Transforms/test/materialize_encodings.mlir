@@ -239,3 +239,26 @@ util.func public @multi_identical_encode_ops(%resource: !stream.resource<*>, %to
     -> tensor<4x5xf32, #encoding> in !stream.resource<*>{%total_size}
   util.return %0, %1 : !stream.resource<*>, !stream.resource<*>
 }
+
+// -----
+
+// An i1 tensor is stored as i8, as the other dispatch bindings are by
+// stream encoding, so the encode dispatch loads and stores i8.
+// CHECK-DAG:  #[[ENCODING:.+]] = #iree_encoding.testing<>
+#encoding = #iree_encoding.testing<>
+// CHECK:      stream.executable private @[[$EX:.+]] {
+// CHECK:         func.func @{{.+}}(
+// CHECK:           %[[SRC_BUF:.+]] = stream.binding.subspan
+// CHECK-SAME:        -> !iree_tensor_ext.dispatch.tensor<readonly:tensor<7x13xi8>>
+// CHECK:           %[[DEST_BUF:.+]] = stream.binding.subspan
+// CHECK-SAME:        -> !iree_tensor_ext.dispatch.tensor<writeonly:tensor<7x13xi8, #[[ENCODING]]>>
+// CHECK:           %[[VAL:.+]] = iree_tensor_ext.dispatch.tensor.load %[[SRC_BUF]]
+// CHECK-SAME:        -> tensor<7x13xi8>
+// CHECK:           iree_encoding.set_encoding %[[VAL]] : tensor<7x13xi8> -> tensor<7x13xi8, #[[ENCODING]]>
+// CHECK-LABEL:   util.func public @encode_i1_storage(
+util.func public @encode_i1_storage(%resource: !stream.resource<*>, %total_size: index) -> !stream.resource<*> {
+  %0 = stream.tensor.encode on(#hal.device.affinity<@device_a>)
+    %resource : tensor<7x13xi1> in !stream.resource<*>{%total_size}
+    -> tensor<7x13xi1, #encoding> in !stream.resource<*>{%total_size}
+  util.return %0 : !stream.resource<*>
+}

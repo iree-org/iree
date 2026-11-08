@@ -21,6 +21,7 @@ LogicalResult verifyAllOperationsAreLegal(Operation *op,
                                           const ConversionTarget &target);
 
 // Returns |oldAttr| converted to its new type via |typeConverter|, if needed.
+// Floating-point values round to nearest, with ties to even.
 Attribute convertAttribute(Location loc, Attribute oldAttr,
                            const TypeConverter &typeConverter);
 

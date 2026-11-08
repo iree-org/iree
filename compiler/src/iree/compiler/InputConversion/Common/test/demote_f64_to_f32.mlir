@@ -5,7 +5,7 @@
 // CHECK-LABEL: util.func public @constantF64
 // CHECK-SAME: () -> f32
 util.func public @constantF64() -> f64 {
-  // CHECK-NEXT: constant 123.{{.+}} : f32
+  // CHECK-NEXT: constant 1.234000e+02 : f32
   %c1234 = arith.constant 123.4 : f64
   util.return %c1234 : f64
 }
@@ -236,4 +236,35 @@ util.func public @complexTransfersKeepF64Storage(%input: tensor<?x5xcomplex<f64>
 util.func public @importMetadata(%buffer: !hal.buffer, %fence: !hal.fence, %offset: index) -> tensor<2x3xf64> {
   %input = hal.tensor.import on(#hal.device.affinity<@device>) wait(%fence) => consume %buffer offset(%offset) "payload" : !hal.buffer -> tensor<2x3xf64>
   util.return %input : tensor<2x3xf64>
+}
+
+// -----
+
+// A halfway value rounds to the even f32 mantissa, including when that means
+// increasing its magnitude. Truncating the mantissa would choose the lower one.
+// CHECK-LABEL: util.func public @round_scalar_to_even
+// CHECK: arith.constant 1.00000024 : f32
+util.func public @round_scalar_to_even() -> f64 {
+  %value = arith.constant 1.000000178813934326171875 : f64
+  util.return %value : f64
+}
+
+// -----
+
+// Both possible even neighbours and both signs use the same rounding policy.
+// CHECK-LABEL: util.func public @round_dense_to_even
+// CHECK: arith.constant dense<[1.000000e+00, 1.00000024, -1.000000e+00, -1.00000024]> : tensor<4xf32>
+util.func public @round_dense_to_even() -> tensor<4xf64> {
+  %value = arith.constant dense<[1.000000059604644775390625, 1.000000178813934326171875, -1.000000059604644775390625, -1.000000178813934326171875]> : tensor<4xf64>
+  util.return %value : tensor<4xf64>
+}
+
+// -----
+
+// Splat conversion uses the scalar attribute path while retaining its shape.
+// CHECK-LABEL: util.func public @round_splat_to_even
+// CHECK: arith.constant dense<1.00000024> : tensor<2xf32>
+util.func public @round_splat_to_even() -> tensor<2xf64> {
+  %value = arith.constant dense<1.000000178813934326171875> : tensor<2xf64>
+  util.return %value : tensor<2xf64>
 }

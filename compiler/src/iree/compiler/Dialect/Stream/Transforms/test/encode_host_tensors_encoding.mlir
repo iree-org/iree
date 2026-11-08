@@ -265,3 +265,18 @@ util.func public @sizeof_scalable_layout() -> index {
 // Therefore, the calculated size is 2*8*16*1*4(f32)=1024.
 // CHECK:         %[[C1024:.+]] = arith.constant 1024 : index
 // CHECK-NEXT:    util.return %[[C1024]]
+
+// -----
+
+// An i1 tensor is stored as i8, as it is without a layout. The 37x107 tensor
+// pads to 40x112, one byte per element.
+#encoding = #iree_encoding.layout<[#iree_cpu.cpu_encoding_resolver<configuration = {encoding_info = {
+    innerDimsPos = [0, 1], innerTileSizes = [8, 16], outerDimsPerm = [0, 1]}}>]>
+util.func public @sizeof_i1_layout() -> index {
+    %size = stream.tensor.sizeof tensor<37x107xi1, #encoding> : index
+    util.return %size : index
+}
+
+// CHECK-LABEL: @sizeof_i1_layout
+// CHECK:         %[[C4480:.+]] = arith.constant 4480 : index
+// CHECK-NEXT:    util.return %[[C4480]]

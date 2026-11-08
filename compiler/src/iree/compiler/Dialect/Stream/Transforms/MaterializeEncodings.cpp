@@ -6,6 +6,7 @@
 
 #include "iree/compiler/Dialect/Encoding/IR/EncodingDialect.h"
 #include "iree/compiler/Dialect/Encoding/IR/EncodingOps.h"
+#include "iree/compiler/Dialect/Encoding/Utils/ElementPackingUtils.h"
 #include "iree/compiler/Dialect/Stream/IR/StreamOps.h"
 #include "iree/compiler/Dialect/Stream/IR/StreamTypes.h"
 #include "iree/compiler/Dialect/Stream/Transforms/Passes.h"
@@ -117,14 +118,24 @@ static func::FuncOp createWorkgroupFunc(IREE::Stream::TensorEncodeOp encodeOp,
             builder, loc, argument, builder.getIndexAttr(ordinalCount++)));
   }
 
+  // Stored element types as EncodeDeviceTensors gives the other bindings,
+  // which ran before this executable existed.
+  auto storageType = [](Type type) -> Type {
+    auto tensorType = cast<RankedTensorType>(type);
+    return RankedTensorType::get(tensorType.getShape(),
+                                 legalizeStorageElementType(tensorType),
+                                 tensorType.getEncoding());
+  };
   auto zero = arith::ConstantIndexOp::create(builder, loc, 0);
   auto sourceDispatchType = IREE::TensorExt::DispatchTensorType::get(
-      IREE::TensorExt::TensorAccess::ReadOnly, encodeOp.getSourceEncoding());
+      IREE::TensorExt::TensorAccess::ReadOnly,
+      storageType(encodeOp.getSourceEncoding()));
   Value source = IREE::Stream::BindingSubspanOp::create(
       builder, loc, sourceDispatchType, block.getArgument(0), zero,
       sourceDynamicDims);
   auto destinationDispatchType = IREE::TensorExt::DispatchTensorType::get(
-      IREE::TensorExt::TensorAccess::WriteOnly, encodeOp.getResultEncoding());
+      IREE::TensorExt::TensorAccess::WriteOnly,
+      storageType(encodeOp.getResultEncoding()));
   Value destination = IREE::Stream::BindingSubspanOp::create(
       builder, loc, destinationDispatchType, block.getArguments().back(), zero,
       destinationDynamicDims);

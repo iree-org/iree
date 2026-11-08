@@ -734,7 +734,8 @@ alignDispatchTensorType(IREE::TensorExt::DispatchTensorType originalType) {
     return originalType;
   }
   return IREE::TensorExt::DispatchTensorType::get(
-      originalType.getAccess(), originalType.getShape(), alignedType);
+      originalType.getAccess(),
+      alignTensorType(originalType.asRankedTensorType()));
 }
 
 // Aligns binding element types to power-of-two byte boundaries.
