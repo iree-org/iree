@@ -478,7 +478,7 @@ def make_case(
         "oracle_set": [
             {
                 "name": "jaxlib.mlir.dialects.stablehlo.eval_module",
-                "version": "jaxlib 0.11.2",
+                "version": "reported-in-metadata",
                 "role": "primary",
             },
         ],
@@ -582,7 +582,7 @@ def make_explicit_case(
         "oracle_set": [
             {
                 "name": "jaxlib.mlir.dialects.stablehlo.eval_module",
-                "version": "jaxlib 0.11.2",
+                "version": "reported-in-metadata",
                 "role": "primary",
             },
         ],

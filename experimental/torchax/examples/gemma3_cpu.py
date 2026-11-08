@@ -7,7 +7,8 @@
 """Validate and benchmark pretrained Gemma 3 through Torchax/StableHLO on a selected native backend.
 
 Run through experimental/torchax/run_bazel.py with the documented Python 3.12
-requirements. Build //tools:iree-benchmark-module before running.
+requirements. Build //tools:iree-benchmark-module or supply a matching native
+tool with --iree-benchmark-module before running.
 Weights remain external; all KV tensors are explicit inputs and
 outputs. Only the last token's logits are computed, as in autoregressive
 inference. Native benchmark timing excludes tokenization, compilation and
@@ -368,12 +369,9 @@ def write_fixtures(args, fixtures):
 
 
 def benchmark_native(args, mode, name, paths):
-    executable = (
-        Path(__file__).resolve().parents[3] / "bazel-bin/tools/iree-benchmark-module"
-    )
     report = args.output_dir / f"{mode}-{name}.benchmark.json"
     command = [
-        str(executable),
+        str(args.iree_benchmark_module),
         f"--module={args.output_dir / f'{mode}-{name}.vmfb'}",
         f"--parameters=model={args.output_dir / 'weights.irpa'}",
         f"--device={args.device}",
@@ -441,6 +439,13 @@ def main():
     parser.add_argument("--prompt", default="The capital of France is")
     parser.add_argument("--min-time", type=float, default=1.0)
     parser.add_argument("--repetitions", type=int, default=5)
+    parser.add_argument(
+        "--iree-benchmark-module",
+        type=Path,
+        default=Path(__file__).resolve().parents[3]
+        / "bazel-bin/tools/iree-benchmark-module",
+        help="native benchmark tool with the selected backend's runtime driver",
+    )
     parser.add_argument("--reuse-export", action="store_true")
     parser.add_argument(
         "--benchmark-only",

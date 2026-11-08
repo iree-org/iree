@@ -286,11 +286,14 @@ attention window.
 ukernels, and host CPU features. Omit it to measure the compiler defaults
 while retaining `--target-cpu=host`. Exact flags are recorded in `results.json`.
 The default `--attention-mode both` checks specialization and decomposition.
-Historical optimized decomposition runs exposed partial-tile packing corruption
-and a separate decode workgroup-distribution failure. Those paths require fresh
-logit/cache checks and compiler repairs before acceptance. The earlier
-`affine.delinearize_index` failure is not the complete diagnosis. Compiler and
-comparison failures remain failures; no target or tolerance is changed to hide them.
+The 2026-11-08 validation passed both baseline paths on CPU, VMVX and Metal, and
+the optimized specialized CPU path, with the same logit/cache checks. Optimized
+decomposition still fails compilation: prefill produces an invalid zero
+`affine.delinearize_index` basis, and decode also reports an undistributed global
+store. Historical runs additionally exposed partial-tile packing corruption.
+These failures require repairs and fresh logit/cache checks before acceptance.
+Compiler and comparison failures remain failures; no target or tolerance is
+changed to hide them.
 
 Native `iree-benchmark-module` runs use a latency-oriented CPU topology with at
 most four workers and report median per-invocation wall time across five
@@ -306,4 +309,7 @@ The Gemma harness also accepts `--target-backend`, `--device`, and repeatable
 `--optimized` configures LLVM CPU only and is rejected for other backends.
 All selected targets retain the same explicit f32 comparison policy; compiler,
 runtime and comparison failures stop the run. Record target-specific acceptance
-before claiming support. WASM needs a separate deployment runner.
+before claiming support. For a CMake runtime or another build layout, select its
+matching tool with `--iree-benchmark-module=/path/to/iree-benchmark-module`;
+the default remains the checkout's Bazel tool. The recorded benchmark command
+includes the selected path. WASM needs a separate deployment runner.
