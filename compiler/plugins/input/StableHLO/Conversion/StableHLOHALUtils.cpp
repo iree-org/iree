@@ -7,24 +7,18 @@
 #include "compiler/plugins/input/StableHLO/Conversion/StableHLOHALUtils.h"
 
 #include "iree/compiler/Dialect/HAL/IR/HALOps.h"
-#include "iree/compiler/Dialect/Stream/IR/StreamTypes.h"
+#include "iree/compiler/Dialect/Stream/IR/StreamOps.h"
 #include "iree/compiler/Dialect/Util/IR/UtilOps.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 
 namespace mlir::iree_compiler::stablehlo {
 
 DeviceValues resolveDevice(Operation *op, OpBuilder &builder) {
-  // Work in a function placed on a device stays on that device. Placement
-  // states it as a promise, whose device it has already checked.
-  IREE::Stream::AffinityAttr placed = IREE::Stream::AffinityAttr::lookup(op);
-  auto affinity = dyn_cast_if_present<IREE::HAL::DeviceAffinityAttr>(placed);
-  if (auto promise =
-          dyn_cast_if_present<IREE::HAL::DevicePromiseAttr>(placed)) {
-    affinity = IREE::HAL::DeviceAffinityAttr::get(
-        builder.getContext(), FlatSymbolRefAttr::get(promise.getDevice()),
-        promise.getQueueMask());
-  }
-  auto resolve = IREE::HAL::DeviceResolveOp::create(
+  // Preserve promises and optimal sets until the shared Stream-to-HAL context
+  // resolver selects a device. Resolving only concrete affinities here would
+  // silently send an optimal placement to the default device.
+  auto affinity = IREE::Stream::AffinityAttr::lookup(op);
+  auto resolve = IREE::Stream::ContextResolveOp::create(
       builder, op->getLoc(),
       TypeRange{builder.getType<IREE::HAL::DeviceType>(),
                 builder.getType<IREE::HAL::AllocatorType>(),

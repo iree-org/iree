@@ -119,6 +119,7 @@ def ConvertStableHLOBuffersToHALPass :
     "::mlir::complex::ComplexDialect",
     "::mlir::func::FuncDialect",
     "::mlir::iree_compiler::IREE::HAL::HALDialect",
+    "::mlir::iree_compiler::IREE::Stream::StreamDialect",
     "::mlir::iree_compiler::IREE::Util::UtilDialect",
     "::mlir::math::MathDialect",
     "::mlir::memref::MemRefDialect",

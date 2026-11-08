@@ -22,6 +22,7 @@
 #include "iree/compiler/Dialect/HAL/IR/HALOps.h"
 #include "iree/compiler/Dialect/HAL/IR/HALTypes.h"
 #include "iree/compiler/Dialect/LinalgExt/IR/LinalgExtDialect.h"
+#include "iree/compiler/Dialect/Stream/IR/StreamDialect.h"
 #include "iree/compiler/Dialect/Util/IR/UtilDialect.h"
 #include "iree/compiler/Dialect/Util/IR/UtilOps.h"
 #include "iree/compiler/Utils/ConversionUtils.h"
@@ -869,11 +870,12 @@ struct ConvertStableHloToIreeInputDialects final
     : impl::ConvertStableHloToIreeInputDialectsBase<
           ConvertStableHloToIreeInputDialects> {
   void getDependentDialects(DialectRegistry &registry) const override {
-    registry.insert<
-        IREE::Flow::FlowDialect, IREE::HAL::HALDialect, IREE::Util::UtilDialect,
-        linalg::LinalgDialect, arith::ArithDialect, tensor::TensorDialect,
-        shape::ShapeDialect, math::MathDialect, memref::MemRefDialect,
-        complex::ComplexDialect, scf::SCFDialect>();
+    registry.insert<IREE::Flow::FlowDialect, IREE::HAL::HALDialect,
+                    IREE::Stream::StreamDialect, IREE::Util::UtilDialect,
+                    linalg::LinalgDialect, arith::ArithDialect,
+                    tensor::TensorDialect, shape::ShapeDialect,
+                    math::MathDialect, memref::MemRefDialect,
+                    complex::ComplexDialect, scf::SCFDialect>();
   }
 
   // Returns whether `funcOp` has only valid argument and result attributes

@@ -10,8 +10,8 @@
 // done waits on that fence and returns the result.
 // CHECK-LABEL: func.func private @async_dynamic_slice
 // CHECK:   %[[SLICE:.+]] = tensor.extract_slice
-// CHECK:   %[[DEVICE:.+]], %{{.+}}, %{{.+}} = hal.device.resolve
-// CHECK:   %[[FENCE:.+]] = hal.fence.create device(%[[DEVICE]] : !hal.device)
+// CHECK:   %[[CONTEXT:.+]]:3 = stream.context.resolve
+// CHECK:   %[[FENCE:.+]] = hal.fence.create device(%[[CONTEXT]]#0 : !hal.device)
 // CHECK:   %[[READY:.+]] = hal.tensor.barrier join(%[[SLICE]] : tensor<2x3xf32>) => %[[FENCE]] : !hal.fence
 // CHECK:   %[[STATUS:.+]] = hal.fence.await until([%[[FENCE]]])
 // CHECK:   util.status.check_ok %[[STATUS]], "async_done failed"
@@ -327,7 +327,7 @@ func.func @public_future_argument(%f: !stablehlo.future<tensor<2x4xf32>>) -> ten
 
 // A start inside a function placed on a device resolves that device.
 // CHECK-LABEL: func.func private @async_slice_placed
-// CHECK:   hal.device.resolve on(#hal.device.affinity<@device_b>)
+// CHECK:   stream.context.resolve on(#hal.device.affinity<@device_b>)
 util.global private @device_b : !hal.device
 func.func private @async_slice_placed(%input: tensor<6x4xf32>, %i: tensor<i64>, %j: tensor<i64>) -> tensor<2x3xf32>
     attributes {stream.affinity = #hal.device.affinity<@device_b>} {
@@ -345,7 +345,7 @@ func.func private @async_slice_placed(%input: tensor<6x4xf32>, %i: tensor<i64>, 
 
 // A placement promise names the device the start resolves.
 // CHECK-LABEL: func.func private @async_slice_promised
-// CHECK:   hal.device.resolve on(#hal.device.affinity<@device_c>)
+// CHECK:   stream.context.resolve on(#hal.device.promise<@device_c>)
 util.global private @device_c : !hal.device
 func.func private @async_slice_promised(%input: tensor<6x4xf32>, %i: tensor<i64>, %j: tensor<i64>) -> tensor<2x3xf32>
     attributes {stream.affinity = #hal.device.promise<@device_c>} {

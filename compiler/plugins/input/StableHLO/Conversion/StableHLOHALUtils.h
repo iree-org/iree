@@ -17,7 +17,7 @@ struct DeviceValues {
   Value queueAffinity;
 };
 
-// Resolves the device of the current affinity.
+// Builds a device, allocator and queue query preserving the current affinity.
 DeviceValues resolveDevice(Operation *op, OpBuilder &builder);
 
 // Waits on `fence` and fails the invocation with `message` on error.
