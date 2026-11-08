@@ -57,3 +57,56 @@ func.func @attention_pack_consumer() attributes {hal.executable.target = #execut
 //       CHECK:   scf.for {{.+}} = %c0 to %c2 step %c1 {
 //       CHECK:     scf.for {{.+}} = %c0 to %c80 step %c8
 //       CHECK:     vector.store {{.+}} : memref<2x1x2x64x16xf32, {{.+}}>, vector<16xf32>
+
+// -----
+
+// Packing a reshaped attention result creates a map_store whose output spans
+// the dynamic tensor. Identity slices must not force a full output copy per tile.
+#layout = #hal.pipeline.layout<constants = 1, bindings = [
+  #hal.pipeline.binding<storage_buffer>, #hal.pipeline.binding<storage_buffer>,
+  #hal.pipeline.binding<storage_buffer>, #hal.pipeline.binding<storage_buffer>
+]>
+#target = #hal.executable.target<"llvm-cpu", "embedded-elf-arm_64", {cpu = "generic", cpu_features = "+neon", data_layout = "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128", native_vector_size = 16 : i64, target_triple = "aarch64-unknown-unknown-eabi-elf"}>
+func.func @dynamic_attention_packed_result() attributes {hal.executable.target = #target} {
+  %c0 = arith.constant 0 : index
+  %length = hal.interface.constant.load layout(#layout) ordinal(0) : i32
+  %n_cast = arith.index_castui %length : i32 to index
+  %n = iree_tensor_ext.dispatch.workload.ordinal %n_cast, 0 : index
+  %tiles = affine.apply affine_map<()[s0] -> (s0 ceildiv 8)>()[%n]
+  %scale = arith.constant 0.0625 : f32
+  %zero = arith.constant 0.0 : f32
+  %q_binding = hal.interface.binding.subspan layout(#layout) binding(0) alignment(64) offset(%c0) : !iree_tensor_ext.dispatch.tensor<readonly:tensor<4x?x256xf32>>{%n}
+  %k_binding = hal.interface.binding.subspan layout(#layout) binding(1) alignment(64) offset(%c0) : !iree_tensor_ext.dispatch.tensor<readonly:tensor<4x?x256xf32>>{%n}
+  %v_binding = hal.interface.binding.subspan layout(#layout) binding(2) alignment(64) offset(%c0) : !iree_tensor_ext.dispatch.tensor<readonly:tensor<4x?x256xf32>>{%n}
+  %out_binding = hal.interface.binding.subspan layout(#layout) binding(3) alignment(64) offset(%c0) : !iree_tensor_ext.dispatch.tensor<writeonly:tensor<?x1024x8x1xf32>>{%tiles}
+  %q = iree_tensor_ext.dispatch.tensor.load %q_binding, offsets = [0, 0, 0], sizes = [4, %n, 256], strides = [1, 1, 1] : !iree_tensor_ext.dispatch.tensor<readonly:tensor<4x?x256xf32>>{%n} -> tensor<4x?x256xf32>
+  %k = iree_tensor_ext.dispatch.tensor.load %k_binding, offsets = [0, 0, 0], sizes = [4, %n, 256], strides = [1, 1, 1] : !iree_tensor_ext.dispatch.tensor<readonly:tensor<4x?x256xf32>>{%n} -> tensor<4x?x256xf32>
+  %v = iree_tensor_ext.dispatch.tensor.load %v_binding, offsets = [0, 0, 0], sizes = [4, %n, 256], strides = [1, 1, 1] : !iree_tensor_ext.dispatch.tensor<readonly:tensor<4x?x256xf32>>{%n} -> tensor<4x?x256xf32>
+  %empty = tensor.empty(%n) : tensor<4x?x256xf32>
+  %attention = iree_linalg_ext.attention
+      <indexing_maps = [affine_map<(b, m, k1, k2, n) -> (b, m, k1)>,
+                        affine_map<(b, m, k1, k2, n) -> (b, k2, k1)>,
+                        affine_map<(b, m, k1, k2, n) -> (b, k2, n)>,
+                        affine_map<(b, m, k1, k2, n) -> ()>,
+                        affine_map<(b, m, k1, k2, n) -> (b, m, n)>]>
+      ins(%q, %k, %v, %scale : tensor<4x?x256xf32>, tensor<4x?x256xf32>, tensor<4x?x256xf32>, f32)
+      outs(%empty : tensor<4x?x256xf32>) {
+    ^bb0(%score: f32):
+      iree_linalg_ext.yield %score : f32
+  } -> tensor<4x?x256xf32>
+  %transposed_empty = tensor.empty(%n) : tensor<?x4x256xf32>
+  %transposed = linalg.transpose ins(%attention : tensor<4x?x256xf32>) outs(%transposed_empty : tensor<?x4x256xf32>) permutation = [1, 0, 2]
+  %collapsed = tensor.collapse_shape %transposed [[0], [1, 2]] : tensor<?x4x256xf32> into tensor<?x1024xf32>
+  %packed_empty = tensor.empty(%tiles) : tensor<?x1024x8x1xf32>
+  %packed = linalg.pack %collapsed padding_value(%zero : f32) inner_dims_pos = [0, 1] inner_tiles = [8, 1] into %packed_empty : tensor<?x1024xf32> -> tensor<?x1024x8x1xf32>
+  iree_tensor_ext.dispatch.tensor.store %packed, %out_binding, offsets = [0, 0, 0, 0], sizes = [%tiles, 1024, 8, 1], strides = [1, 1, 1, 1] : tensor<?x1024x8x1xf32> -> !iree_tensor_ext.dispatch.tensor<writeonly:tensor<?x1024x8x1xf32>>{%tiles}
+  return
+}
+// CHECK-LABEL: func.func @dynamic_attention_packed_result
+// CHECK-NOT: memref.alloca({{.*}}) {{.*}} : memref<?x1024x8x1xf32
+// CHECK: %[[OUTPUT:.*]] = hal.interface.binding.subspan {{.*}} binding(3) {{.*}} : memref<?x1024x8x1xf32
+// CHECK: %[[ALIGNED_OUTPUT:.*]] = memref.assume_alignment %[[OUTPUT]], 64
+// CHECK-NOT: memref.alloca({{.*}}) {{.*}} : memref<?x1024x8x1xf32
+// CHECK: iree_linalg_ext.map_store {{.*}} into %[[ALIGNED_OUTPUT]]
+// CHECK-NOT: memref.alloca({{.*}}) {{.*}} : memref<?x1024x8x1xf32
+// CHECK: return

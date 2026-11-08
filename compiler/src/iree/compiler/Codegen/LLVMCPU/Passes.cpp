@@ -493,7 +493,11 @@ void addCPULinalgExtTileAndVectorizePipeline(
     funcPassManager.addPass(createGenericVectorizationPass(options));
     funcPassManager.addPass(createCanonicalizerPass());
     funcPassManager.addPass(createCSEPass());
-    funcPassManager.addPass(createOptimizeTensorInsertExtractSlicesPass());
+    // Full dynamic output slices left by consumer fusion must disappear before
+    // bufferization, or map_store updates copy the entire output per tile.
+    funcPassManager.addPass(createOptimizeTensorInsertExtractSlicesPass(
+        OptimizeTensorInsertExtractSlicesPassOptions{
+            /*foldIdentitySlices=*/true}));
     funcPassManager.addPass(createCanonicalizerPass());
     funcPassManager.addPass(createCSEPass());
     if (clFailOnLargeVector) {
