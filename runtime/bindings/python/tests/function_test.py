@@ -628,6 +628,36 @@ class FunctionTest(unittest.TestCase):
             "<VmVariantList(1): [HalBufferView(2:0x20000011)]>", repr(invoked_arg_list)
         )
 
+    def testFenceArgs(self):
+        wait_semaphore = self.device.create_semaphore(0)
+        signal_semaphore = self.device.create_semaphore(0)
+        wait = rt.HalFence.create_at(wait_semaphore, 1)
+        signal = rt.HalFence.create_at(signal_semaphore, 2)
+
+        invoked_arg_list = None
+
+        def invoke(arg_list, ret_list):
+            nonlocal invoked_arg_list
+            invoked_arg_list = arg_list
+
+        vm_context = MockVmContext(invoke)
+        vm_function = MockVmFunction(reflection={})
+        invoker = FunctionInvoker(vm_context, self.device, vm_function)
+        _ = invoker(wait, signal)
+        self.assertEqual(
+            "<VmVariantList(2): [fence(1), fence(1)]>", repr(invoked_arg_list)
+        )
+
+        # The argument list retains both fences after their Python owners leave.
+        del wait, signal
+        for index, semaphore, value in (
+            (0, wait_semaphore, 1),
+            (1, signal_semaphore, 2),
+        ):
+            fence = invoked_arg_list.get_as_object(index, rt.HalFence)
+            fence.signal()
+            self.assertEqual(value, semaphore.query())
+
     def testReturnBufferView(self):
         result_array = np.asarray([1, 0], dtype=np.int32)
 

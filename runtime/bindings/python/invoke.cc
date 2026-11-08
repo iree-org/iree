@@ -517,6 +517,17 @@ class InvokeStatics {
                          "could not append value");
         });
 
+    // HalFence, for the wait and signal fences of coarse-fences functions.
+    AddPackCallback(
+        py::type<HalFence>(),
+        [](InvokeContext&, iree_vm_list_t* list, py::handle py_value) {
+          HalFence* fence = py::cast<HalFence*>(py_value);
+          iree_vm_ref_t fence_ref = iree_hal_fence_retain_ref(fence->raw_ptr());
+          iree_status_t status = iree_vm_list_push_ref_move(list, &fence_ref);
+          iree_vm_ref_release(&fence_ref);
+          CheckApiStatus(status, "could not append value");
+        });
+
     // DeviceArray.
     AddPackCallback(
         device_array_type(),

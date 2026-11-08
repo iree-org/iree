@@ -91,8 +91,8 @@ def _compile(module, *flags):
 
 
 def _invoke_async_entry(config, context, vm_module, inputs, wait, signal):
-    # Explicit fences use the VM ref API; the convenience argument packer
-    # accepts arrays and scalars, but does not pack fence objects.
+    # Use VM references directly to exercise the coarse-fence ABI independently
+    # of the convenience argument packer.
     arguments = iree_runtime.VmVariantList(len(inputs) + 2)
     for value in inputs:
         if not isinstance(value, iree_runtime.DeviceArray):
