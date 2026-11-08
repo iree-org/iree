@@ -15,6 +15,7 @@ iree_lit_test_suite(
     lit
   SRCS
     "add_positive_zero.mlir"
+    "hal_target_device_attributes.mlir"
     "host_transfers.mlir"
     "loop_buffer_updates.mlir"
     "smoketest.mlir"

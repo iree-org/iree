@@ -18,6 +18,7 @@ iree_lit_test_suite(
         # keep sorted
         [
             "add_positive_zero.mlir",
+            "hal_target_device_attributes.mlir",
             "host_transfers.mlir",
             "loop_buffer_updates.mlir",
             "smoketest.mlir",

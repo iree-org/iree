@@ -47,6 +47,23 @@ iree_cc_test(
     iree::testing::gtest_main
 )
 
+if(IREE_INPUT_STABLEHLO AND IREE_TARGET_BACKEND_LLVM_CPU)
+
+iree_cc_test(
+  NAME
+    placement-diagnostics-test
+  SRCS
+    "placement_diagnostics_test.cc"
+  DEPS
+    gmock
+    gtest
+    iree::compiler::API::Impl
+    iree::compiler::bindings::c::headers
+    iree::testing::gtest_main
+)
+
+endif()
+
 ### BAZEL_TO_CMAKE_PRESERVES_ALL_CONTENT_BELOW_THIS_LINE ###
 
 # Move to bin/ directory and systematically name more appropriately.
