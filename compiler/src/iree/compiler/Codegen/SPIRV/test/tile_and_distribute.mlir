@@ -442,3 +442,124 @@ hal.executable @matvec {
 //       CHECK:       linalg.matvec
 //  CHECK-SAME:         ins(%[[INPUT]], %[[B]] : memref<1x1024xf32, strided<[1024, 1], offset: ?>>, memref<1024xf32>
 //  CHECK-SAME:         outs(%[[OUTPUT]] : memref<1xf32, strided<[1], offset: ?>>)
+
+// -----
+
+// The fill initializes an output that the reduction reaches through a
+// permutation of its loops; each invocation fills the elements it accumulates.
+#config = #iree_codegen.lowering_config<tile_sizes = [[2, 3, 4], [1, 1, 1], [0, 0, 0, 5]]>
+#translation = #iree_codegen.translation_info<pipeline = #iree_gpu.spirv_pipeline<BaseDistribute>>
+#pipeline_layout = #hal.pipeline.layout<bindings = [
+  #hal.pipeline.binding<storage_buffer>,
+  #hal.pipeline.binding<storage_buffer>
+]>
+hal.executable private @permuted_output_fill {
+  hal.executable.variant @vulkan target(<"vulkan-spirv", "vulkan-spirv-fb">) {
+    hal.executable.export public @permuted_output_fill layout(#pipeline_layout) <workgroup_size = [4: index, 3: index, 2: index]> attributes {translation_info = #translation}
+    builtin.module {
+      func.func @permuted_output_fill() {
+        %cst = arith.constant 0.0 : f32
+        %in = hal.interface.binding.subspan layout(#pipeline_layout) binding(0) : memref<2x3x4x5xf32>
+        %out = hal.interface.binding.subspan layout(#pipeline_layout) binding(1) : memref<4x2x3xf32>
+        linalg.fill ins(%cst : f32) outs(%out : memref<4x2x3xf32>)
+        linalg.generic {
+            indexing_maps = [affine_map<(d0, d1, d2, d3) -> (d0, d1, d2, d3)>,
+                             affine_map<(d0, d1, d2, d3) -> (d2, d0, d1)>],
+            iterator_types = ["parallel", "parallel", "parallel", "reduction"]}
+            ins(%in : memref<2x3x4x5xf32>) outs(%out : memref<4x2x3xf32>)
+            attrs = {lowering_config = #config} {
+          ^bb0(%a: f32, %b: f32):
+            %s = arith.addf %a, %b : f32
+            linalg.yield %s : f32
+        }
+        return
+      }
+    }
+  }
+}
+
+// CHECK-LABEL: func.func @permuted_output_fill
+//   CHECK-DAG:   %[[TIDX:.+]] = gpu.thread_id x
+//   CHECK-DAG:   %[[TIDY:.+]] = gpu.thread_id y
+//   CHECK-DAG:   %[[TIDZ:.+]] = gpu.thread_id z
+//       CHECK:   scf.for %[[D0:.+]] = %[[TIDZ]]
+//       CHECK:     scf.for %[[D1:.+]] = %[[TIDY]]
+//       CHECK:       scf.for %[[D2:.+]] = %[[TIDX]]
+//       CHECK:         %[[FILLED:.+]] = memref.subview %{{.+}}[%[[D2]], %[[D0]], %[[D1]]] [1, 1, 1]
+//       CHECK:         linalg.fill {{.+}} outs(%[[FILLED]]
+//       CHECK:   scf.for %[[R0:.+]] = %[[TIDZ]]
+//       CHECK:     scf.for %[[R1:.+]] = %[[TIDY]]
+//       CHECK:       scf.for %[[R2:.+]] = %[[TIDX]]
+//       CHECK:         linalg.generic
+
+// -----
+
+// The configured root is tiled and erased before the epilogue fill. Keep its
+// output map available and use the same configured root as tile-size lookup.
+#config = #iree_codegen.lowering_config<tile_sizes = [[2, 3], [1, 1], [0, 0, 5]]>
+#translation = #iree_codegen.translation_info<pipeline = #iree_gpu.spirv_pipeline<BaseDistribute>>
+#pipeline_layout = #hal.pipeline.layout<bindings = [#hal.pipeline.binding<storage_buffer>, #hal.pipeline.binding<storage_buffer>]>
+hal.executable private @permuted_output_epilogue_fill {
+  hal.executable.variant @vulkan target(<"vulkan-spirv", "vulkan-spirv-fb">) {
+    hal.executable.export public @permuted_output_epilogue_fill layout(#pipeline_layout) <workgroup_size = [3: index, 2: index, 1: index]> attributes {translation_info = #translation}
+    builtin.module {
+      func.func @permuted_output_epilogue_fill() {
+        %zero = arith.constant 0.0 : f32
+        %in = hal.interface.binding.subspan layout(#pipeline_layout) binding(0) : memref<2x3x5xf32>
+        %out = hal.interface.binding.subspan layout(#pipeline_layout) binding(1) : memref<3x2xf32>
+        linalg.generic {
+            indexing_maps = [affine_map<(d0, d1, d2) -> (d0, d1, d2)>, affine_map<(d0, d1, d2) -> (d1, d0)>],
+            iterator_types = ["parallel", "parallel", "reduction"]}
+            ins(%in : memref<2x3x5xf32>) outs(%out : memref<3x2xf32>) attrs = {lowering_config = #config} {
+          ^bb0(%a: f32, %b: f32):
+            %s = arith.addf %a, %b : f32
+            linalg.yield %s : f32
+        }
+        linalg.fill {lowering_config = #config} ins(%zero : f32) outs(%out : memref<3x2xf32>)
+        return
+      }
+    }
+  }
+}
+
+// CHECK-LABEL: func.func @permuted_output_epilogue_fill
+//   CHECK-DAG: %[[TIDX:.+]] = gpu.thread_id x
+//   CHECK-DAG: %[[TIDY:.+]] = gpu.thread_id y
+//       CHECK: scf.for %{{.+}} = %[[TIDY]]
+//       CHECK:   scf.for %{{.+}} = %[[TIDX]]
+//       CHECK: linalg.generic
+//   CHECK-DAG: %[[TAIL_TIDX:.+]] = gpu.thread_id x
+//   CHECK-DAG: %[[TAIL_TIDY:.+]] = gpu.thread_id y
+//       CHECK: scf.for %[[D0:.+]] = %[[TAIL_TIDY]]
+//       CHECK:   scf.for %[[D1:.+]] = %[[TAIL_TIDX]]
+//       CHECK:     %[[FILLED:.+]] = memref.subview %{{.+}}[%[[D1]], %[[D0]]] [1, 1]
+//       CHECK:     linalg.fill {{.+}} outs(%[[FILLED]]
+
+// -----
+
+#config = #iree_codegen.lowering_config<tile_sizes = [[256], [4]]>
+#translation = #iree_codegen.translation_info<pipeline = #iree_gpu.spirv_pipeline<BaseDistribute>>
+#pipeline_layout = #hal.pipeline.layout<bindings = [#hal.pipeline.binding<storage_buffer>, #hal.pipeline.binding<storage_buffer>]>
+hal.executable private @fft_two_butterfly_groups {
+  hal.executable.variant @vulkan target(<"vulkan-spirv", "vulkan-spirv-fb">) {
+    hal.executable.export public @fft_two_butterfly_groups layout(#pipeline_layout) <workgroup_size = [64: index, 1: index, 1: index]> attributes {translation_info = #translation}
+    builtin.module {
+      func.func @fft_two_butterfly_groups() {
+        %stage = arith.constant 2 : index
+        %real = hal.interface.binding.subspan layout(#pipeline_layout) binding(0) : memref<8xf32>
+        %imag = hal.interface.binding.subspan layout(#pipeline_layout) binding(1) : memref<8xf32>
+        iree_linalg_ext.fft {lowering_config = #config} ins(%stage : index) outs(%real, %imag : memref<8xf32>, memref<8xf32>)
+        return
+      }
+    }
+  }
+}
+
+// CHECK-LABEL: func.func @fft_two_butterfly_groups
+//       CHECK: gpu.thread_id x
+//       CHECK: scf.for %[[GROUP:.+]] =
+//       CHECK: %[[REAL:.+]] = memref.subview %{{.+}}[%[[GROUP]]] [4]
+//       CHECK: %[[REAL_CAST:.+]] = memref.cast %[[REAL]]
+//       CHECK: %[[IMAG:.+]] = memref.subview %{{.+}}[%[[GROUP]]] [4]
+//       CHECK: %[[IMAG_CAST:.+]] = memref.cast %[[IMAG]]
+//       CHECK: iree_linalg_ext.fft {{.*}}outs(%[[REAL_CAST]], %[[IMAG_CAST]]

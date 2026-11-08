@@ -4878,3 +4878,27 @@ module attributes {transform.with_named_sequence} {
     transform.yield
   }
 }
+
+// -----
+
+// Optional coefficient buffers must remain absent when a tensor FFT is tiled.
+func.func @fft_without_coefficients(%real: tensor<8xf32>, %imag: tensor<8xf32>) -> (tensor<8xf32>, tensor<8xf32>) {
+  %stage = arith.constant 2 : index
+  %result:2 = iree_linalg_ext.fft ins(%stage : index) outs(%real, %imag : tensor<8xf32>, tensor<8xf32>) : tensor<8xf32>, tensor<8xf32>
+  return %result#0, %result#1 : tensor<8xf32>, tensor<8xf32>
+}
+module attributes { transform.with_named_sequence } {
+  transform.named_sequence @__transform_main(%module_op: !transform.any_op {transform.readonly}) {
+    %fft = transform.structured.match ops{["iree_linalg_ext.fft"]} in %module_op : (!transform.any_op) -> !transform.any_op
+    %tiled, %loops = transform.structured.tile_using_for %fft tile_sizes [4] : (!transform.any_op) -> (!transform.any_op, !transform.any_op)
+    transform.yield
+  }
+}
+
+// CHECK-LABEL: func.func @fft_without_coefficients
+//       CHECK: %{{.+}}:2 = scf.for
+//       CHECK: %[[REAL:.+]] = tensor.extract_slice
+//       CHECK: %[[IMAG:.+]] = tensor.extract_slice
+//       CHECK: %[[FFT:.+]]:2 = iree_linalg_ext.fft ins(%{{.+}} : index) outs(%[[REAL]], %[[IMAG]]
+//       CHECK: tensor.insert_slice %[[FFT]]#0
+//       CHECK: tensor.insert_slice %[[FFT]]#1

@@ -1080,6 +1080,7 @@ static LogicalResult setFftOpConfig(IREE::GPU::TargetAttr target,
       op.getLoopIteratorTypes();
   unsigned loopDepth = loopIteratorTypes.size();
   SmallVector<int64_t> workgroupTileSize(loopDepth, 0);
+  SmallVector<int64_t> threadTileSize(loopDepth, 0);
 
   // Tiling along partitioned loops with size 1.
   for (auto [index, iteratorType] : llvm::enumerate(loopIteratorTypes)) {
@@ -1090,15 +1091,24 @@ static LogicalResult setFftOpConfig(IREE::GPU::TargetAttr target,
   auto rank = op.getOperandRank();
   if (workgroupTileSize.size() >= rank && workgroupTileSize[rank - 1] != 0) {
     APInt value;
-    if (matchPattern(op.getStage(), m_ConstantInt(&value))) {
-      workgroupTileSize[rank - 1] = 1ll << value.getSExtValue();
-    } else {
+    if (!matchPattern(op.getStage(), m_ConstantInt(&value))) {
       op.emitError("non-constant stage might not work for fft op");
       return failure();
     }
+    if (value.isNegative() || value.uge(63)) {
+      return op.emitError("FFT stage must be in [0, 62] for SPIR-V tiling");
+    }
+    // Each invocation updates one butterfly group in place; without a thread
+    // level every invocation would update the whole tile.
+    int64_t groupSize = int64_t{1} << value.getZExtValue();
+    if (llvm::MulOverflow(groupSize, workgroupSize[0],
+                          workgroupTileSize[rank - 1])) {
+      return op.emitError("FFT workgroup tile size exceeds the index range");
+    }
+    threadTileSize[rank - 1] = groupSize;
   }
   MLIRContext *ctx = op->getContext();
-  TileSizesListType tileSizes = {workgroupTileSize};
+  TileSizesListType tileSizes = {workgroupTileSize, threadTileSize};
   auto config = IREE::Codegen::LoweringConfigAttr::get(ctx, tileSizes);
   return setOpConfigAndEntryPointFnTranslation(
       op->getParentOfType<mlir::FunctionOpInterface>(), op, config,
@@ -1972,6 +1982,11 @@ static LogicalResult setConfigForKernel(IREE::GPU::TargetAttr target,
 
   if (succeeded(setSPIRVOpConfig(target, funcOp, rootOp))) {
     return success();
+  }
+  // FFT stage errors cannot use the generic fallback: its configuration does
+  // not give invocations disjoint in-place butterfly groups.
+  if (isa<IREE::LinalgExt::FftOp>(rootOp)) {
+    return failure();
   }
 
   if (succeeded(setDefaultOpConfig(target, rootOp))) {

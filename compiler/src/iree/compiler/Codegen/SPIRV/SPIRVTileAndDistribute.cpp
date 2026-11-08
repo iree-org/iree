@@ -11,11 +11,18 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include <optional>
+#include <utility>
+
 #include "iree/compiler/Codegen/Common/Transforms.h"
+#include "iree/compiler/Codegen/Dialect/Codegen/IR/IREECodegenAttrs.h"
 #include "iree/compiler/Codegen/SPIRV/Passes.h"
 #include "iree/compiler/Codegen/SPIRV/Utils.h"
 #include "iree/compiler/Codegen/Transforms/Transforms.h"
 #include "iree/compiler/Codegen/Utils/MarkerUtils.h"
+#include "iree/compiler/Codegen/Utils/Utils.h"
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/Sequence.h"
 #include "llvm/Support/Debug.h"
 #include "mlir/Dialect/Affine/IR/AffineOps.h"
 #include "mlir/Dialect/Affine/LoopUtils.h"
@@ -43,6 +50,58 @@ namespace mlir::iree_compiler {
 // Invocation tiling utils
 //===----------------------------------------------------------------------===//
 
+/// Returns the map through which |rootOp| writes the buffer that |op|
+/// initializes in its own loop order, when that map permutes the root's loops.
+/// |op| must then tile and distribute in the root's loop order so that each
+/// invocation initializes the elements it later updates.
+static std::optional<AffineMap>
+getPermutedRootOutputMap(linalg::LinalgOp op, linalg::LinalgOp rootOp) {
+  if (op == rootOp || op.getNumDpsInits() != 1 ||
+      rootOp.getNumDpsInits() != 1 ||
+      op.getDpsInitOperand(0)->get() != rootOp.getDpsInitOperand(0)->get() ||
+      !op.getMatchingIndexingMap(op.getDpsInitOperand(0)).isIdentity()) {
+    return std::nullopt;
+  }
+  AffineMap rootMap =
+      rootOp.getMatchingIndexingMap(rootOp.getDpsInitOperand(0));
+  if (!rootMap.isProjectedPermutation() || rootMap.isMinorIdentity() ||
+      rootMap.getNumResults() != op.getNumLoops()) {
+    return std::nullopt;
+  }
+  return rootMap;
+}
+
+// Construct the initializer's tiling in root loop order. The map has already
+// been checked to be a projected permutation of the root's output loops.
+static linalg::LinalgTilingOptions buildPermutedInvocationTilingOptions(
+    linalg::LinalgTilingOptions options,
+    const linalg::TileSizeComputationFunction &computeFn, AffineMap rootMap) {
+  SmallVector<unsigned> rootLoops;
+  for (unsigned i = 0, e = rootMap.getNumResults(); i < e; ++i) {
+    rootLoops.push_back(rootMap.getDimPosition(i));
+  }
+  options.setTileSizeComputationFunction(
+      [computeFn, rootLoops](OpBuilder &builder, Operation *tiledOp) {
+        SmallVector<Value> rootSizes = computeFn(builder, tiledOp);
+        SmallVector<Value> sizes;
+        for (unsigned rootLoop : rootLoops) {
+          sizes.push_back(rootLoop < rootSizes.size()
+                              ? rootSizes[rootLoop]
+                              : arith::ConstantIndexOp::create(
+                                    builder, tiledOp->getLoc(), 0)
+                                    .getResult());
+        }
+        return sizes;
+      });
+  SmallVector<unsigned> interchange =
+      llvm::to_vector(llvm::seq<unsigned>(0, rootLoops.size()));
+  llvm::stable_sort(interchange, [&rootLoops](unsigned lhs, unsigned rhs) {
+    return rootLoops[lhs] < rootLoops[rhs];
+  });
+  options.setInterchange(interchange);
+  return options;
+}
+
 /// Tiles LinalgOp to target invocations.
 static LogicalResult
 tileToInvocation(mlir::FunctionOpInterface funcOp,
@@ -65,12 +124,33 @@ tileToInvocation(mlir::FunctionOpInterface funcOp,
   auto marker = StringAttr::get(context, getTileReductionMarker());
   auto filter = LinalgTransformationFilter(ArrayRef<StringAttr>(), marker);
 
-  SmallVector<TilingInterface> candidates;
-  funcOp.walk([&](TilingInterface op) { candidates.push_back(op); });
+  SmallVector<Operation *> computeOps = getComputeOps(funcOp);
+  auto root = getLoweringConfigCarryingOp<IREE::Codegen::LoweringConfigAttr>(
+      computeOps);
+  auto rootOp =
+      succeeded(root) ? dyn_cast<linalg::LinalgOp>(*root) : linalg::LinalgOp();
 
-  for (auto op : candidates) {
+  // Tiling erases buffer operations. Snapshot the maps before the root can be
+  // erased, including for candidates that follow it in the function.
+  SmallVector<std::pair<TilingInterface, std::optional<AffineMap>>> candidates;
+  for (Operation *op : computeOps) {
+    auto tilingOp = dyn_cast<TilingInterface>(op);
+    if (!tilingOp) {
+      continue;
+    }
+    auto linalgOp = dyn_cast<linalg::LinalgOp>(op);
+    auto rootMap = linalgOp && rootOp
+                       ? getPermutedRootOutputMap(linalgOp, rootOp)
+                       : std::nullopt;
+    candidates.emplace_back(tilingOp, rootMap);
+  }
+
+  for (auto [op, rootMap] : candidates) {
+    auto opTilingOptions = rootMap ? buildPermutedInvocationTilingOptions(
+                                         tilingOptions, computeFn, *rootMap)
+                                   : tilingOptions;
     FailureOr<IREETilingResult> res =
-        tileDispatchUsingSCFForOp(rewriter, op, tilingOptions);
+        tileDispatchUsingSCFForOp(rewriter, op, opTilingOptions);
     if (failed(res)) {
       return failure();
     }
