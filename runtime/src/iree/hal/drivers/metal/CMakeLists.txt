@@ -71,3 +71,23 @@ iree_cc_test(
   LABELS
     "driver=metal"
 )
+
+if(IREE_HAL_DRIVER_LOCAL_SYNC)
+  iree_cc_test(
+    NAME
+      cross_device_wait_test
+    SRCS
+      "cross_device_wait_test.cc"
+    DEPS
+      ::metal
+      iree::async::util::proactor_pool
+      iree::base
+      iree::hal
+      iree::hal::drivers::local_sync::sync_driver
+      iree::testing::gtest
+      iree::testing::gtest_main
+    LABELS
+      "driver=metal"
+      "driver=local-sync"
+  )
+endif()

@@ -18,6 +18,7 @@ iree_lit_test_suite(
         # keep sorted
         [
             "add_positive_zero.mlir",
+            "host_transfers.mlir",
             "loop_buffer_updates.mlir",
             "smoketest.mlir",
         ],
@@ -25,7 +26,9 @@ iree_lit_test_suite(
     ),
     cfg = "//compiler:lit.cfg.py",
     tools = [
+        "//tools:iree-compile",
         "//tools:iree-opt",
+        "@llvm-project//lld",
         "@llvm-project//llvm:FileCheck",
     ],
 )

@@ -185,6 +185,9 @@ public:
                          const TargetRegistry &targetRegistry) const final {
     Builder b(context);
     auto configAttr = b.getDictionaryAttr({});
+    // Transfers with local devices use host-visible staging owned by Metal.
+    auto deviceConfigAttr = b.getDictionaryAttr(
+        {b.getNamedAttr("stream.stages_host_transfers", b.getUnitAttr())});
 
     // If we had multiple target environments we would generate one target attr
     // per environment, with each setting its own environment attribute.
@@ -194,7 +197,8 @@ public:
                                       executableTargetAttrs);
 
     return IREE::HAL::DeviceTargetAttr::get(context, b.getStringAttr("metal"),
-                                            configAttr, executableTargetAttrs);
+                                            deviceConfigAttr,
+                                            executableTargetAttrs);
   }
 };
 

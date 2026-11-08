@@ -533,6 +533,18 @@ static iree_status_t iree_hal_metal_replay_command_buffer(
   return status;
 }
 
+// Resolve HOST_ONLY waits before recording native Metal shared events.
+static iree_status_t iree_hal_metal_wait_host_semaphores(
+    const iree_hal_semaphore_list_t wait_semaphore_list) {
+  for (iree_host_size_t i = 0; i < wait_semaphore_list.count; ++i) {
+    if (iree_hal_metal_shared_event_isa(wait_semaphore_list.semaphores[i])) continue;
+    IREE_RETURN_IF_ERROR(iree_hal_semaphore_wait(
+        wait_semaphore_list.semaphores[i], wait_semaphore_list.payload_values[i],
+        iree_infinite_timeout(), IREE_ASYNC_WAIT_FLAG_NONE));
+  }
+  return iree_ok_status();
+}
+
 static iree_status_t iree_hal_metal_device_queue_execute(
     iree_hal_device_t* base_device, iree_hal_queue_affinity_t queue_affinity,
     const iree_hal_semaphore_list_t wait_semaphore_list,
@@ -553,6 +565,9 @@ static iree_status_t iree_hal_metal_device_queue_execute(
   if (iree_status_is_ok(status)) {
     status = iree_hal_resource_set_insert(resource_set, signal_semaphore_list.count,
                                           signal_semaphore_list.semaphores);
+  }
+  if (iree_status_is_ok(status)) {
+    status = iree_hal_metal_wait_host_semaphores(wait_semaphore_list);
   }
 
   // Translate deferred command buffers into real Metal command buffers.
@@ -592,11 +607,12 @@ static iree_status_t iree_hal_metal_device_queue_execute(
 
   if (iree_status_is_ok(status)) {
     @autoreleasepool {
-      // First create a new command buffer and encode wait commands for all wait semaphores.
+      // Encode native waits; HOST_ONLY waits have already completed.
       if (wait_semaphore_list.count > 0) {
         id<MTLCommandBuffer> wait_command_buffer = [device->queue
             commandBufferWithDescriptor:device->command_buffer_descriptor];  // autoreleased
         for (iree_host_size_t i = 0; i < wait_semaphore_list.count; ++i) {
+          if (!iree_hal_metal_shared_event_isa(wait_semaphore_list.semaphores[i])) continue;
           id<MTLSharedEvent> handle =
               iree_hal_metal_shared_event_handle(wait_semaphore_list.semaphores[i]);
           [wait_command_buffer encodeWaitForEvent:handle
@@ -623,9 +639,10 @@ static iree_status_t iree_hal_metal_device_queue_execute(
             commandBufferWithDescriptor:device->command_buffer_descriptor];  // autoreleased
       }
 
-      // Encode signal commands on the GPU for all signal semaphores. These set
-      // the MTLSharedEvent values on the device side.
+      // Encode device-side signals for Metal events. The completion handler
+      // signals both native and foreign semaphores through HAL.
       for (iree_host_size_t i = 0; i < signal_list_clone.count; ++i) {
+        if (!iree_hal_metal_shared_event_isa(signal_list_clone.semaphores[i])) continue;
         id<MTLSharedEvent> handle =
             iree_hal_metal_shared_event_handle(signal_list_clone.semaphores[i]);
         [signal_command_buffer encodeSignalEvent:handle value:signal_list_clone.payload_values[i]];
@@ -634,9 +651,9 @@ static iree_status_t iree_hal_metal_device_queue_execute(
       // Retain the device to keep the block pool alive past the resource set.
       iree_hal_device_retain(base_device);
       [signal_command_buffer addCompletedHandler:^(id<MTLCommandBuffer> cb) {
-        // Advance host-side async semaphore timelines and dispatch waiting
-        // timepoints. The GPU-side encodeSignalEvent already set the
-        // MTLSharedEvent values; this synchronizes the async layer.
+        // Advance HAL timelines and dispatch waiting timepoints. Metal events
+        // already have their hardware values; foreign semaphores are signaled
+        // here on the host.
         if (cb.status == MTLCommandBufferStatusCompleted) {
           iree_status_t signal_status = iree_hal_semaphore_list_signal(signal_list_clone,
                                                                        /*frontier=*/NULL);

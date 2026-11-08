@@ -15,10 +15,13 @@ iree_lit_test_suite(
     lit
   SRCS
     "add_positive_zero.mlir"
+    "host_transfers.mlir"
     "loop_buffer_updates.mlir"
     "smoketest.mlir"
   TOOLS
+    ${IREE_LLD_TARGET}
     FileCheck
+    iree-compile
     iree-opt
 )
 

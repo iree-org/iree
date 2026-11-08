@@ -20,9 +20,9 @@
 // RUN:   --expected_output="2x3xf32=-1.33 0.07 0.14 3.52 -8.03 1.35" | \
 // RUN: FileCheck %s --check-prefix=EXEC
 
-// A registered handler that lowers (exporter quantize), one that declines on
-// a runtime zero point (exporter dequantize), and an unknown composite, each
-// in its own placement. The decompositions are the exporter's.
+// Exporter quantization decompositions and an unknown composite run in their
+// requested placements. TargetRegistryTest separately checks placement around
+// registered handlers that accept or decline a composite.
 
 // Q-LABEL: util.func private @placed.quantized_decomposed.quantize_per_tensor.tensor(
 // Q: stream.tensor.dispatch on(#hal.device.affinity<@npu>)
