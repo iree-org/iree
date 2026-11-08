@@ -24,6 +24,9 @@ typedef struct iree_hal_hip_buffer_t {
   iree_hal_buffer_release_callback_t release_callback;
   iree_slim_mutex_t device_ptr_lock;
   iree_notification_t device_ptr_notification;
+  // Whether a device pointer is available; a successful zero-byte allocation
+  // may publish NULL. Cleared when allocation fails or backing is released.
+  bool device_ptr_set;
   bool empty;
 } iree_hal_hip_buffer_t;
 
@@ -72,6 +75,8 @@ iree_status_t iree_hal_hip_buffer_wrap(
     buffer->type = buffer_type;
     buffer->host_ptr = host_ptr;
     buffer->device_ptr = device_ptr;
+    buffer->device_ptr_set =
+        device_ptr || buffer_type != IREE_HAL_HIP_BUFFER_TYPE_ASYNC;
     buffer->release_callback = release_callback;
     buffer->empty = false;
     iree_slim_mutex_initialize(&buffer->device_ptr_lock);
@@ -86,10 +91,11 @@ iree_status_t iree_hal_hip_buffer_wrap(
 void iree_hal_hip_buffer_set_device_pointer(iree_hal_buffer_t* base_buffer,
                                             hipDeviceptr_t pointer) {
   iree_hal_hip_buffer_t* buffer = iree_hal_hip_buffer_cast(base_buffer);
-  IREE_ASSERT(buffer->device_ptr == NULL,
+  IREE_ASSERT(!buffer->device_ptr_set,
               "Cannot set a device_ptr to a buffer that already has one");
   iree_slim_mutex_lock(&buffer->device_ptr_lock);
   buffer->device_ptr = pointer;
+  buffer->device_ptr_set = true;
   iree_slim_mutex_unlock(&buffer->device_ptr_lock);
   iree_notification_post(&buffer->device_ptr_notification, IREE_ALL_WAITERS);
 }
@@ -98,6 +104,7 @@ void iree_hal_hip_buffer_set_allocation_empty(iree_hal_buffer_t* base_buffer) {
   iree_hal_hip_buffer_t* buffer = iree_hal_hip_buffer_cast(base_buffer);
   iree_slim_mutex_lock(&buffer->device_ptr_lock);
   buffer->empty = true;
+  buffer->device_ptr_set = false;
   buffer->device_ptr = NULL;
   iree_slim_mutex_unlock(&buffer->device_ptr_lock);
   iree_notification_post(&buffer->device_ptr_notification, IREE_ALL_WAITERS);
@@ -179,7 +186,7 @@ iree_hal_hip_buffer_type_t iree_hal_hip_buffer_type(
 static bool iree_hal_hip_buffer_has_device_ptr(void* arg) {
   iree_hal_hip_buffer_t* buffer = (iree_hal_hip_buffer_t*)arg;
   iree_slim_mutex_lock(&buffer->device_ptr_lock);
-  bool has_ptr_or_error = buffer->device_ptr || buffer->empty;
+  bool has_ptr_or_error = buffer->device_ptr_set || buffer->empty;
   iree_slim_mutex_unlock(&buffer->device_ptr_lock);
   return has_ptr_or_error;
 }
@@ -202,10 +209,11 @@ iree_status_t iree_hal_hip_buffer_query_available_device_pointer(
   iree_hal_hip_buffer_t* buffer = iree_hal_hip_buffer_cast(base_buffer);
   iree_slim_mutex_lock(&buffer->device_ptr_lock);
   const hipDeviceptr_t device_pointer = buffer->device_ptr;
+  const bool device_ptr_set = buffer->device_ptr_set;
   const bool empty = buffer->empty;
   iree_slim_mutex_unlock(&buffer->device_ptr_lock);
 
-  if (device_pointer) {
+  if (device_ptr_set) {
     *out_device_pointer = device_pointer;
     return iree_ok_status();
   }

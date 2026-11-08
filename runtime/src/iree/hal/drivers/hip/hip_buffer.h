@@ -49,7 +49,9 @@ hipDeviceptr_t iree_hal_hip_buffer_device_pointer(iree_hal_buffer_t* buffer);
 
 // Queries the HIP base pointer for the given |buffer| without waiting for async
 // allocations to commit. This is used by graph command-buffer recording paths
-// that must capture concrete pointers immediately.
+// that must capture concrete pointers immediately. Completed zero-byte
+// allocations return success with NULL. Pending, failed, or deallocated
+// allocations return IREE_STATUS_FAILED_PRECONDITION.
 iree_status_t iree_hal_hip_buffer_query_available_device_pointer(
     iree_hal_buffer_t* buffer, hipDeviceptr_t* out_device_pointer);
 
