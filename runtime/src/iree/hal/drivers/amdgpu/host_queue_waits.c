@@ -131,13 +131,20 @@ static bool iree_hal_amdgpu_host_queue_resolve_wait(
   // false positive.
   iree_hal_amdgpu_last_signal_flags_t signal_flags =
       IREE_HAL_AMDGPU_LAST_SIGNAL_FLAG_NONE;
+  iree_async_frontier_tracker_t* signal_tracker = NULL;
   iree_async_axis_t signal_axis = 0;
   uint64_t signal_epoch = 0;
   uint64_t signal_value = 0;
   if (!iree_hal_amdgpu_last_signal_load(
           iree_hal_amdgpu_semaphore_last_signal(semaphore), &signal_flags,
-          &signal_axis, &signal_epoch, &signal_value) ||
+          &signal_tracker, &signal_axis, &signal_epoch, &signal_value) ||
       signal_value < value) {
+    return false;
+  }
+
+  // Axes, epochs and frontiers of another tracker say nothing about this
+  // queue's; only actual completion does.
+  if (!signal_tracker || signal_tracker != queue->frontier_tracker) {
     return false;
   }
 

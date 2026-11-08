@@ -9,6 +9,7 @@
 
 #include <string.h>
 
+#include "iree/async/frontier_tracker.h"
 #include "iree/async/semaphore.h"
 #include "iree/base/api.h"
 #include "iree/base/internal/atomics.h"
@@ -55,6 +56,8 @@ typedef struct iree_hal_amdgpu_last_signal_t {
   iree_hal_amdgpu_last_signal_flags_t flags;
   // Reserved bytes kept zero so the payload stays naturally aligned.
   uint8_t reserved[3];
+  // Causal domain of |producer_axis|; axes compare only within one tracker.
+  iree_async_frontier_tracker_t* tracker;
   // Producer queue axis that submitted the last cached signal.
   iree_async_axis_t producer_axis;
   // Producer queue epoch associated with the last cached signal.
@@ -66,12 +69,14 @@ typedef struct iree_hal_amdgpu_last_signal_t {
 // Stores a new last-signal snapshot. Thread-safe (seqlock writer).
 static inline void iree_hal_amdgpu_last_signal_store(
     iree_hal_amdgpu_last_signal_t* cache,
-    iree_hal_amdgpu_last_signal_flags_t flags, iree_async_axis_t producer_axis,
+    iree_hal_amdgpu_last_signal_flags_t flags,
+    iree_async_frontier_tracker_t* tracker, iree_async_axis_t producer_axis,
     uint64_t epoch, uint64_t value) {
   // Increment to odd: signals write in progress.
   iree_atomic_fetch_add(&cache->sequence, 1, iree_memory_order_acquire);
   cache->flags = flags;
   memset(cache->reserved, 0, sizeof(cache->reserved));
+  cache->tracker = tracker;
   cache->producer_axis = producer_axis;
   cache->epoch = epoch;
   cache->value = value;
@@ -84,6 +89,7 @@ static inline void iree_hal_amdgpu_last_signal_store(
 static inline bool iree_hal_amdgpu_last_signal_load(
     const iree_hal_amdgpu_last_signal_t* cache,
     iree_hal_amdgpu_last_signal_flags_t* out_flags,
+    iree_async_frontier_tracker_t** out_tracker,
     iree_async_axis_t* out_producer_axis, uint64_t* out_epoch,
     uint64_t* out_value) {
   int32_t sequence;
@@ -91,6 +97,7 @@ static inline bool iree_hal_amdgpu_last_signal_load(
     sequence = iree_atomic_load(&cache->sequence, iree_memory_order_acquire);
     if (IREE_UNLIKELY(sequence & 1)) continue;  // writer in progress
     *out_flags = cache->flags;
+    *out_tracker = cache->tracker;
     *out_producer_axis = cache->producer_axis;
     *out_epoch = cache->epoch;
     *out_value = cache->value;
@@ -175,18 +182,22 @@ iree_hal_amdgpu_last_signal_t* iree_hal_amdgpu_semaphore_last_signal(
     iree_hal_semaphore_t* semaphore);
 
 // Publishes the submission-time frontier and last-signal cache for a signal
-// from |producer_axis| at (|producer_epoch|, |producer_value|).
+// from |producer_axis| of |producer_tracker| at (|producer_epoch|,
+// |producer_value|).
 //
 // Merges |producer_frontier| into the semaphore's accumulated frontier under
 // the semaphore mutex, then updates the last-signal cache while still holding
 // that mutex so PRODUCER_FRONTIER_EXACT reflects the post-merge frontier
-// precisely. Returns false if the frontier merge overflowed capacity; in that
-// case the cache is cleared and callers must fall back to software waits for
-// not-yet-complete values.
+// precisely. Returns false if the frontier merge overflowed capacity or the
+// semaphore has seen a producer from another tracker; in that case the cache
+// is cleared and callers must fall back to software waits for not-yet-complete
+// values.
 //
 // Caller must verify iree_hal_amdgpu_semaphore_isa() first.
 bool iree_hal_amdgpu_semaphore_publish_signal(
-    iree_hal_semaphore_t* semaphore, iree_async_axis_t producer_axis,
+    iree_hal_semaphore_t* semaphore,
+    iree_async_frontier_tracker_t* producer_tracker,
+    iree_async_axis_t producer_axis,
     const iree_async_frontier_t* producer_frontier, uint64_t producer_epoch,
     uint64_t producer_value);
 
@@ -199,8 +210,20 @@ bool iree_hal_amdgpu_semaphore_publish_signal(
 // epoch is sufficient to observe the signaled payload's transitive
 // dependencies.
 void iree_hal_amdgpu_semaphore_publish_private_stream_signal(
-    iree_hal_semaphore_t* semaphore, iree_async_axis_t producer_axis,
-    uint64_t producer_epoch, uint64_t producer_value);
+    iree_hal_semaphore_t* semaphore,
+    iree_async_frontier_tracker_t* producer_tracker,
+    iree_async_axis_t producer_axis, uint64_t producer_epoch,
+    uint64_t producer_value);
+
+// Returns true when |producer_tracker| is the semaphore's causal domain,
+// binding it on the first call. Any other tracker, or NULL, marks the semaphore
+// mixed for its lifetime: its cache stays invalid and callers must not merge
+// that producer's frontier into it.
+//
+// Caller must verify iree_hal_amdgpu_semaphore_isa() first.
+bool iree_hal_amdgpu_semaphore_bind_producer_tracker(
+    iree_hal_semaphore_t* semaphore,
+    iree_async_frontier_tracker_t* producer_tracker);
 
 // Clears the semaphore's last-signal cache.
 //

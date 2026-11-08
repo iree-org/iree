@@ -39,6 +39,14 @@ typedef struct iree_hal_amdgpu_semaphore_t {
   // epoch lookup, and by the host-wait fast path for direct signal waits.
   // Initialized to zero (flags=0) — no valid signal has been recorded yet.
   iree_hal_amdgpu_last_signal_t last_signal;
+
+  // Retained tracker of the first queue that published a signal; 0 until then.
+  // Kept until destruction so cached tracker pointers are never reused.
+  iree_atomic_intptr_t bound_tracker;
+
+  // Nonzero once a producer from another tracker published a signal. Sticky:
+  // the cache stays invalid and the frontier unmerged for the lifetime.
+  iree_atomic_int32_t tracker_mixed;
 } iree_hal_amdgpu_semaphore_t;
 
 static const iree_hal_semaphore_vtable_t iree_hal_amdgpu_semaphore_vtable;
@@ -82,6 +90,8 @@ iree_status_t iree_hal_amdgpu_semaphore_create(
     semaphore->flags = flags;
     semaphore->queue_affinity = queue_affinity;
     memset(&semaphore->last_signal, 0, sizeof(semaphore->last_signal));
+    iree_atomic_store(&semaphore->bound_tracker, 0, iree_memory_order_relaxed);
+    iree_atomic_store(&semaphore->tracker_mixed, 0, iree_memory_order_relaxed);
     *out_semaphore = iree_hal_semaphore_cast(&semaphore->async);
   }
 
@@ -96,8 +106,12 @@ static void iree_hal_amdgpu_semaphore_destroy(
   iree_allocator_t host_allocator = semaphore->host_allocator;
   IREE_TRACE_ZONE_BEGIN(z0);
 
+  iree_async_frontier_tracker_t* bound_tracker =
+      (iree_async_frontier_tracker_t*)iree_atomic_load(
+          &semaphore->bound_tracker, iree_memory_order_acquire);
   iree_async_semaphore_deinitialize(&semaphore->async);
   iree_allocator_free(host_allocator, semaphore);
+  if (bound_tracker) iree_async_frontier_tracker_release(bound_tracker);
 
   IREE_TRACE_ZONE_END(z0);
 }
@@ -148,8 +162,37 @@ iree_hal_amdgpu_last_signal_t* iree_hal_amdgpu_semaphore_last_signal(
   return &((iree_hal_amdgpu_semaphore_t*)semaphore)->last_signal;
 }
 
+// Returns true when |tracker| is the semaphore's causal domain, binding it on
+// first use. A NULL or different tracker marks the semaphore mixed.
+static bool iree_hal_amdgpu_semaphore_bind_tracker(
+    iree_hal_amdgpu_semaphore_t* semaphore,
+    iree_async_frontier_tracker_t* tracker) {
+  if (iree_atomic_load(&semaphore->tracker_mixed, iree_memory_order_acquire)) {
+    return false;
+  }
+  intptr_t bound = 0;
+  if (tracker && iree_atomic_compare_exchange_strong(
+                     &semaphore->bound_tracker, &bound, (intptr_t)tracker,
+                     iree_memory_order_acq_rel, iree_memory_order_acquire)) {
+    iree_async_frontier_tracker_retain(tracker);
+    return true;
+  }
+  if (tracker && bound == (intptr_t)tracker) return true;
+  iree_atomic_store(&semaphore->tracker_mixed, 1, iree_memory_order_release);
+  return false;
+}
+
+bool iree_hal_amdgpu_semaphore_bind_producer_tracker(
+    iree_hal_semaphore_t* base_semaphore,
+    iree_async_frontier_tracker_t* producer_tracker) {
+  return iree_hal_amdgpu_semaphore_bind_tracker(
+      iree_hal_amdgpu_semaphore_cast(base_semaphore), producer_tracker);
+}
+
 bool iree_hal_amdgpu_semaphore_publish_signal(
-    iree_hal_semaphore_t* base_semaphore, iree_async_axis_t producer_axis,
+    iree_hal_semaphore_t* base_semaphore,
+    iree_async_frontier_tracker_t* producer_tracker,
+    iree_async_axis_t producer_axis,
     const iree_async_frontier_t* producer_frontier, uint64_t producer_epoch,
     uint64_t producer_value) {
   IREE_ASSERT_ARGUMENT(producer_frontier);
@@ -160,6 +203,13 @@ bool iree_hal_amdgpu_semaphore_publish_signal(
       IREE_HAL_AMDGPU_LAST_SIGNAL_FLAG_VALID;
   bool source_dominates_frontier = false;
   iree_slim_mutex_lock(&semaphore->async.mutex);
+  if (!iree_hal_amdgpu_semaphore_bind_tracker(semaphore, producer_tracker)) {
+    iree_hal_amdgpu_last_signal_store(
+        &semaphore->last_signal, IREE_HAL_AMDGPU_LAST_SIGNAL_FLAG_NONE,
+        /*tracker=*/NULL, (iree_async_axis_t)0, 0, 0);
+    iree_slim_mutex_unlock(&semaphore->async.mutex);
+    return false;
+  }
   bool merged = iree_async_frontier_merge_and_test_source_dominance(
       semaphore->async.frontier, semaphore->async.frontier_capacity,
       producer_frontier, &source_dominates_frontier);
@@ -168,6 +218,7 @@ bool iree_hal_amdgpu_semaphore_publish_signal(
   }
   iree_hal_amdgpu_last_signal_store(
       &semaphore->last_signal, merged ? flags : 0,
+      merged ? producer_tracker : NULL,
       merged ? producer_axis : (iree_async_axis_t)0,
       merged ? producer_epoch : 0, merged ? producer_value : 0);
   iree_slim_mutex_unlock(&semaphore->async.mutex);
@@ -176,15 +227,23 @@ bool iree_hal_amdgpu_semaphore_publish_signal(
 }
 
 void iree_hal_amdgpu_semaphore_publish_private_stream_signal(
-    iree_hal_semaphore_t* base_semaphore, iree_async_axis_t producer_axis,
-    uint64_t producer_epoch, uint64_t producer_value) {
+    iree_hal_semaphore_t* base_semaphore,
+    iree_async_frontier_tracker_t* producer_tracker,
+    iree_async_axis_t producer_axis, uint64_t producer_epoch,
+    uint64_t producer_value) {
   iree_hal_amdgpu_semaphore_t* semaphore =
       iree_hal_amdgpu_semaphore_cast(base_semaphore);
+  if (!iree_hal_amdgpu_semaphore_bind_tracker(semaphore, producer_tracker)) {
+    iree_hal_amdgpu_last_signal_store(
+        &semaphore->last_signal, IREE_HAL_AMDGPU_LAST_SIGNAL_FLAG_NONE,
+        /*tracker=*/NULL, (iree_async_axis_t)0, 0, 0);
+    return;
+  }
   iree_hal_amdgpu_last_signal_store(
       &semaphore->last_signal,
       IREE_HAL_AMDGPU_LAST_SIGNAL_FLAG_VALID |
           IREE_HAL_AMDGPU_LAST_SIGNAL_FLAG_PRODUCER_FRONTIER_EXACT,
-      producer_axis, producer_epoch, producer_value);
+      producer_tracker, producer_axis, producer_epoch, producer_value);
 }
 
 void iree_hal_amdgpu_semaphore_clear_last_signal(
@@ -192,9 +251,9 @@ void iree_hal_amdgpu_semaphore_clear_last_signal(
   iree_hal_amdgpu_semaphore_t* semaphore =
       iree_hal_amdgpu_semaphore_cast(base_semaphore);
   iree_slim_mutex_lock(&semaphore->async.mutex);
-  iree_hal_amdgpu_last_signal_store(&semaphore->last_signal,
-                                    IREE_HAL_AMDGPU_LAST_SIGNAL_FLAG_NONE,
-                                    (iree_async_axis_t)0, 0, 0);
+  iree_hal_amdgpu_last_signal_store(
+      &semaphore->last_signal, IREE_HAL_AMDGPU_LAST_SIGNAL_FLAG_NONE,
+      /*tracker=*/NULL, (iree_async_axis_t)0, 0, 0);
   iree_slim_mutex_unlock(&semaphore->async.mutex);
 }
 
@@ -344,19 +403,20 @@ static iree_status_t iree_hal_amdgpu_semaphore_wait(
 
   iree_hal_amdgpu_last_signal_flags_t last_signal_flags =
       IREE_HAL_AMDGPU_LAST_SIGNAL_FLAG_NONE;
+  iree_async_frontier_tracker_t* producer_tracker = NULL;
   iree_async_axis_t producer_axis = 0;
   uint64_t producer_epoch = 0;
   uint64_t producer_value = 0;
-  if (iree_hal_amdgpu_last_signal_load(&semaphore->last_signal,
-                                       &last_signal_flags, &producer_axis,
-                                       &producer_epoch, &producer_value) &&
+  if (iree_hal_amdgpu_last_signal_load(
+          &semaphore->last_signal, &last_signal_flags, &producer_tracker,
+          &producer_axis, &producer_epoch, &producer_value) &&
       iree_all_bits_set(
           last_signal_flags,
           IREE_HAL_AMDGPU_LAST_SIGNAL_FLAG_PRODUCER_FRONTIER_EXACT) &&
       producer_value >= value) {
     iree_hal_amdgpu_host_queue_epoch_wait_t wait_state;
     if (iree_hal_amdgpu_logical_device_lookup_host_queue_epoch_wait(
-            semaphore->device, producer_axis, &wait_state)) {
+            semaphore->device, producer_tracker, producer_axis, &wait_state)) {
       IREE_RETURN_IF_ERROR(iree_hal_amdgpu_semaphore_wait_for_epoch(
           &wait_state, producer_epoch, timeout, flags));
       iree_hal_amdgpu_host_queue_drain_completions_for_waiter(

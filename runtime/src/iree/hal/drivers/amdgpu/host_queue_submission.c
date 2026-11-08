@@ -819,21 +819,29 @@ static uint64_t iree_hal_amdgpu_host_queue_commit_signals(
     const bool is_private_stream_signal =
         iree_hal_amdgpu_host_queue_is_private_stream_signal(queue,
                                                             hal_semaphore);
+    // This queue's axes must never reach a semaphore of another tracker, not
+    // even through the completion-time frontier snapshot.
+    const bool is_foreign_signal =
+        is_amdgpu_semaphore && !is_private_stream_signal &&
+        !iree_hal_amdgpu_semaphore_bind_producer_tracker(
+            hal_semaphore, queue->frontier_tracker);
+    const bool publishes_frontier = queue->can_publish_frontier &&
+                                    !is_private_stream_signal &&
+                                    !is_foreign_signal;
 
     // Detect semaphore transition for frontier snapshot recording.
     if (async_semaphore != queue->last_signal.semaphore) {
       iree_hal_amdgpu_host_queue_push_frontier_snapshot_if_pending(
           queue, queue_frontier);
       queue->last_signal.semaphore = async_semaphore;
-      queue->last_signal.needs_frontier_snapshot =
-          queue->can_publish_frontier && !is_private_stream_signal;
+      queue->last_signal.needs_frontier_snapshot = publishes_frontier;
     }
 
     // Push notification entry for drain -> publish_untainted on completion.
     const iree_hal_amdgpu_notification_entry_flags_t notification_flags =
-        (is_private_stream_signal || !queue->can_publish_frontier)
-            ? IREE_HAL_AMDGPU_NOTIFICATION_ENTRY_FLAG_OMIT_FRONTIER_SNAPSHOT
-            : IREE_HAL_AMDGPU_NOTIFICATION_ENTRY_FLAG_NONE;
+        publishes_frontier
+            ? IREE_HAL_AMDGPU_NOTIFICATION_ENTRY_FLAG_NONE
+            : IREE_HAL_AMDGPU_NOTIFICATION_ENTRY_FLAG_OMIT_FRONTIER_SNAPSHOT;
     iree_hal_amdgpu_notification_ring_push(&queue->notification_ring, epoch,
                                            async_semaphore, value,
                                            notification_flags);
@@ -841,7 +849,7 @@ static uint64_t iree_hal_amdgpu_host_queue_commit_signals(
 
     if (is_private_stream_signal) {
       iree_hal_amdgpu_semaphore_publish_private_stream_signal(
-          hal_semaphore, queue->axis, epoch, value);
+          hal_semaphore, queue->frontier_tracker, queue->axis, epoch, value);
       continue;
     }
 
@@ -853,15 +861,17 @@ static uint64_t iree_hal_amdgpu_host_queue_commit_signals(
     if (did_publish_frontier) {
       if (is_amdgpu_semaphore) {
         did_publish_frontier = iree_hal_amdgpu_semaphore_publish_signal(
-            hal_semaphore, queue->axis, queue_frontier, epoch, value);
+            hal_semaphore, queue->frontier_tracker, queue->axis, queue_frontier,
+            epoch, value);
       } else {
         did_publish_frontier = iree_async_semaphore_merge_frontier(
             async_semaphore, queue_frontier);
       }
     }
     if (!did_publish_frontier) {
-      // The semaphore's frontier storage overflowed, so its frontier is no
-      // longer a conservative summary of this signal's causal dependencies.
+      // The semaphore's frontier storage overflowed or another tracker
+      // published to it, so its frontier is no longer a conservative summary
+      // of this signal's causal dependencies.
       // Clear the last-signal cache to force future waits down the software
       // deferral path instead of unsafely eliding or under-barriering them.
       if (is_amdgpu_semaphore) {

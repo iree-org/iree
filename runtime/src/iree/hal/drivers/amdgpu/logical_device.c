@@ -1228,11 +1228,15 @@ static bool iree_hal_amdgpu_logical_device_query_pool_epoch(
 }
 
 bool iree_hal_amdgpu_logical_device_lookup_host_queue_epoch_wait(
-    iree_hal_amdgpu_logical_device_t* logical_device, iree_async_axis_t axis,
+    iree_hal_amdgpu_logical_device_t* logical_device,
+    iree_async_frontier_tracker_t* tracker, iree_async_axis_t axis,
     iree_hal_amdgpu_host_queue_epoch_wait_t* out_wait_state) {
   IREE_ASSERT_ARGUMENT(logical_device);
   IREE_ASSERT_ARGUMENT(out_wait_state);
   memset(out_wait_state, 0, sizeof(*out_wait_state));
+
+  // |axis| indexes this device's queues only within its own tracker.
+  if (!tracker || tracker != logical_device->frontier_tracker) return false;
 
   if (!logical_device->host_queue_epoch_table) return false;
   hsa_signal_t epoch_signal = {0};

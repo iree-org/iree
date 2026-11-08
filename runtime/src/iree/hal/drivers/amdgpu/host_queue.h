@@ -231,8 +231,9 @@ typedef struct iree_hal_amdgpu_host_queue_t {
   //
   // Wait-resolution fast-path contract:
   //   - Same-queue signal-before-wait is elided directly from the semaphore's
-  //     last_signal cache when the cached producer axis matches queue->axis
-  //     under this strategy's current all-BARRIER AQL policy.
+  //     last_signal cache when the cached producer tracker and axis match
+  //     queue->frontier_tracker and queue->axis under this strategy's current
+  //     all-BARRIER AQL policy.
   //   - Local cross-queue waits use one producer epoch barrier when the
   //     semaphore cache marks that producer frontier as exact and this queue's
   //     frontier does not already dominate that producer axis/epoch.

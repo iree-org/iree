@@ -215,11 +215,13 @@ bool iree_hal_amdgpu_logical_device_should_record_profile_memory_events(
 
 // Looks up the producer queue state needed for host-side epoch observation.
 //
-// Returns false if |axis| is not a local host queue axis registered in this
-// logical device's epoch table. The returned pointers are borrowed and valid
-// only while the logical device and its queues remain live.
+// Returns false if |tracker| is not this logical device's tracker or |axis| is
+// not a local host queue axis registered in this logical device's epoch table.
+// The returned pointers are borrowed and valid only while the logical device
+// and its queues remain live.
 bool iree_hal_amdgpu_logical_device_lookup_host_queue_epoch_wait(
-    iree_hal_amdgpu_logical_device_t* logical_device, iree_async_axis_t axis,
+    iree_hal_amdgpu_logical_device_t* logical_device,
+    iree_async_frontier_tracker_t* tracker, iree_async_axis_t axis,
     iree_hal_amdgpu_host_queue_epoch_wait_t* out_wait_state);
 
 // Returns true when the active profile capture should emit heavy dispatch
