@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "iree/base/internal/arena.h"
+#include "iree/hal/drivers/vulkan/barrier_masks.h"
 #include "iree/hal/drivers/vulkan/buffer.h"
 #include "iree/hal/drivers/vulkan/executable.h"
 #include "iree/hal/drivers/vulkan/sparse_buffer.h"
@@ -1802,34 +1803,6 @@ static iree_status_t iree_hal_vulkan_command_buffer_record_copy_native(
       IREE_SV("copy source"), copy_buffer->target_ref, IREE_SV("copy target"));
 }
 
-static VkPipelineStageFlags2
-iree_hal_vulkan_pipeline_stage_mask_from_hal_execution_stage(
-    iree_hal_execution_stage_t stage_mask, bool has_memory_visibility) {
-  VkPipelineStageFlags2 pipeline_stage_mask = 0;
-  if (iree_any_bit_set(stage_mask, IREE_HAL_EXECUTION_STAGE_COMMAND_PROCESS)) {
-    pipeline_stage_mask |= VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-  }
-  if (iree_any_bit_set(stage_mask, IREE_HAL_EXECUTION_STAGE_DISPATCH)) {
-    pipeline_stage_mask |= VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-  }
-  if (iree_any_bit_set(stage_mask, IREE_HAL_EXECUTION_STAGE_TRANSFER)) {
-    pipeline_stage_mask |= VK_PIPELINE_STAGE_2_TRANSFER_BIT;
-  }
-  if (iree_any_bit_set(stage_mask, IREE_HAL_EXECUTION_STAGE_HOST)) {
-    pipeline_stage_mask |= VK_PIPELINE_STAGE_2_HOST_BIT;
-  }
-  if (pipeline_stage_mask) return pipeline_stage_mask;
-
-  if (has_memory_visibility) return VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-  if (iree_any_bit_set(stage_mask, IREE_HAL_EXECUTION_STAGE_COMMAND_ISSUE)) {
-    return VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT;
-  }
-  if (iree_any_bit_set(stage_mask, IREE_HAL_EXECUTION_STAGE_COMMAND_RETIRE)) {
-    return VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT;
-  }
-  return VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-}
-
 static void iree_hal_vulkan_command_buffer_record_execution_barrier_native(
     const iree_hal_vulkan_device_syms_t* syms,
     VkCommandBuffer native_command_buffer,
@@ -1841,19 +1814,9 @@ static void iree_hal_vulkan_command_buffer_record_execution_barrier_native(
   const bool has_memory_visibility =
       execution_barrier->memory_barrier_count != 0 ||
       execution_barrier->buffer_barrier_count != 0;
-  VkMemoryBarrier2 memory_barrier = {
-      .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
-      .srcStageMask =
-          iree_hal_vulkan_pipeline_stage_mask_from_hal_execution_stage(
-              execution_barrier->source_stage_mask, has_memory_visibility),
-      .srcAccessMask = has_memory_visibility ? VK_ACCESS_2_MEMORY_WRITE_BIT : 0,
-      .dstStageMask =
-          iree_hal_vulkan_pipeline_stage_mask_from_hal_execution_stage(
-              execution_barrier->target_stage_mask, has_memory_visibility),
-      .dstAccessMask = has_memory_visibility ? VK_ACCESS_2_MEMORY_READ_BIT |
-                                                   VK_ACCESS_2_MEMORY_WRITE_BIT
-                                             : 0,
-  };
+  VkMemoryBarrier2 memory_barrier = iree_hal_vulkan_memory_barrier_from_hal(
+      execution_barrier->source_stage_mask,
+      execution_barrier->target_stage_mask, has_memory_visibility);
   VkDependencyInfo dependency_info = {
       .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
       .memoryBarrierCount = 1,

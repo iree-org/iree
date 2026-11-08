@@ -31,3 +31,31 @@ iree_runtime_cc_test(
         "//runtime/src/iree/testing:gtest_main",
     ],
 )
+
+iree_runtime_cc_test(
+    name = "barrier_masks_test",
+    srcs = ["barrier_masks_test.cc"],
+    deps = [
+        "//runtime/src/iree/hal/drivers/vulkan:barrier_masks",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)
+
+iree_runtime_cc_test(
+    name = "allocator_reservation_test",
+    srcs = ["allocator_reservation_test.cc"],
+    tags = [
+        "driver=vulkan",
+        "requires-gpu-vulkan",
+    ],
+    deps = [
+        "//runtime/src/iree/async/util:proactor_pool",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/base/threading",
+        "//runtime/src/iree/hal",
+        "//runtime/src/iree/hal/drivers/vulkan/registration",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)

@@ -30,4 +30,33 @@ iree_cc_test(
     "requires-gpu-vulkan"
 )
 
+iree_cc_test(
+  NAME
+    barrier_masks_test
+  SRCS
+    "barrier_masks_test.cc"
+  DEPS
+    iree::hal::drivers::vulkan::barrier_masks
+    iree::testing::gtest
+    iree::testing::gtest_main
+)
+
+iree_cc_test(
+  NAME
+    allocator_reservation_test
+  SRCS
+    "allocator_reservation_test.cc"
+  DEPS
+    iree::async::util::proactor_pool
+    iree::base
+    iree::base::threading
+    iree::hal
+    iree::hal::drivers::vulkan::registration
+    iree::testing::gtest
+    iree::testing::gtest_main
+  LABELS
+    "driver=vulkan"
+    "requires-gpu-vulkan"
+)
+
 ### BAZEL_TO_CMAKE_PRESERVES_ALL_CONTENT_BELOW_THIS_LINE ###

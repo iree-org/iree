@@ -173,6 +173,20 @@ iree_cc_test(
 
 iree_cc_library(
   NAME
+    barrier_masks
+  HDRS
+    "barrier_masks.h"
+  SRCS
+    "barrier_masks.c"
+  DEPS
+    iree::base
+    iree::hal
+    iree::hal::drivers::vulkan::util::libvulkan
+  PUBLIC
+)
+
+iree_cc_library(
+  NAME
     vulkan
   SRCS
     "allocator.c"
@@ -215,6 +229,7 @@ iree_cc_library(
     "syms.h"
   DEPS
     ::api
+    ::barrier_masks
     Vulkan::Headers
     iree::async
     iree::async::util::proactor_pool

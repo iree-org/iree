@@ -365,6 +365,16 @@ typedef enum iree_hal_vulkan_dispatch_abi_bits_t {
   // No executable dispatch ABIs are enabled.
   IREE_HAL_VULKAN_DISPATCH_ABI_NONE = 0u,
   // Descriptor-set based storage-buffer dispatch ABI.
+  //
+  // An executable may declare that its shader accesses a binding in units
+  // wider than a byte (for example 4-byte words without 8-bit storage);
+  // bindings without that declaration, including all of an older executable's,
+  // keep byte-exact ranges. A binding with a wider unit touches whole units.
+  // Its range owns only its declared bytes, plus the allocation's tail when the
+  // range reaches the end of a whole allocation. A range that ends inside a
+  // unit before the end of its buffer must include the padding it reserves; a
+  // subspan view must itself cover the unit its range ends in. Otherwise the
+  // dispatch fails with OUT_OF_RANGE naming the bytes it needs and owns.
   IREE_HAL_VULKAN_DISPATCH_ABI_DESCRIPTOR = 1u << 0,
   // Buffer-device-address based storage-buffer dispatch ABI.
   IREE_HAL_VULKAN_DISPATCH_ABI_BDA = 1u << 1,

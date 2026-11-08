@@ -160,6 +160,17 @@ iree_runtime_cc_test(
 )
 
 iree_runtime_cc_library(
+    name = "barrier_masks",
+    srcs = ["barrier_masks.c"],
+    hdrs = ["barrier_masks.h"],
+    deps = [
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/hal",
+        "//runtime/src/iree/hal/drivers/vulkan/util:libvulkan",
+    ],
+)
+
+iree_runtime_cc_library(
     name = "vulkan",
     srcs = [
         "allocator.c",
@@ -203,6 +214,7 @@ iree_runtime_cc_library(
     ],
     deps = [
         ":api",
+        ":barrier_masks",
         "//runtime/src/iree/async",
         "//runtime/src/iree/async/util:proactor_pool",
         "//runtime/src/iree/base",
