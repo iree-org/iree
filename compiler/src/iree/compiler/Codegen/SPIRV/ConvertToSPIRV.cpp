@@ -74,6 +74,41 @@ namespace mlir::iree_compiler {
 
 namespace {
 
+// Unpack word vectors before widening emulated i16 lanes. A SPIR-V bitcast
+// cannot change the total bit count after i16 lanes have become i32 lanes:
+//   vector.bitcast %words : vector<Nxi32> to vector<2Nxi16>
+// -> shuffle [0, 0, 1, 1, ...], shrui [0, 16, 0, 16, ...], trunci to i16.
+struct UnpackHalfWordBitcasts final : OpRewritePattern<vector::BitCastOp> {
+  using Base::Base;
+
+  LogicalResult matchAndRewrite(vector::BitCastOp op,
+                                PatternRewriter &rewriter) const override {
+    VectorType sourceType = op.getSourceVectorType();
+    VectorType resultType = op.getResultVectorType();
+    if (sourceType.getRank() != 1 || sourceType.isScalable() ||
+        resultType.isScalable() ||
+        !sourceType.getElementType().isSignlessInteger(32) ||
+        !resultType.getElementType().isSignlessInteger(16)) {
+      return rewriter.notifyMatchFailure(op, "requires fixed i32 to i16 lanes");
+    }
+    SmallVector<int64_t> indices;
+    SmallVector<int32_t> shifts;
+    for (int64_t i = 0; i < resultType.getNumElements(); ++i) {
+      indices.push_back(i / 2);
+      shifts.push_back((i % 2) * 16);
+    }
+    Location loc = op.getLoc();
+    Value words = vector::ShuffleOp::create(rewriter, loc, op.getSource(),
+                                            op.getSource(), indices);
+    auto wideType = resultType.clone(rewriter.getI32Type());
+    Value shift = arith::ConstantOp::create(
+        rewriter, loc, wideType, DenseIntElementsAttr::get(wideType, shifts));
+    Value halves = arith::ShRUIOp::create(rewriter, loc, words, shift);
+    rewriter.replaceOpWithNewOp<arith::TruncIOp>(op, resultType, halves);
+    return success();
+  }
+};
+
 // Packed subword stores require word atomics on physical buffer pointers.
 // UniformMemory covers physical storage buffers as well as descriptor buffers.
 struct ConvertPhysicalWordAtomic final
@@ -808,7 +843,8 @@ static LogicalResult setEntryPointABIs(ModuleOp moduleOp) {
 // 32 bits every operation whose result depends on the logical integer width.
 // Ceil and floor divisions are expanded first: the widening patterns handle
 // the divisions, remainders and comparisons the expansion produces, but not
-// the ceil and floor division ops themselves. Bit counts on any integer
+// the ceil and floor division ops themselves. Vector bitcasts of emulated
+// 16-bit words are unpacked into their halves. Bit counts on any integer
 // narrower than 32 bits are also computed at 32 bits, because shader bit-count
 // instructions require 32-bit operands even when the narrow type is native.
 static LogicalResult
@@ -826,7 +862,11 @@ widenEmulatedNarrowIntegerOps(ModuleOp moduleOp,
     auto integer = dyn_cast<IntegerType>(getElementTypeOrSelf(type));
     return integer && integer.getWidth() < 32;
   };
-  RewritePatternSet narrowPatterns(moduleOp.getContext());
+  MLIRContext *context = moduleOp.getContext();
+  RewritePatternSet narrowPatterns(context);
+  if (isEmulated(IntegerType::get(context, 16))) {
+    narrowPatterns.add<UnpackHalfWordBitcasts>(context);
+  }
   arith::populateCeilFloorDivExpandOpsPatterns(narrowPatterns);
   populateWidenNarrowIntegerHighBitOpPatterns(narrowPatterns, 32, isEmulated);
   populateWidenNarrowIntegerBitCountPatterns(narrowPatterns, 32,

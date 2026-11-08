@@ -115,6 +115,10 @@ ALL_SRCS = enforce_glob(
         "select_and_scatter_general_f64_precision.mlir",
         "buffer_custom_calls_f64_precision.mlir",
         "float_conversion_remainder.mlir",
+        "maximum_minimum_nan.mlir",
+        "min_max_finite.mlir",
+        "sort_stability.mlir",
+        "sign_f64.mlir",
     ],
 )
 
@@ -257,6 +261,10 @@ iree_check_single_backend_test_suite(
             "exponential_fp16.mlir",
             "scatter_general.mlir",
             "scatter_general_complex.mlir",
+            "maximum_minimum_nan.mlir",
+            "min_max_finite.mlir",
+            "sort_stability.mlir",
+            "sign_f64.mlir",
         ],
     ),
     compiler_flags = [
@@ -410,6 +418,10 @@ iree_check_single_backend_test_suite(
             "exponential_fp16.mlir",
             "scatter_general.mlir",
             "scatter_general_complex.mlir",
+            "maximum_minimum_nan.mlir",
+            "min_max_finite.mlir",
+            "sort_stability.mlir",
+            "sign_f64.mlir",
         ],
     ),
     compiler_flags = [
@@ -597,6 +609,10 @@ iree_check_single_backend_test_suite(
             "float_conversion_remainder.mlir",
             "scatter_general.mlir",
             "scatter_general_complex.mlir",
+            "maximum_minimum_nan.mlir",
+            "min_max_finite.mlir",
+            "sort_stability.mlir",
+            "sign_f64.mlir",
         ],
     ),
     driver = "metal",
@@ -727,4 +743,50 @@ iree_check_single_backend_test_suite(
     driver = "local-sync",
     tags = ["nowasm"],
     target_backend = "llvm-cpu",
+)
+
+iree_check_single_backend_test_suite(
+    name = "check_llvm-cpu_local-task_sort_stability",
+    srcs = ["sort_stability.mlir"],
+    compiler_flags = ["--iree-llvmcpu-target-cpu=generic"],
+    driver = "local-task",
+    tags = ["nowasm"],
+    target_backend = "llvm-cpu",
+)
+
+iree_check_single_backend_test_suite(
+    name = "check_llvm-cpu_local-task_sign_f64",
+    srcs = ["sign_f64.mlir"],
+    compiler_flags = [
+        "--iree-llvmcpu-target-cpu=generic",
+        "--iree-input-demote-f64-to-f32=false",
+    ],
+    driver = "local-task",
+    tags = ["nowasm"],
+    target_backend = "llvm-cpu",
+)
+
+iree_check_single_backend_test_suite(
+    name = "check_rocm_hip_stream_sign_f64",
+    srcs = ["sign_f64.mlir"],
+    compiler_flags = ["--iree-input-demote-f64-to-f32=false"],
+    driver = "hip",
+    runner_args = [
+        "--hip_use_streams=true",
+    ],
+    target_backend = "rocm",
+)
+
+iree_check_single_backend_test_suite(
+    name = "check_vmvx_local-task_min_max_finite",
+    srcs = ["min_max_finite.mlir"],
+    driver = "local-task",
+    target_backend = "vmvx",
+)
+
+iree_check_single_backend_test_suite(
+    name = "check_vmvx_local-task_maximum_minimum_nan",
+    srcs = ["maximum_minimum_nan.mlir"],
+    driver = "local-task",
+    target_backend = "vmvx",
 )

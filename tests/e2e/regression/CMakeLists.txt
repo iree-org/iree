@@ -59,6 +59,7 @@ iree_check_single_backend_test_suite(
     "i1_inlined_constant.mlir"
     "layernorm.mlir"
     "linalg_ops.mlir"
+    "narrow_integer_operands.mlir"
     "pack_pad_transpose_1x9_into_2x1x8x4_issue_12546.mlir"
     "reduction_broadcast_elementwise.mlir"
     "scalar_computation.mlir"
@@ -122,9 +123,11 @@ iree_check_single_backend_test_suite(
     check_regression_vmvx
   SRCS
     "check_dynamic_if.mlir"
+    "f16_storage.mlir"
     "i1_inlined_constant.mlir"
     "layernorm.mlir"
     "linalg_ops.mlir"
+    "narrow_integer_operands.mlir"
     "narrow_tensor_tails.mlir"
     "reduction_broadcast_elementwise.mlir"
     "scalar_computation.mlir"
@@ -169,6 +172,7 @@ iree_check_single_backend_test_suite(
     check_regression_vulkan-spirv
   SRCS
     "check_dynamic_if.mlir"
+    "f16_storage.mlir"
     "i1_inlined_constant.mlir"
     "linalg_ops.mlir"
     "narrow_tensor_tails.mlir"

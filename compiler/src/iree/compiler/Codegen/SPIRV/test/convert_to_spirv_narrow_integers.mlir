@@ -107,3 +107,71 @@ hal.executable private @subbyte_add_to_native_i8 {
     }
   }
 }
+
+// -----
+
+// Packed half stores extract individual lanes before widening them.
+#layout = #hal.pipeline.layout<constants = 2, bindings = [#hal.pipeline.binding<storage_buffer>]>
+hal.executable private @emulated_half_word_bitcast {
+  hal.executable.variant @vulkan target(<"vulkan-spirv", "vulkan-spirv-fb">) {
+    hal.executable.export public @emulated_half_word_bitcast layout(#layout) <workgroup_size = [32: index, 1: index, 1: index]>
+    builtin.module attributes {spirv.target_env = #spirv.target_env<#spirv.vce<v1.3, [Shader], []>, #spirv.resource_limits<>>} {
+      // CHECK-LABEL: spirv.func @emulated_half_word_bitcast()
+      // CHECK-DAG: %[[SHIFTS:.+]] = spirv.Constant dense<[0, 16, 0, 16]> : vector<4xi32>
+      // CHECK: %[[WORDS:.+]] = spirv.VectorShuffle {{.*}}[0 : i32, 0 : i32, 1 : i32, 1 : i32]
+      // CHECK: %[[SHIFTED:.+]] = spirv.ShiftRightLogical %[[WORDS]], %[[SHIFTS]] : vector<4xi32>, vector<4xi32>
+      // CHECK: %[[MASK:.+]] = spirv.Constant dense<65535> : vector<4xi32>
+      // CHECK: %[[HALVES:.+]] = spirv.BitwiseAnd %[[SHIFTED]], %[[MASK]] : vector<4xi32>
+      // CHECK: spirv.CompositeExtract %[[HALVES]][0 : i32]
+      // CHECK: spirv.CompositeExtract %[[HALVES]][3 : i32]
+      func.func @emulated_half_word_bitcast() {
+        %a = hal.interface.constant.load layout(#layout) ordinal(0) : i32
+        %b = hal.interface.constant.load layout(#layout) ordinal(1) : i32
+        %words = vector.from_elements %a, %b : vector<2xi32>
+        %halves = vector.bitcast %words : vector<2xi32> to vector<4xi16>
+        %lo = vector.extract %halves[0] : i16 from vector<4xi16>
+        %hi = vector.extract %halves[3] : i16 from vector<4xi16>
+        %lo32 = arith.extui %lo : i16 to i32
+        %hi32 = arith.extui %hi : i16 to i32
+        %c0 = arith.constant 0 : index
+        %c1 = arith.constant 1 : index
+        %out = hal.interface.binding.subspan layout(#layout) binding(0) : memref<2xi32, #spirv.storage_class<StorageBuffer>>
+        memref.store %lo32, %out[%c0] : memref<2xi32, #spirv.storage_class<StorageBuffer>>
+        memref.store %hi32, %out[%c1] : memref<2xi32, #spirv.storage_class<StorageBuffer>>
+        return
+      }
+    }
+  }
+}
+
+// -----
+
+// Packed half stores extract individual lanes before widening them.
+#layout = #hal.pipeline.layout<constants = 2, bindings = [#hal.pipeline.binding<storage_buffer>]>
+hal.executable private @native_half_word_bitcast {
+  hal.executable.variant @vulkan target(<"vulkan-spirv", "vulkan-spirv-fb">) {
+    hal.executable.export public @native_half_word_bitcast layout(#layout) <workgroup_size = [32: index, 1: index, 1: index]>
+    builtin.module attributes {spirv.target_env = #spirv.target_env<#spirv.vce<v1.3, [Shader, Int16], []>, #spirv.resource_limits<>>} {
+      // CHECK-LABEL: spirv.func @native_half_word_bitcast()
+      // CHECK: %[[HALVES:.+]] = spirv.Bitcast %{{.+}} : vector<2xi32> to vector<4xi16>
+      // CHECK: spirv.CompositeExtract %[[HALVES]][0 : i32]
+      // CHECK: spirv.CompositeExtract %[[HALVES]][3 : i32]
+      func.func @native_half_word_bitcast() {
+        %a = hal.interface.constant.load layout(#layout) ordinal(0) : i32
+        %b = hal.interface.constant.load layout(#layout) ordinal(1) : i32
+        %words = vector.from_elements %a, %b : vector<2xi32>
+        %halves = vector.bitcast %words : vector<2xi32> to vector<4xi16>
+        %lo = vector.extract %halves[0] : i16 from vector<4xi16>
+        %hi = vector.extract %halves[3] : i16 from vector<4xi16>
+        %lo32 = arith.extui %lo : i16 to i32
+        %hi32 = arith.extui %hi : i16 to i32
+        %c0 = arith.constant 0 : index
+        %c1 = arith.constant 1 : index
+        %out = hal.interface.binding.subspan layout(#layout) binding(0) : memref<2xi32, #spirv.storage_class<StorageBuffer>>
+        memref.store %lo32, %out[%c0] : memref<2xi32, #spirv.storage_class<StorageBuffer>>
+        memref.store %hi32, %out[%c1] : memref<2xi32, #spirv.storage_class<StorageBuffer>>
+        return
+      }
+    }
+  }
+}

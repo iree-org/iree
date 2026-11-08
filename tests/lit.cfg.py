@@ -23,8 +23,13 @@ config.test_format = lit.formats.ShTest()
 # Note: env vars are case-insensitive on Windows, so check matches carefully.
 #     https://stackoverflow.com/q/7797269
 passthrough_env_vars = [
-    # The Vulkan loader uses this
+    # The Vulkan loader uses these
     "VK_ICD_FILENAMES",
+    "VK_DRIVER_FILES",
+    # A GPU simulator preloads its runtime and finds its session through these.
+    "LD_PRELOAD",
+    "HSA_ENABLE_SDMA",
+    "HSA_NO_SCRATCH_RECLAIM",
     # WindowsLinkerTool uses these from vcvarsall
     "VCTOOLSINSTALLDIR",
     "UNIVERSALCRTSDKDIR",
@@ -34,7 +39,7 @@ config.environment.update(
     {
         k: v
         for k, v in os.environ.items()
-        if k.startswith("IREE_") or k in passthrough_env_vars
+        if k.startswith(("IREE_", "MIRAGE_", "ROCJITSU_")) or k in passthrough_env_vars
     }
 )
 
