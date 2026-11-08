@@ -15,3 +15,21 @@ func.func @remainder_f64(%lhs: tensor<4xf64>, %rhs: tensor<4xf64>) -> tensor<4xf
   %result = arith.remf %lhs, %rhs : tensor<4xf64>
   return %result : tensor<4xf64>
 }
+
+// -----
+
+// Affine quantisation uses numeric extrema to clamp NaNs before conversion.
+// Scalar Wasm lowers these operations to fmaxf and fminf.
+// CHECK-LABEL: vm.func private @maximum_number_f32
+func.func @maximum_number_f32(%lhs: tensor<4xf32>, %rhs: tensor<4xf32>) -> tensor<4xf32> {
+  %result = arith.maxnumf %lhs, %rhs : tensor<4xf32>
+  return %result : tensor<4xf32>
+}
+
+// -----
+
+// CHECK-LABEL: vm.func private @minimum_number_f32
+func.func @minimum_number_f32(%lhs: tensor<4xf32>, %rhs: tensor<4xf32>) -> tensor<4xf32> {
+  %result = arith.minnumf %lhs, %rhs : tensor<4xf32>
+  return %result : tensor<4xf32>
+}

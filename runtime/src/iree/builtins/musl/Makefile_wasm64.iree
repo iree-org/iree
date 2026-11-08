@@ -12,6 +12,8 @@ IREE_BASE_SRCS = $(addprefix $(srcdir)/, \
 	src/math/ceilf.c \
 	src/math/floorf.c \
 	src/math/fmaf.c \
+	src/math/fmaxf.c \
+	src/math/fminf.c \
 	src/math/fmodf.c \
 	src/math/fmod.c \
 	src/math/frexpf.c \
