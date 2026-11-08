@@ -19,6 +19,8 @@ iree_lit_test_suite(
     "comparison_ops.mlir"
     "constant_ops.mlir"
     "conversion_ops.mlir"
+    "float_truncation.mlir"
+    "float_truncation_invalid.mlir"
     "reject_narrow_float_arithmetic.mlir"
   TOOLS
     FileCheck

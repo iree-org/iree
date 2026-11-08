@@ -712,6 +712,41 @@ struct ExtendFOpConversion : OpConversionPattern<arith::ExtFOp> {
   }
 };
 
+struct TruncateFOpConversion final : OpConversionPattern<arith::TruncFOp> {
+  using Base::Base;
+  LogicalResult
+  matchAndRewrite(arith::TruncFOp srcOp, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto srcType = dyn_cast_if_present<FloatType>(srcOp.getIn().getType());
+    auto resultType = dyn_cast_if_present<FloatType>(srcOp.getType());
+    if (!srcType || !resultType || !srcType.isF64() || !resultType.isF32()) {
+      return rewriter.notifyMatchFailure(srcOp,
+                                         "unsupported truncf conversion");
+    }
+    auto roundingMode = srcOp.getRoundingModeAttr();
+    if (roundingMode &&
+        roundingMode.getValue() != arith::RoundingMode::to_nearest_even) {
+      return rewriter.notifyMatchFailure(srcOp,
+                                         "unsupported truncf rounding mode");
+    }
+
+    auto dstType = getTypeConverter()->convertType(resultType);
+    if (!dstType || !dstType.isF32()) {
+      return rewriter.notifyMatchFailure(srcOp, "unsupported result type");
+    }
+    Value input = adaptor.getIn();
+    if (input.getType().isF32()) {
+      rewriter.replaceOp(srcOp, input);
+      return success();
+    }
+    if (!input.getType().isF64()) {
+      return rewriter.notifyMatchFailure(srcOp, "unsupported input type");
+    }
+    rewriter.replaceOpWithNewOp<IREE::VM::TruncF64F32Op>(srcOp, dstType, input);
+    return success();
+  }
+};
+
 struct SIToFPOpConversion final : OpConversionPattern<arith::SIToFPOp> {
   using Base::Base;
   LogicalResult
@@ -1008,8 +1043,8 @@ void populateArithToVMPatterns(MLIRContext *context,
   patterns.insert<IndexCastOpConversion<arith::IndexCastOp, arith::ExtSIOp>,
                   IndexCastOpConversion<arith::IndexCastUIOp, arith::ExtUIOp>,
                   ZeroExtendIOpConversion, SignExtendIOpConversion,
-                  ExtendFOpConversion, TruncateIOpConversion>(typeConverter,
-                                                              context);
+                  ExtendFOpConversion, TruncateFOpConversion,
+                  TruncateIOpConversion>(typeConverter, context);
 
   // Integer arithmetic ops.
   patterns

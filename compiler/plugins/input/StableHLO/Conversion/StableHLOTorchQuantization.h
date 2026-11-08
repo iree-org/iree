@@ -39,6 +39,8 @@ class TargetRegistry;
 // This portable scalar profile does not promise all eager backend edge cases.
 // The input pipeline rejects f32 demotion for recognized schemas, and f64
 // demotion where a chooser, reciprocal or per-channel product needs f64.
+// Retained host scalar checks and chooser arithmetic also require the VM f64
+// target extension (--iree-vm-target-extension-f64) for VM compilation.
 //
 // PT2E's dequantization range arguments are only retained as semantic range
 // information when the input range is proven. They do not constrain arbitrary

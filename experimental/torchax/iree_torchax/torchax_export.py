@@ -51,6 +51,7 @@ from iree.compiler import ir
 from iree.compiler.dialects import func as func_d
 from iree.compiler.dialects import util
 from iree_torchax import _torchax_registry
+from iree_torchax import torchax_quantization
 
 __all__ = [
     "JaxProgram",
@@ -222,6 +223,10 @@ def _decompositions(entries):
 
 def _to_jax(value):
     def leaf(item):
+        # Quantized storage and parameters must reach their consuming handler
+        # together; treating this wrapper as a plain JAX tensor loses them.
+        if isinstance(item, torchax_quantization.QuantizedTensor):
+            return item
         if isinstance(item, torchax.tensor.Tensor):
             return item.jax()
         return item

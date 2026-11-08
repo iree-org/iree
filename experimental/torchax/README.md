@@ -70,6 +70,50 @@ The pinned JAX version cannot execute some symbolic composite artifacts through
 signatures. This also affects upstream `jax.lax.composite`. Compile these
 artifacts with IREE; direct concrete JAX calls remain available.
 
+## Quantization
+
+Exports install eager Torch quantization and the PT2E `quantized_decomposed`
+composites on their own Torchax environment. `iree_torchax.QuantizedTensor`
+keeps the packed integer payload, scale, zero point and channel axis together.
+Only `dequantize()` and `int_repr()` consume that wrapper; ordinary tensor
+arithmetic rejects it. Return one of those ordinary tensors from an export.
+Other composite consumers can inline the emitted reference decomposition.
+
+The eager version-1 `fbgemm_scalar_f32_v1` profile takes f32 data and finite,
+positive scales that remain finite and positive in f32. Integer zero points
+must fit the storage grid. It rounds ties to even before adding the zero point,
+saturates at the exact integer bounds, and maps NaN to the storage minimum.
+Dequantization subtracts integer codes and zero points before conversion;
+per-tensor arithmetic uses f32 and per-channel multiplication uses f64 before
+rounding to f32. Dynamic inputs must be nonempty and finite. Reduced range
+selects parameters without narrowing the payload saturation range. These
+portable semantics do not promise every native backend's overflow or SIMD
+edge behaviour. PT2E overloads carry their own arithmetic and retain reference
+fallback when the compiler cannot prove their specialization requirements.
+
+Preserve f64 when compiling dynamic quantization, runtime-double reciprocals or
+f64 per-channel arithmetic:
+
+```sh
+iree-compile model.mlir --iree-input-type=stablehlo \
+  --iree-input-demote-f64-to-f32=false --iree-vm-target-extension-f64 \
+  --iree-hal-target-backends=llvm-cpu \
+  -o model.vmfb
+```
+
+The VM f64 extension is needed for scalar parameter checks and the dynamic
+chooser when their f64 arithmetic remains on the host. Choose the target backend
+appropriate to the deployment. The input pipeline
+rejects conflicting f64 demotion for recognized profiles and rejects f32 to f16
+demotion for their f32 arithmetic. The quantization tests preserve precision
+explicitly and compare integer outputs and supported floating results by bits.
+Local CPU probes do not establish support across the CI target matrix.
+
+PT2E runtime rejection of zero tensor scales, tensor bounds outside the storage
+range and NaNs in grouped quantization remains incomplete in the exporter.
+These error paths need compiled rejection tests and repairs before quantization
+conformance can be claimed; passing numerical tests does not cover them.
+
 ## Tests
 
 From the repository root, with the package installed:

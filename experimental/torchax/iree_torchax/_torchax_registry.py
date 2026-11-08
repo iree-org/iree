@@ -25,19 +25,52 @@ import torch
 COMPOSITE = "composite"
 DECOMPOSITION = "decomposition"
 
-_BUILTINS = {"iree.attention": "iree_torchax.torchax_attention"}
+_BUILTINS = {
+    "iree.attention": "iree_torchax.torchax_attention",
+    "iree.quantization": "iree_torchax.torchax_quantization",
+}
 
 
 @functools.cache
 def _builtin_keys():
-    """The torch keys reserved by the built-in providers."""
-    return dict.fromkeys(
-        [
-            torch.nn.functional.scaled_dot_product_attention,
-            torch.ops.aten.scaled_dot_product_attention.default,
-        ],
-        "iree.attention",
-    )
+    """The torch keys of the built-ins, by provider. The family modules load
+    Torchax and JAX, so registration checks against these instead."""
+    import torch.ao.quantization.fx._decomposed  # noqa: F401
+
+    aten = torch.ops.aten
+    qd = torch.ops.quantized_decomposed
+    attention = [
+        torch.nn.functional.scaled_dot_product_attention,
+        aten.scaled_dot_product_attention.default,
+    ]
+    quantization = [
+        aten.quantize_per_tensor.default,
+        aten.quantize_per_tensor.tensor_qparams,
+        aten.quantize_per_channel.default,
+        aten.quantize_per_tensor_dynamic.default,
+        aten.dequantize.self,
+        aten.int_repr.default,
+        qd.quantize_per_tensor.default,
+        qd.quantize_per_tensor.tensor,
+        qd.quantize_per_tensor.tensor2,
+        qd.dequantize_per_tensor.default,
+        qd.dequantize_per_tensor.tensor,
+        qd.dequantize_per_tensor.tensor2,
+        qd.quantize_per_channel.default,
+        qd.dequantize_per_channel.default,
+        qd.choose_qparams.tensor,
+        qd.choose_qparams_symmetric.tensor,
+        qd.quantize_per_token.default,
+        qd.dequantize_per_token.default,
+        qd.quantize_per_channel_group.default,
+        qd.dequantize_per_channel_group.default,
+        qd.choose_qparams_per_token.default,
+        qd.choose_qparams_per_token_asymmetric.default,
+        qd.convert_element_type.no_fuse,
+    ]
+    keys = dict.fromkeys(attention, "iree.attention")
+    keys.update(dict.fromkeys(quantization, "iree.quantization"))
+    return keys
 
 
 @dataclasses.dataclass(frozen=True)

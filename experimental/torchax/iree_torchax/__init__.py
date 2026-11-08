@@ -7,7 +7,8 @@
 
     import iree_torchax
 
-Plugins register composites and decompositions per operation. Importing this
+IREE's composites are scaled dot-product attention, torch's eager quantization
+operations and the PT2E `quantized_decomposed` operations. Importing this
 module loads neither Torchax nor JAX and changes no Torch or Torchax state;
 the exporters and the names that need Torchax load it on first access. Each
 export installs the composites on the environment it builds for itself, and
@@ -15,8 +16,8 @@ export installs the composites on the environment it builds for itself, and
 
 The import traces, exports and compiles nothing. Torchax 0.0.14 renames Torch's
 private-use backend when it loads, after which a strict `torch.export` in the
-same process fails. The first access to an exporter or `JaxProgram` loads Torchax and JAX,
-and their state stays for the life of
+same process fails. The first access to an exporter, `JaxProgram`, `PROFILE` or
+`QuantizedTensor` loads Torchax and JAX, and their state stays for the life of
 the process; `install(env)` changes `env`.
 
 A process that must keep Torch as it was runs the export in a process of its
@@ -41,7 +42,7 @@ The parent runs `export.py`, compiles `model.mlir` with
 does; `state.npz` holds the initial state it passes to the first call. The
 parent never imports Torchax. The child's Torch changes stay in the child; they
 are not undone. The in-process functions remain for callers that want live
-objects such as `JaxProgram`, with the limit above.
+objects such as `JaxProgram` and `QuantizedTensor`, with the limit above.
 
 Plugins extend the binding after importing it:
 
@@ -82,10 +83,14 @@ _LAZY = {
     "exported_program_to_stablehlo": "iree_torchax.torchax_export",
     "externalize_parameters": "iree_torchax.torchax_export",
     "save_parameters": "iree_torchax.torchax_export",
+    "PROFILE": "iree_torchax.torchax_quantization",
+    "QuantizedTensor": "iree_torchax.torchax_quantization",
 }
 
 __all__ = [
     "JaxProgram",
+    "PROFILE",
+    "QuantizedTensor",
     "composite",
     "exported_program_to_jax",
     "exported_program_to_stablehlo",
