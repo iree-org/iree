@@ -33,3 +33,13 @@ util.func public @nested_region_f16() -> (tensor<?xf16>) {
   } : tensor<?xf16>
   util.return %2 : tensor<?xf16>
 }
+
+// -----
+
+// The dense complex payload follows both converted component types.
+// CHECK-LABEL: util.func public @promote_complex_constant
+// CHECK: arith.constant dense<[(1.500000e+00,-2.500000e-01), (0.000000e+00,-0.000000e+00)]> : tensor<2xcomplex<f32>>
+util.func public @promote_complex_constant() -> tensor<2xcomplex<f16>> {
+  %value = arith.constant dense<[(1.5, -0.25), (0.0, -0.0)]> : tensor<2xcomplex<f16>>
+  util.return %value : tensor<2xcomplex<f16>>
+}

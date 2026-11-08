@@ -22,6 +22,7 @@ LogicalResult verifyAllOperationsAreLegal(Operation *op,
 
 // Returns |oldAttr| converted to its new type via |typeConverter|, if needed.
 // Floating-point values round to nearest, with ties to even.
+// Dense complex values convert both components and preserve splat storage.
 Attribute convertAttribute(Location loc, Attribute oldAttr,
                            const TypeConverter &typeConverter);
 

@@ -6,9 +6,14 @@
 
 #include "iree/compiler/Utils/ConversionUtils.h"
 
+#include "llvm/ADT/APFloat.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/FormatVariadic.h"
+#include "mlir/IR/BuiltinAttributes.h"
+#include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Operation.h"
+#include "mlir/Support/Complex.h"
 #include "mlir/Support/LLVM.h"
 #include "mlir/Transforms/DialectConversion.h"
 
@@ -52,6 +57,41 @@ LogicalResult verifyAllOperationsAreLegal(Operation *op,
   return failure();
 }
 
+// Dense complex attributes store pairs of floating-point components. Convert
+// the payload together with its element type, retaining a single splat value.
+// Returns null for attributes outside this conversion.
+static DenseElementsAttr convertComplexFloatElements(TypedAttr oldAttr,
+                                                     Type newType) {
+  auto denseAttr = dyn_cast<DenseElementsAttr>(oldAttr);
+  auto newShapedType = dyn_cast<ShapedType>(newType);
+  if (!denseAttr || !newShapedType) {
+    return {};
+  }
+  auto oldComplexType = dyn_cast<ComplexType>(denseAttr.getElementType());
+  auto newComplexType = dyn_cast<ComplexType>(newShapedType.getElementType());
+  if (!oldComplexType || !newComplexType ||
+      !isa<FloatType>(oldComplexType.getElementType()) ||
+      !isa<FloatType>(newComplexType.getElementType())) {
+    return {};
+  }
+  const auto &semantics =
+      cast<FloatType>(newComplexType.getElementType()).getFloatSemantics();
+  SmallVector<mlir::Complex<APFloat>> values;
+  values.reserve(denseAttr.isSplat() ? 1 : denseAttr.getNumElements());
+  for (auto value : denseAttr.getValues<mlir::Complex<APFloat>>()) {
+    APFloat real = value.real();
+    APFloat imag = value.imag();
+    bool losesInfo = false;
+    real.convert(semantics, APFloat::rmNearestTiesToEven, &losesInfo);
+    imag.convert(semantics, APFloat::rmNearestTiesToEven, &losesInfo);
+    values.emplace_back(std::move(real), std::move(imag));
+    if (denseAttr.isSplat()) {
+      break;
+    }
+  }
+  return DenseElementsAttr::get(newShapedType, ArrayRef(values));
+}
+
 Attribute convertAttribute(Location loc, Attribute oldAttr,
                            const TypeConverter &typeConverter) {
   // Type attributes get their nested type converted.
@@ -70,6 +110,10 @@ Attribute convertAttribute(Location loc, Attribute oldAttr,
   auto newType = typeConverter.convertType(oldType);
   if (oldType == newType) {
     return typedOldAttr;
+  }
+
+  if (auto complexAttr = convertComplexFloatElements(typedOldAttr, newType)) {
+    return complexAttr;
   }
 
   if (auto intAttr = dyn_cast<IntegerAttr>(typedOldAttr)) {

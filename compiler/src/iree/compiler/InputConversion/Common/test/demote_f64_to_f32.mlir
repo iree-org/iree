@@ -268,3 +268,43 @@ util.func public @round_splat_to_even() -> tensor<2xf64> {
   %value = arith.constant dense<1.000000178813934326171875> : tensor<2xf64>
   util.return %value : tensor<2xf64>
 }
+
+// -----
+
+// Convert both components, including halfway values with different even
+// neighbours. The complex element type and its payload must change together.
+// CHECK-LABEL: util.func public @round_complex_dense_to_even
+// CHECK: arith.constant dense<[(1.000000e+00,-1.00000024), (-1.00000024,1.000000e+00)]> : tensor<2xcomplex<f32>>
+util.func public @round_complex_dense_to_even() -> tensor<2xcomplex<f64>> {
+  %value = arith.constant dense<[(1.000000059604644775390625, -1.000000178813934326171875), (-1.000000178813934326171875, 1.000000059604644775390625)]> : tensor<2xcomplex<f64>>
+  util.return %value : tensor<2xcomplex<f64>>
+}
+
+// -----
+
+// A complex splat retains its shape and the imaginary component's signed zero.
+// CHECK-LABEL: util.func public @round_complex_splat_to_even
+// CHECK: arith.constant dense<(1.00000024,-0.000000e+00)> : tensor<2x3xcomplex<f32>>
+util.func public @round_complex_splat_to_even() -> tensor<2x3xcomplex<f64>> {
+  %value = arith.constant dense<(1.000000178813934326171875, -0.0)> : tensor<2x3xcomplex<f64>>
+  util.return %value : tensor<2x3xcomplex<f64>>
+}
+
+// -----
+
+// CHECK-LABEL: util.func public @empty_complex_constant
+// CHECK: arith.constant dense<> : tensor<0xcomplex<f32>>
+util.func public @empty_complex_constant() -> tensor<0xcomplex<f64>> {
+  %value = arith.constant dense<> : tensor<0xcomplex<f64>>
+  util.return %value : tensor<0xcomplex<f64>>
+}
+
+// -----
+
+// Special values use the component conversion, with no real/imaginary swap.
+// CHECK-LABEL: util.func public @complex_special_values
+// CHECK: arith.constant dense<[(0x7F800000,0x7FC00000), (0.000000e+00,-0.000000e+00)]> : tensor<2xcomplex<f32>>
+util.func public @complex_special_values() -> tensor<2xcomplex<f64>> {
+  %value = arith.constant dense<[(0x7FF0000000000000, 0x7FF8000000000000), (0.0, -0.0)]> : tensor<2xcomplex<f64>>
+  util.return %value : tensor<2xcomplex<f64>>
+}
