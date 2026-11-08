@@ -77,7 +77,8 @@ composites on their own Torchax environment. `iree_torchax.QuantizedTensor`
 keeps the packed integer payload, scale, zero point and channel axis together.
 Only `dequantize()` and `int_repr()` consume that wrapper; ordinary tensor
 arithmetic rejects it. Return one of those ordinary tensors from an export.
-Other composite consumers can inline the emitted reference decomposition.
+Other consumers can inline the arithmetic decomposition. Programs with runtime
+checks also require the assertion target described below.
 
 The eager version-1 `fbgemm_scalar_f32_v1` profile takes f32 data and finite,
 positive scales that remain finite and positive in f32. Integer zero points
@@ -109,10 +110,22 @@ demotion for their f32 arithmetic. The quantization tests preserve precision
 explicitly and compare integer outputs and supported floating results by bits.
 Local CPU probes do not establish support across the CI target matrix.
 
-PT2E runtime rejection of zero tensor scales, tensor bounds outside the storage
-range and NaNs in grouped quantization remains incomplete in the exporter.
-These error paths need compiled rejection tests and repairs before quantization
-conformance can be claimed; passing numerical tests does not cover them.
+PT2E tensor-scale, tensor-bound and grouped quantizers reject zero scales, lower
+bounds below the storage minimum, upper bounds above the storage maximum and NaN
+group inputs when run natively. Exports keep these checks as assertions separate
+from the arithmetic composite, so they survive specialization or reference
+fallback, including nested symbolic composites with unused results. IREE treats
+the exported program as trusted input: it assumes each asserted condition holds
+and emits no runtime check, so invalid data gives unspecified results. Floating
+bound comparisons that need f64 still reject conflicting input demotion.
+
+Native JAX execution uses I/O callbacks for these checks.
+`exported_program_to_stablehlo` exports `iree.torch.assert` calls without Python
+callbacks; use this API to obtain IREE artifacts. Consumers of exported MLIR
+need the registered assertion target as well as the arithmetic decomposition.
+Direct native JAX lowering retains its callback implementation. Tracing ordered
+effects inside a user composite requires token threading and is explicitly rejected by
+the current adapter. Full CI/provider conformance remains to be established.
 
 ## Tests
 

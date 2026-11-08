@@ -16,6 +16,15 @@ class TargetRegistry;
 // Unsupported schemas retain their reference decomposition. The torch.*
 // composites below require numerical_profile = "fbgemm_scalar_f32_v1".
 //
+// Also registers the side-effecting typed-FFI call iree.torch.assert. It takes
+// one unencoded rank-zero i1 tensor and has no results. Its backend_config is a
+// dictionary with exactly two fields: nonempty string message and boolean
+// requires_f64. It accepts no called computations, layout metadata or
+// additional attributes. A false predicate fails the invocation with
+// FailedPrecondition. requires_f64 is a precision requirement of the predicate
+// computation; the input pipeline diagnoses conflicting demotion before
+// lowering consumes it.
+//
 // Static quantizers take (f32 data, f64 scale, i64 zero_point) tensors and
 // return an integer payload. Per-tensor parameters are rank zero; per-channel
 // parameters are rank one with an integer axis attribute. Dequantize takes the

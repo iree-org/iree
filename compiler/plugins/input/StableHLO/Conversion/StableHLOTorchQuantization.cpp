@@ -955,6 +955,56 @@ static LogicalResult rewriteExporterDequantize(mlir::stablehlo::CompositeOp op,
   return success();
 }
 
+struct QuantizationAssertionSpec {
+  StringAttr message;
+  bool requiresF64;
+};
+
+// The producer emits one side-effecting scalar predicate check, with no
+// callbacks, layout changes, aliases or native backend configuration.
+static FailureOr<QuantizationAssertionSpec>
+matchQuantizationAssertion(mlir::stablehlo::CustomCallOp op) {
+  if (op.getCallTargetName() != "iree.torch.assert" ||
+      op.getApiVersion() !=
+          mlir::stablehlo::CustomCallApiVersion::API_VERSION_TYPED_FFI ||
+      !op.getHasSideEffect() || op.getInputs().size() != 1 ||
+      op.getNumResults() != 0 || !op->getDiscardableAttrs().empty() ||
+      !op.getCalledComputations().empty() || op.getOperandLayouts() ||
+      op.getResultLayouts() || op.getResultTilings()) {
+    return failure();
+  }
+  auto type = dyn_cast<RankedTensorType>(op.getInputs()[0].getType());
+  if (!type || type.getRank() != 0 || type.getEncoding() ||
+      !type.getElementType().isSignlessInteger(1)) {
+    return failure();
+  }
+  auto config =
+      dyn_cast_if_present<DictionaryAttr>(op.getBackendConfigOrDefault());
+  if (!config || config.size() != 2) {
+    return failure();
+  }
+  auto message = config.getAs<StringAttr>("message");
+  auto requiresF64 = config.getAs<BoolAttr>("requires_f64");
+  if (!message || message.empty() || !requiresF64) {
+    return failure();
+  }
+  return QuantizationAssertionSpec{message, requiresF64.getValue()};
+}
+
+// The assertion states a validity condition of the trusted input program.
+// Compilation assumes it holds and erases the check; only its f64 requirement
+// affects compilation, through the precision verification below.
+static LogicalResult
+rewriteQuantizationAssertion(mlir::stablehlo::CustomCallOp op,
+                             PatternRewriter &rewriter) {
+  if (failed(matchQuantizationAssertion(op))) {
+    return rewriter.notifyMatchFailure(op,
+                                       "unsupported Torch assertion schema");
+  }
+  rewriter.eraseOp(op);
+  return success();
+}
+
 enum class QuantizationPrecision { F32, F64 };
 
 static std::optional<QuantizationPrecision>
@@ -982,7 +1032,7 @@ getTorchQuantizationPrecisionRequirement(mlir::stablehlo::CompositeOp op) {
 }
 
 static std::optional<QuantizationPrecision>
-getQuantizationPrecisionRequirement(mlir::stablehlo::CompositeOp op) {
+getCompositeQuantizationPrecisionRequirement(mlir::stablehlo::CompositeOp op) {
   if (op.getVersion() != 1) {
     return std::nullopt;
   }
@@ -1026,32 +1076,45 @@ getQuantizationPrecisionRequirement(mlir::stablehlo::CompositeOp op) {
   return std::nullopt;
 }
 
+static std::optional<QuantizationPrecision>
+getQuantizationPrecisionRequirement(Operation *operation) {
+  if (auto composite = dyn_cast<mlir::stablehlo::CompositeOp>(operation)) {
+    return getCompositeQuantizationPrecisionRequirement(composite);
+  }
+  if (auto call = dyn_cast<mlir::stablehlo::CustomCallOp>(operation)) {
+    auto spec = matchQuantizationAssertion(call);
+    if (succeeded(spec) && spec->requiresF64) {
+      return QuantizationPrecision::F64;
+    }
+  }
+  return std::nullopt;
+}
+
 struct VerifyTorchQuantizationPrecisionPass final
     : impl::VerifyTorchQuantizationPrecisionPassBase<
           VerifyTorchQuantizationPrecisionPass> {
   using Base::Base;
 
   void runOnOperation() override {
-    WalkResult result =
-        getOperation().walk([this](mlir::stablehlo::CompositeOp op) {
-          auto precision = getQuantizationPrecisionRequirement(op);
-          if (!precision) {
-            return WalkResult::advance();
-          }
-          if (demoteF64ToF32 && *precision == QuantizationPrecision::F64) {
-            op.emitError(
-                "quantization profile requires f64 arithmetic; compile with "
-                "--iree-input-demote-f64-to-f32=false");
-            return WalkResult::interrupt();
-          }
-          if (demoteF32ToF16) {
-            op.emitError(
-                "quantization profile conflicts with f32 to f16 input "
-                "demotion; compile without --iree-input-demote-f32-to-f16");
-            return WalkResult::interrupt();
-          }
-          return WalkResult::advance();
-        });
+    WalkResult result = getOperation().walk([this](Operation *op) {
+      auto precision = getQuantizationPrecisionRequirement(op);
+      if (!precision) {
+        return WalkResult::advance();
+      }
+      if (demoteF64ToF32 && *precision == QuantizationPrecision::F64) {
+        op->emitError(
+            "quantization profile requires f64 arithmetic; compile with "
+            "--iree-input-demote-f64-to-f32=false");
+        return WalkResult::interrupt();
+      }
+      if (demoteF32ToF16) {
+        op->emitError(
+            "quantization profile conflicts with f32 to f16 input "
+            "demotion; compile without --iree-input-demote-f32-to-f16");
+        return WalkResult::interrupt();
+      }
+      return WalkResult::advance();
+    });
     if (result.wasInterrupted()) {
       signalPassFailure();
     }
@@ -1068,6 +1131,10 @@ populateTorchQuantizationTargetRegistry(TargetRegistry &registry) {
                 scf::SCFDialect, tensor::TensorDialect, IREE::Util::UtilDialect,
                 IREE::LinalgExt::IREELinalgExtDialect>();
   };
+  if (failed(registry.addCustomCall("iree.torch.assert",
+                                    rewriteQuantizationAssertion, dialects))) {
+    return failure();
+  }
   if (failed(registry.addComposite(
           "torch.quantize_per_tensor", 1,
           [](mlir::stablehlo::CompositeOp op, PatternRewriter &rewriter) {

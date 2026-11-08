@@ -17,6 +17,7 @@ import torchax
 
 from iree.compiler import tools
 from iree_torchax import torchax_quantization
+from iree_torchax._torchax_runtime_assert import export_checked
 
 from iree import runtime as iree_runtime
 
@@ -420,7 +421,7 @@ class TorchaxQuantizationTest(unittest.TestCase):
         expected = expected.numpy()
         weights, jax_fn = torchax.extract_jax(_Wrap(fn))
         args = (jax.numpy.asarray(data),)
-        module = jax.jit(jax_fn).lower(weights, args).as_text()
+        module = export_checked(jax.jit(jax_fn))(weights, args).mlir_module()
         for composite in composites:
             self.assertIn(f'stablehlo.composite "{composite}', module)
         if profile:
@@ -977,6 +978,281 @@ class QuantizationIntegrationTest(unittest.TestCase):
                 ),
                 jax.numpy.ones(2, jax.numpy.float32),
             )
+
+
+class PT2ERuntimeValidationTest(unittest.TestCase):
+    def _artifact(self, op, arguments):
+        import iree_torchax
+
+        model = _Called(op, arguments, {})
+        inputs = tuple(arguments[i] for i in model.tensors)
+        exported = torch.export.export(model, inputs)
+        _, artifact = iree_torchax.exported_program_to_stablehlo(exported)
+        module = artifact.mlir_module()
+        self.assertIn("stablehlo.custom_call @iree.torch.assert", module)
+        self.assertNotRegex(module, r"stablehlo.custom_call @[^\s(]*callback")
+        return model, inputs, module
+
+    def _check_rejection(
+        self, op, arguments, position, invalid, message, exception_type
+    ):
+        model, inputs, module = self._artifact(op, arguments)
+        bad = list(inputs)
+        bad[model.tensors.index(position)] = invalid
+        with torchax.disable_temporarily():
+            expected = model(*inputs).numpy()
+            with self.assertRaises(exception_type):
+                model(*bad)
+        weights, jax_fn = torchax.extract_jax(model)
+        with jax.enable_x64(True), jax.disable_jit():
+            bad_jax = tuple(jax.numpy.asarray(a.numpy()) for a in bad)
+            with self.assertRaisesRegex(exception_type, message):
+                jax_fn(weights, bad_jax)
+
+        flags = [
+            "--iree-input-demote-f64-to-f32=false",
+            "--iree-vm-target-extension-f64",
+        ]
+        for version in (1, 2):
+            with self.subTest(version=version):
+                text = (
+                    module
+                    if version == 1
+                    else module.replace("version = 1 : i32", "version = 2 : i32")
+                )
+                vmfb = tools.compile_str(
+                    text,
+                    input_type="stablehlo",
+                    target_backends=["llvm-cpu"],
+                    extra_args=flags,
+                )
+                config = iree_runtime.Config("local-task")
+                vm_module = iree_runtime.VmModule.copy_buffer(config.vm_instance, vmfb)
+                context = iree_runtime.SystemContext(
+                    vm_modules=[vm_module], config=config
+                )
+                main = context.modules[vm_module.name].main
+                valid_args = tuple(a.numpy() for a in inputs)
+                np.testing.assert_array_equal(main(*valid_args).to_host(), expected)
+
+    def test_tensor_zero_scale(self):
+        self._check_rejection(
+            _qd.quantize_per_tensor.tensor,
+            (torch.ones(2), torch.tensor(1.0), torch.tensor(0), -128, 127, torch.int8),
+            1,
+            torch.tensor(0.0),
+            "scale must be nonzero",
+            ZeroDivisionError,
+        )
+
+    def test_tensor_lower_bound(self):
+        self._check_rejection(
+            _qd.quantize_per_tensor.tensor2,
+            (
+                torch.ones(2),
+                torch.tensor(1.0),
+                torch.tensor(0),
+                torch.tensor(-128),
+                torch.tensor(127),
+                torch.int8,
+            ),
+            3,
+            torch.tensor(-129),
+            "quant_min out of bounds",
+            AssertionError,
+        )
+
+    def test_tensor_upper_bound(self):
+        self._check_rejection(
+            _qd.quantize_per_tensor.tensor2,
+            (
+                torch.ones(2),
+                torch.tensor(1.0),
+                torch.tensor(0),
+                torch.tensor(-128),
+                torch.tensor(127),
+                torch.int8,
+            ),
+            4,
+            torch.tensor(128),
+            "quant_max out of bounds",
+            AssertionError,
+        )
+
+    def test_float32_tensor_bound(self):
+        # A direct f32 comparison rounds INT_MAX to 2**31 and would accept the
+        # invalid upper bound. The assertion's f64 requirement must survive.
+        self._check_rejection(
+            _qd.quantize_per_tensor.tensor2,
+            (
+                torch.ones(2),
+                torch.tensor(1.0),
+                torch.tensor(0),
+                torch.tensor(-2147483648.0),
+                torch.tensor(2147483520.0),
+                torch.int32,
+            ),
+            4,
+            torch.tensor(2147483648.0),
+            "quant_max out of bounds",
+            AssertionError,
+        )
+
+    def test_unsigned_tensor_bound(self):
+        # Unsigned zero is above a negative storage minimum; conversion of
+        # that minimum to the unsigned type must not wrap the comparison.
+        self._check_rejection(
+            _qd.quantize_per_tensor.tensor2,
+            (
+                torch.ones(2),
+                torch.tensor(1.0),
+                torch.tensor(0),
+                torch.tensor(0, dtype=torch.uint64),
+                torch.tensor(127, dtype=torch.uint64),
+                torch.int8,
+            ),
+            4,
+            torch.tensor(128, dtype=torch.uint64),
+            "quant_max out of bounds",
+            AssertionError,
+        )
+
+    def test_group_nan(self):
+        self._check_rejection(
+            _qd.quantize_per_channel_group.default,
+            (
+                torch.ones(2, 2),
+                torch.ones(2, 1),
+                torch.zeros(2, 1, dtype=torch.int64),
+                -128,
+                127,
+                torch.int8,
+                2,
+            ),
+            0,
+            torch.tensor([[float("nan"), 1.0], [1.0, 1.0]]),
+            "must not contain NaNs",
+            AssertionError,
+        )
+
+    def test_floating_guard_rejects_demotion(self):
+        _, _, module = self._artifact(
+            _qd.quantize_per_tensor.tensor2,
+            (
+                torch.ones(2),
+                torch.tensor(1.0),
+                torch.tensor(0),
+                torch.tensor(-2147483648.0),
+                torch.tensor(2147483520.0),
+                torch.int32,
+            ),
+        )
+        # Neither int32 exporter version specializes; the independent assertion
+        # still prevents f64 demotion from weakening its range comparison.
+        for version in (1, 2):
+            with (
+                self.subTest(version=version),
+                self.assertRaisesRegex(
+                    tools.CompilerToolError, "requires f64 arithmetic"
+                ),
+            ):
+                text = (
+                    module
+                    if version == 1
+                    else module.replace("version = 1 : i32", "version = 2 : i32")
+                )
+                tools.compile_str(
+                    text,
+                    input_type="stablehlo",
+                    target_backends=["llvm-cpu"],
+                    extra_args=["--compile-to=input"],
+                )
+
+    def test_nested_symbolic_composite_keeps_unused_assertion(self):
+        from iree_torchax import composite
+
+        env = torchax.tensor.Environment()
+
+        def decompose(x, scales, points):
+            return torchax_quantization._qd_quantize_group(
+                x, scales, points, -128, 127, torch.int8, 2, env=env
+            )._elem
+
+        outer = composite(decompose, name="example.outer_quantization")
+
+        def fn(x, scales, points):
+            outer(x, scales, points)  # The assertion is observable without the result.
+            return x
+
+        with jax.enable_x64(True):
+            (batch,) = jax.export.symbolic_shape("b")
+            shapes = (
+                jax.ShapeDtypeStruct((batch, 2), np.float32),
+                jax.ShapeDtypeStruct((batch, 1), np.float32),
+                jax.ShapeDtypeStruct((batch, 1), np.int32),
+            )
+            module = export_checked(jax.jit(fn, keep_unused=True))(
+                *shapes
+            ).mlir_module()
+        self.assertIn('stablehlo.composite "example.outer_quantization"', module)
+        self.assertIn("stablehlo.custom_call @iree.torch.assert", module)
+        vmfb = tools.compile_str(
+            module,
+            input_type="stablehlo",
+            target_backends=["llvm-cpu"],
+            extra_args=[
+                "--iree-input-demote-f64-to-f32=false",
+                "--iree-vm-target-extension-f64",
+            ],
+        )
+        config = iree_runtime.Config("local-task")
+        vm_module = iree_runtime.VmModule.copy_buffer(config.vm_instance, vmfb)
+        context = iree_runtime.SystemContext(vm_modules=[vm_module], config=config)
+        main = context.modules[vm_module.name].main
+        for batch in (1, 3):
+            data = np.ones((batch, 2), np.float32)
+            scales, points = (
+                np.ones((batch, 1), np.float32),
+                np.zeros((batch, 1), np.int32),
+            )
+            np.testing.assert_array_equal(main(data, scales, points).to_host(), data)
+
+    def test_ordered_composite_effects_are_rejected(self):
+        from iree_torchax import composite
+
+        def decompose(x):
+            jax.debug.callback(lambda value: None, x, ordered=True)
+            return x
+
+        outer = composite(decompose, name="example.ordered")
+        with self.assertRaisesRegex(
+            NotImplementedError, "ordered effects require token threading"
+        ):
+            jax.jit(outer).lower(jax.numpy.ones(2))
+
+    def test_native_jit_validation(self):
+        source = textwrap.dedent("""
+            import jax
+            import jax.numpy as jnp
+            import torch, torchax
+            from iree_torchax import torchax_quantization as q
+            q.install()
+            class Model(torch.nn.Module):
+                def forward(self, x, s, z):
+                    return torch.ops.quantized_decomposed.quantize_per_tensor.tensor(x, s, z, -128, 127, torch.int8)
+            weights, fn = torchax.extract_jax(Model())
+            call = jax.jit(fn)
+            call(weights, (jnp.ones(2), jnp.array(1.), jnp.array(0))).block_until_ready()
+            try:
+                call(weights, (jnp.ones(2), jnp.array(0.), jnp.array(0))).block_until_ready()
+            except Exception as error:
+                assert "scale must be nonzero" in str(error), str(error)
+            else:
+                raise AssertionError("native JAX lost the runtime check")
+        """)
+        subprocess.run(
+            [sys.executable, "-c", source], check=True, capture_output=True, text=True
+        )
 
 
 if __name__ == "__main__":

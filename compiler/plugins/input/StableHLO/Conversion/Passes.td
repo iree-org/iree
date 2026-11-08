@@ -38,8 +38,8 @@ def VerifyTorchQuantizationPrecisionPass :
   let summary = "Verifies the precision required by quantization composites";
   let description = [{
     Diagnoses type-demotion settings that conflict with the arithmetic required
-    by recognized Torch and PT2E quantization schemas. Unrecognized schemas
-    retain their ordinary decomposition behaviour.
+    by recognized Torch and PT2E quantization schemas and their data assertions.
+    Unrecognized schemas retain their ordinary decomposition behaviour.
   }];
   let options = [
     Option<"demoteF32ToF16", "demote-f32-to-f16", "bool", "false",

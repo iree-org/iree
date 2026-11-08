@@ -82,6 +82,7 @@ iree_lit_test_suite(
             "torch_attention_cpu_tiling.mlir",
             "torch_exporter_qdq_composites.mlir",
             "torch_quantization_composites.mlir",
+            "torch_runtime_assertions.mlir",
             "unresolved_aliases.mlir",
             "unresolved_aliases_buffer.mlir",
             "unresolved_aliases_dead_pure.mlir",

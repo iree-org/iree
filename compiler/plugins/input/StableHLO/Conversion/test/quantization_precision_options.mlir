@@ -111,3 +111,18 @@ func.func private @reference(%data: tensor<2xi8>, %scale: tensor<2xf64>, %zp: te
   %result = stablehlo.convert %data : (tensor<2xi8>) -> tensor<2xf32>
   return %result : tensor<2xf32>
 }
+
+// -----
+
+func.func @assertion_f64(%condition: tensor<i1>) {
+  // expected-error@+1 {{quantization profile requires f64 arithmetic}}
+  stablehlo.custom_call @iree.torch.assert(%condition) {api_version = 4 : i32, has_side_effect = true, backend_config = {message = "invalid quantization input", requires_f64 = true}} : (tensor<i1>) -> ()
+  return
+}
+
+// -----
+
+func.func @assertion_integer(%condition: tensor<i1>) {
+  stablehlo.custom_call @iree.torch.assert(%condition) {api_version = 4 : i32, has_side_effect = true, backend_config = {message = "invalid quantization input", requires_f64 = false}} : (tensor<i1>) -> ()
+  return
+}

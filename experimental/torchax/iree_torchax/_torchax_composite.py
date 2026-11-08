@@ -9,6 +9,8 @@
 values that emits `stablehlo.composite` with `decomposition` as its body.
 Positional arguments are operands; keyword arguments are static composite
 attributes, also passed to `decomposition`.
+Unordered effects in the decomposition are preserved. Tracing decompositions
+with ordered effects requires token threading and is rejected by this adapter.
 """
 
 import functools

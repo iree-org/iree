@@ -51,6 +51,7 @@ from iree.compiler import ir
 from iree.compiler.dialects import func as func_d
 from iree.compiler.dialects import util
 from iree_torchax import _torchax_registry
+from iree_torchax._torchax_runtime_assert import export_checked
 from iree_torchax import torchax_quantization
 
 __all__ = [
@@ -151,7 +152,7 @@ def exported_program_to_stablehlo(
             ]
 
         # main keeps every argument, unused constants included, in program order.
-        artifact = jax.export.export(
+        artifact = export_checked(
             jax.jit(
                 program.func,
                 donate_argnums=(1,) if donate_state else (),

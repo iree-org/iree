@@ -35,7 +35,8 @@ decomposition stating the operation's arithmetic.
 
 Exports through `iree_torchax` apply all of these in their own
 environment; `install(env)` applies them to an eager environment.
-The README records the PT2E runtime validation paths still requiring repair.
+Runtime PT2E checks are emitted separately from the pure composites. Native
+JAX executes these through callbacks; IREE export uses a named assertion target.
 """
 
 import dataclasses
@@ -46,6 +47,7 @@ import torch
 import torchax
 
 from iree_torchax import _torchax_registry
+from iree_torchax._torchax_runtime_assert import assert_condition
 from iree_torchax._torchax_composite import composite
 
 __all__ = ["PROFILE", "QuantizedTensor", "install"]
@@ -548,12 +550,58 @@ def _scalar_parameter(value, dtype):
     return jnp.asarray(value, dtype=dtype)
 
 
+def _check_tensor_bounds(value, bound, *, minimum):
+    """Checks a scalar tensor bound with Python .item() comparison semantics."""
+    scalar = _item(value, "quant_min" if minimum else "quant_max")
+    floating = jnp.issubdtype(scalar.dtype, jnp.floating)
+    if floating:
+        # Bounds up to int32 need exact comparison, including f32(2**31).
+        scalar = scalar.astype(jnp.float64)
+    if jnp.issubdtype(scalar.dtype, jnp.unsignedinteger) and bound < 0:
+        condition = jnp.array(True) if minimum else jnp.array(False)
+    else:
+        condition = ~(scalar < bound) if minimum else ~(scalar > bound)
+    assert_condition(
+        condition,
+        "quant_min out of bounds for dtype"
+        if minimum
+        else "quant_max out of bounds for dtype",
+        requires_f64=floating,
+    )
+
+
+def _check_pt2e_operands(name, operands, attributes):
+    """Preserves data-dependent Torch validation outside the pure composite."""
+    if name in ("quantize_per_tensor.tensor", "quantize_per_tensor.tensor2"):
+        scale = _item(operands[1], "scale")
+        assert_condition(
+            scale != 0,
+            "PT2E quantization scale must be nonzero",
+            exception_type=ZeroDivisionError,
+            requires_f64=scale.dtype == jnp.float64,
+        )
+    if name == "quantize_per_tensor.tensor2":
+        dtype = attributes["dtype"]
+        if dtype not in _BOUNDS:
+            raise ValueError(f"Unsupported dtype: torch.{dtype}")
+        low, high = _BOUNDS[dtype]
+        _check_tensor_bounds(operands[3], low, minimum=True)
+        _check_tensor_bounds(operands[4], high, minimum=False)
+    if name == "quantize_per_channel_group.default":
+        _grouped(operands[0], operands[1], attributes["group_size"])
+        assert_condition(
+            ~jnp.any(jnp.isnan(operands[0])),
+            "group quantization input must not contain NaNs",
+        )
+
+
 def _emit(env, name, admitted, *operands, **attributes):
     def build():
         # Inside x64 mode, so f64 and i64 operands keep their types.
         values = [_jax(operand) for operand in operands]
         if str(values[0].dtype) not in admitted:
             raise NotImplementedError(f"{name} of {values[0].dtype} input")
+        _check_pt2e_operands(name, values, attributes)
         return _QD[name](*values, **attributes)
 
     results = _x64(build)

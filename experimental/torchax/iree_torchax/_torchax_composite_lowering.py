@@ -18,6 +18,7 @@ from jax._src.hashable_array import HashableArray
 from jax._src import api_util as _api_util
 from jax._src import config as _jax_config
 from jax._src import core as _jax_core
+from jax._src import effects as _jax_effects
 from jax._src import sharding_impls as _sharding_impls
 from jax._src import source_info_util as _source_info_util
 from jax._src import tree_util as _tree_util
@@ -31,13 +32,25 @@ from jax._src.lib.mlir.dialects import func as _func
 from jax._src.lib.mlir.dialects import hlo as _hlo
 
 
+def _composite_abstract_eval(*args, call_jaxpr, **params):
+    """Preserves unordered effects; ordered effects need explicit token slots."""
+    has_ordered_effects = any(
+        _jax_effects.ordered_effects.contains(effect) for effect in call_jaxpr.effects
+    )
+    if has_ordered_effects:
+        raise NotImplementedError(
+            "composite decompositions with ordered effects require token threading"
+        )
+    return call_jaxpr.out_avals, call_jaxpr.effects
+
+
 @functools.cache
 def _composite_primitive():
     """Shares one adapter primitive across composite names."""
     primitive = _jax_core.Primitive("iree_torch_composite")
     primitive.multiple_results = True
     primitive.def_impl(_lax._composite_impl)
-    primitive.def_abstract_eval(_lax._composite_abstract_eval)
+    primitive.def_effectful_abstract_eval(_composite_abstract_eval)
     primitive.to_lojax = functools.partial(_pe._eval_jaxpr_to_lojax, primitive)
     _mlir.register_lowering(primitive, _composite_lowering)
     return primitive

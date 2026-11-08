@@ -98,3 +98,42 @@ func.func private @future_reference(%data: tensor<2xf32>, %scale: tensor<f64>, %
   %result = stablehlo.constant dense<42> : tensor<2xi8>
   return %result : tensor<2xi8>
 }
+
+// A supported assertion beside the reference decomposition compiles in every
+// ordinary StableHLO backend suite without a Python dependency. Compilation
+// assumes the asserted condition, so it adds no runtime check.
+func.func @checked_group_quantization() {
+  %data = util.unfoldable_constant dense<[[-1.25, 0.875], [63.5, -64.5]]> : tensor<2x2xf32>
+  %scales = util.unfoldable_constant dense<[[0.5], [0.25]]> : tensor<2x1xf32>
+  %points = util.unfoldable_constant dense<[[1], [-1]]> : tensor<2x1xi32>
+  %nan = stablehlo.compare NE, %data, %data, FLOAT : (tensor<2x2xf32>, tensor<2x2xf32>) -> tensor<2x2xi1>
+  %false = stablehlo.constant dense<false> : tensor<i1>
+  %any_nan = "stablehlo.reduce"(%nan, %false) ({
+  ^bb0(%lhs: tensor<i1>, %rhs: tensor<i1>):
+    %or = stablehlo.or %lhs, %rhs : tensor<i1>
+    stablehlo.return %or : tensor<i1>
+  }) {dimensions = array<i64: 0, 1>} : (tensor<2x2xi1>, tensor<i1>) -> tensor<i1>
+  %valid = stablehlo.not %any_nan : tensor<i1>
+  stablehlo.custom_call @iree.torch.assert(%valid) {api_version = 4 : i32, backend_config = {message = "group quantization input must not contain NaNs", requires_f64 = false}, has_side_effect = true} : (tensor<i1>) -> ()
+  %result = stablehlo.composite "quantized_decomposed.quantize_per_channel_group.default" %data, %scales, %points {
+    composite_attributes = {dtype = "int8", group_size = 2 : i64, quant_min = -128 : i64, quant_max = 127 : i64},
+    decomposition = @checked_group_reference, version = 1 : i32
+  } : (tensor<2x2xf32>, tensor<2x1xf32>, tensor<2x1xi32>) -> tensor<2x2xi8>
+  check.expect_eq_const(%result, dense<[[-2, 3], [127, -128]]> : tensor<2x2xi8>) : tensor<2x2xi8>
+  return
+}
+func.func private @checked_group_reference(%data: tensor<2x2xf32>, %scales: tensor<2x1xf32>, %points: tensor<2x1xi32>) -> tensor<2x2xi8> {
+  %one = stablehlo.constant dense<1.0> : tensor<2x1xf32>
+  %inverse = stablehlo.divide %one, %scales : tensor<2x1xf32>
+  %s = stablehlo.broadcast_in_dim %inverse, dims = [0, 1] : (tensor<2x1xf32>) -> tensor<2x2xf32>
+  %z32 = stablehlo.convert %points : (tensor<2x1xi32>) -> tensor<2x1xf32>
+  %z = stablehlo.broadcast_in_dim %z32, dims = [0, 1] : (tensor<2x1xf32>) -> tensor<2x2xf32>
+  %scaled = stablehlo.multiply %data, %s : tensor<2x2xf32>
+  %shifted = stablehlo.add %scaled, %z : tensor<2x2xf32>
+  %rounded = stablehlo.round_nearest_even %shifted : tensor<2x2xf32>
+  %lo = stablehlo.constant dense<-128.0> : tensor<2x2xf32>
+  %hi = stablehlo.constant dense<127.0> : tensor<2x2xf32>
+  %clamped = stablehlo.clamp %lo, %rounded, %hi : tensor<2x2xf32>
+  %result = stablehlo.convert %clamped : (tensor<2x2xf32>) -> tensor<2x2xi8>
+  return %result : tensor<2x2xi8>
+}
