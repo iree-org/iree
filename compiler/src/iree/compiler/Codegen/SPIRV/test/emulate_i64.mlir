@@ -277,6 +277,61 @@ func.func @native_population_count_i64(%value: i64) -> i64 attributes {hal.execu
 
 // -----
 
+#pipeline_layout = #hal.pipeline.layout<bindings = [#hal.pipeline.binding<storage_buffer>]>
+#executable_target_vulkan_spirv_fb = #hal.executable.target<"vulkan-spirv", "vulkan-spirv-fb", {
+  iree_codegen.target_info = #iree_gpu.target<arch = "", features = "spirv:v1.6,cap:Shader", wgp = <
+    compute = fp32|int32, storage = b32, subgroup = none,
+    subgroup_size_choices = [32], max_workgroup_sizes = [1024, 1024, 1024],
+    max_thread_count_per_workgroup = 1024, max_workgroup_memory_bytes = 65536,
+    max_workgroup_counts = [65535, 65535, 65535]>>
+}>
+
+func.func @constant_i64_tensor_extract(%row: index, %column: index) attributes {hal.executable.target = #executable_target_vulkan_spirv_fb} {
+  %zero = arith.constant 0 : index
+  %table = arith.constant dense<[[4294967298, -4294967297], [9223372036854775807, -9223372036854775808]]> : tensor<2x2xi64>
+  %value = tensor.extract %table[%row, %column] : tensor<2x2xi64>
+  %out = hal.interface.binding.subspan layout(#pipeline_layout) binding(0) : memref<1xi64, #spirv.storage_class<StorageBuffer>>
+  memref.store %value, %out[%zero] : memref<1xi64, #spirv.storage_class<StorageBuffer>>
+  return
+}
+
+// Both words, including their sign bits, use the original multidimensional
+// indices. Keeping only the low word would corrupt ordinary i64 tensor data.
+// CHECK-LABEL: func.func @constant_i64_tensor_extract
+// CHECK-SAME: %[[ROW:[a-zA-Z0-9_]+]]: index, %[[COL:[a-zA-Z0-9_]+]]: index
+// CHECK-DAG: %[[LOW_TABLE:.+]] = arith.constant dense<{{\[\[2, -1\], \[-1, 0\]\]}}> : tensor<2x2xi32>
+// CHECK-DAG: %[[HIGH_TABLE:.+]] = arith.constant dense<{{\[\[1, -2\], \[2147483647, -2147483648\]\]}}> : tensor<2x2xi32>
+// CHECK-DAG: %[[LOW:.+]] = tensor.extract %[[LOW_TABLE]][%[[ROW]], %[[COL]]] : tensor<2x2xi32>
+// CHECK-DAG: %[[HIGH:.+]] = tensor.extract %[[HIGH_TABLE]][%[[ROW]], %[[COL]]] : tensor<2x2xi32>
+// CHECK: %[[WORDS:.+]] = vector.from_elements %[[LOW]], %[[HIGH]] : vector<2xi32>
+// CHECK: memref.store %[[WORDS]], %{{.+}}[%{{.+}}] : memref<1xvector<2xi32>, #spirv.storage_class<StorageBuffer>>
+
+// -----
+
+#pipeline_layout = #hal.pipeline.layout<bindings = [#hal.pipeline.binding<storage_buffer>]>
+#executable_target_vulkan_spirv_fb = #hal.executable.target<"vulkan-spirv", "vulkan-spirv-fb", {
+  iree_codegen.target_info = #iree_gpu.target<arch = "", features = "spirv:v1.6,cap:Shader", wgp = <
+    compute = fp32|int32, storage = b32, subgroup = none,
+    subgroup_size_choices = [32], max_workgroup_sizes = [1024, 1024, 1024],
+    max_thread_count_per_workgroup = 1024, max_workgroup_memory_bytes = 65536,
+    max_workgroup_counts = [65535, 65535, 65535]>>
+}>
+
+func.func @splat_i64_tensor_extract(%index: index) attributes {hal.executable.target = #executable_target_vulkan_spirv_fb} {
+  %zero = arith.constant 0 : index
+  %table = arith.constant dense<-4294967297> : tensor<2xi64>
+  %value = tensor.extract %table[%index] : tensor<2xi64>
+  %out = hal.interface.binding.subspan layout(#pipeline_layout) binding(0) : memref<1xi64, #spirv.storage_class<StorageBuffer>>
+  memref.store %value, %out[%zero] : memref<1xi64, #spirv.storage_class<StorageBuffer>>
+  return
+}
+
+// CHECK-LABEL: func.func @splat_i64_tensor_extract
+// CHECK: %[[WORDS:.+]] = arith.constant dense<[-1, -2]> : vector<2xi32>
+// CHECK: memref.store %[[WORDS]], %{{.+}}[%{{.+}}] : memref<1xvector<2xi32>, #spirv.storage_class<StorageBuffer>>
+
+// -----
+
 #pipeline_layout = #hal.pipeline.layout<bindings = [
   #hal.pipeline.binding<storage_buffer>,
   #hal.pipeline.binding<storage_buffer>,

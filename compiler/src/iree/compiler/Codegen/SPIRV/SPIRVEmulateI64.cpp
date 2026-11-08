@@ -29,6 +29,7 @@
 #include "mlir/Dialect/MemRef/Transforms/Transforms.h"
 #include "mlir/Dialect/SCF/Transforms/Patterns.h"
 #include "mlir/Dialect/SPIRV/IR/TargetAndABI.h"
+#include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/Dialect/Vector/IR/VectorOps.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/MLIRContext.h"
@@ -137,6 +138,49 @@ struct ConvertUtilAssumeIntOp final
   }
 };
 
+// Tensor constants remain tensors until final SPIR-V conversion. Preserve both
+// words of each extracted i64 instead of requesting an unresolved scalar cast.
+struct ConvertConstantTensorExtract final
+    : OpConversionPattern<tensor::ExtractOp> {
+  using Base::Base;
+
+  LogicalResult
+  matchAndRewrite(tensor::ExtractOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    DenseIntElementsAttr constant;
+    if (!op.getType().isInteger(64) ||
+        !matchPattern(op.getTensor(), m_Constant(&constant))) {
+      return rewriter.notifyMatchFailure(op,
+                                         "not a constant i64 tensor extract");
+    }
+    auto resultType = getTypeConverter()->convertType<VectorType>(op.getType());
+    if (!resultType) {
+      return rewriter.notifyMatchFailure(op,
+                                         "expected an emulated integer type");
+    }
+    Type wordType = resultType.getElementType();
+    unsigned wordWidth = wordType.getIntOrFloatBitWidth();
+    auto lowAttr =
+        constant.mapValues(wordType, [wordWidth](const APInt &value) {
+          return value.trunc(wordWidth);
+        });
+    auto highAttr =
+        constant.mapValues(wordType, [wordWidth](const APInt &value) {
+          return value.lshr(wordWidth).trunc(wordWidth);
+        });
+    Location loc = op.getLoc();
+    Value lowTensor = arith::ConstantOp::create(rewriter, loc, lowAttr);
+    Value highTensor = arith::ConstantOp::create(rewriter, loc, highAttr);
+    Value low = tensor::ExtractOp::create(rewriter, loc, lowTensor,
+                                          adaptor.getIndices());
+    Value high = tensor::ExtractOp::create(rewriter, loc, highTensor,
+                                           adaptor.getIndices());
+    rewriter.replaceOpWithNewOp<vector::FromElementsOp>(op, resultType,
+                                                        ValueRange{low, high});
+    return success();
+  }
+};
+
 //===----------------------------------------------------------------------===//
 // Rewrite patterns
 //===----------------------------------------------------------------------===//
@@ -222,8 +266,8 @@ struct FlattenElementwisePattern final : RewritePattern {
 static void
 populateIreeI64EmulationPatterns(arith::WideIntEmulationConverter &converter,
                                  RewritePatternSet &patterns) {
-  patterns.add<ConvertHalInterfaceBindingSubspan, ConvertUtilAssumeIntOp>(
-      converter, patterns.getContext());
+  patterns.add<ConvertHalInterfaceBindingSubspan, ConvertUtilAssumeIntOp,
+               ConvertConstantTensorExtract>(converter, patterns.getContext());
 }
 
 // Integer power tests exponent parity with a signed remainder. For this
@@ -345,7 +389,7 @@ struct SPIRVEmulateI64Pass final
     : impl::SPIRVEmulateI64PassBase<SPIRVEmulateI64Pass> {
   void getDependentDialects(DialectRegistry &registry) const override {
     registry.insert<arith::ArithDialect, math::MathDialect, scf::SCFDialect,
-                    vector::VectorDialect>();
+                    tensor::TensorDialect, vector::VectorDialect>();
   }
 
   void runOnOperation() override {
@@ -387,6 +431,11 @@ struct SPIRVEmulateI64Pass final
                    << "WideIntegerEmulation: illegal op: " << *op << "\n");
         return legal;
       });
+
+      target.addDynamicallyLegalOp<tensor::ExtractOp>(
+          [&typeConverter](Operation *op) {
+            return typeConverter.isLegal(op);
+          });
 
       RewritePatternSet patterns(ctx);
       arith::populateArithWideIntEmulationPatterns(typeConverter, patterns);
