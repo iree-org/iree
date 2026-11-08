@@ -1,4 +1,5 @@
 // RUN: iree-opt --split-input-file --pass-pipeline="builtin.module(iree-codegen-reconcile-translation-info)" %s | FileCheck %s
+// RUN: iree-opt --split-input-file --pass-pipeline="builtin.module(iree-codegen-reconcile-translation-info{distribute-along=x})" %s | FileCheck %s --check-prefixes=CHECK,EMPTY
 
 // Different from other files, this file is purely testing the
 // `ReconcileTranslationInfoPass`. Ideally, each test file should test each pass
@@ -64,5 +65,43 @@ func.func @with_workload_ordinals() attributes {
 // CHECK-LABEL: func.func @helper_without_translation_info
 //   CHECK-NOT: iree_codegen.dispatch_config @helper_without_translation_info
 func.func @helper_without_translation_info() {
+  return
+}
+
+// -----
+
+// A zero trip dimension makes the collapsed loop empty. The index calculation
+// must still have valid bases, and the dispatch must retain a zero work count.
+#layout = #hal.pipeline.layout<bindings = [#hal.pipeline.binding<storage_buffer>]>
+// CHECK-LABEL: func.func @empty_inner_tile
+// EMPTY: iree_codegen.workgroup_count_hint(0)
+func.func @empty_inner_tile() attributes {
+  translation_info = #iree_codegen.translation_info<pipeline = #iree_codegen.no_pipeline workgroup_size = [1]>
+} {
+  %c0 = arith.constant 0 : index
+  %value = arith.constant 42 : i32
+  %buffer = hal.interface.binding.subspan layout(#layout) binding(0) alignment(64) offset(%c0) : memref<1xi32>
+  scf.forall (%i, %j) in (4, 0) {
+    memref.store %value, %buffer[%c0] : memref<1xi32>
+  } {mapping = [#iree_codegen.workgroup_mapping<y>, #iree_codegen.workgroup_mapping<x>]}
+  return
+}
+
+// -----
+
+// A zero trip dimension makes the collapsed loop empty. The index calculation
+// must still have valid bases, and the dispatch must retain a zero work count.
+#layout = #hal.pipeline.layout<bindings = [#hal.pipeline.binding<storage_buffer>]>
+// CHECK-LABEL: func.func @empty_outer_tile
+// EMPTY: iree_codegen.workgroup_count_hint(0)
+func.func @empty_outer_tile() attributes {
+  translation_info = #iree_codegen.translation_info<pipeline = #iree_codegen.no_pipeline workgroup_size = [1]>
+} {
+  %c0 = arith.constant 0 : index
+  %value = arith.constant 42 : i32
+  %buffer = hal.interface.binding.subspan layout(#layout) binding(0) alignment(64) offset(%c0) : memref<1xi32>
+  scf.forall (%i, %j) in (0, 4) {
+    memref.store %value, %buffer[%c0] : memref<1xi32>
+  } {mapping = [#iree_codegen.workgroup_mapping<y>, #iree_codegen.workgroup_mapping<x>]}
   return
 }

@@ -241,6 +241,13 @@ collapseForAllOpDimensions(RewriterBase &rewriter, scf::ForallOp forallOp,
             collapsedAttrs);
     applyPermutationToVector(nIters, invertPermutation);
     SmallVector<OpFoldResult> basis = llvm::to_vector(nIters);
+    // An empty dimension keeps combinedNIters zero, so no iteration executes.
+    // Its unused index calculation still needs verifier-valid positive bases.
+    for (OpFoldResult &dim : basis) {
+      if (isZeroInteger(dim)) {
+        dim = one;
+      }
+    }
 
     std::optional<SmallVector<Value>> ivs = newForOp.getLoopInductionVars();
     auto delinearizeOp = affine::AffineDelinearizeIndexOp::create(
