@@ -358,6 +358,8 @@ static iree_status_t iree_hal_webgpu_command_buffer_dispatch(
     iree_hal_buffer_ref_list_t bindings, iree_hal_dispatch_flags_t flags) {
   iree_hal_webgpu_command_buffer_t* command_buffer =
       iree_hal_webgpu_command_buffer_cast(base_command_buffer);
+  IREE_RETURN_IF_ERROR(iree_hal_webgpu_executable_validate_constants(
+      executable, function, constants));
 
   if (command_buffer->resource_set) {
     IREE_RETURN_IF_ERROR(iree_hal_resource_set_insert(
@@ -373,7 +375,7 @@ static iree_status_t iree_hal_webgpu_command_buffer_dispatch(
 
   return iree_hal_webgpu_builder_dispatch(
       &command_buffer->builder, pipeline_handle, bind_group_layout_handle,
-      config.workgroup_count, bindings);
+      config.workgroup_count, constants, bindings);
 }
 
 static const iree_hal_command_buffer_vtable_t

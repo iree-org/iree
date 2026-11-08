@@ -36,6 +36,20 @@
 extern "C" {
 #endif  // __cplusplus
 
+// Device limits written by device_get_limits, one uint32 word per field.
+typedef struct iree_hal_webgpu_device_limits_t {
+  uint32_t max_buffer_size_lo;
+  uint32_t max_buffer_size_hi;
+  uint32_t max_storage_buffer_binding_size_lo;
+  uint32_t max_storage_buffer_binding_size_hi;
+  uint32_t max_compute_workgroup_size_x;
+  uint32_t max_compute_workgroup_size_y;
+  uint32_t max_compute_workgroup_size_z;
+  uint32_t max_compute_workgroups_per_dimension;
+  // Bytes of var<immediate> data; 0 without WGSL immediate_address_space.
+  uint32_t max_immediate_size;
+} iree_hal_webgpu_device_limits_t;
+
 //===----------------------------------------------------------------------===//
 // Device / Adapter
 //===----------------------------------------------------------------------===//

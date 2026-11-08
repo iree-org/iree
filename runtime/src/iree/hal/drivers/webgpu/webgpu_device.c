@@ -35,6 +35,9 @@ typedef struct iree_hal_webgpu_device_t {
   // Bridge handle for the GPUDevice.
   iree_hal_webgpu_handle_t device_handle;
 
+  // Bytes of immediates the device grants; 0 without immediates.
+  uint32_t max_immediate_size;
+
   // Built-in WGSL compute pipelines for buffer operations (fill, copy) that
   // WebGPU's command encoder does not natively support with arbitrary
   // alignment.
@@ -98,6 +101,9 @@ iree_status_t iree_hal_webgpu_device_create(
   // Store bridge handle. WebGPU has exactly one queue per device.
   device->device_handle = device_handle;
   device->can_block = iree_hal_webgpu_import_can_block() != 0;
+  iree_hal_webgpu_device_limits_t limits = {0};
+  iree_hal_webgpu_import_device_get_limits(device_handle, (uintptr_t)&limits);
+  device->max_immediate_size = limits.max_immediate_size;
 
   // Retain the proactor pool and acquire a proactor for queue initialization.
   device->proactor_pool = create_params->proactor_pool;
@@ -367,8 +373,8 @@ static iree_status_t iree_hal_webgpu_device_create_executable_cache(
     iree_hal_executable_cache_t** out_executable_cache) {
   iree_hal_webgpu_device_t* device = iree_hal_webgpu_device_cast(base_device);
   return iree_hal_webgpu_executable_cache_create(
-      device->device_handle, identifier, device->host_allocator,
-      out_executable_cache);
+      device->device_handle, device->max_immediate_size, identifier,
+      device->host_allocator, out_executable_cache);
 }
 
 static iree_status_t iree_hal_webgpu_device_import_file(
@@ -379,9 +385,9 @@ static iree_status_t iree_hal_webgpu_device_import_file(
       iree_io_file_handle_primitive(handle);
   switch (primitive.type) {
     case IREE_IO_FILE_HANDLE_TYPE_HOST_ALLOCATION:
-      // Use generic memory_file — storage_buffer() returns a HOST_LOCAL heap
-      // buffer via the heap_buffer_wrap fallback (since WebGPU cannot import
-      // host allocations as GPU buffers).
+      // Use generic memory_file — WebGPU cannot import host allocations as GPU
+      // buffers, so the file has no storage buffer and the queue transfers its
+      // host bytes directly.
       return iree_hal_memory_file_wrap(
           iree_hal_device_allocator(base_device), queue_affinity, access,
           handle, iree_hal_device_host_allocator(base_device), out_file);

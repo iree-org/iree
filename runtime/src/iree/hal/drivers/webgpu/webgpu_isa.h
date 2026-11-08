@@ -107,6 +107,10 @@ static inline uint32_t iree_hal_webgpu_isa_header_size_words(uint32_t header) {
 // single queue). Reserved for future signal/wait extensions.
 #define IREE_HAL_WEBGPU_ISA_OP_BARRIER 0x20
 
+// Control: no-op filling the unused tail of a block; size_words covers the
+// tail. The processor concatenates whole blocks, so the tail is in the stream.
+#define IREE_HAL_WEBGPU_ISA_OP_PAD 0x21
+
 // Control: end of instruction stream. Flushes pending GPUCommandBuffers via
 // queue.submit().
 #define IREE_HAL_WEBGPU_ISA_OP_RETURN 0xFF
@@ -214,7 +218,7 @@ typedef struct iree_hal_webgpu_isa_fill_buffer_t {
   uint32_t pattern_length;
 } iree_hal_webgpu_isa_fill_buffer_t;
 
-// DISPATCH (0x15) — size_words = 6 + binding_count * 3
+// DISPATCH (0x15) — size_words = 8 + binding_count * 3 + constant_word_count
 //
 // [0] header
 // [1] pipeline_handle
@@ -222,16 +226,18 @@ typedef struct iree_hal_webgpu_isa_fill_buffer_t {
 // [3] workgroup_x
 // [4] workgroup_y
 // [5] workgroup_z
+// [6] binding_count
+// [7] constant_word_count
 // For each binding [i]:
-//   [6 + i*3 + 0] slot
-//   [6 + i*3 + 1] offset
-//   [6 + i*3 + 2] length
-//
-// binding_count = (size_words - 6) / 3
+//   [8 + i*3 + 0] slot
+//   [8 + i*3 + 1] offset
+//   [8 + i*3 + 2] length
+// [8 + binding_count*3 ..] constant words
 //
 // Pipeline and bind group layout handles are baked at recording time from the
 // executable. The processor creates a bind group from the layout and resolved
-// buffer bindings, then dispatches a compute pass.
+// buffer bindings, then dispatches a compute pass. Nonzero constants go to
+// setImmediates at offset 0 before the dispatch.
 typedef struct iree_hal_webgpu_isa_dispatch_t {
   uint32_t header;
   uint32_t pipeline_handle;
@@ -239,7 +245,10 @@ typedef struct iree_hal_webgpu_isa_dispatch_t {
   uint32_t workgroup_x;
   uint32_t workgroup_y;
   uint32_t workgroup_z;
+  uint32_t binding_count;
+  uint32_t constant_word_count;
   // iree_hal_webgpu_isa_dispatch_binding_t bindings[]; — variable-length
+  // uint32_t constants[]; — variable-length
 } iree_hal_webgpu_isa_dispatch_t;
 
 // Per-binding entry within a DISPATCH instruction.

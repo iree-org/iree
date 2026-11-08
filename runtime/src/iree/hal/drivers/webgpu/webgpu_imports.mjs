@@ -25,7 +25,7 @@
 //   complete  — function(token, statusCode) to write a completion entry to the
 //               proactor ring. Typically context.proactorImports.complete().
 //   gpu       — The navigator.gpu object (browser) or dawn.create() (Node.js).
-//               Used only for request_adapter.
+//               Used for request_adapter and to detect WGSL immediates.
 
 // Handle table. Mirrors the C-side iree_hal_webgpu_handle_table_t.
 class HandleTable {
@@ -77,6 +77,7 @@ const MAP_WRITE = 2;
 // iree_status_code_t values used in completions.
 const STATUS_OK = 0;
 const STATUS_CANCELLED = 1;
+const STATUS_RESOURCE_EXHAUSTED = 8;
 const STATUS_INTERNAL = 13;
 const STATUS_UNAVAILABLE = 14;
 
@@ -88,6 +89,7 @@ const OP_COPY_BUFFER = 0x12;
 const OP_FILL_BUFFER = 0x13;
 const OP_DISPATCH = 0x15;
 const OP_BARRIER = 0x20;
+const OP_PAD = 0x21;
 const OP_RETURN = 0xFF;
 
 // Workgroup size used by builtin fill/copy shaders — must match WGSL source.
@@ -124,9 +126,48 @@ export function createImports(context) {
     return _u32;
   }
 
+  // Bytes of var<immediate> data |limits| allow; 0 when WGSL lacks immediates.
+  function immediateSize(limits) {
+    const gpu = context.gpu || globalThis.navigator?.gpu;
+    if (!gpu?.wgslLanguageFeatures?.has('immediate_address_space')) return 0;
+    const encoder = globalThis.GPUComputePassEncoder;
+    if (encoder && typeof encoder.prototype.setImmediates !== 'function') {
+      return 0;
+    }
+    return limits.maxImmediateSize || 0;
+  }
+
   // Helper: deliver a proactor completion.
   function complete(token, statusCode) {
     context.complete(token, statusCode);
+  }
+
+  // The device each queue handed out by device_get_queue belongs to.
+  const queueDevices = new WeakMap();
+  // Per queue, the status codes of the error scopes around work submitted
+  // since its last completion registration.
+  const pendingScopeStatuses = new WeakMap();
+
+  // Runs |body|, which submits to |queue|, inside validation and out-of-memory
+  // error scopes on |device|; the next completion registered on |queue|
+  // reports what they caught.
+  function captureErrors(device, queue, body) {
+    if (!device || typeof device.pushErrorScope !== 'function') return body();
+    device.pushErrorScope('out-of-memory');
+    device.pushErrorScope('validation');
+    try {
+      return body();
+    } finally {
+      const statuses = pendingScopeStatuses.get(queue) || [];
+      for (const statusCode of [STATUS_INTERNAL, STATUS_RESOURCE_EXHAUSTED]) {
+        statuses.push(device.popErrorScope().then((error) => {
+          if (!error) return STATUS_OK;
+          console.error(`WebGPU error: ${error.message}`);
+          return statusCode;
+        }));
+      }
+      pendingScopeStatuses.set(queue, statuses);
+    }
   }
 
   // Helper: read a UTF-8 string from wasm linear memory.
@@ -168,6 +209,14 @@ export function createImports(context) {
     let cursor = 0;
     let encoder = null;
     const pendingCommandBuffers = [];
+    // Temporary uniform buffers are released by processInstructions after
+    // all encoded commands have been submitted, or on failure.
+    function flushPending() {
+      if (pendingCommandBuffers.length > 0) {
+        queue.submit(pendingCommandBuffers);
+        pendingCommandBuffers.length = 0;
+      }
+    }
 
     while (cursor < text.length) {
       const header = text[cursor];
@@ -193,10 +242,7 @@ export function createImports(context) {
           const effectiveOffset = offsets[dstSlot] + dstOffset;
 
           // Flush any pending encoder work before the queue operation.
-          if (pendingCommandBuffers.length > 0) {
-            queue.submit(pendingCommandBuffers);
-            pendingCommandBuffers.length = 0;
-          }
+          flushPending();
 
           // The inline data starts at cursor + 4. Copy it to a temporary
           // Uint8Array for writeBuffer. The data may not be uint32-aligned in
@@ -371,11 +417,12 @@ export function createImports(context) {
 
           const pipeline = handles.get(pipelineHandle);
           const bgl = handles.get(bglHandle);
-          const bindingCount = (sizeWords - 6) / 3;
+          const bindingCount = text[cursor + 6];
+          const constantWordCount = text[cursor + 7];
 
           const entries = [];
           for (let i = 0; i < bindingCount; i++) {
-            const base = cursor + 6 + i * 3;
+            const base = cursor + 8 + i * 3;
             const slot = text[base];
             const offset = text[base + 1];
             const size = text[base + 2];
@@ -391,6 +438,20 @@ export function createImports(context) {
           const pass = encoder.beginComputePass();
           pass.setPipeline(pipeline);
           pass.setBindGroup(0, bindGroup);
+          if (constantWordCount > 0) {
+            if (typeof pass.setImmediates !== 'function') {
+              pass.end();
+              throw new Error(
+                  'dispatch has constants but GPUComputePassEncoder ' +
+                  'lacks setImmediates');
+            }
+            const constantsOffset = cursor + 8 + bindingCount * 3;
+            pass.setImmediates(
+                0,
+                new Uint8Array(
+                    text.buffer, text.byteOffset + constantsOffset * 4,
+                    constantWordCount * 4));
+          }
           pass.dispatchWorkgroups(workgroupX, workgroupY, workgroupZ);
           pass.end();
           break;
@@ -401,12 +462,14 @@ export function createImports(context) {
           break;
         }
 
+        case OP_PAD: {
+          // Unused block tail; sizeWords skips it.
+          break;
+        }
+
         case OP_RETURN: {
           // Flush any remaining pending command buffers.
-          if (pendingCommandBuffers.length > 0) {
-            queue.submit(pendingCommandBuffers);
-            pendingCommandBuffers.length = 0;
-          }
+          flushPending();
           return;
         }
 
@@ -417,6 +480,17 @@ export function createImports(context) {
       }
 
       cursor += sizeWords;
+    }
+  }
+
+  // Returns the execution status, or 1 when it throws; an exception must not
+  // unwind through the calling wasm frames.
+  function runInstructions(execute) {
+    try {
+      return execute();
+    } catch (error) {
+      console.error(`WebGPU instruction stream failed: ${error.message}`);
+      return 1;
     }
   }
 
@@ -530,16 +604,17 @@ export function createImports(context) {
       }
 
       // Execute the cached instruction stream.
-      const status = processInstructions(
-          this.device, queue, this.text, this.buffers, this.offsets,
-          this.builtins);
-
-      // Release dynamic buffer references immediately after submission.
-      for (let i = 0; i < this.dynamicCount; i++) {
-        this.buffers[i] = null;
-        this.offsets[i] = 0;
+      try {
+        return processInstructions(
+            this.device, queue, this.text, this.buffers, this.offsets,
+            this.builtins);
+      } finally {
+        // Release dynamic buffer references immediately after submission.
+        for (let i = 0; i < this.dynamicCount; i++) {
+          this.buffers[i] = null;
+          this.offsets[i] = 0;
+        }
       }
-      return status;
     }
   }
 
@@ -574,18 +649,22 @@ export function createImports(context) {
         complete(token, STATUS_INTERNAL);
         return;
       }
-      adapter.requestDevice().then(
-          (device) => {
-            if (!device) {
-              complete(token, STATUS_INTERNAL);
-              return;
-            }
-            const handle = handles.insert(device);
-            u32()[memoryBase(outDeviceHandlePtr)] = handle;
-            complete(token, STATUS_OK);
-          },
-          () => complete(token, STATUS_INTERNAL),
-      );
+      const maxImmediateSize = immediateSize(adapter.limits);
+      const descriptor =
+          maxImmediateSize > 0 ? {requiredLimits: {maxImmediateSize}} : {};
+      adapter.requestDevice(descriptor)
+          .then(
+              (device) => {
+                if (!device) {
+                  complete(token, STATUS_INTERNAL);
+                  return;
+                }
+                const handle = handles.insert(device);
+                u32()[memoryBase(outDeviceHandlePtr)] = handle;
+                complete(token, STATUS_OK);
+              },
+              () => complete(token, STATUS_INTERNAL),
+          );
     },
 
     device_destroy(deviceHandle) {
@@ -600,6 +679,7 @@ export function createImports(context) {
       // If not, insert the queue into the handle table.
       if (!device._ireeQueueHandle) {
         device._ireeQueueHandle = handles.insert(device.queue);
+        queueDevices.set(device.queue, device);
       }
       return device._ireeQueueHandle;
     },
@@ -861,8 +941,11 @@ export function createImports(context) {
       // Read builtins.
       const builtins = readBuiltins(builtinsPtr);
 
-      return processInstructions(
-          device, queue, text, buffers, offsets, builtins);
+      return captureErrors(
+          device, queue,
+          () => runInstructions(
+              () => processInstructions(
+                  device, queue, text, buffers, offsets, builtins)));
     },
 
     create_recording(
@@ -895,7 +978,10 @@ export function createImports(context) {
       const recording = handles.get(recordingHandle);
       const queue = handles.get(queueHandle);
       if (!recording || !queue) return 1;
-      return recording.execute(queue, dynamicBindingTablePtr);
+      return captureErrors(
+          recording.device, queue,
+          () => runInstructions(
+              () => recording.execute(queue, dynamicBindingTablePtr)));
     },
 
     //==========================================================================
@@ -906,7 +992,9 @@ export function createImports(context) {
       const queue = handles.get(queueHandle);
       const commandBuffer = handles.remove(commandBufferHandle);
       if (queue && commandBuffer) {
-        queue.submit([commandBuffer]);
+        captureErrors(
+            queueDevices.get(queue), queue,
+            () => queue.submit([commandBuffer]));
       }
     },
 
@@ -916,10 +1004,15 @@ export function createImports(context) {
         complete(token, STATUS_INTERNAL);
         return;
       }
-      queue.onSubmittedWorkDone().then(
-          () => complete(token, STATUS_OK),
-          () => complete(token, STATUS_INTERNAL),
-      );
+      const scopeStatuses = pendingScopeStatuses.get(queue) || [];
+      pendingScopeStatuses.delete(queue);
+      Promise.all([queue.onSubmittedWorkDone(), ...scopeStatuses])
+          .then(
+              ([, ...statuses]) => complete(
+                  token,
+                  statuses.find((code) => code !== STATUS_OK) ?? STATUS_OK),
+              () => complete(token, STATUS_INTERNAL),
+          );
     },
 
     queue_write_buffer(
@@ -928,9 +1021,12 @@ export function createImports(context) {
       const buffer = handles.get(bufferHandle);
       if (!queue || !buffer) return;
       const size = Number(dataSize);
-      queue.writeBuffer(
-          buffer, Number(bufferOffset),
-          u8().subarray(memoryOffset(dataPtr), memoryOffset(dataPtr) + size));
+      captureErrors(
+          queueDevices.get(queue), queue,
+          () => queue.writeBuffer(
+              buffer, Number(bufferOffset),
+              u8().subarray(
+                  memoryOffset(dataPtr), memoryOffset(dataPtr) + size)));
     },
 
     //==========================================================================
@@ -951,7 +1047,9 @@ export function createImports(context) {
           Number(fileOffset),
           Number(dataSize),
       );
-      queue.writeBuffer(buffer, Number(bufferOffset), data);
+      captureErrors(
+          queueDevices.get(queue), queue,
+          () => queue.writeBuffer(buffer, Number(bufferOffset), data));
     },
 
     // Returns the byte length of a file object. Returns 0n (BigInt) if the
@@ -1022,6 +1120,7 @@ export function createImports(context) {
       view[base + 5] = limits.maxComputeWorkgroupSizeY || 256;
       view[base + 6] = limits.maxComputeWorkgroupSizeZ || 64;
       view[base + 7] = limits.maxComputeWorkgroupsPerDimension || 65535;
+      view[base + 8] = immediateSize(limits);
     },
 
     //==========================================================================

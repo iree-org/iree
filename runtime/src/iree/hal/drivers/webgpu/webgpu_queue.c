@@ -18,6 +18,40 @@
 #include "iree/hal/drivers/webgpu/webgpu_fd_file.h"
 #include "iree/hal/drivers/webgpu/webgpu_imports.h"
 #include "iree/hal/drivers/webgpu/webgpu_semaphore.h"
+#include "iree/hal/utils/memory_file.h"
+
+// Sets |out_data| to the host bytes [offset, offset + length) of |file| when
+// it is a host-memory file, and to NULL otherwise. WebGPU cannot import host
+// memory, so such files have no storage buffer.
+static iree_status_t iree_hal_webgpu_queue_memory_file_range(
+    iree_hal_file_t* file, uint64_t offset, iree_device_size_t length,
+    uint8_t** out_data) {
+  *out_data = NULL;
+  if (!iree_hal_memory_file_isa(file)) return iree_ok_status();
+  iree_byte_span_t contents = iree_byte_span_empty();
+  IREE_RETURN_IF_ERROR(iree_hal_memory_file_contents(file, &contents));
+  if (offset > contents.data_length || length > contents.data_length - offset) {
+    return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                            "file range [%" PRIu64 ", %" PRIu64
+                            ") exceeds host memory of %" PRIhsz " bytes",
+                            offset, offset + length, contents.data_length);
+  }
+  *out_data = offset ? contents.data + offset : contents.data;
+  return iree_ok_status();
+}
+
+// Fails unless |file| is one of the kinds the transfer paths handle: a file
+// with a storage buffer, a host-memory file, or a WebGPU FD file.
+static iree_status_t iree_hal_webgpu_queue_validate_file_type(
+    iree_hal_file_t* file) {
+  if (iree_hal_file_storage_buffer(file) || iree_hal_memory_file_isa(file) ||
+      iree_hal_webgpu_fd_file_isa(file)) {
+    return iree_ok_status();
+  }
+  return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                          "file is not a storage-buffer, host-memory or "
+                          "WebGPU FD file");
+}
 
 //===----------------------------------------------------------------------===//
 // iree_hal_webgpu_queue_t
@@ -429,6 +463,7 @@ typedef struct iree_hal_webgpu_queue_state_t {
       iree_hal_executable_t* executable;  // Retained.
       iree_hal_buffer_ref_t* bindings;    // Points into trailing slab.
       uint32_t binding_count;
+      iree_const_byte_span_t constants;  // Points into trailing slab.
     } dispatch;
 
     struct {
@@ -446,7 +481,7 @@ typedef struct iree_hal_webgpu_queue_state_t {
   //   iree_hal_semaphore_t* signal_semaphores[signal_count]
   //   uint64_t signal_values[signal_count]
   //   Per-op trailing data:
-  //     DISPATCH: iree_hal_buffer_ref_t bindings[binding_count]
+  //     DISPATCH: iree_hal_buffer_ref_t bindings[binding_count], constant bytes
   //     EXECUTE: iree_hal_buffer_binding_t binding_table[binding_count]
 } iree_hal_webgpu_queue_state_t;
 
@@ -730,11 +765,22 @@ static void iree_hal_webgpu_queue_op_wait_completion(
           iree_hal_buffer_unmap_range(&mapping);
         }
       } else {
-        // FD: use zero-copy bridge import.
-        int fd = iree_hal_webgpu_fd_file_fd(state->read.source_file);
-        iree_hal_webgpu_import_queue_write_buffer_from_file(
-            queue->queue_handle, gpu_handle, gpu_offset, (uint32_t)fd,
-            state->read.source_offset, state->read.length);
+        uint8_t* host_data = NULL;
+        work_status = iree_hal_webgpu_queue_memory_file_range(
+            state->read.source_file, state->read.source_offset,
+            state->read.length, &host_data);
+        if (iree_status_is_ok(work_status) &&
+            iree_hal_memory_file_isa(state->read.source_file)) {
+          iree_hal_webgpu_import_queue_write_buffer(
+              queue->queue_handle, gpu_handle, gpu_offset, (uintptr_t)host_data,
+              state->read.length);
+        } else if (iree_status_is_ok(work_status)) {
+          // FD: use zero-copy bridge import.
+          int fd = iree_hal_webgpu_fd_file_fd(state->read.source_file);
+          iree_hal_webgpu_import_queue_write_buffer_from_file(
+              queue->queue_handle, gpu_handle, gpu_offset, (uint32_t)fd,
+              state->read.source_offset, state->read.length);
+        }
       }
       if (!iree_status_is_ok(work_status)) {
         iree_hal_semaphore_list_fail(state->signal_semaphore_list, work_status);
@@ -758,7 +804,8 @@ static void iree_hal_webgpu_queue_op_wait_completion(
         work_status = iree_hal_webgpu_builder_dispatch(
             &queue->scratch_builder, state->dispatch.pipeline_handle,
             state->dispatch.bind_group_layout_handle,
-            state->dispatch.workgroup_count, binding_list);
+            state->dispatch.workgroup_count, state->dispatch.constants,
+            binding_list);
       }
       if (iree_hal_webgpu_queue_op_finalize_and_submit(state, work_status))
         return;
@@ -1312,12 +1359,21 @@ static iree_status_t iree_hal_webgpu_queue_read_inline(
       iree_hal_buffer_unmap_range(&mapping);
     }
   } else {
-    // FD: use zero-copy bridge import. The import_file dispatch guarantees
-    // that files with NULL storage are webgpu_fd_files.
-    int fd = iree_hal_webgpu_fd_file_fd(source_file);
-    iree_hal_webgpu_import_queue_write_buffer_from_file(
-        queue->queue_handle, gpu_handle, gpu_offset, (uint32_t)fd,
-        source_offset, length);
+    uint8_t* host_data = NULL;
+    status = iree_hal_webgpu_queue_memory_file_range(source_file, source_offset,
+                                                     length, &host_data);
+    if (iree_status_is_ok(status) && iree_hal_memory_file_isa(source_file)) {
+      iree_hal_webgpu_import_queue_write_buffer(queue->queue_handle, gpu_handle,
+                                                gpu_offset,
+                                                (uintptr_t)host_data, length);
+    } else if (iree_status_is_ok(status)) {
+      // FD: use zero-copy bridge import. The import_file dispatch guarantees
+      // that other files with NULL storage are webgpu_fd_files.
+      int fd = iree_hal_webgpu_fd_file_fd(source_file);
+      iree_hal_webgpu_import_queue_write_buffer_from_file(
+          queue->queue_handle, gpu_handle, gpu_offset, (uint32_t)fd,
+          source_offset, length);
+    }
   }
 
   // Register onSubmittedWorkDone for signal completion.
@@ -1343,6 +1399,9 @@ iree_status_t iree_hal_webgpu_queue_read(
     iree_hal_file_t* source_file, uint64_t source_offset,
     iree_hal_buffer_t* target_buffer, iree_device_size_t target_offset,
     iree_device_size_t length, iree_hal_read_flags_t flags) {
+  IREE_RETURN_IF_ERROR(
+      iree_hal_file_validate_access(source_file, IREE_HAL_MEMORY_ACCESS_READ));
+  IREE_RETURN_IF_ERROR(iree_hal_webgpu_queue_validate_file_type(source_file));
   if (source_offset + length > iree_hal_file_length(source_file)) {
     return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
                             "read range [%" PRIu64 ", %" PRIu64
@@ -1351,7 +1410,7 @@ iree_status_t iree_hal_webgpu_queue_read(
                             iree_hal_file_length(source_file));
   }
 
-  // Determine the data source: HOST_LOCAL storage buffer or FD.
+  // Determine the data source: storage buffer, host memory or FD.
   iree_hal_buffer_t* storage = iree_hal_file_storage_buffer(source_file);
 
   // Fast path: waits satisfied or FIFO-elided — transfer inline.
@@ -1425,7 +1484,7 @@ typedef struct iree_hal_webgpu_queue_write_state_t {
   iree_device_size_t source_offset;
   iree_device_size_t length;
 
-  // Target: HOST_LOCAL storage buffer (from file's storage_buffer()) or FD.
+  // Target: the file's storage_buffer(), else the host-memory or FD file.
   iree_hal_buffer_t* target_storage;  // Retained if non-NULL.
   iree_hal_file_t* target_file;       // Retained if target_storage NULL.
   uint64_t target_offset;
@@ -1587,11 +1646,21 @@ static void iree_hal_webgpu_queue_write_phase3(
       iree_hal_buffer_unmap_range(&mapping);
     }
   } else {
-    // FD: write from mapped staging buffer directly to the file object.
-    int fd = iree_hal_webgpu_fd_file_fd(state->target_file);
-    iree_hal_webgpu_import_file_write_from_mapped(
-        state->staging_handle, /*buffer_offset=*/0, state->length, (uint32_t)fd,
-        state->target_offset);
+    uint8_t* host_data = NULL;
+    status = iree_hal_webgpu_queue_memory_file_range(
+        state->target_file, state->target_offset, state->length, &host_data);
+    if (iree_status_is_ok(status) &&
+        iree_hal_memory_file_isa(state->target_file)) {
+      iree_hal_webgpu_import_buffer_get_mapped_range(
+          state->staging_handle, /*offset=*/0, state->length,
+          (uintptr_t)host_data);
+    } else if (iree_status_is_ok(status)) {
+      // FD: write from mapped staging buffer directly to the file object.
+      int fd = iree_hal_webgpu_fd_file_fd(state->target_file);
+      iree_hal_webgpu_import_file_write_from_mapped(
+          state->staging_handle, /*buffer_offset=*/0, state->length,
+          (uint32_t)fd, state->target_offset);
+    }
   }
 
   // Cleanup staging buffer.
@@ -1651,6 +1720,9 @@ iree_status_t iree_hal_webgpu_queue_write(
     iree_hal_buffer_t* source_buffer, iree_device_size_t source_offset,
     iree_hal_file_t* target_file, uint64_t target_offset,
     iree_device_size_t length, iree_hal_write_flags_t flags) {
+  IREE_RETURN_IF_ERROR(
+      iree_hal_file_validate_access(target_file, IREE_HAL_MEMORY_ACCESS_WRITE));
+  IREE_RETURN_IF_ERROR(iree_hal_webgpu_queue_validate_file_type(target_file));
   if (target_offset + length > iree_hal_file_length(target_file)) {
     return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
                             "write range [%" PRIu64 ", %" PRIu64
@@ -1659,7 +1731,7 @@ iree_status_t iree_hal_webgpu_queue_write(
                             iree_hal_file_length(target_file));
   }
 
-  // Determine the target type: HOST_LOCAL storage buffer or FD.
+  // Determine the target type: storage buffer, host memory or FD.
   iree_hal_buffer_t* target_storage = iree_hal_file_storage_buffer(target_file);
 
   // Allocate the write state slab with trailing semaphore arrays.
@@ -1974,6 +2046,14 @@ iree_status_t iree_hal_webgpu_queue_dispatch(
     iree_hal_executable_t* executable, iree_hal_executable_function_t function,
     iree_hal_dispatch_config_t config, iree_const_byte_span_t constants,
     iree_hal_buffer_ref_list_t bindings, iree_hal_dispatch_flags_t flags) {
+  iree_status_t status = iree_hal_webgpu_executable_validate_constants(
+      executable, function, constants);
+  if (!iree_status_is_ok(status)) {
+    iree_hal_semaphore_list_fail(signal_semaphore_list,
+                                 iree_status_clone(status));
+    return status;
+  }
+
   // Extract pipeline/bgl handles at submit time. These are bridge table
   // indices (uint32 values) that remain valid as long as the executable lives.
   iree_hal_webgpu_handle_t pipeline_handle =
@@ -1986,24 +2066,35 @@ iree_status_t iree_hal_webgpu_queue_dispatch(
   if (wait_semaphore_list.count == 0 ||
       iree_hal_semaphore_list_poll(wait_semaphore_list) ||
       iree_hal_webgpu_queue_can_elide_waits(queue, wait_semaphore_list)) {
-    iree_status_t status =
-        iree_hal_webgpu_builder_reset(&queue->scratch_builder);
+    status = iree_hal_webgpu_builder_reset(&queue->scratch_builder);
     if (iree_status_is_ok(status)) {
       status = iree_hal_webgpu_builder_dispatch(
           &queue->scratch_builder, pipeline_handle, bind_group_layout_handle,
-          config.workgroup_count, bindings);
+          config.workgroup_count, constants, bindings);
     }
     return iree_hal_webgpu_queue_submit_scratch_and_signal(
         queue, signal_semaphore_list, status);
   }
 
   // Async path: capture params, retain executable + per-binding buffers,
-  // snapshot bindings into trailing slab.
+  // snapshot bindings and constants into trailing slab.
+  iree_host_size_t bindings_length = 0;
+  iree_host_size_t trailing_length = 0;
+  if (!iree_host_size_checked_mul(bindings.count, sizeof(iree_hal_buffer_ref_t),
+                                  &bindings_length) ||
+      !iree_host_size_checked_add(bindings_length, constants.data_length,
+                                  &trailing_length)) {
+    status = iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                              "dispatch bindings and constants overflow");
+    iree_hal_semaphore_list_fail(signal_semaphore_list,
+                                 iree_status_clone(status));
+    return status;
+  }
   iree_host_size_t bindings_offset = 0;
   iree_hal_webgpu_queue_state_t* state = NULL;
   IREE_RETURN_IF_ERROR(iree_hal_webgpu_queue_state_allocate(
       queue, IREE_HAL_WEBGPU_QUEUE_OP_DISPATCH, wait_semaphore_list,
-      signal_semaphore_list, bindings.count, sizeof(iree_hal_buffer_ref_t),
+      signal_semaphore_list, trailing_length, /*trailing_element_size=*/1,
       &bindings_offset, &state));
 
   state->dispatch.pipeline_handle = pipeline_handle;
@@ -2018,6 +2109,12 @@ iree_status_t iree_hal_webgpu_queue_dispatch(
   state->dispatch.bindings =
       (iree_hal_buffer_ref_t*)((uint8_t*)state + bindings_offset);
   state->dispatch.binding_count = (uint32_t)bindings.count;
+  uint8_t* constants_copy = (uint8_t*)state + bindings_offset + bindings_length;
+  if (constants.data_length) {
+    memcpy(constants_copy, constants.data, constants.data_length);
+  }
+  state->dispatch.constants =
+      iree_make_const_byte_span(constants_copy, constants.data_length);
   for (iree_host_size_t i = 0; i < bindings.count; ++i) {
     state->dispatch.bindings[i] = bindings.values[i];
     if (bindings.values[i].buffer) {

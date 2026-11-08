@@ -16,6 +16,8 @@ typedef struct iree_hal_webgpu_executable_cache_t {
   iree_hal_resource_t resource;
   iree_allocator_t host_allocator;
   iree_hal_webgpu_handle_t device_handle;
+  // Bytes of immediates the device grants; 0 without immediates.
+  uint32_t max_immediate_size;
 } iree_hal_webgpu_executable_cache_t;
 
 static const iree_hal_executable_cache_vtable_t
@@ -28,8 +30,8 @@ iree_hal_webgpu_executable_cache_cast(iree_hal_executable_cache_t* base_value) {
 }
 
 iree_status_t iree_hal_webgpu_executable_cache_create(
-    iree_hal_webgpu_handle_t device_handle, iree_string_view_t identifier,
-    iree_allocator_t host_allocator,
+    iree_hal_webgpu_handle_t device_handle, uint32_t max_immediate_size,
+    iree_string_view_t identifier, iree_allocator_t host_allocator,
     iree_hal_executable_cache_t** out_executable_cache) {
   IREE_ASSERT_ARGUMENT(out_executable_cache);
   IREE_TRACE_ZONE_BEGIN(z0);
@@ -43,6 +45,7 @@ iree_status_t iree_hal_webgpu_executable_cache_create(
                                &executable_cache->resource);
   executable_cache->host_allocator = host_allocator;
   executable_cache->device_handle = device_handle;
+  executable_cache->max_immediate_size = max_immediate_size;
 
   *out_executable_cache = (iree_hal_executable_cache_t*)executable_cache;
   IREE_TRACE_ZONE_END(z0);
@@ -90,8 +93,8 @@ static iree_status_t iree_hal_webgpu_executable_cache_prepare_executable(
   iree_hal_webgpu_executable_cache_t* executable_cache =
       iree_hal_webgpu_executable_cache_cast(base_executable_cache);
   return iree_hal_webgpu_executable_create(
-      executable_cache->device_handle, executable_params,
-      executable_cache->host_allocator, out_executable);
+      executable_cache->device_handle, executable_cache->max_immediate_size,
+      executable_params, executable_cache->host_allocator, out_executable);
 }
 
 static const iree_hal_executable_cache_vtable_t

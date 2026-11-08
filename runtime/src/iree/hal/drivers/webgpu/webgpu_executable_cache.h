@@ -28,9 +28,11 @@ extern "C" {
 //
 // |device_handle| is the bridge handle for the GPUDevice, retained for passing
 // to executable creation.
+// |max_immediate_size| is the device's granted limit in bytes, or 0 when
+// immediates are unavailable.
 iree_status_t iree_hal_webgpu_executable_cache_create(
-    iree_hal_webgpu_handle_t device_handle, iree_string_view_t identifier,
-    iree_allocator_t host_allocator,
+    iree_hal_webgpu_handle_t device_handle, uint32_t max_immediate_size,
+    iree_string_view_t identifier, iree_allocator_t host_allocator,
     iree_hal_executable_cache_t** out_executable_cache);
 
 #ifdef __cplusplus

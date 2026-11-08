@@ -1,0 +1,95 @@
+# Copyright 2026 The IREE Authors
+#
+# Licensed under the Apache License v2.0 with LLVM Exceptions.
+# See https://llvm.org/LICENSE.txt for license information.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+load("//build_tools/bazel:build_defs.oss.bzl", "iree_runtime_cc_test")
+load("//build_tools/bazel:iree_wasm_library.bzl", "iree_wasm_cc_test")
+load("//build_tools/bazel:native_binary.bzl", "native_test")
+
+package(
+    features = ["layering_check"],
+    licenses = ["notice"],  # Apache 2.0
+)
+
+iree_runtime_cc_test(
+    name = "webgpu_builder_test",
+    srcs = ["webgpu_builder_test.cc"],
+    deps = [
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal:arena",
+        "//runtime/src/iree/hal",
+        "//runtime/src/iree/hal/drivers/webgpu:webgpu_builder",
+        "//runtime/src/iree/hal/drivers/webgpu:webgpu_isa",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)
+
+native_test(
+    name = "webgpu_imports_test",
+    src = "//build_tools/wasm:wasm_node_test_runner.sh",
+    args = [
+        "--test",
+        "$(rootpath webgpu_imports_test.mjs)",
+    ],
+    data = [
+        "webgpu_imports_test.mjs",
+        "//runtime/src/iree/hal/drivers/webgpu:webgpu_imports.mjs",
+    ],
+    tags = ["skip-bazel_to_cmake"],
+)
+
+iree_runtime_cc_test(
+    name = "webgpu_executable_test",
+    srcs = ["webgpu_executable_test.cc"],
+    deps = [
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/hal/drivers/webgpu:webgpu_executable",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)
+
+# Needs a WebGPU device; see webgpu_dawn_immediates_test.mjs for the flags.
+native_test(
+    name = "webgpu_dawn_immediates_test",
+    src = "//build_tools/wasm:wasm_node_test_runner.sh",
+    args = [
+        "--test",
+        "$(rootpath webgpu_dawn_immediates_test.mjs)",
+    ],
+    data = [
+        "webgpu_dawn_immediates_test.mjs",
+        "//runtime/src/iree/hal/drivers/webgpu:webgpu_imports.mjs",
+    ],
+    tags = [
+        "manual",
+        "skip-bazel_to_cmake",
+    ],
+)
+
+# HAL dispatch constants on a Dawn device, driven step by step from JS; needs
+# the flags in webgpu_dawn_immediates_test.mjs and --config=wasm32_wasi.
+iree_wasm_cc_test(
+    name = "webgpu_hal_immediates_test",
+    srcs = ["webgpu_hal_immediates_fixture.c"],
+    linkopts = ["-mexec-model=reactor"],
+    main = "webgpu_hal_immediates_main.mjs",
+    tags = [
+        "manual",
+        "skip-bazel_to_cmake",
+    ],
+    deps = [
+        "//runtime/src/iree/async",
+        "//runtime/src/iree/async/platform/js:proactor",
+        "//runtime/src/iree/async/util:proactor_pool",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal/flatcc:building",
+        "//runtime/src/iree/hal",
+        "//runtime/src/iree/hal/drivers/webgpu/registration",
+        "//runtime/src/iree/io:file_handle",
+        "//runtime/src/iree/schemas:webgpu_executable_def_c_fbs",
+    ],
+)

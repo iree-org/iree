@@ -129,9 +129,24 @@ static bool webgpu_registered_ =
                   "semaphore submission tests "
                   "require blocking queue "
                   "completion waits"},
+                 {"BufferMappingTest.*",
+                  "host mapping of WebGPU buffers completes through mapAsync, "
+                  "which inline wasm cannot wait for"},
+                 {"FileTest.ReadEntireFile",
+                  "file transfer verification requires blocking queue "
+                  "completion waits"},
+                 {"FileTest.*WithOffsets",
+                  "file transfer verification requires blocking queue "
+                  "completion waits"},
+                 {"FileTest.ChainedWriteThenReadWithSemaphores",
+                  "file transfer verification requires blocking queue "
+                  "completion waits"},
+                 {"FileTest.LargeRangeRoundTrip",
+                  "file transfer verification requires blocking queue "
+                  "completion waits"},
              },
          },
-         {"async_queue"},
+         {"async_queue", "file_io"},
      }),
      true);
 

@@ -71,7 +71,13 @@ if (!adapter) {
   process.exit(1);
 }
 
-const device = await adapter.requestDevice();
+// Dispatch constants need the adapter's immediates.
+const maxImmediateSize =
+    gpu.wgslLanguageFeatures?.has('immediate_address_space') ?
+    (adapter.limits.maxImmediateSize || 0) :
+    0;
+const device = await adapter.requestDevice(
+    maxImmediateSize > 0 ? {requiredLimits: {maxImmediateSize}} : {});
 if (!device) {
   console.error('WebGPU device creation failed');
   process.exit(1);
@@ -136,7 +142,7 @@ context.exports = instance.exports;
 // proc_exit internally.
 let exitStatus = 0;
 try {
-  wasi.start(instance);
+  exitStatus = wasi.start(instance);
 } catch (error) {
   if (process.exitCode != null) {
     exitStatus = process.exitCode;

@@ -90,8 +90,30 @@ static iree_status_t iree_hal_webgpu_executable_calculate_name_storage_size(
   return iree_ok_status();
 }
 
+iree_status_t iree_hal_webgpu_executable_check_immediate_size(
+    iree_string_view_t function_name, uint32_t constant_count,
+    uint32_t max_immediate_size) {
+  if (constant_count == 0) return iree_ok_status();
+  uint64_t required_size = (uint64_t)constant_count * sizeof(uint32_t);
+  if (max_immediate_size == 0) {
+    return iree_make_status(
+        IREE_STATUS_UNAVAILABLE,
+        "function '%.*s' needs %" PRIu64
+        " bytes of immediates; the device has no WGSL immediate_address_space",
+        (int)function_name.size, function_name.data, required_size);
+  }
+  if (required_size > max_immediate_size) {
+    return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                            "function '%.*s' needs %" PRIu64
+                            " bytes of immediates; the device grants %u",
+                            (int)function_name.size, function_name.data,
+                            required_size, max_immediate_size);
+  }
+  return iree_ok_status();
+}
+
 static iree_status_t iree_hal_webgpu_executable_initialize_export(
-    iree_hal_webgpu_handle_t device_handle,
+    iree_hal_webgpu_handle_t device_handle, uint32_t max_immediate_size,
     iree_hal_webgpu_ShaderModuleDef_vec_t shader_modules_vec,
     iree_host_size_t shader_module_count, iree_host_size_t export_ordinal,
     iree_hal_webgpu_ExportDef_table_t export_def, char** inout_name_storage,
@@ -144,6 +166,8 @@ static iree_status_t iree_hal_webgpu_executable_initialize_export(
                             export_ordinal, constant_count, UINT16_MAX);
   }
   out_entry->constant_count = (uint16_t)constant_count;
+  IREE_RETURN_IF_ERROR(iree_hal_webgpu_executable_check_immediate_size(
+      out_entry->name, constant_count, max_immediate_size));
 
   iree_hal_webgpu_BindingBits_vec_t binding_flags_vec =
       iree_hal_webgpu_ExportDef_binding_flags_get(export_def);
@@ -195,7 +219,7 @@ static iree_status_t iree_hal_webgpu_executable_initialize_export(
 }
 
 iree_status_t iree_hal_webgpu_executable_create(
-    iree_hal_webgpu_handle_t device_handle,
+    iree_hal_webgpu_handle_t device_handle, uint32_t max_immediate_size,
     const iree_hal_executable_params_t* executable_params,
     iree_allocator_t host_allocator, iree_hal_executable_t** out_executable) {
   IREE_ASSERT_ARGUMENT(executable_params);
@@ -280,7 +304,8 @@ iree_status_t iree_hal_webgpu_executable_create(
   for (iree_host_size_t i = 0; i < export_count && iree_status_is_ok(status);
        ++i) {
     status = iree_hal_webgpu_executable_initialize_export(
-        device_handle, shader_modules_vec, shader_module_count, i,
+        device_handle, max_immediate_size, shader_modules_vec,
+        shader_module_count, i,
         iree_hal_webgpu_ExportDef_vec_at(exports_vec, i), &name_storage,
         &executable->entries[i]);
   }
@@ -314,6 +339,27 @@ iree_hal_webgpu_handle_t iree_hal_webgpu_executable_bind_group_layout_handle(
       function, executable->function_count));
   const uint32_t function_index = iree_hal_executable_function_index(function);
   return executable->entries[function_index].bind_group_layout_handle;
+}
+
+iree_status_t iree_hal_webgpu_executable_validate_constants(
+    iree_hal_executable_t* base_executable,
+    iree_hal_executable_function_t function, iree_const_byte_span_t constants) {
+  iree_hal_webgpu_executable_t* executable =
+      iree_hal_webgpu_executable_cast(base_executable);
+  IREE_ASSERT(iree_hal_executable_function_is_index_in_range(
+      function, executable->function_count));
+  const iree_hal_webgpu_executable_entry_t* entry =
+      &executable->entries[iree_hal_executable_function_index(function)];
+  iree_host_size_t expected_length =
+      (iree_host_size_t)entry->constant_count * sizeof(uint32_t);
+  if (constants.data_length != expected_length) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "function '%.*s' declares %" PRIhsz
+                            " bytes of constants; dispatch provides %" PRIhsz,
+                            (int)entry->name.size, entry->name.data,
+                            expected_length, constants.data_length);
+  }
+  return iree_ok_status();
 }
 
 static void iree_hal_webgpu_executable_destroy(

@@ -36,6 +36,9 @@ iree_status_t iree_hal_webgpu_fd_file_from_handle(
     uint64_t length, iree_allocator_t host_allocator,
     iree_hal_file_t** out_file);
 
+// Returns true if |file| was created by iree_hal_webgpu_fd_file_from_handle.
+bool iree_hal_webgpu_fd_file_isa(iree_hal_file_t* file);
+
 // Returns the fd (JS file object table index) from a WebGPU FD file.
 // The caller must ensure |file| was created by
 // iree_hal_webgpu_fd_file_from_handle.

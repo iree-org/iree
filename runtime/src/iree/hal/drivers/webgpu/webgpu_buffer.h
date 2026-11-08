@@ -35,6 +35,12 @@ extern "C" {
 // GPU mapped range is copied into a shadow buffer; on unmap_range the shadow
 // is freed and the GPU buffer is unmapped.
 //
+// Limitation: nothing in the HAL calls mapAsync on these buffers, and inline
+// wasm cannot wait for it, so iree_hal_buffer_map_range on one fails with
+// FAILED_PRECONDITION. Read device data on the host with
+// iree_hal_device_queue_write into a host-memory file; the queue maps its own
+// staging buffer asynchronously.
+//
 // Device-local buffers (no HOST_VISIBLE) do not support host mapping.
 
 // Creates a WebGPU buffer wrapping a bridge handle.

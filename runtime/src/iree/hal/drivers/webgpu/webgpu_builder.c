@@ -91,7 +91,15 @@ static iree_status_t iree_hal_webgpu_builder_reserve(
     uint32_t** out_words) {
   if (IREE_UNLIKELY(builder->cursor + word_count >
                     builder->block_word_capacity)) {
+    uint32_t tail_words = builder->block_word_capacity - builder->cursor;
+    uint32_t* tail =
+        &builder->block_ptrs[builder->block_count - 1][builder->cursor];
     IREE_RETURN_IF_ERROR(iree_hal_webgpu_builder_acquire_block(builder));
+    // The processor reads every block but the last at full capacity.
+    if (tail_words > 0) {
+      tail[0] = iree_hal_webgpu_isa_header_encode(IREE_HAL_WEBGPU_ISA_OP_PAD,
+                                                  /*flags=*/0, tail_words);
+    }
   }
   *out_words = &builder->block_ptrs[builder->block_count - 1][builder->cursor];
   builder->cursor += word_count;
@@ -414,26 +422,50 @@ iree_status_t iree_hal_webgpu_builder_dispatch(
     iree_hal_webgpu_builder_t* builder,
     iree_hal_webgpu_handle_t pipeline_handle,
     iree_hal_webgpu_handle_t bind_group_layout_handle,
-    const uint32_t workgroup_count[3], iree_hal_buffer_ref_list_t bindings) {
+    const uint32_t workgroup_count[3], iree_const_byte_span_t constants,
+    iree_hal_buffer_ref_list_t bindings) {
+  if (constants.data_length % sizeof(uint32_t) != 0) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "dispatch constants of %" PRIhsz
+                            " bytes are not whole uint32 words",
+                            constants.data_length);
+  }
+  iree_host_size_t constant_word_count =
+      constants.data_length / sizeof(uint32_t);
+  iree_host_size_t size_words = 8 + bindings.count * 3 + constant_word_count;
+  // reserve() places the whole instruction in one block.
+  iree_host_size_t max_words = iree_min(
+      builder->block_word_capacity, IREE_HAL_WEBGPU_ISA_HEADER_SIZE_MASK >>
+                                        IREE_HAL_WEBGPU_ISA_HEADER_SIZE_SHIFT);
+  if (size_words > max_words) {
+    return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                            "dispatch with %" PRIhsz " bindings and %" PRIhsz
+                            " constant words needs %" PRIhsz
+                            " instruction words; at most %" PRIhsz " fit",
+                            bindings.count, constant_word_count, size_words,
+                            max_words);
+  }
+
   // DISPATCH is an encoder command.
   IREE_RETURN_IF_ERROR(iree_hal_webgpu_builder_ensure_encoder_open(builder));
 
   uint32_t binding_count = (uint32_t)bindings.count;
-  uint32_t size_words = 6 + binding_count * 3;
-
-  // Reserve the header. Bindings are resolved individually below and may grow
-  // the slot map, so we can't reserve the full instruction upfront (the slot
-  // map growth path allocates, and we need reserve to have completed first).
-  uint32_t* header_words;
+  uint32_t* words;
   IREE_RETURN_IF_ERROR(
-      iree_hal_webgpu_builder_reserve(builder, 6, &header_words));
-  header_words[0] = iree_hal_webgpu_isa_header_encode(
-      IREE_HAL_WEBGPU_ISA_OP_DISPATCH, /*flags=*/0, size_words);
-  header_words[1] = pipeline_handle;
-  header_words[2] = bind_group_layout_handle;
-  header_words[3] = workgroup_count[0];
-  header_words[4] = workgroup_count[1];
-  header_words[5] = workgroup_count[2];
+      iree_hal_webgpu_builder_reserve(builder, (uint32_t)size_words, &words));
+  words[0] = iree_hal_webgpu_isa_header_encode(
+      IREE_HAL_WEBGPU_ISA_OP_DISPATCH, /*flags=*/0, (uint32_t)size_words);
+  words[1] = pipeline_handle;
+  words[2] = bind_group_layout_handle;
+  words[3] = workgroup_count[0];
+  words[4] = workgroup_count[1];
+  words[5] = workgroup_count[2];
+  words[6] = binding_count;
+  words[7] = (uint32_t)constant_word_count;
+  if (constant_word_count) {
+    memcpy(&words[8 + binding_count * 3], constants.data,
+           constants.data_length);
+  }
 
   // Emit per-binding entries.
   for (uint32_t i = 0; i < binding_count; ++i) {
@@ -455,9 +487,7 @@ iree_status_t iree_hal_webgpu_builder_dispatch(
       slot = binding.buffer_slot;
       offset = (uint32_t)binding.offset;
     }
-    uint32_t* binding_words;
-    IREE_RETURN_IF_ERROR(
-        iree_hal_webgpu_builder_reserve(builder, 3, &binding_words));
+    uint32_t* binding_words = &words[8 + i * 3];
     binding_words[0] = slot;
     binding_words[1] = offset;
     binding_words[2] = (uint32_t)binding.length;

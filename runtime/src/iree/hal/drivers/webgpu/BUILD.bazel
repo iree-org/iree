@@ -56,6 +56,8 @@ iree_runtime_cc_library(
 # JS module providing the iree_webgpu wasm import implementations.
 # When a wasm binary links the WebGPU HAL driver, this JS module is
 # automatically collected by the bundler and included in the output .mjs.
+exports_files(["webgpu_imports.mjs"])
+
 iree_wasm_cc_library(
     name = "webgpu_imports_js",
     srcs = ["webgpu_imports.mjs"],
@@ -221,6 +223,7 @@ iree_runtime_cc_library(
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/internal:arena",
         "//runtime/src/iree/hal",
+        "//runtime/src/iree/hal/utils:files",
     ],
 )
 
