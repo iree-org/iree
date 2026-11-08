@@ -287,13 +287,14 @@ ukernels, and host CPU features. Omit it to measure the compiler defaults
 while retaining `--target-cpu=host`. Exact flags are recorded in `results.json`.
 The default `--attention-mode both` checks specialization and decomposition.
 The 2026-11-08 validation passed both baseline paths on CPU, VMVX and Metal, and
-the optimized specialized CPU path, with the same logit/cache checks. Optimized
-decomposition still fails compilation: prefill produces an invalid zero
-`affine.delinearize_index` basis, and decode also reports an undistributed global
-store. Historical runs additionally exposed partial-tile packing corruption.
-These failures require repairs and fresh logit/cache checks before acceptance.
-Compiler and comparison failures remain failures; no target or tolerance is
-changed to hide them.
+both optimized CPU paths, with the same logit/cache checks. The optimized
+decomposition required repairs for empty workgroup loops, exported softmax
+inputs, redundant dynamic row copies, and padding across expanded rows. The
+layout propagation pass now retains expansion before packing when it cannot
+prove that moving padding preserves row boundaries. Fresh prefill, repeated
+decode and exact benchmark-fixture comparisons passed after those repairs.
+Compiler and comparison failures still stop the run; no target or tolerance
+was changed to obtain these results.
 
 Native `iree-benchmark-module` runs use a latency-oriented CPU topology with at
 most four workers and report median per-invocation wall time across five

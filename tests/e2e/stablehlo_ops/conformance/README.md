@@ -135,9 +135,8 @@ inference independently. The Gemma baseline passed both attention paths on
 CPU, VMVX and Metal: 66 invocations covering eight decode steps, all 36 cache
 tensors and the exact benchmark fixtures. A uniform-index lowering repair was
 required for Metal; the owning GPU reduction fixture covers it for both NVIDIA
-and AMD target configurations. Optimised CPU specialisation also passed its
-11 invocations after removing full dynamic output copies before bufferisation.
-Optimised decomposition remains under validation; its compilation failures
-must be resolved before that path can supply acceptance evidence. Neither
-timing samples nor one target's model results establish performance or
-numerical behaviour on other targets.
+and AMD target configurations. Both optimised CPU paths passed another 22
+invocations after repairing dynamic output copies, empty workgroup loops,
+exported softmax input fusion and padding across expanded rows. These checks
+retain the same numerical policy. Neither timing samples nor one target's
+model results establish performance or numerical behaviour on other targets.
