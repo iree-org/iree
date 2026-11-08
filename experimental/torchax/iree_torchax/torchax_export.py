@@ -205,12 +205,34 @@ def _by_overload(table):
     return rules
 
 
+def _linalg_solve_ex(A, B, *, left=True, check_errors=False):
+    """torch.linalg.solve through an LU factorisation, with ATen's rule that B
+    is a vector, or a batch of them, only when it has one dimension fewer than
+    A and matches A's leading shape."""
+    LU, pivots, info = torch.ops.aten.linalg_lu_factor_ex.default(A)
+    vector = B.dim() == 1 or (B.dim() == A.dim() - 1 and B.shape == A.shape[:-1])
+    if vector:
+        B = B.unsqueeze(-1)
+    result = torch.ops.aten.linalg_lu_solve.default(LU, pivots, B, left=left)
+    if vector:
+        result = result.squeeze(-1)
+    return result, LU, pivots, info
+
+
+# Preserve ATen's four solve results and distinguish matrix right-hand sides
+# from batched vectors.
+_EXPORT_DECOMPOSITIONS = {
+    torch.ops.aten._linalg_solve_ex.default: _linalg_solve_ex,
+}
+
+
 def _decompositions(entries):
-    """torch.export's, then torchax's, then the
+    """torch.export's, then torchax's, then the exporter's own, then the
     registered decompositions, keeping every registered composite whole."""
     table = torch.export.default_decompositions()
     for op, rule in _by_overload(decompositions.DECOMPOSITIONS).items():
         table[op] = rule
+    table.update(_EXPORT_DECOMPOSITIONS)
     for entry in entries:
         if entry.kind == _torchax_registry.DECOMPOSITION:
             table[entry.key] = entry.handler

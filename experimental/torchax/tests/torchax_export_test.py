@@ -1324,6 +1324,77 @@ class TorchaxExportTest(unittest.TestCase):
             np.testing.assert_array_equal(output.to_host(), want)
         np.testing.assert_array_equal(state[0].to_host(), final_cache)
 
+    def test_inverse_with_error_checks_matches_eager(self):
+        # Torch checks the factorisation through a side-effecting operation;
+        # the export drops its effect token.
+        (inverse,) = _run_with_jax(_Inverse(), _SYSTEMS)
+        expected = torch.linalg.inv(torch.from_numpy(_SYSTEMS)).numpy()
+        np.testing.assert_allclose(inverse, expected, rtol=1e-5, atol=1e-6)
+
+    def test_solve_factors_match_eager(self):
+        # Asymmetric systems that pivot tell the factors of A from those of A^T.
+        a = np.array(
+            [
+                [[1.0, 2.0, 0.0], [3.0, 1.0, 4.0], [0.0, 5.0, 2.0]],
+                [[0.0, 2.0, 1.0], [1.0, 0.0, 3.0], [4.0, 1.0, 0.0]],
+            ],
+            np.float32,
+        )
+        b = np.array([[1.0, -2.0, 3.0], [0.5, 0.0, -1.0]], np.float32)
+        actual = _run_with_jax(_SolveFactors(), a, b)
+        expected = torch.ops.aten._linalg_solve_ex(
+            torch.from_numpy(a), torch.from_numpy(b)
+        )
+        for name, got, want in zip(
+            ["result", "LU", "pivots", "info"], actual, expected
+        ):
+            np.testing.assert_allclose(
+                got, want.numpy(), rtol=1e-5, atol=1e-6, err_msg=name
+            )
+
+    def test_solve_matches_eager_for_matrix_and_vector_sides(self):
+        # A square right-hand side is a matrix, not a batch of vectors.
+        b = np.arange(18, dtype=np.float32).reshape(2, 3, 3) - 4
+        v = np.array([[1.0, -2.0, 3.0], [0.5, 0.0, -1.0]], np.float32)
+        matrix, vector = _run_with_jax(_Solve(), _SYSTEMS, b, v)
+        a = torch.from_numpy(_SYSTEMS)
+        np.testing.assert_allclose(
+            matrix,
+            torch.linalg.solve(a, torch.from_numpy(b)).numpy(),
+            rtol=1e-5,
+            atol=1e-5,
+        )
+        np.testing.assert_allclose(
+            vector,
+            torch.linalg.solve(a, torch.from_numpy(v)).numpy(),
+            rtol=1e-5,
+            atol=1e-6,
+        )
+
+
+_SYSTEMS = np.array(
+    [
+        [[4.0, 1.0, 0.0], [1.0, 3.0, 1.0], [0.0, 1.0, 2.0]],
+        [[2.0, 0.0, 1.0], [0.0, 3.0, 0.0], [1.0, 0.0, 5.0]],
+    ],
+    np.float32,
+)
+
+
+class _Inverse(torch.nn.Module):
+    def forward(self, a):
+        return torch.linalg.inv(a)
+
+
+class _Solve(torch.nn.Module):
+    def forward(self, a, b, v):
+        return torch.linalg.solve(a, b), torch.linalg.solve(a, v)
+
+
+class _SolveFactors(torch.nn.Module):
+    def forward(self, a, b):
+        return torch.ops.aten._linalg_solve_ex(a, b)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -4,10 +4,20 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+import dataclasses
+import re
 import subprocess
 import sys
 import textwrap
 import unittest
+from unittest import mock
+
+import numpy as np
+import torch
+import torchax
+
+from iree_torchax import _torchax_registry
+import iree_torchax
 
 
 def _run_alone(script):
@@ -277,6 +287,216 @@ class TorchaxExportBoundaryTest(unittest.TestCase):
             """
         )
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_non_jax_handler_export_enters_and_leaves_the_environment(self):
+        # The quantization handlers take torchax tensors, so they run inside
+        # the exporter's environment, which the export leaves.
+        seen = []
+
+        def record(handler):
+            def recorded(*args, env, **kwargs):
+                seen.append(env.enabled)
+                return handler(*args, env=env, **kwargs)
+
+            return recorded
+
+        entries = tuple(
+            dataclasses.replace(entry, handler=record(entry.handler))
+            for entry in _torchax_registry.catalog()
+        )
+        x = torch.linspace(-1.0, 2.0, 12).reshape(3, 4)
+        exported = torch.export.export(_ChooseThenQuantize(), (x,))
+        with mock.patch.object(_torchax_registry, "catalog", return_value=entries):
+            iree_torchax.exported_program_to_stablehlo(exported)
+        self.assertTrue(seen)
+        self.assertTrue(all(seen))
+        self.assertFalse(torch._C._is_torch_function_mode_enabled())
+        self.assertIsInstance(torch.ones(2) + 1, torch.Tensor)
+        self.assertNotIsInstance(torch.ones(2) + 1, torchax.tensor.Tensor)
+
+
+_KEYS = textwrap.dedent(
+    """
+    import torch
+    import torch.ao.quantization.fx._decomposed
+    aten = torch.ops.aten
+    qd = torch.ops.quantized_decomposed
+    KEYS = [
+        torch.nn.functional.scaled_dot_product_attention,
+        aten.scaled_dot_product_attention.default,
+        aten.quantize_per_tensor.default,
+        aten.quantize_per_tensor.tensor_qparams,
+        aten.quantize_per_channel.default,
+        aten.quantize_per_tensor_dynamic.default,
+        aten.dequantize.self,
+        aten.int_repr.default,
+        qd.quantize_per_tensor.default,
+        qd.quantize_per_tensor.tensor,
+        qd.quantize_per_tensor.tensor2,
+        qd.dequantize_per_tensor.default,
+        qd.dequantize_per_tensor.tensor,
+        qd.dequantize_per_tensor.tensor2,
+        qd.quantize_per_channel.default,
+        qd.dequantize_per_channel.default,
+        qd.choose_qparams.tensor,
+        qd.choose_qparams_symmetric.tensor,
+        qd.quantize_per_token.default,
+        qd.dequantize_per_token.default,
+        qd.quantize_per_channel_group.default,
+        qd.dequantize_per_channel_group.default,
+        qd.choose_qparams_per_token.default,
+        qd.choose_qparams_per_token_asymmetric.default,
+        qd.convert_element_type.no_fuse,
+    ]
+    assert len(set(KEYS)) == 25
+
+    def handler_module(op):
+        func = getattr(op.func, "func", op.func)
+        return func.__module__
+    """
+)
+
+
+def _run(script):
+    return subprocess.run(
+        [sys.executable, "-c", _KEYS + textwrap.dedent(script)],
+        capture_output=True,
+        text=True,
+    )
+
+
+class TorchaxTest(unittest.TestCase):
+    def test_install_brings_the_known_composites(self):
+        result = _run(
+            """
+            import torchax
+            import iree_torchax
+            env = torchax.tensor.Environment()
+            for key in KEYS:
+                assert torchax.default_env()._ops.get(key) is None or not (
+                    handler_module(torchax.default_env()._ops[key]).startswith(
+                        "iree_torchax")), key
+            iree_torchax.install(env)
+            for key in KEYS:
+                op = env._ops.get(key)
+                assert op is not None and op.is_user_defined, key
+                assert handler_module(op).startswith(
+                    "iree_torchax"), (key, handler_module(op))
+            """
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_install_is_idempotent_and_keeps_user_overrides(self):
+        result = _run(
+            """
+            import torchax
+            import iree_torchax
+            from iree_torchax import torchax_attention
+            from iree_torchax import torchax_quantization
+            env = torchax.tensor.Environment()
+            sdpa = aten.scaled_dot_product_attention.default
+            iree_torchax.install(env)
+            installed = {key: env._ops[key] for key in KEYS}
+
+            iree_torchax.install(env)
+            torchax_attention.install(env)
+            torchax_quantization.install(env)
+            for key in KEYS:
+                assert env._ops[key] is installed[key], key
+
+            def mine(*args, **kwargs):
+                raise AssertionError("not called")
+
+            env.override_op_definition(sdpa, mine)
+            torchax_attention.install(env)
+            iree_torchax.install(env)
+            assert env._ops[sdpa].func is mine
+
+            iree_torchax.install(env, replace=True)
+            replaced = env._ops[sdpa]
+            assert handler_module(replaced).startswith("iree_torchax")
+            iree_torchax.install(env, replace=True)
+            assert env._ops[sdpa] is replaced
+            """
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+
+def _qd():
+    import torch.ao.quantization.fx._decomposed  # noqa: F401
+
+    return torch.ops.quantized_decomposed
+
+
+class _AttendThenQuantize(torch.nn.Module):
+    def forward(self, query, key, value):
+        qd = _qd()
+        attended = torch.nn.functional.scaled_dot_product_attention(query, key, value)
+        # quant_max, the fifth argument, is nonzero.
+        codes = qd.quantize_per_tensor.default(attended, 0.05, 3, -128, 127, torch.int8)
+        return qd.dequantize_per_tensor.default(codes, 0.05, 3, -128, 127, torch.int8)
+
+
+class _ChooseThenQuantize(torch.nn.Module):
+    def forward(self, x):
+        qd = _qd()
+        scale, zero_point = qd.choose_qparams.tensor(x, -128, 127, 1e-5, torch.int8)
+        codes = qd.quantize_per_tensor.tensor(
+            x, scale, zero_point, -128, 127, torch.int8
+        )
+        return qd.dequantize_per_tensor.tensor(
+            codes, scale, zero_point, -128, 127, torch.int8
+        )
+
+
+class _EagerQuantize(torch.nn.Module):
+    def forward(self, x):
+        return torch.dequantize(torch.quantize_per_tensor(x, 0.1, 7, torch.quint8))
+
+
+def _composites(module_text):
+    return set(re.findall(r'stablehlo\.composite "([^"]+)"', module_text))
+
+
+class TorchaxExportTest(unittest.TestCase):
+    def test_single_import_export_preserves_sdpa_and_qdq(self):
+        rows = [torch.randn(1, 2, 3, 4) for _ in range(3)]
+        exported = torch.export.export(_AttendThenQuantize(), tuple(rows))
+        _, artifact = iree_torchax.exported_program_to_stablehlo(exported)
+        self.assertLessEqual(
+            {
+                "torch.scaled_dot_product_attention",
+                "quantized_decomposed.quantize_per_tensor.default",
+                "quantized_decomposed.dequantize_per_tensor.default",
+            },
+            _composites(str(artifact.mlir_module())),
+        )
+
+    def test_single_import_qparams_tuple(self):
+        x = torch.linspace(-1.0, 2.0, 12).reshape(3, 4)
+        exported = torch.export.export(_ChooseThenQuantize(), (x,))
+        program, artifact = iree_torchax.exported_program_to_stablehlo(exported)
+        self.assertLessEqual(
+            {
+                "quantized_decomposed.choose_qparams.tensor",
+                "quantized_decomposed.quantize_per_tensor.tensor",
+                "quantized_decomposed.dequantize_per_tensor.tensor",
+            },
+            _composites(str(artifact.mlir_module())),
+        )
+        _, (result,) = program.func(program.constants, program.mutable, (x.numpy(),))
+        with torch.no_grad():
+            want = _ChooseThenQuantize()(x)
+        np.testing.assert_allclose(np.asarray(result), want.numpy(), atol=1e-6)
+
+    def test_single_import_eager_quantize_export(self):
+        x = torch.linspace(-0.4, 0.7, 12).reshape(3, 4)
+        exported = torch.export.export(_EagerQuantize(), (x,))
+        _, artifact = iree_torchax.exported_program_to_stablehlo(exported)
+        self.assertLessEqual(
+            {"torch.quantize_per_tensor", "torch.dequantize"},
+            _composites(str(artifact.mlir_module())),
+        )
 
 
 if __name__ == "__main__":

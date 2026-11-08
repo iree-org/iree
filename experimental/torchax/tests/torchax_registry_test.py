@@ -434,5 +434,33 @@ class PluginRegistrationTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
 
 
+class _QdqPair(torch.nn.Module):
+    def forward(self, x):
+        import torch.ao.quantization.fx._decomposed  # noqa: F401
+
+        qd = torch.ops.quantized_decomposed
+        codes = qd.quantize_per_tensor.default(x, 0.25, 2, -8, 7, torch.int8)
+        return qd.dequantize_per_tensor.default(codes, 0.25, 2, -8, 7, torch.int8)
+
+
+class SharedEmitterTest(unittest.TestCase):
+    def test_symbolic_qdq_shared_emitter(self):
+        rows = torch.export.Dim("rows", min=2, max=8)
+        exported = torch.export.export(
+            _QdqPair(), (torch.zeros(4, 3),), dynamic_shapes=({0: rows},)
+        )
+        _, artifact = iree_torchax.exported_program_to_stablehlo(exported)
+        text = str(artifact.mlir_module())
+        self.assertIn('"quantized_decomposed.quantize_per_tensor.default"', text)
+        self.assertIn('"quantized_decomposed.dequantize_per_tensor.default"', text)
+        if iree_runtime is None:
+            return
+        main = _main(_compile(text))
+        for count in (3, 5):
+            x = np.linspace(-3.0, 3.0, count * 3, dtype=np.float32).reshape(count, 3)
+            want = (np.clip(np.round(x / 0.25) + 2, -8, 7) - 2) * 0.25
+            np.testing.assert_allclose(np.asarray(main(x)), want)
+
+
 if __name__ == "__main__":
     unittest.main()
