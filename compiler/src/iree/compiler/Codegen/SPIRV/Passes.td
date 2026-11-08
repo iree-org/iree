@@ -44,6 +44,17 @@ def SPIRVEmulateF16StoragePass :
   }];
 }
 
+def SPIRVEmulateF64BitcastsPass :
+    InterfacePass<"iree-spirv-emulate-f64-bitcasts", "mlir::FunctionOpInterface"> {
+  let summary = "Preserve f64 conversion and storage bit patterns";
+  let description = [{
+    Preserves exact f32 widening, round-to-nearest-even f64 narrowing, and
+    scalar or complex f64 data movement when f64 emulation is required.
+    Other f64 arithmetic and unsupported cast forms are diagnosed. Native
+    f64 representations remain unchanged.
+  }];
+}
+
 def SPIRVEmulateF64StoragePass : InterfacePass<"iree-spirv-emulate-f64-storage",
                                                "mlir::FunctionOpInterface"> {
   let summary = "Preserve f64 and complex<f64> storage using integer bits";
