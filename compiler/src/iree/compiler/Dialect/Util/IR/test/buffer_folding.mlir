@@ -211,3 +211,38 @@ util.func public @FoldSubspanIntoStoreOp(%arg0: !util.buffer, %arg1: index) {
   util.buffer.store %c123_i32, %0[%c64 for %c4] : i32 -> !util.buffer{%c256}
   util.return
 }
+
+// -----
+
+// A complex<f64> element occupies 128 bits, beyond the sub-word packing path.
+// CHECK-LABEL: @complex_f64_constant_storage_size
+util.func public @complex_f64_constant_storage_size() -> index {
+  %buffer = util.buffer.constant : !util.buffer = dense<[(1.0, 2.0), (3.0, 4.0), (5.0, 6.0), (7.0, 8.0)]> : tensor<4xcomplex<f64>>
+  %size = util.buffer.size %buffer : !util.buffer
+  // CHECK: %[[SIZE:.*]] = arith.constant 64 : index
+  // CHECK: util.return %[[SIZE]]
+  util.return %size : index
+}
+
+// -----
+
+// CHECK-LABEL: @empty_complex_f64_constant_storage_size
+util.func public @empty_complex_f64_constant_storage_size() -> index {
+  %buffer = util.buffer.constant : !util.buffer = dense<> : tensor<0xcomplex<f64>>
+  %size = util.buffer.size %buffer : !util.buffer
+  // CHECK: %[[SIZE:.*]] = arith.constant 0 : index
+  // CHECK: util.return %[[SIZE]]
+  util.return %size : index
+}
+
+// -----
+
+// The byte size fits i64 even when the bit count would overflow it.
+// CHECK-LABEL: @large_complex_f64_constant_storage_size
+util.func public @large_complex_f64_constant_storage_size() -> index {
+  %buffer = util.buffer.constant : !util.buffer = dense<(1.0, 2.0)> : tensor<144115188075855872xcomplex<f64>>
+  %size = util.buffer.size %buffer : !util.buffer
+  // CHECK: %[[SIZE:.*]] = arith.constant 2305843009213693952 : index
+  // CHECK: util.return %[[SIZE]]
+  util.return %size : index
+}

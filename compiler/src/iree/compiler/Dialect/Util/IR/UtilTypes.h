@@ -387,6 +387,7 @@ static inline int32_t getRoundedElementByteWidth(Type type) {
 //   getRoundedPhysicalStorageSize(3, i3) = 2 (1-byte aligned packed)
 //   getRoundedPhysicalStorageSize(4, i32) = 16 (4-byte aligned native)
 //   getRoundedPhysicalStorageSize(4, i33) = 32 (8-byte aligned packed)
+//   getRoundedPhysicalStorageSize(4, complex<f64>) = 64
 static inline int64_t getRoundedPhysicalStorageSize(int64_t elementCount,
                                                     Type elementType) {
   const unsigned logicalBitWidth = getTypeBitWidth(elementType);
@@ -397,7 +398,8 @@ static inline int64_t getRoundedPhysicalStorageSize(int64_t elementCount,
   case 16:
   case 32:
   case 64:
-    return elementCount * logicalBitWidth / 8;
+  case 128: // complex<f64> and other native 128-bit elements.
+    return elementCount * (logicalBitWidth / 8);
   default:
     break; // sub-byte handling below
   }
