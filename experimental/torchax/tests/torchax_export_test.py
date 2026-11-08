@@ -90,6 +90,26 @@ def _compile(module, *flags):
     )
 
 
+def _invoke_async_entry(config, context, vm_module, inputs, wait, signal):
+    # Explicit fences use the VM ref API; the convenience argument packer
+    # accepts arrays and scalars, but does not pack fence objects.
+    arguments = iree_runtime.VmVariantList(len(inputs) + 2)
+    for value in inputs:
+        if not isinstance(value, iree_runtime.DeviceArray):
+            value = iree_runtime.asdevicearray(config.device, np.asarray(value))
+        arguments.push_ref(value._buffer_view)
+    arguments.push_ref(wait)
+    arguments.push_ref(signal)
+    results = iree_runtime.VmVariantList(0)
+    context.vm_context.invoke(vm_module.lookup_function("main"), arguments, results)
+    return [
+        iree_runtime.DeviceArray(
+            config.device, results.get_as_ref(i).deref(iree_runtime.HalBufferView)
+        )
+        for i in range(len(results))
+    ]
+
+
 def _cache_eager():
     reference = _Cache()
     with torch.no_grad():
@@ -1245,6 +1265,64 @@ class TorchaxExportTest(unittest.TestCase):
         self.assertIn(
             'stablehlo.composite "torch.scaled_dot_product_attention"', module
         )
+
+    @unittest.skipIf(iree_runtime is None, "iree.runtime not available")
+    def test_async_entry_fails_its_signal_fence(self):
+        program, module = _lower(
+            _Cache(), tuple(torch.from_numpy(a) for a in _CALLS[0])
+        )
+        config = iree_runtime.Config("local-task")
+        vm_module = iree_runtime.VmModule.copy_buffer(
+            config.vm_instance,
+            _compile(module, "--iree-execution-model=async-external"),
+        )
+        context = iree_runtime.SystemContext(vm_modules=[vm_module], config=config)
+        x, position = _CALLS[0]
+        wait_semaphore = config.device.create_semaphore(0)
+        signal = iree_runtime.HalFence.create_at(config.device.create_semaphore(0), 1)
+        _invoke_async_entry(
+            config,
+            context,
+            vm_module,
+            [*program.constants, *program.mutable, x, position.astype(np.int32)],
+            iree_runtime.HalFence.create_at(wait_semaphore, 1),
+            signal,
+        )
+        wait_semaphore.fail("upstream producer failed")
+        with self.assertRaisesRegex(RuntimeError, "upstream producer failed"):
+            signal.wait()
+
+    @unittest.skipIf(iree_runtime is None, "iree.runtime not available")
+    def test_async_entry_waits_for_its_fence(self):
+        # async-external exports only main, taking a wait and a signal fence.
+        expected, final_cache = _cache_eager()
+        program, module = _lower(
+            _Cache(), tuple(torch.from_numpy(a) for a in _CALLS[0])
+        )
+        config = iree_runtime.Config("local-task")
+        vm_module = iree_runtime.VmModule.copy_buffer(
+            config.vm_instance,
+            _compile(module, "--iree-execution-model=async-external"),
+        )
+        self.assertEqual(vm_module.function_names, ["main", "__init"])
+        context = iree_runtime.SystemContext(vm_modules=[vm_module], config=config)
+        state = [np.asarray(a) for a in program.mutable]
+        for (x, position), want in zip(_CALLS, expected):
+            wait_semaphore = config.device.create_semaphore(0)
+            signal_semaphore = config.device.create_semaphore(0)
+            *state, output = _invoke_async_entry(
+                config,
+                context,
+                vm_module,
+                [*program.constants, *state, x, position.astype(np.int32)],
+                iree_runtime.HalFence.create_at(wait_semaphore, 1),
+                iree_runtime.HalFence.create_at(signal_semaphore, 1),
+            )
+            self.assertEqual(signal_semaphore.query(), 0)
+            wait_semaphore.signal(1)
+            iree_runtime.HalFence.create_at(signal_semaphore, 1).wait()
+            np.testing.assert_array_equal(output.to_host(), want)
+        np.testing.assert_array_equal(state[0].to_host(), final_cache)
 
 
 if __name__ == "__main__":
