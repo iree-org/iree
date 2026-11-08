@@ -12,6 +12,7 @@
 #include "compiler/plugins/input/StableHLO/Conversion/Preprocessing/Rewriters.h"
 #include "compiler/plugins/input/StableHLO/Conversion/Rewriters.h"
 #include "compiler/plugins/input/StableHLO/Conversion/StableHLOBufferTargets.h"
+#include "compiler/plugins/input/StableHLO/Conversion/StableHLOTorchQuantization.h"
 #include "compiler/plugins/input/StableHLO/Conversion/TargetRegistry.h"
 #include "iree/compiler/Dialect/Flow/IR/FlowDialect.h"
 #include "iree/compiler/Dialect/Flow/IR/FlowOps.h"
@@ -1584,7 +1585,7 @@ struct LegalizeStableHLOCustomCalls final
     registry.insert<arith::ArithDialect, linalg::LinalgDialect, scf::SCFDialect,
                     mlir::stablehlo::StablehloDialect, tensor::TensorDialect,
                     IREE::Flow::FlowDialect, IREE::Util::UtilDialect>();
-    bufferTargets.registerDependentDialects(registry);
+    builtinTargets.registerDependentDialects(registry);
   }
 
   void runOnOperation() override {
@@ -1595,17 +1596,18 @@ struct LegalizeStableHLOCustomCalls final
 
     RewritePatternSet patterns(ctx);
     patterns.add<HouseholderReflectorRewriter, ShapeAssertionDrop>(ctx);
-    populateTargetRewritePatterns(patterns, bufferTargets);
+    populateTargetRewritePatterns(patterns, builtinTargets);
     if (failed(applyPatternsGreedily(f, std::move(patterns)))) {
       signalPassFailure();
     }
   }
 
 private:
-  TargetRegistry bufferTargets = [] {
+  TargetRegistry builtinTargets = [] {
     TargetRegistry registry;
-    if (failed(populateBufferTargetRegistry(registry))) {
-      llvm::report_fatal_error("buffer target registration failed");
+    if (failed(populateBufferTargetRegistry(registry)) ||
+        failed(populateTorchQuantizationTargetRegistry(registry))) {
+      llvm::report_fatal_error("built-in target registration failed");
     }
     return registry;
   }();

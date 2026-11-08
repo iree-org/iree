@@ -15,12 +15,18 @@
 
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/StringMap.h"
+#include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/DialectRegistry.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/Pass/Pass.h"
 #include "stablehlo/dialect/StablehloOps.h"
 
 namespace mlir::iree_compiler::stablehlo {
+
+// Returns the attributes a specialization sees after placement is consumed.
+// Does not modify the operation or resolve/validate its placement request.
+DictionaryAttr
+getCompositeSpecializationAttributes(mlir::stablehlo::CompositeOp op);
 
 // Handlers receive the original operation with all its operands and regions.
 // Check applicability before changing IR, including helper symbols and

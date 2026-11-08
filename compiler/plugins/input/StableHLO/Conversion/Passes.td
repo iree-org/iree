@@ -33,6 +33,22 @@ def ConvertStableHloToLinalgExt :
       "Converts from StableHLO ops to LinalgExt ops and distribute to Flow ops";
 }
 
+def VerifyTorchQuantizationPrecisionPass :
+    Pass<"iree-stablehlo-verify-torch-quantization-precision", "ModuleOp"> {
+  let summary = "Verifies the precision required by quantization composites";
+  let description = [{
+    Diagnoses type-demotion settings that conflict with the arithmetic required
+    by recognized Torch and PT2E quantization schemas. Unrecognized schemas
+    retain their ordinary decomposition behaviour.
+  }];
+  let options = [
+    Option<"demoteF32ToF16", "demote-f32-to-f16", "bool", "false",
+           "Whether f32 arithmetic will be demoted to f16">,
+    Option<"demoteF64ToF32", "demote-f64-to-f32", "bool", "false",
+           "Whether f64 arithmetic will be demoted to f32">
+  ];
+}
+
 //===----------------------------------------------------------------------===//
 // General passes
 //===----------------------------------------------------------------------===//

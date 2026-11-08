@@ -80,6 +80,17 @@ static bool flattenTensorValue(Value value, SmallVectorImpl<Value> &leaves) {
 
 } // namespace
 
+DictionaryAttr
+getCompositeSpecializationAttributes(mlir::stablehlo::CompositeOp op) {
+  DictionaryAttr attributes = op.getCompositeAttributes();
+  if (!attributes.contains(kCompositeAffinityName)) {
+    return attributes;
+  }
+  NamedAttrList specializationAttributes(attributes);
+  specializationAttributes.erase(kCompositeAffinityName);
+  return specializationAttributes.getDictionary(op.getContext());
+}
+
 LogicalResult
 TargetRegistry::addCustomCall(StringRef name, CustomCallHandler handler,
                               DialectRegistration registerDialects,
@@ -605,9 +616,7 @@ static LogicalResult placeComposite(mlir::stablehlo::CompositeOp op,
   mapping.map(op.getOperands(), body->getArguments());
   auto placed =
       cast<mlir::stablehlo::CompositeOp>(rewriter.clone(*op, mapping));
-  NamedAttrList attributes(op.getCompositeAttributes());
-  attributes.erase(kCompositeAffinityName);
-  placed.setCompositeAttributesAttr(attributes.getDictionary(op.getContext()));
+  placed.setCompositeAttributesAttr(getCompositeSpecializationAttributes(op));
   func::ReturnOp::create(rewriter, op.getLoc(), placed.getResults());
 
   rewriter.setInsertionPoint(op);

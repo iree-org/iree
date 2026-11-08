@@ -8,6 +8,7 @@
 
 #include "compiler/plugins/input/StableHLO/Conversion/Preprocessing/Passes.h"
 #include "compiler/plugins/input/StableHLO/Conversion/StableHLOTorchAttention.h"
+#include "compiler/plugins/input/StableHLO/Conversion/StableHLOTorchQuantization.h"
 #include "compiler/plugins/input/StableHLO/Conversion/TargetRegistry.h"
 #include "iree/compiler/Dialect/Util/Transforms/Passes.h"
 #include "iree/compiler/InputConversion/Common/Passes.h"
@@ -53,9 +54,15 @@ void buildStableHLOInputConversionPassPipelineImpl(
   // can discard the attribute, even when no registry target matches.
   passManager.addNestedPass<func::FuncOp>(createReportResultAccuracyPass());
   passManager.addPass(createFlattenPublicTupleSignatures());
+  VerifyTorchQuantizationPrecisionPassOptions quantizationPrecision;
+  quantizationPrecision.demoteF32ToF16 = options.demoteF32ToF16;
+  quantizationPrecision.demoteF64ToF32 = options.demoteF64ToF32;
+  passManager.addPass(
+      createVerifyTorchQuantizationPrecisionPass(quantizationPrecision));
   TargetRegistry torchTargets;
-  if (failed(populateTorchAttentionTargetRegistry(torchTargets))) {
-    llvm::report_fatal_error("Torch attention registration failed");
+  if (failed(populateTorchAttentionTargetRegistry(torchTargets)) ||
+      failed(populateTorchQuantizationTargetRegistry(torchTargets))) {
+    llvm::report_fatal_error("Torch target registration failed");
   }
   passManager.addPass(
       createRewriteRegisteredCustomCallsAndCompositesPass(torchTargets));

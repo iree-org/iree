@@ -95,6 +95,7 @@ iree_cc_library(
     ::SignatureMetadata
     ::StableHLOSynchronousTokens
     ::TargetRegistry
+    ::TorchQuantization
     ChloOps
     LLVMSupport
     MLIRAffineDialect
@@ -172,6 +173,32 @@ iree_cc_library(
 
 iree_cc_library(
   NAME
+    TorchQuantization
+  HDRS
+    "StableHLOTorchQuantization.h"
+  SRCS
+    "StableHLOTorchDynamicQuantization.cpp"
+    "StableHLOTorchDynamicQuantization.h"
+    "StableHLOTorchQuantization.cpp"
+  DEPS
+    ::PassHeaders
+    ::TargetRegistry
+    LLVMSupport
+    MLIRArithDialect
+    MLIRIR
+    MLIRMathDialect
+    MLIRPass
+    MLIRSCFDialect
+    MLIRSupport
+    MLIRTensorDialect
+    StablehloOps
+    iree::compiler::Dialect::LinalgExt::IR
+    iree::compiler::Dialect::Util::IR
+  PUBLIC
+)
+
+iree_cc_library(
+  NAME
     Conversion
   HDRS
     "Passes.h"
@@ -183,6 +210,7 @@ iree_cc_library(
     ::StableHLOLegalization
     ::TargetRegistry
     ::TorchAttention
+    ::TorchQuantization
     LLVMSupport
     MLIRFuncDialect
     MLIRFunctionInterfaces

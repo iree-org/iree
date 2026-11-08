@@ -1,6 +1,26 @@
 // RUN: iree-opt --split-input-file --iree-stablehlo-input-transformation-pipeline \
 // RUN:   --mlir-print-debuginfo --mlir-print-local-scope %s | FileCheck %s
 
+// A lowered composite's ops name it and its numerical profile around the
+// composite's location.
+
+// CHECK-LABEL: func.func @quantize_per_tensor
+//       CHECK:   iree_linalg_ext.quantize_affine
+//  CHECK-SAME:     loc("composite torch.quantize_per_tensor (fbgemm_scalar_f32_v1)"("model.py":12:3))
+func.func @quantize_per_tensor(%data: tensor<3x5xf32>, %scale: tensor<f64>, %zero_point: tensor<i64>) -> tensor<3x5xi8> {
+  %0 = stablehlo.composite "torch.quantize_per_tensor" %data, %scale, %zero_point {
+    composite_attributes = {numerical_profile = "fbgemm_scalar_f32_v1", storage_kind = "qint8"},
+    decomposition = @quantize_impl, version = 1 : i32
+  } : (tensor<3x5xf32>, tensor<f64>, tensor<i64>) -> tensor<3x5xi8> loc("model.py":12:3)
+  return %0 : tensor<3x5xi8>
+}
+func.func private @quantize_impl(%data: tensor<3x5xf32>, %scale: tensor<f64>, %zero_point: tensor<i64>) -> tensor<3x5xi8> {
+  %0 = stablehlo.convert %data : (tensor<3x5xf32>) -> tensor<3x5xi8>
+  return %0 : tensor<3x5xi8>
+}
+
+// -----
+
 // Without a numerical profile the name stands alone.
 
 // CHECK-LABEL: func.func @sdpa
