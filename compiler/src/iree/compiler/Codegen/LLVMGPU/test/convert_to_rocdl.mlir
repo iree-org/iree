@@ -345,3 +345,92 @@ builtin.module {
 
 // CHECK-LABEL: llvm.func @global_subgroup_barrier
 //       CHECK:   llvm.inline_asm has_side_effects convergent asm_dialect = att ";;;WARNING: BREAKS DEBUG WATCHES{{.*}}s_barrier"
+
+// -----
+
+// Sub-byte integer arithmetic runs at 8 bits.
+builtin.module {
+  func.func private @produce() -> (vector<4xi8>, i8, i8)
+  func.func private @consume(vector<4xi8>, i8)
+  func.func @sub_byte_arithmetic() {
+    %v, %s, %d = func.call @produce() : () -> (vector<4xi8>, i8, i8)
+    %vt = arith.trunci %v : vector<4xi8> to vector<4xi4>
+    %vsum = arith.addi %vt, %vt : vector<4xi4>
+    %vext = arith.extui %vsum : vector<4xi4> to vector<4xi8>
+    %st = arith.trunci %s : i8 to i3
+    %dt = arith.trunci %d : i8 to i3
+    %squot = arith.divsi %st, %dt : i3
+    %sext = arith.extsi %squot : i3 to i8
+    func.call @consume(%vext, %sext) : (vector<4xi8>, i8) -> ()
+    return
+  }
+}
+// CHECK-LABEL: llvm.func @sub_byte_arithmetic
+//   CHECK-NOT:   llvm.add {{.*}} : vector<4xi4>
+//       CHECK:   llvm.add {{.*}} : vector<4xi8>
+//       CHECK:   llvm.sext {{.*}} : i3 to i8
+//       CHECK:   llvm.sdiv {{.*}} : i8
+
+// -----
+
+// A one-element f64 copysign is scalar; f32 keeps its vector.
+builtin.module {
+  func.func private @produce() -> (vector<1xf64>, vector<1xf64>, vector<1xf32>)
+  func.func private @consume(vector<1xf64>, vector<1xf32>)
+  func.func @one_element_copysign() {
+    %mag, %sign, %mag32 = func.call @produce() : () -> (vector<1xf64>, vector<1xf64>, vector<1xf32>)
+    %0 = math.copysign %mag, %sign : vector<1xf64>
+    %1 = math.copysign %mag32, %mag32 : vector<1xf32>
+    func.call @consume(%0, %1) : (vector<1xf64>, vector<1xf32>) -> ()
+    return
+  }
+}
+// CHECK-LABEL: llvm.func @one_element_copysign
+//       CHECK:   llvm.intr.copysign({{.*}}) : (f64, f64) -> f64
+//       CHECK:   llvm.intr.copysign({{.*}}) : (vector<1xf32>, vector<1xf32>) -> vector<1xf32>
+
+// -----
+
+// Sub-byte selects and conversions run at 8 bits too.
+builtin.module {
+  func.func private @produce() -> (vector<4xi8>, vector<4xi8>, vector<4xi1>, vector<4xf32>)
+  func.func private @consume(vector<4xi8>, vector<4xf32>, vector<4xi8>)
+  func.func @sub_byte_select_and_conversions() {
+    %a, %b, %c, %f = func.call @produce() : () -> (vector<4xi8>, vector<4xi8>, vector<4xi1>, vector<4xf32>)
+    %at = arith.trunci %a : vector<4xi8> to vector<4xi4>
+    %bt = arith.trunci %b : vector<4xi8> to vector<4xi4>
+    %sel = arith.select %c, %at, %bt : vector<4xi1>, vector<4xi4>
+    %selext = arith.extui %sel : vector<4xi4> to vector<4xi8>
+    %float = arith.sitofp %at : vector<4xi4> to vector<4xf32>
+    %int = arith.fptosi %f : vector<4xf32> to vector<4xi4>
+    %intext = arith.extui %int : vector<4xi4> to vector<4xi8>
+    func.call @consume(%selext, %float, %intext) : (vector<4xi8>, vector<4xf32>, vector<4xi8>) -> ()
+    return
+  }
+}
+// CHECK-LABEL: llvm.func @sub_byte_select_and_conversions
+//       CHECK:   llvm.select {{.*}} : vector<4xi1>, vector<4xi8>
+//       CHECK:   llvm.sitofp {{.*}} : vector<4xi8> to vector<4xf32>
+//       CHECK:   llvm.fptosi {{.*}} : vector<4xf32> to vector<4xi8>
+
+// -----
+
+// Zero extension makes i4 -1 look like i8 15. Retaining signed-overflow flags
+// would poison its square even though the narrow signed result is 1.
+builtin.module {
+  func.func private @produce() -> vector<4xi8>
+  func.func private @consume(vector<4xi8>)
+  func.func @sub_byte_signed_overflow_flags() {
+    %input = func.call @produce() : () -> vector<4xi8>
+    %narrow = arith.trunci %input : vector<4xi8> to vector<4xi4>
+    %product = arith.muli %narrow, %narrow overflow<nsw> : vector<4xi4>
+    %result = arith.extui %product : vector<4xi4> to vector<4xi8>
+    func.call @consume(%result) : (vector<4xi8>) -> ()
+    return
+  }
+}
+// CHECK-LABEL: llvm.func @sub_byte_signed_overflow_flags
+// CHECK-NOT: overflow<nsw>
+// CHECK: llvm.mul {{.*}} : vector<4xi8>
+// CHECK-NOT: overflow<nsw>
+// CHECK: llvm.call @consume

@@ -6,6 +6,7 @@
 
 #include "iree/compiler/Codegen/Common/GPU/GPUPatterns.h"
 #include "iree/compiler/Codegen/Common/Transforms.h"
+#include "iree/compiler/Codegen/Common/WidenNarrowIntegers.h"
 #include "iree/compiler/Codegen/Dialect/Codegen/IR/IREECodegenAttrs.h"
 #include "iree/compiler/Codegen/Dialect/Codegen/IR/IREECodegenOps.h"
 #include "iree/compiler/Codegen/Dialect/GPU/IR/IREEGPUDialect.h"
@@ -38,6 +39,7 @@
 #include "mlir/Dialect/GPU/Transforms/ROCDL/Passes.h"
 #include "mlir/Dialect/LLVMIR/ROCDLDialect.h"
 #include "mlir/Dialect/LLVMIR/ROCDLTargetInfo.h"
+#include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Dialect/MemRef/Transforms/Transforms.h"
 #include "mlir/Dialect/UB/IR/UBOps.h"
 #include "mlir/Dialect/Vector/IR/VectorOps.h"
@@ -177,6 +179,30 @@ static void populateSwapSetPrioWithMFMAPatterns(RewritePatternSet &patterns) {
   patterns.add<SwapSetPrioWithMFMA>(patterns.getContext());
 }
 
+// The backend's copysign combine asserts on a one-element f64 vector.
+struct ScalarizeOneElementCopySign final : OpRewritePattern<math::CopySignOp> {
+  using Base::Base;
+
+  LogicalResult matchAndRewrite(math::CopySignOp op,
+                                PatternRewriter &rewriter) const override {
+    auto vectorType = dyn_cast<VectorType>(op.getType());
+    if (!vectorType || vectorType.isScalable() ||
+        vectorType.getNumElements() != 1 ||
+        !vectorType.getElementType().isF64()) {
+      return rewriter.notifyMatchFailure(
+          op, "expected a fixed one-element f64 vector");
+    }
+    Location loc = op.getLoc();
+    SmallVector<int64_t> position(vectorType.getRank(), 0);
+    Value lhs = vector::ExtractOp::create(rewriter, loc, op.getLhs(), position);
+    Value rhs = vector::ExtractOp::create(rewriter, loc, op.getRhs(), position);
+    Value result =
+        math::CopySignOp::create(rewriter, loc, lhs, rhs, op.getFastmathAttr());
+    rewriter.replaceOpWithNewOp<vector::BroadcastOp>(op, vectorType, result);
+    return success();
+  }
+};
+
 } // namespace
 
 template <typename... Floats>
@@ -238,7 +264,8 @@ struct ConvertToROCDLPass final
   void getDependentDialects(DialectRegistry &registry) const override {
     registry.insert<IREE::GPU::IREEGPUDialect, LLVM::LLVMDialect,
                     ROCDL::ROCDLDialect, amdgpu::AMDGPUDialect, gpu::GPUDialect,
-                    ub::UBDialect>();
+                    ub::UBDialect, arith::ArithDialect, math::MathDialect,
+                    vector::VectorDialect>();
   }
   void runOnOperation() override {
     ModuleOp m = getOperation();
@@ -319,7 +346,20 @@ struct ConvertToROCDLPass final
           /*allowPackedF16Rtz=*/false, supportsScaledExtTrunc,
           /*target=*/*maybeTargetInfo);
       arith::populateCeilFloorDivExpandOpsPatterns(patterns);
+      // The backend fails to legalise vectors of sub-byte integers that LLVM
+      // vectorisation forms from them.
+      auto isSubByte = [](Type type) {
+        auto intType = dyn_cast<IntegerType>(getElementTypeOrSelf(type));
+        return intType && intType.getWidth() > 1 && intType.getWidth() < 8;
+      };
+      populateWidenNarrowIntegerHighBitOpPatterns(
+          patterns, /*wideWidthInBits=*/8, isSubByte);
+      populateWidenNarrowIntegerBitCountPatterns(
+          patterns, /*wideWidthInBits=*/8, isSubByte);
+      populateWidenNarrowIntegerLowBitOpPatterns(
+          patterns, /*wideWidthInBits=*/8, isSubByte);
       populateSwapSetPrioWithMFMAPatterns(patterns);
+      patterns.add<ScalarizeOneElementCopySign>(&getContext());
       populateLowerGlobalSubgroupBarrierPatterns(patterns, *maybeTargetInfo);
       populateConvertSharedMemoryAllocOps(patterns);
       populateDropSharedMemoryDeallocOpPatterns(patterns);
