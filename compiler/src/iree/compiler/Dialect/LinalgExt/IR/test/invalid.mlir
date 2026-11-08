@@ -2919,3 +2919,149 @@ func.func @general_select_and_scatter_select_result(%operand: tensor<3xf32>, %so
   } -> tensor<3xf32>
   return %result : tensor<3xf32>
 }
+
+// -----
+
+func.func @triangular_solve_rank_one(%a: tensor<4xf32>, %b: tensor<4xf32>, %init: tensor<4xf32>) -> tensor<4xf32> {
+  // expected-error @+1 {{expected operands of rank at least 2}}
+  %0 = iree_linalg_ext.triangular_solve left_side(true) lower(true) unit_diagonal(false) transpose_a(no_transpose)
+         ins(%a, %b : tensor<4xf32>, tensor<4xf32>) outs(%init : tensor<4xf32>) -> tensor<4xf32>
+  return %0 : tensor<4xf32>
+}
+
+// -----
+
+func.func @triangular_solve_non_square(%a: tensor<3x4x5xf32>, %b: tensor<3x4x6xf32>, %init: tensor<3x4x6xf32>) -> tensor<3x4x6xf32> {
+  // expected-error @+1 {{expected a square coefficient matrix}}
+  %0 = iree_linalg_ext.triangular_solve left_side(true) lower(true) unit_diagonal(false) transpose_a(no_transpose)
+         ins(%a, %b : tensor<3x4x5xf32>, tensor<3x4x6xf32>) outs(%init : tensor<3x4x6xf32>) -> tensor<3x4x6xf32>
+  return %0 : tensor<3x4x6xf32>
+}
+
+// -----
+
+func.func @triangular_solve_batch_mismatch(%a: tensor<2x4x4xf32>, %b: tensor<3x4x6xf32>, %init: tensor<3x4x6xf32>) -> tensor<3x4x6xf32> {
+  // expected-error @+1 {{expected matching batch extents}}
+  %0 = iree_linalg_ext.triangular_solve left_side(true) lower(true) unit_diagonal(false) transpose_a(no_transpose)
+         ins(%a, %b : tensor<2x4x4xf32>, tensor<3x4x6xf32>) outs(%init : tensor<3x4x6xf32>) -> tensor<3x4x6xf32>
+  return %0 : tensor<3x4x6xf32>
+}
+
+// -----
+
+func.func @triangular_solve_left_extent(%a: tensor<3x4x4xf32>, %b: tensor<3x6x4xf32>, %init: tensor<3x6x4xf32>) -> tensor<3x6x4xf32> {
+  // expected-error @+1 {{expected the coefficient extent to match b's and output's solve dimensions}}
+  %0 = iree_linalg_ext.triangular_solve left_side(true) lower(true) unit_diagonal(false) transpose_a(no_transpose)
+         ins(%a, %b : tensor<3x4x4xf32>, tensor<3x6x4xf32>) outs(%init : tensor<3x6x4xf32>) -> tensor<3x6x4xf32>
+  return %0 : tensor<3x6x4xf32>
+}
+
+// -----
+
+func.func @triangular_solve_right_extent(%a: tensor<3x4x4xf32>, %b: tensor<3x4x6xf32>, %init: tensor<3x4x6xf32>) -> tensor<3x4x6xf32> {
+  // expected-error @+1 {{expected the coefficient extent to match b's and output's solve dimensions}}
+  %0 = iree_linalg_ext.triangular_solve left_side(false) lower(true) unit_diagonal(false) transpose_a(no_transpose)
+         ins(%a, %b : tensor<3x4x4xf32>, tensor<3x4x6xf32>) outs(%init : tensor<3x4x6xf32>) -> tensor<3x4x6xf32>
+  return %0 : tensor<3x4x6xf32>
+}
+
+// -----
+
+func.func @triangular_solve_element_type(%a: tensor<3x4x4xf32>, %b: tensor<3x4x6xf64>, %init: tensor<3x4x6xf64>) -> tensor<3x4x6xf64> {
+  // expected-error @+1 {{expected a, b and output to share a floating-point or complex element type}}
+  %0 = iree_linalg_ext.triangular_solve left_side(true) lower(true) unit_diagonal(false) transpose_a(no_transpose)
+         ins(%a, %b : tensor<3x4x4xf32>, tensor<3x4x6xf64>) outs(%init : tensor<3x4x6xf64>) -> tensor<3x4x6xf64>
+  return %0 : tensor<3x4x6xf64>
+}
+
+// -----
+
+func.func @triangular_solve_rows_extent(%a: tensor<3x5x?xf32>, %b: tensor<3x4x6xf32>, %init: tensor<3x4x6xf32>) -> tensor<3x4x6xf32> {
+  // expected-error @+1 {{expected the coefficient extent to match b's and output's solve dimensions}}
+  %0 = iree_linalg_ext.triangular_solve left_side(true) lower(true) unit_diagonal(false) transpose_a(no_transpose)
+         ins(%a, %b : tensor<3x5x?xf32>, tensor<3x4x6xf32>) outs(%init : tensor<3x4x6xf32>) -> tensor<3x4x6xf32>
+  return %0 : tensor<3x4x6xf32>
+}
+
+// -----
+
+func.func @triangular_solve_batch_through_dynamic_b(%a: tensor<3x4x4xf32>, %b: tensor<?x4x6xf32>, %init: tensor<2x4x6xf32>) -> tensor<2x4x6xf32> {
+  // expected-error @+1 {{expected matching batch extents}}
+  %0 = iree_linalg_ext.triangular_solve left_side(true) lower(true) unit_diagonal(false) transpose_a(no_transpose)
+         ins(%a, %b : tensor<3x4x4xf32>, tensor<?x4x6xf32>) outs(%init : tensor<2x4x6xf32>) -> tensor<2x4x6xf32>
+  return %0 : tensor<2x4x6xf32>
+}
+
+// -----
+
+func.func @triangular_solve_output_shape(%a: tensor<3x4x4xf32>, %b: tensor<3x4x6xf32>, %init: tensor<3x4x5xf32>) -> tensor<3x4x5xf32> {
+  // expected-error @+1 {{expected output to match b's shape}}
+  %0 = iree_linalg_ext.triangular_solve left_side(true) lower(true) unit_diagonal(false) transpose_a(no_transpose)
+         ins(%a, %b : tensor<3x4x4xf32>, tensor<3x4x6xf32>) outs(%init : tensor<3x4x5xf32>) -> tensor<3x4x5xf32>
+  return %0 : tensor<3x4x5xf32>
+}
+
+// -----
+
+func.func @cholesky_rank_one(%a: tensor<4xf32>, %init: tensor<4xf32>) -> tensor<4xf32> {
+  // expected-error @+1 {{expected operands of rank at least 2}}
+  %0 = iree_linalg_ext.cholesky lower(true) ins(%a : tensor<4xf32>) outs(%init : tensor<4xf32>) -> tensor<4xf32>
+  return %0 : tensor<4xf32>
+}
+
+// -----
+
+func.func @cholesky_non_square(%a: tensor<3x4x5xf32>, %init: tensor<3x4x5xf32>) -> tensor<3x4x5xf32> {
+  // expected-error @+1 {{expected square matrices}}
+  %0 = iree_linalg_ext.cholesky lower(true) ins(%a : tensor<3x4x5xf32>) outs(%init : tensor<3x4x5xf32>) -> tensor<3x4x5xf32>
+  return %0 : tensor<3x4x5xf32>
+}
+
+// -----
+
+func.func @cholesky_output_type(%a: tensor<3x5x5xf32>, %init: tensor<2x5x5xf32>) -> tensor<2x5x5xf32> {
+  // expected-error @+1 {{expected input and output of the same shape and element type}}
+  %0 = iree_linalg_ext.cholesky lower(true) ins(%a : tensor<3x5x5xf32>) outs(%init : tensor<2x5x5xf32>) -> tensor<2x5x5xf32>
+  return %0 : tensor<2x5x5xf32>
+}
+
+// -----
+
+func.func @cholesky_integer(%a: tensor<3x5x5xi32>, %init: tensor<3x5x5xi32>) -> tensor<3x5x5xi32> {
+  // expected-error @+1 {{expected a floating-point or complex element type}}
+  %0 = iree_linalg_ext.cholesky lower(true) ins(%a : tensor<3x5x5xi32>) outs(%init : tensor<3x5x5xi32>) -> tensor<3x5x5xi32>
+  return %0 : tensor<3x5x5xi32>
+}
+
+// -----
+
+func.func @cholesky_unranked(%a: tensor<*xf32>, %init: tensor<2x2xf32>) -> tensor<2x2xf32> {
+  // expected-error @+1 {{operand #0 must be ranked tensor or memref}}
+  %result = iree_linalg_ext.cholesky lower(true) ins(%a : tensor<*xf32>) outs(%init : tensor<2x2xf32>) -> tensor<2x2xf32>
+  return %result : tensor<2x2xf32>
+}
+
+// -----
+
+func.func @triangular_solve_unranked(%a: tensor<*xf32>, %b: tensor<2x2xf32>, %init: tensor<2x2xf32>) -> tensor<2x2xf32> {
+  // expected-error @+1 {{operand #0 must be ranked tensor or memref}}
+  %result = iree_linalg_ext.triangular_solve left_side(true) lower(true) unit_diagonal(false) transpose_a(no_transpose)
+    ins(%a, %b : tensor<*xf32>, tensor<2x2xf32>) outs(%init : tensor<2x2xf32>) -> tensor<2x2xf32>
+  return %result : tensor<2x2xf32>
+}
+
+// -----
+
+func.func @cholesky_static_output_non_square(%a: tensor<?x?xf32>, %init: tensor<2x3xf32>) -> tensor<2x3xf32> {
+  // expected-error @+1 {{expected square matrices}}
+  %r = iree_linalg_ext.cholesky lower(true) ins(%a : tensor<?x?xf32>) outs(%init : tensor<2x3xf32>) -> tensor<2x3xf32>
+  return %r : tensor<2x3xf32>
+}
+
+// -----
+
+func.func @triangular_solve_static_output_extent(%a: tensor<2x2xf32>, %b: tensor<?x3xf32>, %init: tensor<4x3xf32>) -> tensor<4x3xf32> {
+  // expected-error @+1 {{expected the coefficient extent to match b's and output's solve dimensions}}
+  %r = iree_linalg_ext.triangular_solve left_side(true) lower(true) unit_diagonal(false) transpose_a(no_transpose) ins(%a, %b : tensor<2x2xf32>, tensor<?x3xf32>) outs(%init : tensor<4x3xf32>) -> tensor<4x3xf32>
+  return %r : tensor<4x3xf32>
+}

@@ -12,10 +12,12 @@
 #include "iree/compiler/Dialect/LinalgExt/IR/LinalgExtOps.h"
 #include "iree/compiler/Dialect/LinalgExt/Utils/IndexingUtils.h"
 #include "iree/compiler/Dialect/LinalgExt/Utils/Utils.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallVectorExtras.h"
 #include "llvm/ADT/TypeSwitch.h"
 #include "mlir/Dialect/Affine/IR/AffineOps.h"
 #include "mlir/Dialect/Affine/Utils.h"
+#include "mlir/Dialect/Complex/IR/Complex.h"
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
 #include "mlir/Dialect/Linalg/Utils/Utils.h"
 #include "mlir/Dialect/Math/IR/Math.h"
@@ -2408,6 +2410,495 @@ LogicalResult ScanOp::getResultTilePosition(
     return success();
   }
   return failure();
+}
+
+static bool isFullReductionTile(Value input, int64_t dim, OpFoldResult offset,
+                                OpFoldResult size) {
+  if (!isConstantIntValue(offset, 0)) {
+    return false;
+  }
+  FailureOr<bool> equal = ValueBoundsConstraintSet::areEqual(
+      size, ValueBoundsConstraintSet::Variable(input, dim));
+  return succeeded(equal) && *equal;
+}
+
+//===----------------------------------------------------------------------===//
+// Factorisation helpers
+//===----------------------------------------------------------------------===//
+
+namespace {
+using ReadFn =
+    function_ref<Value(OpBuilder &, Location, Value, ArrayRef<Value>)>;
+using WriteFn =
+    function_ref<Value(OpBuilder &, Location, Value, Value, ArrayRef<Value>)>;
+} // namespace
+
+static Value createSub(OpBuilder &b, Location loc, Value x, Value y) {
+  if (isa<ComplexType>(x.getType())) {
+    return complex::SubOp::create(b, loc, x, y);
+  }
+  return arith::SubFOp::create(b, loc, x, y);
+}
+
+static Value createMul(OpBuilder &b, Location loc, Value x, Value y) {
+  if (isa<ComplexType>(x.getType())) {
+    return complex::MulOp::create(b, loc, x, y);
+  }
+  return arith::MulFOp::create(b, loc, x, y);
+}
+
+static Value createDiv(OpBuilder &b, Location loc, Value x, Value y) {
+  if (isa<ComplexType>(x.getType())) {
+    return complex::DivOp::create(b, loc, x, y);
+  }
+  return arith::DivFOp::create(b, loc, x, y);
+}
+
+//===----------------------------------------------------------------------===//
+// CholeskyOp
+//===----------------------------------------------------------------------===//
+
+// Emits column `j` of the factor and returns the destination. Upper mode
+// computes the lower factor of the conjugate-transposed input and stores its
+// conjugate transpose.
+static Value emitCholeskyColumn(OpBuilder &b, Location loc, CholeskyOp op,
+                                Value input, Value dest, ValueRange batch,
+                                Value j, ReadFn read, WriteFn write) {
+  int64_t rank = op.getRank();
+  bool lower = op.getLower();
+  Type elementType = cast<ShapedType>(input.getType()).getElementType();
+  auto complexType = dyn_cast<ComplexType>(elementType);
+  Type realType = complexType ? complexType.getElementType() : elementType;
+  Value one = arith::ConstantIndexOp::create(b, loc, 1);
+  Value zeroIndex = arith::ConstantIndexOp::create(b, loc, 0);
+  Value n = getDimValue(b, loc, input, rank - 1);
+  Value realZero = arith::ConstantOp::create(b, loc, b.getZeroAttr(realType));
+  Value zero = complexType ? Value(complex::CreateOp::create(
+                                 b, loc, complexType, realZero, realZero))
+                           : realZero;
+  auto matrixIndex = [&](Value row, Value column) {
+    SmallVector<Value> indices(batch);
+    indices.push_back(row);
+    indices.push_back(column);
+    return indices;
+  };
+  auto conj = [&](OpBuilder &nb, Location nl, Value value) -> Value {
+    return complexType ? Value(complex::ConjOp::create(nb, nl, value)) : value;
+  };
+  // The lower triangle of the virtual input, row >= column.
+  auto inputAt = [&](OpBuilder &nb, Location nl, Value row, Value column) {
+    return lower ? read(nb, nl, input, matrixIndex(row, column))
+                 : conj(nb, nl, read(nb, nl, input, matrixIndex(column, row)));
+  };
+  // The lower factor as stored in `current`, row >= column.
+  auto factorAt = [&](OpBuilder &nb, Location nl, Value current, Value row,
+                      Value column) {
+    return lower
+               ? read(nb, nl, current, matrixIndex(row, column))
+               : conj(nb, nl, read(nb, nl, current, matrixIndex(column, row)));
+  };
+  auto storeFactor = [&](OpBuilder &nb, Location nl, Value value, Value current,
+                         Value row, Value column) {
+    return lower ? write(nb, nl, value, current, matrixIndex(row, column))
+                 : write(nb, nl, conj(nb, nl, value), current,
+                         matrixIndex(column, row));
+  };
+  auto realPart = [&](OpBuilder &nb, Location nl, Value value) -> Value {
+    return complexType ? Value(complex::ReOp::create(nb, nl, value)) : value;
+  };
+
+  // The diagonal is real: d = re(A[j][j]) - sum_{k<j} |L[j][k]|^2.
+  Value diagonalInput = realPart(b, loc, inputAt(b, loc, j, j));
+  auto diagonalSum = scf::ForOp::create(
+      b, loc, zeroIndex, j, one, ValueRange{diagonalInput},
+      [&](OpBuilder &nb, Location nl, Value k, ValueRange args) {
+        Value entry = factorAt(nb, nl, dest, j, k);
+        Value square;
+        if (complexType) {
+          Value re = complex::ReOp::create(nb, nl, entry);
+          Value im = complex::ImOp::create(nb, nl, entry);
+          square = arith::AddFOp::create(nb, nl,
+                                         arith::MulFOp::create(nb, nl, re, re),
+                                         arith::MulFOp::create(nb, nl, im, im));
+        } else {
+          square = arith::MulFOp::create(nb, nl, entry, entry);
+        }
+        scf::YieldOp::create(
+            nb, nl, Value(arith::SubFOp::create(nb, nl, args[0], square)));
+      });
+  Value root = math::SqrtOp::create(b, loc, diagonalSum.getResult(0));
+  Value diagonal = complexType ? Value(complex::CreateOp::create(
+                                     b, loc, complexType, root, realZero))
+                               : root;
+  dest = storeFactor(b, loc, diagonal, dest, j, j);
+
+  // Below the diagonal:
+  // L[i][j] = (A[i][j] - sum_{k<j} L[i][k] conj(L[j][k])) / L[j][j].
+  Value next = arith::AddIOp::create(b, loc, j, one);
+  // Memref writes need no loop-carried destination.
+  bool carried = isa<RankedTensorType>(dest.getType());
+  auto column = scf::ForOp::create(
+      b, loc, next, n, one, carried ? ValueRange{dest} : ValueRange{},
+      [&](OpBuilder &nb, Location nl, Value i, ValueRange args) {
+        Value current = carried ? args[0] : dest;
+        auto offDiagonalSum = scf::ForOp::create(
+            nb, nl, zeroIndex, j, one, ValueRange{inputAt(nb, nl, i, j)},
+            [&](OpBuilder &ib, Location il, Value k, ValueRange sumArgs) {
+              Value product =
+                  createMul(ib, il, factorAt(ib, il, current, i, k),
+                            conj(ib, il, factorAt(ib, il, current, j, k)));
+              scf::YieldOp::create(ib, il,
+                                   createSub(ib, il, sumArgs[0], product));
+            });
+        Value sum = offDiagonalSum.getResult(0);
+        Value value;
+        if (complexType) {
+          // The diagonal is real, so divide the components separately.
+          Value re = arith::DivFOp::create(
+              nb, nl, complex::ReOp::create(nb, nl, sum), root);
+          Value im = arith::DivFOp::create(
+              nb, nl, complex::ImOp::create(nb, nl, sum), root);
+          value = complex::CreateOp::create(nb, nl, complexType, re, im);
+        } else {
+          value = arith::DivFOp::create(nb, nl, sum, root);
+        }
+        current = storeFactor(nb, nl, value, current, i, j);
+        // The opposite triangle is written as zero and never read.
+        current = lower ? write(nb, nl, zero, current, matrixIndex(j, i))
+                        : write(nb, nl, zero, current, matrixIndex(i, j));
+        scf::YieldOp::create(nb, nl,
+                             carried ? ValueRange{current} : ValueRange{});
+      });
+  return carried ? column.getResult(0) : dest;
+}
+
+SmallVector<Range> CholeskyOp::getIterationDomain(OpBuilder &builder) {
+  Location loc = getLoc();
+  int64_t rank = getRank();
+  OpFoldResult zero = builder.getIndexAttr(0);
+  OpFoldResult one = builder.getIndexAttr(1);
+  SmallVector<Range> domain;
+  for (int64_t dim = 0; dim < rank - 2; ++dim) {
+    domain.push_back(Range{zero, getDim(builder, loc, getInput(), dim), one});
+  }
+  domain.push_back(
+      Range{zero, getDim(builder, loc, getInput(), rank - 1), one});
+  return domain;
+}
+
+SmallVector<utils::IteratorType> CholeskyOp::getLoopIteratorTypes() {
+  SmallVector<utils::IteratorType> iteratorTypes(getRank() - 1,
+                                                 utils::IteratorType::parallel);
+  iteratorTypes.back() = utils::IteratorType::reduction;
+  return iteratorTypes;
+}
+
+LogicalResult CholeskyOp::generateScalarImplementation(OpBuilder &b,
+                                                       Location loc,
+                                                       ValueRange ivs) {
+  auto read = [](OpBuilder &nb, Location nl, Value source,
+                 ArrayRef<Value> indices) -> Value {
+    return memref::LoadOp::create(nb, nl, source, indices);
+  };
+  auto write = [](OpBuilder &nb, Location nl, Value value, Value dest,
+                  ArrayRef<Value> indices) -> Value {
+    memref::StoreOp::create(nb, nl, value, dest, indices);
+    return dest;
+  };
+  emitCholeskyColumn(b, loc, *this, getInput(), getOutput(), ivs.drop_back(),
+                     ivs.back(), read, write);
+  return success();
+}
+
+FailureOr<TilingResult>
+CholeskyOp::getTiledImplementation(OpBuilder &builder,
+                                   ArrayRef<OpFoldResult> offsets,
+                                   ArrayRef<OpFoldResult> sizes) {
+  Location loc = getLoc();
+  int64_t rank = getRank();
+  if (!isFullReductionTile(getInput(), rank - 1, offsets.back(),
+                           sizes.back())) {
+    // Drivers probe tile sizes and fall back, so a declined tile only fails.
+    LLVM_DEBUG(llvm::dbgs() << "expected a tile covering every column\n");
+    return failure();
+  }
+  SmallVector<OpFoldResult> tileOffsets, tileSizes;
+  if (failed(getResultTilePosition(builder, 0, offsets, sizes, tileOffsets,
+                                   tileSizes))) {
+    return failure();
+  }
+  SmallVector<OpFoldResult> strides(rank, builder.getIndexAttr(1));
+  SmallVector<Operation *> slices = {
+      getSlice(builder, loc, getInput(), tileOffsets, tileSizes, strides),
+      getSlice(builder, loc, getOutput(), tileOffsets, tileSizes, strides)};
+  SmallVector<Value> tiledOperands;
+  for (Operation *slice : slices) {
+    tiledOperands.push_back(slice->getResult(0));
+  }
+  SmallVector<Type> resultTypes;
+  if (hasPureTensorSemantics()) {
+    resultTypes.push_back(tiledOperands[1].getType());
+  }
+  Operation *tiledOp =
+      mlir::clone(builder, getOperation(), resultTypes, tiledOperands);
+  return TilingResult{
+      {tiledOp}, SmallVector<Value>(tiledOp->getResults()), slices};
+}
+
+LogicalResult CholeskyOp::getResultTilePosition(
+    OpBuilder &builder, unsigned resultNumber, ArrayRef<OpFoldResult> offsets,
+    ArrayRef<OpFoldResult> sizes, SmallVector<OpFoldResult> &resultOffsets,
+    SmallVector<OpFoldResult> &resultSizes) {
+  if (resultNumber != 0) {
+    return failure();
+  }
+  int64_t rank = getRank();
+  resultOffsets.assign(offsets.begin(), offsets.begin() + rank - 2);
+  resultSizes.assign(sizes.begin(), sizes.begin() + rank - 2);
+  for (int64_t dim : {rank - 2, rank - 1}) {
+    resultOffsets.push_back(builder.getIndexAttr(0));
+    resultSizes.push_back(getDim(builder, getLoc(), getInput(), dim));
+  }
+  return success();
+}
+
+FailureOr<SmallVector<Value>> CholeskyOp::decomposeOperation(OpBuilder &b) {
+  if (!hasPureTensorSemantics()) {
+    return failure();
+  }
+  Location loc = getLoc();
+  auto read = [](OpBuilder &nb, Location nl, Value source,
+                 ArrayRef<Value> indices) -> Value {
+    return tensor::ExtractOp::create(nb, nl, source, indices);
+  };
+  auto write = [](OpBuilder &nb, Location nl, Value value, Value dest,
+                  ArrayRef<Value> indices) -> Value {
+    return tensor::InsertOp::create(nb, nl, value, dest, indices);
+  };
+  SmallVector<Value> lbs, ubs, steps;
+  for (Range range : getIterationDomain(b)) {
+    lbs.push_back(getValueOrCreateConstantIndexOp(b, loc, range.offset));
+    ubs.push_back(getValueOrCreateConstantIndexOp(b, loc, range.size));
+    steps.push_back(getValueOrCreateConstantIndexOp(b, loc, range.stride));
+  }
+  scf::LoopNest nest = scf::buildLoopNest(
+      b, loc, lbs, ubs, steps, ValueRange{getOutput()},
+      [&](OpBuilder &nb, Location nl, ValueRange ivs,
+          ValueRange args) -> scf::ValueVector {
+        return {emitCholeskyColumn(nb, nl, *this, getInput(), args[0],
+                                   ivs.drop_back(), ivs.back(), read, write)};
+      });
+  return SmallVector<Value>(nest.results);
+}
+
+//===----------------------------------------------------------------------===//
+// TriangularSolveOp
+//===----------------------------------------------------------------------===//
+
+// Emits substitution step `step` for one right-hand side and returns the
+// destination. A right solve X M = B runs as the left solve Mt Xt = Bt by
+// index mapping.
+static Value emitTriangularSolveStep(OpBuilder &b, Location loc,
+                                     TriangularSolveOp op, Value a, Value rhs,
+                                     Value dest, ValueRange batch,
+                                     Value rhsIndex, Value step, ReadFn read,
+                                     WriteFn write) {
+  int64_t rank = op.getRank();
+  bool leftSide = op.getLeftSide();
+  bool transposed = op.getTransposeA() != TransposeMode::NoTranspose;
+  bool conjugate = op.getTransposeA() == TransposeMode::Adjoint &&
+                   isa<ComplexType>(getElementTypeOrSelf(a.getType()));
+  // op(a) is lower when exactly one of `lower` and the transpose holds; the
+  // right-side mapping transposes once more.
+  bool forward = op.getLower() != transposed;
+  if (!leftSide) {
+    forward = !forward;
+  }
+  Value zero = arith::ConstantIndexOp::create(b, loc, 0);
+  Value one = arith::ConstantIndexOp::create(b, loc, 1);
+  Value n = getDimValue(b, loc, a, rank - 1);
+  Value i = forward ? step
+                    : arith::SubIOp::create(
+                          b, loc, arith::SubIOp::create(b, loc, n, one), step);
+  auto matrixIndex = [&](Value row, Value column) {
+    SmallVector<Value> indices(batch);
+    indices.push_back(row);
+    indices.push_back(column);
+    return indices;
+  };
+  // Reads op(a)[row][column]; only the selected triangle is ever addressed.
+  auto opA = [&](OpBuilder &nb, Location nl, Value row, Value column) {
+    Value value = transposed ? read(nb, nl, a, matrixIndex(column, row))
+                             : read(nb, nl, a, matrixIndex(row, column));
+    if (conjugate) {
+      value = complex::ConjOp::create(nb, nl, value);
+    }
+    return value;
+  };
+  auto matrix = [&](OpBuilder &nb, Location nl, Value row, Value column) {
+    return leftSide ? opA(nb, nl, row, column) : opA(nb, nl, column, row);
+  };
+  auto rhsElement = [&](Value row) {
+    return leftSide ? matrixIndex(row, rhsIndex) : matrixIndex(rhsIndex, row);
+  };
+  Value lowerBound =
+      forward ? zero : Value(arith::AddIOp::create(b, loc, i, one));
+  Value upperBound = forward ? i : n;
+  Value initial = read(b, loc, rhs, rhsElement(i));
+  auto sum = scf::ForOp::create(
+      b, loc, lowerBound, upperBound, one, ValueRange{initial},
+      [&](OpBuilder &nb, Location nl, Value j, ValueRange args) {
+        Value solved = read(nb, nl, dest, rhsElement(j));
+        Value product = createMul(nb, nl, matrix(nb, nl, i, j), solved);
+        scf::YieldOp::create(nb, nl, createSub(nb, nl, args[0], product));
+      });
+  Value value = sum.getResult(0);
+  if (!op.getUnitDiagonal()) {
+    value = createDiv(b, loc, value, matrix(b, loc, i, i));
+  }
+  return write(b, loc, value, dest, rhsElement(i));
+}
+
+SmallVector<Range> TriangularSolveOp::getIterationDomain(OpBuilder &builder) {
+  Location loc = getLoc();
+  int64_t rank = getRank();
+  OpFoldResult zero = builder.getIndexAttr(0);
+  OpFoldResult one = builder.getIndexAttr(1);
+  SmallVector<Range> domain;
+  for (int64_t dim = 0; dim < rank - 2; ++dim) {
+    domain.push_back(Range{zero, getDim(builder, loc, getB(), dim), one});
+  }
+  domain.push_back(Range{zero, getDim(builder, loc, getB(), getRhsDim()), one});
+  domain.push_back(Range{zero, getDim(builder, loc, getA(), rank - 1), one});
+  return domain;
+}
+
+SmallVector<utils::IteratorType> TriangularSolveOp::getLoopIteratorTypes() {
+  SmallVector<utils::IteratorType> iteratorTypes(getRank(),
+                                                 utils::IteratorType::parallel);
+  iteratorTypes.back() = utils::IteratorType::reduction;
+  return iteratorTypes;
+}
+
+LogicalResult TriangularSolveOp::generateScalarImplementation(OpBuilder &b,
+                                                              Location loc,
+                                                              ValueRange ivs) {
+  auto read = [](OpBuilder &nb, Location nl, Value source,
+                 ArrayRef<Value> indices) -> Value {
+    return memref::LoadOp::create(nb, nl, source, indices);
+  };
+  auto write = [](OpBuilder &nb, Location nl, Value value, Value dest,
+                  ArrayRef<Value> indices) -> Value {
+    memref::StoreOp::create(nb, nl, value, dest, indices);
+    return dest;
+  };
+  emitTriangularSolveStep(b, loc, *this, getA(), getB(), getOutput(),
+                          ivs.drop_back(2), ivs[ivs.size() - 2], ivs.back(),
+                          read, write);
+  return success();
+}
+
+// Offsets and sizes of the `b` and output tile for a domain tile.
+static void buildTriangularSolveRhsTileBounds(
+    OpBuilder &builder, Location loc, TriangularSolveOp op,
+    ArrayRef<OpFoldResult> offsets, ArrayRef<OpFoldResult> sizes,
+    SmallVector<OpFoldResult> &rhsOffsets,
+    SmallVector<OpFoldResult> &rhsSizes) {
+  int64_t rank = op.getRank();
+  rhsOffsets.assign(offsets.begin(), offsets.begin() + rank - 2);
+  rhsSizes.assign(sizes.begin(), sizes.begin() + rank - 2);
+  rhsOffsets.resize(rank);
+  rhsSizes.resize(rank);
+  rhsOffsets[op.getRhsDim()] = offsets[rank - 2];
+  rhsSizes[op.getRhsDim()] = sizes[rank - 2];
+  rhsOffsets[op.getSolveDim()] = builder.getIndexAttr(0);
+  rhsSizes[op.getSolveDim()] =
+      getDim(builder, loc, op.getB(), op.getSolveDim());
+}
+
+FailureOr<TilingResult>
+TriangularSolveOp::getTiledImplementation(OpBuilder &builder,
+                                          ArrayRef<OpFoldResult> offsets,
+                                          ArrayRef<OpFoldResult> sizes) {
+  Location loc = getLoc();
+  int64_t rank = getRank();
+  if (!isFullReductionTile(getA(), rank - 1, offsets.back(), sizes.back())) {
+    // Drivers probe tile sizes and fall back, so a declined tile only fails.
+    LLVM_DEBUG(llvm::dbgs()
+               << "expected a tile covering the whole substitution\n");
+    return failure();
+  }
+  SmallVector<OpFoldResult> strides(rank, builder.getIndexAttr(1));
+  SmallVector<OpFoldResult> aOffsets(offsets.begin(),
+                                     offsets.begin() + rank - 2);
+  SmallVector<OpFoldResult> aSizes(sizes.begin(), sizes.begin() + rank - 2);
+  for (int64_t dim : {rank - 2, rank - 1}) {
+    aOffsets.push_back(builder.getIndexAttr(0));
+    aSizes.push_back(getDim(builder, loc, getA(), dim));
+  }
+  SmallVector<OpFoldResult> rhsOffsets, rhsSizes;
+  buildTriangularSolveRhsTileBounds(builder, loc, *this, offsets, sizes,
+                                    rhsOffsets, rhsSizes);
+  SmallVector<Operation *> slices = {
+      getSlice(builder, loc, getA(), aOffsets, aSizes, strides),
+      getSlice(builder, loc, getB(), rhsOffsets, rhsSizes, strides),
+      getSlice(builder, loc, getOutput(), rhsOffsets, rhsSizes, strides)};
+  SmallVector<Value> tiledOperands;
+  for (Operation *slice : slices) {
+    tiledOperands.push_back(slice->getResult(0));
+  }
+  SmallVector<Type> resultTypes;
+  if (hasPureTensorSemantics()) {
+    resultTypes.push_back(tiledOperands[2].getType());
+  }
+  Operation *tiledOp =
+      mlir::clone(builder, getOperation(), resultTypes, tiledOperands);
+  return TilingResult{
+      {tiledOp}, SmallVector<Value>(tiledOp->getResults()), slices};
+}
+
+LogicalResult TriangularSolveOp::getResultTilePosition(
+    OpBuilder &builder, unsigned resultNumber, ArrayRef<OpFoldResult> offsets,
+    ArrayRef<OpFoldResult> sizes, SmallVector<OpFoldResult> &resultOffsets,
+    SmallVector<OpFoldResult> &resultSizes) {
+  if (resultNumber != 0) {
+    return failure();
+  }
+  buildTriangularSolveRhsTileBounds(builder, getLoc(), *this, offsets, sizes,
+                                    resultOffsets, resultSizes);
+  return success();
+}
+
+FailureOr<SmallVector<Value>>
+TriangularSolveOp::decomposeOperation(OpBuilder &b) {
+  if (!hasPureTensorSemantics()) {
+    return failure();
+  }
+  Location loc = getLoc();
+  SmallVector<Range> domain = getIterationDomain(b);
+  auto read = [](OpBuilder &nb, Location nl, Value source,
+                 ArrayRef<Value> indices) -> Value {
+    return tensor::ExtractOp::create(nb, nl, source, indices);
+  };
+  auto write = [](OpBuilder &nb, Location nl, Value value, Value dest,
+                  ArrayRef<Value> indices) -> Value {
+    return tensor::InsertOp::create(nb, nl, value, dest, indices);
+  };
+  SmallVector<Value> lbs, ubs, steps;
+  for (Range range : domain) {
+    lbs.push_back(getValueOrCreateConstantIndexOp(b, loc, range.offset));
+    ubs.push_back(getValueOrCreateConstantIndexOp(b, loc, range.size));
+    steps.push_back(getValueOrCreateConstantIndexOp(b, loc, range.stride));
+  }
+  scf::LoopNest nest = scf::buildLoopNest(
+      b, loc, lbs, ubs, steps, ValueRange{getOutput()},
+      [&](OpBuilder &nb, Location nl, ValueRange ivs,
+          ValueRange args) -> scf::ValueVector {
+        return {emitTriangularSolveStep(nb, nl, *this, getA(), getB(), args[0],
+                                        ivs.drop_back(2), ivs[ivs.size() - 2],
+                                        ivs.back(), read, write)};
+      });
+  return SmallVector<Value>(nest.results);
 }
 
 //===----------------------------------------------------------------------===//
@@ -5198,6 +5689,18 @@ FailureOr<TilingResult> OnlineAttentionOp::getTiledImplementation(
   return getTiledImplementation(builder, offsets, sizes);
 }
 
+FailureOr<TilingResult> CholeskyOp::getTiledImplementation(
+    OpBuilder &builder, ArrayRef<OpFoldResult> offsets,
+    ArrayRef<OpFoldResult> sizes, ArrayRef<mlir::InnerTileAlignment>) {
+  return getTiledImplementation(builder, offsets, sizes);
+}
+
+FailureOr<TilingResult> TriangularSolveOp::getTiledImplementation(
+    OpBuilder &builder, ArrayRef<OpFoldResult> offsets,
+    ArrayRef<OpFoldResult> sizes, ArrayRef<mlir::InnerTileAlignment>) {
+  return getTiledImplementation(builder, offsets, sizes);
+}
+
 FailureOr<TilingResult> ScanOp::getTiledImplementation(
     OpBuilder &builder, ArrayRef<OpFoldResult> offsets,
     ArrayRef<OpFoldResult> sizes, ArrayRef<mlir::InnerTileAlignment>) {
@@ -5485,16 +5988,6 @@ FailureOr<TilingResult> ConcatOpTilingExternalModel::getTiledImplementation(
 }
 
 namespace {
-
-static bool isFullReductionTile(Value input, int64_t dim, OpFoldResult offset,
-                                OpFoldResult size) {
-  if (!isConstantIntValue(offset, 0)) {
-    return false;
-  }
-  FailureOr<bool> equal = ValueBoundsConstraintSet::areEqual(
-      size, ValueBoundsConstraintSet::Variable(input, dim));
-  return succeeded(equal) && *equal;
-}
 
 struct GroupMatmulTilingExternalModel
     : TilingInterface::ExternalModel<GroupMatmulTilingExternalModel,

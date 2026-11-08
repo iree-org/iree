@@ -8,6 +8,11 @@
 #include "iree/compiler/Dialect/LinalgExt/IR/LinalgExtOps.h"
 #include "iree/compiler/Dialect/LinalgExt/Transforms/Passes.h"
 #include "llvm/ADT/StringSet.h"
+#include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/Complex/IR/Complex.h"
+#include "mlir/Dialect/Linalg/IR/Linalg.h"
+#include "mlir/Dialect/Math/IR/Math.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/Pass/Pass.h"
 
@@ -24,7 +29,9 @@ struct DecomposeAggregatedOpPass final
 
   void getDependentDialects(DialectRegistry &registry) const override {
     registry
-        .insert<IREE::LinalgExt::IREELinalgExtDialect, tensor::TensorDialect>();
+        .insert<IREE::LinalgExt::IREELinalgExtDialect, arith::ArithDialect,
+                complex::ComplexDialect, linalg::LinalgDialect,
+                math::MathDialect, scf::SCFDialect, tensor::TensorDialect>();
   }
   void runOnOperation() override;
 

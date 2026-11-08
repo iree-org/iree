@@ -1784,3 +1784,99 @@ func.func @irfft_zero_result(%input: tensor<1xcomplex<f32>>) -> tensor<0xf32> {
   %result = stablehlo.fft %input, type = IRFFT, length = [0] : (tensor<1xcomplex<f32>>) -> tensor<0xf32>
   return %result : tensor<0xf32>
 }
+
+// -----
+
+// CHECK-LABEL: func.func @triangular_solve_left_no_transpose(
+//  CHECK-SAME:   %[[A:[a-zA-Z0-9_]+]]: tensor<3x4x4xf32>, %[[B:[a-zA-Z0-9_]+]]: tensor<3x4x6xf32>
+//       CHECK:   %[[INIT:.+]] = tensor.empty() : tensor<3x4x6xf32>
+//       CHECK:   %[[X:.+]] = iree_linalg_ext.triangular_solve left_side(true) lower(true) unit_diagonal(false) transpose_a(no_transpose)
+//  CHECK-SAME:     ins(%[[A]], %[[B]] : tensor<3x4x4xf32>, tensor<3x4x6xf32>) outs(%[[INIT]] : tensor<3x4x6xf32>)
+//       CHECK:   return %[[X]]
+func.func @triangular_solve_left_no_transpose(%a: tensor<3x4x4xf32>, %b: tensor<3x4x6xf32>) -> tensor<3x4x6xf32> {
+  %0 = "stablehlo.triangular_solve"(%a, %b) {
+    left_side = true, lower = true, unit_diagonal = false,
+    transpose_a = #stablehlo<transpose NO_TRANSPOSE>
+  } : (tensor<3x4x4xf32>, tensor<3x4x6xf32>) -> tensor<3x4x6xf32>
+  return %0 : tensor<3x4x6xf32>
+}
+
+// -----
+
+// A result type more static than b is restored with a cast.
+// CHECK-LABEL: func.func @triangular_solve_refined_result(
+//       CHECK:   %[[X:.+]] = iree_linalg_ext.triangular_solve
+//  CHECK-SAME:     -> tensor<?x4x6xf32>
+//       CHECK:   %[[CAST:.+]] = tensor.cast %[[X]] : tensor<?x4x6xf32> to tensor<3x4x6xf32>
+//       CHECK:   return %[[CAST]]
+func.func @triangular_solve_refined_result(%a: tensor<?x4x4xf32>, %b: tensor<?x4x6xf32>) -> tensor<3x4x6xf32> {
+  %0 = "stablehlo.triangular_solve"(%a, %b) {
+    left_side = true, lower = true, unit_diagonal = false,
+    transpose_a = #stablehlo<transpose NO_TRANSPOSE>
+  } : (tensor<?x4x4xf32>, tensor<?x4x6xf32>) -> tensor<3x4x6xf32>
+  return %0 : tensor<3x4x6xf32>
+}
+
+// -----
+
+// CHECK-LABEL: func.func @triangular_solve_right_transpose(
+//       CHECK:   iree_linalg_ext.triangular_solve left_side(false) lower(false) unit_diagonal(true) transpose_a(transpose)
+func.func @triangular_solve_right_transpose(%a: tensor<3x4x4xf32>, %b: tensor<3x6x4xf32>) -> tensor<3x6x4xf32> {
+  %0 = "stablehlo.triangular_solve"(%a, %b) {
+    left_side = false, lower = false, unit_diagonal = true,
+    transpose_a = #stablehlo<transpose TRANSPOSE>
+  } : (tensor<3x4x4xf32>, tensor<3x6x4xf32>) -> tensor<3x6x4xf32>
+  return %0 : tensor<3x6x4xf32>
+}
+
+// -----
+
+// CHECK-LABEL: func.func @triangular_solve_adjoint_dynamic_batch(
+//  CHECK-SAME:   %[[A:[a-zA-Z0-9_]+]]: tensor<?x5x5xcomplex<f32>>, %[[B:[a-zA-Z0-9_]+]]: tensor<?x5x2xcomplex<f32>>
+//       CHECK:   %[[N:.+]] = tensor.dim %[[B]], %{{.+}} : tensor<?x5x2xcomplex<f32>>
+//       CHECK:   %[[INIT:.+]] = tensor.empty(%[[N]]) : tensor<?x5x2xcomplex<f32>>
+//       CHECK:   iree_linalg_ext.triangular_solve left_side(true) lower(true) unit_diagonal(false) transpose_a(adjoint)
+//  CHECK-SAME:     outs(%[[INIT]] : tensor<?x5x2xcomplex<f32>>)
+func.func @triangular_solve_adjoint_dynamic_batch(%a: tensor<?x5x5xcomplex<f32>>, %b: tensor<?x5x2xcomplex<f32>>) -> tensor<?x5x2xcomplex<f32>> {
+  %0 = "stablehlo.triangular_solve"(%a, %b) {
+    left_side = true, lower = true, unit_diagonal = false,
+    transpose_a = #stablehlo<transpose ADJOINT>
+  } : (tensor<?x5x5xcomplex<f32>>, tensor<?x5x2xcomplex<f32>>) -> tensor<?x5x2xcomplex<f32>>
+  return %0 : tensor<?x5x2xcomplex<f32>>
+}
+
+// -----
+
+// CHECK-LABEL: func.func @cholesky_lower(
+//  CHECK-SAME:   %[[A:[a-zA-Z0-9_]+]]: tensor<3x5x5xf32>
+//       CHECK:   %[[INIT:.+]] = tensor.empty() : tensor<3x5x5xf32>
+//       CHECK:   %[[L:.+]] = iree_linalg_ext.cholesky lower(true) ins(%[[A]] : tensor<3x5x5xf32>) outs(%[[INIT]] : tensor<3x5x5xf32>)
+//       CHECK:   return %[[L]]
+func.func @cholesky_lower(%a: tensor<3x5x5xf32>) -> tensor<3x5x5xf32> {
+  %0 = "stablehlo.cholesky"(%a) {lower = true} : (tensor<3x5x5xf32>) -> tensor<3x5x5xf32>
+  return %0 : tensor<3x5x5xf32>
+}
+
+// -----
+
+// CHECK-LABEL: func.func @cholesky_upper_dynamic_batch(
+//  CHECK-SAME:   %[[A:[a-zA-Z0-9_]+]]: tensor<?x4x4xcomplex<f32>>
+//       CHECK:   %[[N:.+]] = tensor.dim %[[A]], %{{.+}} : tensor<?x4x4xcomplex<f32>>
+//       CHECK:   %[[INIT:.+]] = tensor.empty(%[[N]]) : tensor<?x4x4xcomplex<f32>>
+//       CHECK:   iree_linalg_ext.cholesky lower(false) ins(%[[A]] : tensor<?x4x4xcomplex<f32>>) outs(%[[INIT]] : tensor<?x4x4xcomplex<f32>>)
+func.func @cholesky_upper_dynamic_batch(%a: tensor<?x4x4xcomplex<f32>>) -> tensor<?x4x4xcomplex<f32>> {
+  %0 = "stablehlo.cholesky"(%a) {lower = false} : (tensor<?x4x4xcomplex<f32>>) -> tensor<?x4x4xcomplex<f32>>
+  return %0 : tensor<?x4x4xcomplex<f32>>
+}
+
+// -----
+
+// CHECK-LABEL: func.func @cholesky_refined_result(
+//       CHECK:   %[[L:.+]] = iree_linalg_ext.cholesky
+//  CHECK-SAME:     -> tensor<?x4x4xf32>
+//       CHECK:   %[[CAST:.+]] = tensor.cast %[[L]] : tensor<?x4x4xf32> to tensor<3x4x4xf32>
+//       CHECK:   return %[[CAST]]
+func.func @cholesky_refined_result(%a: tensor<?x4x4xf32>) -> tensor<3x4x4xf32> {
+  %0 = "stablehlo.cholesky"(%a) {lower = true} : (tensor<?x4x4xf32>) -> tensor<3x4x4xf32>
+  return %0 : tensor<3x4x4xf32>
+}

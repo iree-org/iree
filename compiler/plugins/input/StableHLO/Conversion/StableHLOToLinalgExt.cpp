@@ -831,6 +831,97 @@ struct FftOpConversion final : OpConversionPattern<mlir::stablehlo::FftOp> {
   }
 };
 
+// StableHLO may declare a result more static than the operand it follows.
+static Value castToResultType(OpBuilder &builder, Location loc, Type resultType,
+                              Value value) {
+  if (value.getType() == resultType) {
+    return value;
+  }
+  return tensor::CastOp::create(builder, loc, resultType, value);
+}
+
+static bool hasFloatFactorizationComponents(RankedTensorType type) {
+  Type elementType = type.getElementType();
+  if (auto complexType = dyn_cast<ComplexType>(elementType)) {
+    elementType = complexType.getElementType();
+  }
+  return isa<FloatType>(elementType);
+}
+
+struct CholeskyOpConversion final
+    : OpConversionPattern<mlir::stablehlo::CholeskyOp> {
+  using Base::Base;
+
+  LogicalResult
+  matchAndRewrite(mlir::stablehlo::CholeskyOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto inputType = dyn_cast<RankedTensorType>(adaptor.getA().getType());
+    if (!inputType) {
+      return rewriter.notifyMatchFailure(op, "expected a ranked input");
+    }
+    if (!hasFloatFactorizationComponents(inputType)) {
+      return rewriter.notifyMatchFailure(op,
+                                         "requires floating-point components");
+    }
+    Location loc = op.getLoc();
+    Value init = tensor::EmptyOp::create(
+        rewriter, loc, tensor::getMixedSizes(rewriter, loc, adaptor.getA()),
+        inputType.getElementType(), inputType.getEncoding());
+    auto cholesky = IREE::LinalgExt::CholeskyOp::create(
+        rewriter, loc, TypeRange{inputType}, adaptor.getA(), init,
+        op.getLower());
+    rewriter.replaceOp(op, castToResultType(rewriter, loc, op.getType(),
+                                            cholesky.getResult(0)));
+    return success();
+  }
+};
+
+//===----------------------------------------------------------------------===//
+// TriangularSolveOp
+//===----------------------------------------------------------------------===//
+
+struct TriangularSolveOpConversion final
+    : OpConversionPattern<mlir::stablehlo::TriangularSolveOp> {
+  using Base::Base;
+
+  LogicalResult
+  matchAndRewrite(mlir::stablehlo::TriangularSolveOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    std::optional<IREE::LinalgExt::TransposeMode> mode;
+    switch (op.getTransposeA()) {
+    case mlir::stablehlo::Transpose::NO_TRANSPOSE:
+      mode = IREE::LinalgExt::TransposeMode::NoTranspose;
+      break;
+    case mlir::stablehlo::Transpose::TRANSPOSE:
+      mode = IREE::LinalgExt::TransposeMode::Transpose;
+      break;
+    case mlir::stablehlo::Transpose::ADJOINT:
+      mode = IREE::LinalgExt::TransposeMode::Adjoint;
+      break;
+    default:
+      return rewriter.notifyMatchFailure(op, "unknown transpose_a");
+    }
+    auto rhsType = dyn_cast<RankedTensorType>(adaptor.getB().getType());
+    if (!rhsType) {
+      return rewriter.notifyMatchFailure(op, "expected a ranked b");
+    }
+    if (!hasFloatFactorizationComponents(rhsType)) {
+      return rewriter.notifyMatchFailure(op,
+                                         "requires floating-point components");
+    }
+    Location loc = op.getLoc();
+    Value init = tensor::EmptyOp::create(
+        rewriter, loc, tensor::getMixedSizes(rewriter, loc, adaptor.getB()),
+        rhsType.getElementType(), rhsType.getEncoding());
+    auto solve = IREE::LinalgExt::TriangularSolveOp::create(
+        rewriter, loc, TypeRange{rhsType}, adaptor.getA(), adaptor.getB(), init,
+        op.getLeftSide(), op.getLower(), op.getUnitDiagonal(), *mode);
+    rewriter.replaceOp(
+        op, castToResultType(rewriter, loc, op.getType(), solve.getResult(0)));
+    return success();
+  }
+};
+
 //===----------------------------------------------------------------------===//
 // ReverseOp
 //===----------------------------------------------------------------------===//
@@ -1719,9 +1810,11 @@ static void populateStableHloToLinalgExtConversionPatternsImpl(
     MLIRContext *context, TypeConverter &typeConverter,
     RewritePatternSet *patterns,
     llvm::DenseSet<OperationName> *scalarRegionRoots = nullptr) {
-  patterns->add<ScanOpConversion, SortOpConversion, ScatterOpConversion,
-                SelectAndScatterOpConversion, FftOpConversion,
-                ReverseOpConversion, TopkOpConversion>(typeConverter, context);
+  patterns
+      ->add<ScanOpConversion, SortOpConversion, ScatterOpConversion,
+            SelectAndScatterOpConversion, FftOpConversion, CholeskyOpConversion,
+            TriangularSolveOpConversion, ReverseOpConversion, TopkOpConversion>(
+          typeConverter, context);
   populateLinalgExtRegionPatterns(context, typeConverter, patterns,
                                   scalarRegionRoots);
 }
@@ -1801,7 +1894,8 @@ struct ConvertStableHloToLinalgExt final
     // Other supported operations must use their dedicated lowering.
     target.addIllegalOp<mlir::stablehlo::SelectAndScatterOp,
                         mlir::stablehlo::SortOp, mlir::stablehlo::FftOp,
-                        mlir::stablehlo::ReverseOp>();
+                        mlir::stablehlo::ReverseOp, mlir::stablehlo::CholeskyOp,
+                        mlir::stablehlo::TriangularSolveOp>();
     // FFT conversion creates complex ops which will be converted by the normal
     // StableHlo lowering, but these should still be converted if present inside
     // other linalg_ext op regions.

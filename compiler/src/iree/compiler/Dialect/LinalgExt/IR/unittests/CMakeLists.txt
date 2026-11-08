@@ -16,9 +16,11 @@ iree_cc_test(
   SRCS
     "LinalgExtOpsTest.cpp"
   DEPS
+    MLIRArithDialect
     MLIRFuncDialect
     MLIRIR
     MLIRParser
+    MLIRTensorDialect
     gmock
     gtest
     iree::compiler::Dialect::LinalgExt::IR

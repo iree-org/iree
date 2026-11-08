@@ -905,6 +905,125 @@ def IREELinalgExt_ScanOp : IREELinalgExt_Op<"scan",
   }];
 }
 
+def IREELinalgExt_CholeskyOp : IREELinalgExt_Op<"cholesky", [
+  DeclareOpInterfaceMethods<ReifyRankedShapedTypeOpInterface, ["reifyResultShapes"]>,
+  DeclareOpInterfaceMethods<AggregatedOpInterface, ["decomposeOperation"]>,
+  DeclareOpInterfaceMethods<LinalgExtInterface, ["readsDpsInits"]>,
+  DeclareOpInterfaceMethods<TilingInterface,
+      ["generateScalarImplementation",
+       "getIterationDomain",
+       "getLoopIteratorTypes",
+       "getResultTilePosition",
+       "getTiledImplementation"]>]> {
+  let summary = [{Computes batched Cholesky factors.}];
+  let description = [{
+    Computes the lower factor `L` with `L * L^H = input` when `lower` is
+    true, or the upper factor `U` with `U^H * U = input` otherwise, for each
+    batch. Leading dimensions are batch dimensions. Only the selected
+    triangle of `input` is read and defines the Hermitian matrix. The
+    selected triangle of the result holds the factor; the other triangle
+    is zero. The selected matrix must be positive definite.
+
+    The input and destination extents must agree at run time, and matrices
+    must be square. The destination's initial contents are not read. A
+    destination must not overlap the input. Violating these preconditions
+    is undefined behaviour.
+  }];
+
+  let arguments = (ins AnyRankedShapedType:$input,
+                       AnyRankedShapedType:$output,
+                       BoolAttr:$lower
+  );
+  let results = (outs Variadic<AnyRankedTensor>:$results);
+  let assemblyFormat = [{
+    attr-dict
+    `lower` `(` $lower `)`
+    `ins` `(` $input `:` type($input) `)`
+    `outs` `(` $output `:` type($output) `)`
+    (`->` type($results)^)?
+  }];
+
+  let extraClassDeclaration = extraLinalgExtOpClassDeclaration # [{
+    int64_t getRank() {
+      return cast<ShapedType>(getInput().getType()).getRank();
+    }
+
+    // Method to implement for specifying output range for
+    // DestinationStyleOpInterface
+    MutableOperandRange getDpsInitsMutable();
+
+  }];
+}
+
+def IREELinalgExt_TriangularSolveOp : IREELinalgExt_Op<"triangular_solve", [
+  DeclareOpInterfaceMethods<ReifyRankedShapedTypeOpInterface, ["reifyResultShapes"]>,
+  DeclareOpInterfaceMethods<AggregatedOpInterface, ["decomposeOperation"]>,
+  DeclareOpInterfaceMethods<LinalgExtInterface, ["readsDpsInits"]>,
+  DeclareOpInterfaceMethods<TilingInterface,
+      ["generateScalarImplementation",
+       "getIterationDomain",
+       "getLoopIteratorTypes",
+       "getResultTilePosition",
+       "getTiledImplementation"]>]> {
+  let summary = [{Solves batched triangular systems of linear equations.}];
+  let description = [{
+    Solves `op(a) * x = b` when `left_side` is true, or `x * op(a) = b`
+    otherwise, for each batch, where `op` is the identity, the transpose or
+    the conjugate transpose of `a` per `transpose_a`. Leading dimensions are
+    batch dimensions. Only the triangle of `a` that `lower` selects is read;
+    with `unit_diagonal` the diagonal is taken as 1 and never read. The
+    result has `b`'s shape.
+
+    The destination extents must match `b`'s extents at run time. Batch
+    extents and the coefficient and solve extents must agree at run time.
+    The coefficient matrix must be square and nonsingular after the
+    transpose and unit-diagonal rules are applied. The destination's initial
+    contents are not read. A destination must not overlap `a` or `b`.
+    Violating these preconditions is undefined behaviour.
+  }];
+
+  let arguments = (ins AnyRankedShapedType:$a,
+                       AnyRankedShapedType:$b,
+                       AnyRankedShapedType:$output,
+                       BoolAttr:$left_side,
+                       BoolAttr:$lower,
+                       BoolAttr:$unit_diagonal,
+                       IREELinalgExt_TransposeModeAttr:$transpose_a
+  );
+  let results = (outs Variadic<AnyRankedTensor>:$results);
+  let assemblyFormat = [{
+    attr-dict
+    `left_side` `(` $left_side `)`
+    `lower` `(` $lower `)`
+    `unit_diagonal` `(` $unit_diagonal `)`
+    `transpose_a` `(` $transpose_a `)`
+    `ins` `(` $a `,` $b `:` type($a) `,` type($b) `)`
+    `outs` `(` $output `:` type($output) `)`
+    (`->` type($results)^)?
+  }];
+
+  let extraClassDeclaration = extraLinalgExtOpClassDeclaration # [{
+    ShapedType getRhsType() {
+      return cast<ShapedType>(getB().getType());
+    }
+    int64_t getRank() {
+      return getRhsType().getRank();
+    }
+    // The dimension of `b` that the substitution runs along.
+    int64_t getSolveDim() {
+      return getLeftSide() ? getRank() - 2 : getRank() - 1;
+    }
+    // The dimension of `b` holding independent right-hand sides.
+    int64_t getRhsDim() {
+      return getLeftSide() ? getRank() - 1 : getRank() - 2;
+    }
+
+    // Method to implement for specifying output range for
+    // DestinationStyleOpInterface
+    MutableOperandRange getDpsInitsMutable();
+  }];
+}
+
 def IREELinalgExt_TopkOp : IREELinalgExt_Op<"topk",[
   DeclareOpInterfaceMethods<ReifyRankedShapedTypeOpInterface, ["reifyResultShapes"]>,
   DeclareOpInterfaceMethods<LinalgExtInterface>,

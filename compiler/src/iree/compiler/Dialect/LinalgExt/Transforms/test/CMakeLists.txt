@@ -24,6 +24,7 @@ iree_lit_test_suite(
     "decompose_aggregated_ops_invalid_unimplemented_interface.mlir"
     "decompose_aggregated_ops_noop.mlir"
     "decompose_attention_skip_masked_tiles.mlir"
+    "decompose_factorizations.mlir"
     "decompose_im2col.mlir"
     "decompose_map_store.mlir"
     "decompose_quantization.mlir"

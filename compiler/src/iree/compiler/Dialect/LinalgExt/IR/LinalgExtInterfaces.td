@@ -36,6 +36,19 @@ def LinalgExtInterface : OpInterface<"LinalgExtOp"> {
         }
         return {};
       }]
+    >,
+    InterfaceMethod<
+      /*desc=*/[{
+        Return true if the op reads the incoming values of its DPS inits;
+        false if it only reads values it wrote there itself.
+      }],
+      /*retTy=*/"bool",
+      /*methodName=*/"readsDpsInits",
+      /*args=*/(ins),
+      /*methodBody=*/"",
+      /*defaultImplementation=*/[{
+        return true;
+      }]
     >
   ];
 

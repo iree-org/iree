@@ -376,6 +376,12 @@ struct LinalgExtOpInterface
     : bufferization::DstBufferizableOpInterfaceExternalModel<
           LinalgExtOpInterface<OpTy>, OpTy> {
 
+  bool bufferizesToMemoryRead(Operation *op, OpOperand &opOperand,
+                              const AnalysisState &) const {
+    return cast<IREE::LinalgExt::LinalgExtOp>(op).readsDpsInits() ||
+           !cast<DestinationStyleOpInterface>(op).isDpsInit(&opOperand);
+  }
+
   bool isRepetitiveRegion(Operation *op, unsigned index) const {
     // Selection and scatter bodies may run repeatedly. Captured tensors must
     // keep their original value across those invocations.

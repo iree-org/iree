@@ -12,6 +12,7 @@ include "mlir/Dialect/SCF/IR/DeviceMappingInterface.td"
 include "mlir/IR/OpBase.td"
 include "mlir/IR/AttrTypeBase.td"
 include "mlir/IR/EnumAttr.td"
+include "iree/compiler/Dialect/LinalgExt/IR/LinalgExtEnums.td"
 
 //===----------------------------------------------------------------------===//
 // Dialect definition
@@ -28,6 +29,7 @@ def IREELinalgExt_Dialect : Dialect {
     cannot be represented efficiently/directly by the Linalg dialect.
   }];
   let dependentDialects = [
+    "complex::ComplexDialect",
     "linalg::LinalgDialect"
   ];
   let useDefaultAttributePrinterParser = 1;
@@ -63,6 +65,11 @@ def AnyRankedShapedOrScalarType :
 def IREELinalgExt_IteratorTypeEnum : EnumAttr<IREELinalgExt_Dialect,
     IteratorType, "iterator_type"> {
   let assemblyFormat = "`<` $value `>`";
+}
+
+def IREELinalgExt_TransposeModeAttr : EnumAttr<IREELinalgExt_Dialect,
+    IREELinalgExt_TransposeMode, "transpose_mode"> {
+  let assemblyFormat = "$value";
 }
 
 def IREELinalgExt_IteratorTypeArrayAttr :

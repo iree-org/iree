@@ -2062,6 +2062,103 @@ MutableOperandRange ScanOp::getDpsInitsMutable() {
 }
 
 //===----------------------------------------------------------------------===//
+// Factorizations
+//===----------------------------------------------------------------------===//
+
+LogicalResult CholeskyOp::verify() {
+  auto inputType = cast<ShapedType>(getInput().getType());
+  auto outputType = cast<ShapedType>(getOutput().getType());
+  int64_t rank = inputType.getRank();
+  if (rank < 2) {
+    return emitOpError("expected operands of rank at least 2");
+  }
+  if (inputType.getElementType() != outputType.getElementType() ||
+      failed(
+          verifyCompatibleShape(inputType.getShape(), outputType.getShape()))) {
+    return emitOpError(
+        "expected input and output of the same shape and element type");
+  }
+  if (!isa<FloatType>(
+          getComplexElementTypeOrSelf(inputType.getElementType()))) {
+    return emitOpError("expected a floating-point or complex element type");
+  }
+  if (failed(verifyCompatibleDims({inputType.getDimSize(rank - 2),
+                                   inputType.getDimSize(rank - 1),
+                                   outputType.getDimSize(rank - 2),
+                                   outputType.getDimSize(rank - 1)}))) {
+    return emitOpError("expected square matrices");
+  }
+  return success();
+}
+
+LogicalResult CholeskyOp::reifyResultShapes(
+    OpBuilder &b, ReifiedRankedShapedTypeDims &reifiedReturnShapes) {
+  return cast<LinalgExtOp>(getOperation())
+      .reifyResultShapes(b, reifiedReturnShapes);
+}
+
+MutableOperandRange CholeskyOp::getDpsInitsMutable() {
+  return MutableOperandRange(*this, /*numInputs=*/1, /*numInits=*/1);
+}
+
+bool CholeskyOp::readsDpsInits() { return false; }
+
+//===----------------------------------------------------------------------===//
+// TriangularSolveOp
+//===----------------------------------------------------------------------===//
+
+LogicalResult TriangularSolveOp::verify() {
+  auto aType = cast<ShapedType>(getA().getType());
+  auto bType = cast<ShapedType>(getB().getType());
+  auto outputType = cast<ShapedType>(getOutput().getType());
+  int64_t rank = bType.getRank();
+  if (aType.getRank() != rank || outputType.getRank() != rank || rank < 2) {
+    return emitOpError("expected operands of rank at least 2 and equal rank");
+  }
+  Type elementType = bType.getElementType();
+  if (aType.getElementType() != elementType ||
+      outputType.getElementType() != elementType ||
+      !isa<FloatType>(getComplexElementTypeOrSelf(elementType))) {
+    return emitOpError("expected a, b and output to share a floating-point or "
+                       "complex element type");
+  }
+  if (failed(verifyCompatibleShape(bType.getShape(), outputType.getShape()))) {
+    return emitOpError("expected output to match b's shape");
+  }
+  if (failed(verifyCompatibleShape(aType.getShape().drop_back(2),
+                                   bType.getShape().drop_back(2))) ||
+      failed(verifyCompatibleShape(aType.getShape().drop_back(2),
+                                   outputType.getShape().drop_back(2)))) {
+    return emitOpError("expected matching batch extents");
+  }
+  int64_t rows = aType.getDimSize(rank - 2);
+  int64_t columns = aType.getDimSize(rank - 1);
+  if (ShapedType::isStatic(rows) && ShapedType::isStatic(columns) &&
+      rows != columns) {
+    return emitOpError("expected a square coefficient matrix");
+  }
+  int64_t extent = ShapedType::isStatic(columns) ? columns : rows;
+  if (failed(verifyCompatibleDims({extent, bType.getDimSize(getSolveDim()),
+                                   outputType.getDimSize(getSolveDim())}))) {
+    return emitOpError("expected the coefficient extent to match b's and "
+                       "output's solve dimensions");
+  }
+  return success();
+}
+
+LogicalResult TriangularSolveOp::reifyResultShapes(
+    OpBuilder &b, ReifiedRankedShapedTypeDims &reifiedReturnShapes) {
+  return cast<LinalgExtOp>(getOperation())
+      .reifyResultShapes(b, reifiedReturnShapes);
+}
+
+MutableOperandRange TriangularSolveOp::getDpsInitsMutable() {
+  return MutableOperandRange(*this, /*numInputs=*/2, /*numInits=*/1);
+}
+
+bool TriangularSolveOp::readsDpsInits() { return false; }
+
+//===----------------------------------------------------------------------===//
 // TopkOp
 //===----------------------------------------------------------------------===//
 
@@ -4586,6 +4683,8 @@ DEFINE_OP_GET_EFFECTS(MapLoadOp)
 DEFINE_OP_GET_EFFECTS(SortOp)
 DEFINE_OP_GET_EFFECTS(FftOp)
 DEFINE_OP_GET_EFFECTS(ScanOp)
+DEFINE_OP_GET_EFFECTS(CholeskyOp)
+DEFINE_OP_GET_EFFECTS(TriangularSolveOp)
 DEFINE_OP_GET_EFFECTS(TopkOp)
 DEFINE_OP_GET_EFFECTS(TopkV2Op)
 DEFINE_OP_GET_EFFECTS(ArgCompareOp)

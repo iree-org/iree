@@ -3259,3 +3259,70 @@ func.func @general_select_and_scatter_tensor_2d(%operand: tensor<5x4xf32>, %sour
 } -> tensor<5x4xf32>
  return %result : tensor<5x4xf32>
 }
+
+// -----
+
+func.func @triangular_solve_tensor(%a: tensor<3x4x4xf32>, %b: tensor<3x4x6xf32>) -> tensor<3x4x6xf32> {
+  %init = tensor.empty() : tensor<3x4x6xf32>
+  %0 = iree_linalg_ext.triangular_solve
+         left_side(true) lower(true) unit_diagonal(false) transpose_a(no_transpose)
+         ins(%a, %b : tensor<3x4x4xf32>, tensor<3x4x6xf32>)
+         outs(%init : tensor<3x4x6xf32>) -> tensor<3x4x6xf32>
+  return %0 : tensor<3x4x6xf32>
+}
+// CHECK-LABEL: func.func @triangular_solve_tensor(
+//       CHECK:   iree_linalg_ext.triangular_solve
+//  CHECK-SAME:     left_side(true) lower(true) unit_diagonal(false) transpose_a(no_transpose)
+//  CHECK-SAME:     ins(%{{.+}}, %{{.+}} : tensor<3x4x4xf32>, tensor<3x4x6xf32>)
+//  CHECK-SAME:     outs(%{{.+}} : tensor<3x4x6xf32>) -> tensor<3x4x6xf32>
+
+// -----
+
+func.func @triangular_solve_memref_right_adjoint(%a: memref<2x5x5xcomplex<f32>>, %b: memref<2x3x5xcomplex<f32>>, %x: memref<2x3x5xcomplex<f32>>) {
+  iree_linalg_ext.triangular_solve
+    left_side(false) lower(false) unit_diagonal(true) transpose_a(adjoint)
+    ins(%a, %b : memref<2x5x5xcomplex<f32>>, memref<2x3x5xcomplex<f32>>)
+    outs(%x : memref<2x3x5xcomplex<f32>>)
+  return
+}
+// CHECK-LABEL: func.func @triangular_solve_memref_right_adjoint(
+//       CHECK:   iree_linalg_ext.triangular_solve
+//  CHECK-SAME:     left_side(false) lower(false) unit_diagonal(true) transpose_a(adjoint)
+//  CHECK-SAME:     outs(%{{.+}} : memref<2x3x5xcomplex<f32>>)
+//   CHECK-NOT:     ->
+
+// -----
+
+func.func @triangular_solve_transpose_dynamic(%a: tensor<?x4x4xf64>, %b: tensor<?x6x4xf64>, %init: tensor<?x6x4xf64>) -> tensor<?x6x4xf64> {
+  %0 = iree_linalg_ext.triangular_solve
+         left_side(false) lower(true) unit_diagonal(false) transpose_a(transpose)
+         ins(%a, %b : tensor<?x4x4xf64>, tensor<?x6x4xf64>)
+         outs(%init : tensor<?x6x4xf64>) -> tensor<?x6x4xf64>
+  return %0 : tensor<?x6x4xf64>
+}
+// CHECK-LABEL: func.func @triangular_solve_transpose_dynamic(
+//       CHECK:   transpose_a(transpose)
+
+// -----
+
+func.func @cholesky_tensor(%a: tensor<3x5x5xf32>) -> tensor<3x5x5xf32> {
+  %init = tensor.empty() : tensor<3x5x5xf32>
+  %0 = iree_linalg_ext.cholesky lower(true)
+         ins(%a : tensor<3x5x5xf32>) outs(%init : tensor<3x5x5xf32>) -> tensor<3x5x5xf32>
+  return %0 : tensor<3x5x5xf32>
+}
+// CHECK-LABEL: func.func @cholesky_tensor(
+//       CHECK:   iree_linalg_ext.cholesky lower(true)
+//  CHECK-SAME:     ins(%{{.+}} : tensor<3x5x5xf32>) outs(%{{.+}} : tensor<3x5x5xf32>) -> tensor<3x5x5xf32>
+
+// -----
+
+func.func @cholesky_memref_upper_complex(%a: memref<2x4x4xcomplex<f64>>, %l: memref<2x4x4xcomplex<f64>>) {
+  iree_linalg_ext.cholesky lower(false)
+    ins(%a : memref<2x4x4xcomplex<f64>>) outs(%l : memref<2x4x4xcomplex<f64>>)
+  return
+}
+// CHECK-LABEL: func.func @cholesky_memref_upper_complex(
+//       CHECK:   iree_linalg_ext.cholesky lower(false)
+//  CHECK-SAME:     outs(%{{.+}} : memref<2x4x4xcomplex<f64>>)
+//   CHECK-NOT:     ->
