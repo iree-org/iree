@@ -15,6 +15,7 @@ iree_lit_test_suite(
     lit
   SRCS
     "canonicalize.mlir"
+    "hal_conversion.mlir"
     "ops.mlir"
   TOOLS
     FileCheck

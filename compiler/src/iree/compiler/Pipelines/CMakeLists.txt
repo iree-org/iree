@@ -51,6 +51,7 @@ iree_cc_library(
     iree::compiler::GlobalOptimization
     iree::compiler::InputConversion::Common
     iree::compiler::InputConversion::Common::AutoInputConversionPipeline
+    iree::compiler::Modules::Check::Transforms
     iree::compiler::Modules::HAL::Inline::Transforms
     iree::compiler::Modules::HAL::Loader::Transforms
     iree::compiler::Preprocessing::Passes

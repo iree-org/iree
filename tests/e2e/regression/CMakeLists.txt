@@ -55,6 +55,7 @@ iree_check_single_backend_test_suite(
     check_regression_llvm-cpu
   SRCS
     "broadcast_batch_matmul.mlir"
+    "check_dynamic_if.mlir"
     "i1_inlined_constant.mlir"
     "layernorm.mlir"
     "linalg_ops.mlir"
@@ -120,6 +121,7 @@ iree_check_single_backend_test_suite(
   NAME
     check_regression_vmvx
   SRCS
+    "check_dynamic_if.mlir"
     "i1_inlined_constant.mlir"
     "layernorm.mlir"
     "linalg_ops.mlir"
@@ -165,6 +167,7 @@ iree_check_single_backend_test_suite(
   NAME
     check_regression_vulkan-spirv
   SRCS
+    "check_dynamic_if.mlir"
     "i1_inlined_constant.mlir"
     "linalg_ops.mlir"
     "reduction_broadcast_elementwise.mlir"
@@ -182,6 +185,7 @@ iree_check_single_backend_test_suite(
   NAME
     check_regression_cuda
   SRCS
+    "check_dynamic_if.mlir"
     "i1_inlined_constant.mlir"
     "large_reduction.mlir"
     "layernorm.mlir"

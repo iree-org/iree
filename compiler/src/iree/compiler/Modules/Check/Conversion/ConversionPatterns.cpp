@@ -69,9 +69,11 @@ static LogicalResult applyDefaultCheckBufferRewrite(
   OperationState state{srcOp->getLoc(), dstOpName};
   state.addAttributes(srcOp->getAttrs());
 
-  // Add device argument.
-  Value device = lookupDeviceFor(srcOp, rewriter);
-  state.addOperands({device});
+  // Check ops place an optional device first. Preserve an explicit device;
+  // otherwise resolve it from the operation's execution affinity.
+  if (!isa<IREE::HAL::DeviceType>(srcOp->getOperand(0).getType())) {
+    state.addOperands(lookupDeviceFor(srcOp, rewriter));
+  }
 
   for (auto [srcOperand, dstOperand] :
        llvm::zip_equal(srcOp->getOperands(), operands)) {

@@ -8,6 +8,7 @@
 
 #include "iree/compiler/Dialect/HAL/Conversion/ConversionDialectInterface.h"
 #include "iree/compiler/Dialect/HAL/IR/HALDialect.h"
+#include "iree/compiler/Dialect/HAL/IR/HALTypes.h"
 #include "iree/compiler/Dialect/VM/Conversion/ConversionDialectInterface.h"
 #include "iree/compiler/Modules/Check/Conversion/ConversionPatterns.h"
 #include "iree/compiler/Modules/Check/IR/CheckOps.h"
@@ -46,6 +47,12 @@ public:
   void setupConversionTarget(ConversionTarget &target,
                              RewritePatternSet &patterns,
                              TypeConverter &typeConverter) const override {
+    // Buffer views still need a device for the runtime check import ABI.
+    target.addDynamicallyLegalOp<ExpectAllTrueOp, ExpectEqOp, ExpectAlmostEqOp>(
+        [&typeConverter](Operation *op) {
+          return typeConverter.isLegal(op) &&
+                 isa<IREE::HAL::DeviceType>(op->getOperand(0).getType());
+        });
     populateCheckToHALPatterns(getDialect()->getContext(), patterns,
                                typeConverter);
   }

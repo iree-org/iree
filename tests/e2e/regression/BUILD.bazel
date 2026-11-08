@@ -17,6 +17,7 @@ package(
 )
 
 BACKEND_TESTS = [
+    "check_dynamic_if.mlir",
     "i1_inlined_constant.mlir",
     "linalg_ops.mlir",
     "reduction_broadcast_elementwise.mlir",

@@ -16,6 +16,7 @@
 #include "iree/compiler/DispatchCreation/Passes.h"
 #include "iree/compiler/GlobalOptimization/Passes.h"
 #include "iree/compiler/InputConversion/Common/Passes.h"
+#include "iree/compiler/Modules/Check/Transforms/Passes.h"
 #include "iree/compiler/Modules/HAL/Inline/Transforms/Passes.h"
 #include "iree/compiler/Modules/HAL/Loader/Transforms/Passes.h"
 #include "iree/compiler/Preprocessing/Passes.h"
@@ -425,6 +426,8 @@ void buildIREEVMTransformPassPipeline(
       if (hooks.beforePhase) {
         hooks.beforePhase(IREEVMPipelinePhase::Flow, passManager);
       }
+      // Flow erases the shape ties that carry check operand dims.
+      passManager.addPass(IREE::Check::createExportTensorOperandsPass());
       IREE::Flow::buildFlowTransformPassPipeline(passManager, flowOptions);
       if (hooks.afterPhase) {
         hooks.afterPhase(IREEVMPipelinePhase::Flow, passManager);

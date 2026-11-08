@@ -29,6 +29,7 @@
 #include "iree/compiler/DispatchCreation/Passes.h"
 #include "iree/compiler/GlobalOptimization/Passes.h"
 #include "iree/compiler/InputConversion/Common/Passes.h"
+#include "iree/compiler/Modules/Check/Transforms/Passes.h"
 #include "iree/compiler/Modules/HAL/Inline/Transforms/Passes.h"
 #include "iree/compiler/Modules/HAL/Loader/Transforms/Passes.h"
 #include "iree/compiler/Modules/IO/Parameters/Transforms/Passes.h"
@@ -58,6 +59,7 @@ inline void registerAllIreePasses() {
   Preprocessing::registerPreprocessingPasses();
   DispatchCreation::registerDispatchCreationPasses();
   IREE::Flow::registerFlowPasses();
+  IREE::Check::registerCheckPasses();
   IREE::HAL::registerHALPasses();
   IREE::HAL::Inline::registerHALInlinePasses();
   IREE::HAL::Loader::registerHALLoaderPasses();
