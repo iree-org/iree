@@ -262,6 +262,9 @@ static iree_status_t iree_hal_metal_allocator_allocate_buffer(
   IREE_TRACE_ZONE_BEGIN(z0);
   IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, allocation_size);
 
+  // Keep the logical range separate from the padded Metal allocation.
+  const iree_device_size_t byte_length = allocation_size;
+
   // Coerce options into those required by the current device.
   iree_hal_buffer_params_t compat_params = *params;
   iree_hal_buffer_compatibility_t compatibility =
@@ -311,7 +314,7 @@ static iree_status_t iree_hal_metal_allocator_allocate_buffer(
       allocator->queue,
 #endif  // IREE_PLATFORM_MACOS
       metal_buffer, compat_params.type, compat_params.access, compat_params.usage, allocation_size,
-      /*byte_offset=*/0, /*byte_length=*/allocation_size, iree_hal_buffer_release_callback_null(),
+      /*byte_offset=*/0, byte_length, iree_hal_buffer_release_callback_null(),
       allocator->host_allocator, &buffer);  // +1
 
   if (iree_status_is_ok(status)) {

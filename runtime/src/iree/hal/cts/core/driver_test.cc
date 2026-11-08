@@ -52,6 +52,59 @@ class DriverTest : public CtsTestBase<> {
   }
 };
 
+// Counts live allocations, so a test sees when a group's domain is freed.
+struct CountingAllocator {
+  int64_t live = 0;
+  static iree_status_t Control(void* self, iree_allocator_command_t command,
+                               const void* params, void** inout_ptr) {
+    auto* allocator = static_cast<CountingAllocator*>(self);
+    void* before = inout_ptr ? *inout_ptr : NULL;
+    IREE_RETURN_IF_ERROR(
+        iree_allocator_system().ctl(NULL, command, params, inout_ptr));
+    if (command == IREE_ALLOCATOR_COMMAND_MALLOC ||
+        command == IREE_ALLOCATOR_COMMAND_CALLOC ||
+        (command == IREE_ALLOCATOR_COMMAND_REALLOC && !before)) {
+      ++allocator->live;
+    } else if (command == IREE_ALLOCATOR_COMMAND_FREE && before) {
+      --allocator->live;
+    }
+    return iree_ok_status();
+  }
+  iree_allocator_t get() { return {this, Control}; }
+};
+
+// A device keeps its topology after its group is released: the driver retains
+// the domain the group allocated, and releases it with the device.
+TEST_P(DriverTest, TopologyOutlivesDeviceGroup) {
+  iree_host_size_t device_info_count = 0;
+  iree_hal_device_info_t* device_infos = NULL;
+  IREE_ASSERT_OK(iree_hal_driver_query_available_devices(
+      driver_, iree_allocator_system(), &device_info_count, &device_infos));
+  iree_allocator_free(iree_allocator_system(), device_infos);
+  if (device_info_count == 0) GTEST_SKIP() << "No available devices";
+
+  DeviceCreateContext context;
+  IREE_ASSERT_OK(context.Initialize(iree_allocator_system()));
+  iree_hal_device_t* device = NULL;
+  IREE_ASSERT_OK(iree_hal_driver_create_device_by_ordinal(
+      driver_, 0, /*param_count=*/0, /*params=*/NULL, context.params(),
+      iree_allocator_system(), &device));
+  CountingAllocator counting;
+  iree_hal_device_group_t* group = NULL;
+  IREE_ASSERT_OK(iree_hal_device_group_create_from_device(
+      device, context.frontier_tracker(), counting.get(), &group));
+  iree_hal_device_group_release(group);
+
+  EXPECT_GT(counting.live, 0) << "the domain was freed with the group";
+  const iree_hal_device_topology_info_t* info =
+      iree_hal_device_topology_info(device);
+  ASSERT_NE(info->topology, nullptr);
+  EXPECT_EQ(info->topology->device_count, 1u);
+  iree_hal_device_release(device);
+  EXPECT_EQ(counting.live, 0) << "the device did not release the domain";
+  context.Deinitialize();
+}
+
 TEST_P(DriverTest, QueryAndCreateAvailableDevicesByID) {
   iree_host_size_t device_info_count = 0;
   iree_hal_device_info_t* device_infos = NULL;

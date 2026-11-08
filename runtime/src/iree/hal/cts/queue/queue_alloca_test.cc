@@ -243,6 +243,36 @@ TEST_P(QueueAllocaTest, BasicAlloca) {
   iree_hal_buffer_release(buffer);
 }
 
+// A zero-byte allocation has no memory behind it; it still completes and can be
+// deallocated and released.
+TEST_P(QueueAllocaTest, ZeroLengthAllocaDealloca) {
+  IREE_TRACE_SCOPE();
+
+  SemaphoreList wait_semaphore_list;
+  SemaphoreList alloca_signal_list(device_, {0}, {1});
+  iree_hal_buffer_params_t params = MakeQueueAllocaBufferParams();
+
+  iree_hal_buffer_t* buffer = NULL;
+  IREE_ASSERT_OK(iree_hal_device_queue_alloca(
+      device_, IREE_HAL_QUEUE_AFFINITY_ANY, wait_semaphore_list,
+      alloca_signal_list, /*pool=*/NULL, params, /*allocation_size=*/0,
+      IREE_HAL_ALLOCA_FLAG_NONE, &buffer));
+  ASSERT_NE(buffer, nullptr);
+  IREE_ASSERT_OK(iree_hal_semaphore_list_wait(alloca_signal_list,
+                                              iree_make_timeout_ms(10000),
+                                              IREE_ASYNC_WAIT_FLAG_NONE));
+  EXPECT_EQ(iree_hal_buffer_byte_length(buffer), 0);
+
+  SemaphoreList dealloca_signal_list(device_, {0}, {1});
+  IREE_ASSERT_OK(iree_hal_device_queue_dealloca(
+      device_, IREE_HAL_QUEUE_AFFINITY_ANY, alloca_signal_list,
+      dealloca_signal_list, buffer, IREE_HAL_DEALLOCA_FLAG_NONE));
+  IREE_ASSERT_OK(iree_hal_semaphore_list_wait(dealloca_signal_list,
+                                              iree_make_timeout_ms(10000),
+                                              IREE_ASYNC_WAIT_FLAG_NONE));
+  iree_hal_buffer_release(buffer);
+}
+
 // Allocates and deallocates through an explicit caller-provided pool created
 // from the device's backend bundle instead of relying on the default pool.
 TEST_P(QueueAllocaTest, ExplicitPassthroughPoolAllocaDealloca) {

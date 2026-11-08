@@ -94,6 +94,67 @@ TEST_P(CommandBufferFillBufferTest, Pattern1_Size5_Offset0_Length5) {
   EXPECT_THAT(actual_data, ContainerEq(reference_buffer));
 }
 
+// A whole-buffer length reaches the end of the buffer or binding-table slot.
+TEST_P(CommandBufferFillBufferTest, Pattern1_Size12_Offset4_WholeBuffer) {
+  const iree_device_size_t buffer_size = 12;
+  iree_hal_buffer_t* device_buffer = NULL;
+  IREE_ASSERT_OK(CreateZeroedDeviceBuffer(buffer_size, &device_buffer));
+
+  const bool indirect = recording_mode() == RecordingMode::kIndirect;
+  iree_hal_command_buffer_t* command_buffer = NULL;
+  IREE_ASSERT_OK(iree_hal_command_buffer_create(
+      device_, IREE_HAL_COMMAND_BUFFER_MODE_ONE_SHOT,
+      IREE_HAL_COMMAND_CATEGORY_TRANSFER, IREE_HAL_QUEUE_AFFINITY_ANY,
+      /*binding_capacity=*/indirect ? 1 : 0, &command_buffer));
+  IREE_ASSERT_OK(iree_hal_command_buffer_begin(command_buffer));
+  iree_hal_buffer_ref_t target_ref =
+      indirect
+          ? iree_hal_make_indirect_buffer_ref(/*binding=*/0, 4,
+                                              IREE_HAL_WHOLE_BUFFER)
+          : iree_hal_make_buffer_ref(device_buffer, 4, IREE_HAL_WHOLE_BUFFER);
+  const uint8_t pattern = 0x07;
+  iree_status_t status = iree_hal_command_buffer_fill_buffer(
+      command_buffer, target_ref, &pattern, sizeof(pattern),
+      IREE_HAL_FILL_FLAG_NONE);
+  if (indirect && iree_status_is_unimplemented(status)) {
+    iree_status_free(status);
+    iree_hal_command_buffer_release(command_buffer);
+    iree_hal_buffer_release(device_buffer);
+    GTEST_SKIP() << "indirect whole-buffer fill unsupported by backend";
+  }
+  IREE_ASSERT_OK(status);
+  // A whole-buffer range starting at the end is empty and preserves the data.
+  target_ref.offset = buffer_size;
+  const uint8_t end_pattern = 0x09;
+  IREE_ASSERT_OK(iree_hal_command_buffer_fill_buffer(
+      command_buffer, target_ref, &end_pattern, sizeof(end_pattern),
+      IREE_HAL_FILL_FLAG_NONE));
+  IREE_ASSERT_OK(iree_hal_command_buffer_end(command_buffer));
+
+  if (indirect) {
+    const iree_hal_buffer_binding_t bindings[] = {
+        {device_buffer, 0, IREE_HAL_WHOLE_BUFFER},
+    };
+    IREE_ASSERT_OK(SubmitCommandBufferAndWait(
+        command_buffer,
+        iree_hal_buffer_binding_table_t{IREE_ARRAYSIZE(bindings), bindings}));
+  } else {
+    IREE_ASSERT_OK(SubmitCommandBufferAndWait(command_buffer));
+  }
+
+  std::vector<uint8_t> actual_data(buffer_size);
+  IREE_ASSERT_OK(iree_hal_device_transfer_d2h(
+      device_, device_buffer, /*source_offset=*/0, actual_data.data(),
+      buffer_size, IREE_HAL_TRANSFER_BUFFER_FLAG_DEFAULT,
+      iree_infinite_timeout()));
+  iree_hal_command_buffer_release(command_buffer);
+  iree_hal_buffer_release(device_buffer);
+  std::vector<uint8_t> reference_buffer{0x00, 0x00, 0x00, 0x00,  //
+                                        0x07, 0x07, 0x07, 0x07,  //
+                                        0x07, 0x07, 0x07, 0x07};
+  EXPECT_THAT(actual_data, ContainerEq(reference_buffer));
+}
+
 TEST_P(CommandBufferFillBufferTest, Pattern1_Size16_Offset0_Length1) {
   iree_device_size_t buffer_size = 16;
   uint8_t pattern = 0x07;

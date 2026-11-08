@@ -89,6 +89,10 @@ static bool cuda_registered_ =
               {"QueueAllocaTest.ExplicitTLSFPoolCrossQueueStaleBlockGrows",
                "Blocked by the same CUDA queue pool backend UNIMPLEMENTED "
                "path as ExplicitTLSFPoolCrossQueueWaitFrontier."},
+              {"QueueDispatchTest.DispatchIntoParkedQueueAlloca",
+               "Blocked by the same iree_hal_cuda_device_queue_alloca "
+               "non-NULL pool rejection as "
+               "ExplicitPassthroughPoolAllocaDealloca."},
               {"QueueAllocaTest.ExplicitFixedBlockPoolNotificationRetry",
                "Blocked by the same iree_hal_cuda_device_queue_alloca "
                "non-NULL pool rejection as "

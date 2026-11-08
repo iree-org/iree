@@ -14,6 +14,7 @@
 #include "iree/hal/api.h"
 #include "iree/hal/cts/util/profile_test_util.h"
 #include "iree/hal/cts/util/test_base.h"
+#include "iree/hal/memory/fixed_block_pool.h"
 
 namespace iree::hal::cts {
 
@@ -608,6 +609,102 @@ TEST_P(QueueDispatchTest, DeferredWaitBeforeSignalDispatch) {
 
   std::vector<uint32_t> output_data = ReadBufferData<uint32_t>(output_buffer);
   EXPECT_THAT(output_data, ContainerEq(std::vector<uint32_t>{13, 16, 19, 22}));
+}
+
+// The dispatch is submitted while the queue allocation it writes is parked on
+// an exhausted pool, so the allocation has no backing yet.
+TEST_P(QueueDispatchTest, DispatchIntoParkedQueueAlloca) {
+  const iree_hal_queue_affinity_t queue_affinity = 1ull << 0;
+  const iree_device_size_t block_size = 4096;
+  iree_hal_queue_pool_backend_t backend = {0};
+  IREE_ASSERT_OK(iree_hal_device_query_queue_pool_backend(
+      device_, queue_affinity, &backend));
+  if (!backend.slab_provider || !backend.notification) {
+    GTEST_SKIP() << "no queue pool backend";
+  }
+  iree_hal_fixed_block_pool_options_t pool_options = {};
+  pool_options.block_allocator_options.block_size = block_size;
+  pool_options.block_allocator_options.block_count = 1;
+  pool_options.block_allocator_options.frontier_capacity = 2;
+  Ref<iree_hal_pool_t> pool;
+  IREE_ASSERT_OK(iree_hal_fixed_block_pool_create(
+      pool_options, backend.slab_provider, backend.notification,
+      iree_hal_pool_epoch_query_null(), iree_allocator_system(), pool.out()));
+
+  iree_hal_buffer_params_t params = {0};
+  params.type = IREE_HAL_MEMORY_TYPE_OPTIMAL_FOR_DEVICE;
+  params.access = IREE_HAL_MEMORY_ACCESS_ALL;
+  params.usage =
+      IREE_HAL_BUFFER_USAGE_TRANSFER | IREE_HAL_BUFFER_USAGE_DISPATCH_STORAGE;
+  SemaphoreList empty_wait;
+  SemaphoreList held_signal(device_, {0}, {1});
+  Ref<iree_hal_buffer_t> held_buffer;
+  IREE_ASSERT_OK(iree_hal_device_queue_alloca(
+      device_, queue_affinity, empty_wait, held_signal, pool.get(), params,
+      block_size, IREE_HAL_ALLOCA_FLAG_NONE, held_buffer.out()));
+  IREE_ASSERT_OK(iree_hal_semaphore_list_wait(
+      held_signal, iree_infinite_timeout(), IREE_ASYNC_WAIT_FLAG_NONE));
+
+  SemaphoreList parked_signal(device_, {0}, {1});
+  Ref<iree_hal_buffer_t> output_buffer;
+  IREE_ASSERT_OK(iree_hal_device_queue_alloca(
+      device_, queue_affinity, empty_wait, parked_signal, pool.get(), params,
+      block_size, IREE_HAL_ALLOCA_FLAG_ALLOW_POOL_WAIT_FRONTIER,
+      output_buffer.out()));
+  ASSERT_FALSE(iree_hal_semaphore_list_poll(parked_signal));
+
+  Ref<iree_hal_buffer_t> input_buffer;
+  {
+    std::vector<uint32_t> input_data = {5, 6, 7, 8};
+    IREE_ASSERT_OK(CreateDeviceBufferWithData(
+        input_data.data(), input_data.size() * sizeof(input_data[0]),
+        input_buffer.out()));
+  }
+  iree_hal_buffer_ref_t binding_refs[2] = {
+      iree_hal_make_buffer_ref(input_buffer, /*offset=*/0,
+                               4 * sizeof(uint32_t)),
+      iree_hal_make_buffer_ref(output_buffer, /*offset=*/0,
+                               4 * sizeof(uint32_t)),
+  };
+  iree_hal_buffer_ref_list_t bindings = {
+      /*.count=*/IREE_ARRAYSIZE(binding_refs),
+      /*.values=*/binding_refs,
+  };
+  const uint32_t constant_data[] = {2, 7};
+  iree_const_byte_span_t constants =
+      iree_make_const_byte_span(constant_data, sizeof(constant_data));
+  SemaphoreList dispatch_signal(device_, {0}, {1});
+  IREE_ASSERT_OK(iree_hal_device_queue_dispatch(
+      device_, queue_affinity, parked_signal, dispatch_signal, executable_,
+      iree_hal_executable_function_from_index(0),
+      iree_hal_make_static_dispatch_config(1, 1, 1), constants, bindings,
+      IREE_HAL_DISPATCH_FLAG_NONE));
+
+  SemaphoreList held_dealloca_signal(device_, {0}, {1});
+  IREE_ASSERT_OK(iree_hal_device_queue_dealloca(
+      device_, queue_affinity, held_signal, held_dealloca_signal,
+      held_buffer.get(), IREE_HAL_DEALLOCA_FLAG_NONE));
+  IREE_ASSERT_OK(iree_hal_semaphore_list_wait(
+      dispatch_signal, iree_infinite_timeout(), IREE_ASYNC_WAIT_FLAG_NONE));
+  IREE_ASSERT_OK(iree_hal_semaphore_list_wait(held_dealloca_signal,
+                                              iree_infinite_timeout(),
+                                              IREE_ASYNC_WAIT_FLAG_NONE));
+  held_buffer.reset();
+
+  std::vector<uint32_t> output_data(4);
+  IREE_ASSERT_OK(iree_hal_device_transfer_d2h(
+      device_, output_buffer, /*source_offset=*/0, output_data.data(),
+      output_data.size() * sizeof(uint32_t),
+      IREE_HAL_TRANSFER_BUFFER_FLAG_DEFAULT, iree_infinite_timeout()));
+  EXPECT_THAT(output_data, ContainerEq(std::vector<uint32_t>{17, 19, 21, 23}));
+
+  SemaphoreList output_dealloca_signal(device_, {0}, {1});
+  IREE_ASSERT_OK(iree_hal_device_queue_dealloca(
+      device_, queue_affinity, dispatch_signal, output_dealloca_signal,
+      output_buffer.get(), IREE_HAL_DEALLOCA_FLAG_NONE));
+  IREE_ASSERT_OK(iree_hal_semaphore_list_wait(output_dealloca_signal,
+                                              iree_infinite_timeout(),
+                                              IREE_ASYNC_WAIT_FLAG_NONE));
 }
 
 CTS_REGISTER_EXECUTABLE_TEST_SUITE(QueueDispatchTest);

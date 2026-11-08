@@ -90,6 +90,10 @@ static bool hip_registered_ =
                "Blocked by the same iree_hal_hip_device_query_queue_pool_"
                "backend UNIMPLEMENTED path as "
                "ExplicitTLSFPoolCrossQueueWaitFrontier."},
+              {"QueueDispatchTest.DispatchIntoParkedQueueAlloca",
+               "Blocked by the same iree_hal_hip_device_queue_alloca "
+               "non-NULL pool rejection as "
+               "ExplicitPassthroughPoolAllocaDealloca."},
               {"QueueAllocaTest.ExplicitFixedBlockPoolNotificationRetry",
                "Blocked by the same iree_hal_hip_device_queue_alloca "
                "non-NULL pool rejection as "

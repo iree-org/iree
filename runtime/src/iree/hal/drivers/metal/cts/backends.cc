@@ -93,6 +93,10 @@ static bool metal_registered_ =
               {"QueueAllocaTest.ExplicitTLSFPoolCrossQueueStaleBlockGrows",
                "Blocked by the same Metal queue pool backend UNIMPLEMENTED "
                "path as ExplicitTLSFPoolCrossQueueWaitFrontier."},
+              {"QueueDispatchTest.DispatchIntoParkedQueueAlloca",
+               "Blocked by the same iree_hal_metal_device_queue_alloca "
+               "non-NULL pool rejection as "
+               "ExplicitPassthroughPoolAllocaDealloca."},
               {"QueueAllocaTest.ExplicitFixedBlockPoolNotificationRetry",
                "Blocked by the same iree_hal_metal_device_queue_alloca "
                "non-NULL pool rejection as "

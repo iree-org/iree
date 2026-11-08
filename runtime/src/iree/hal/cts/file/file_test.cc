@@ -17,6 +17,7 @@
 
 namespace iree::hal::cts {
 
+using iree::testing::status::StatusIs;
 using ::testing::ContainerEq;
 
 namespace {
@@ -313,6 +314,11 @@ class FileTest : public CtsTestBase<> {
   iree_status_t CreateNativeTestFile(
       iree_hal_memory_access_t access,
       const std::vector<uint8_t>& initial_contents, TestFile* out_file) {
+#if defined(IREE_PLATFORM_WASM)
+    // WASM tests run without a host filesystem to create native files in.
+    return iree_make_status(IREE_STATUS_UNAVAILABLE,
+                            "native files are unavailable on wasm");
+#else
     iree::testing::TempFilePath path("iree_hal_cts_file");
     IREE_RETURN_IF_ERROR(iree_io_file_contents_write(
         path.path_view(),
@@ -341,6 +347,7 @@ class FileTest : public CtsTestBase<> {
       iree_io_file_handle_release(handle);
     }
     return status;
+#endif  // IREE_PLATFORM_WASM
   }
 };
 
@@ -483,6 +490,54 @@ TEST_P(FileTest, LargeRangeRoundTrip) {
 
     EXPECT_THAT(ReadBufferBytes(target_buffer.get(), /*offset=*/0, file_length),
                 ContainerEq(source_contents));
+  });
+}
+
+TEST_P(FileTest, WriteToReadOnlyFileIsDenied) {
+  ForEachProvider([&](const FileProvider& provider) {
+    const iree_device_size_t file_length = 96;
+    const std::vector<uint8_t> file_contents =
+        MakeDeterministicBytes(file_length);
+    TestFile file;
+    if (!TryCreateTestFile(provider, IREE_HAL_MEMORY_ACCESS_READ, file_contents,
+                           &file)) {
+      return;
+    }
+
+    Ref<iree_hal_buffer_t> source_buffer;
+    IREE_ASSERT_OK(CreateUninitializedDeviceBuffer(40, source_buffer.out()));
+    SemaphoreList empty_wait;
+    SemaphoreList signal(device_, {0}, {1});
+    EXPECT_THAT(
+        Status(iree_hal_device_queue_write(
+            device_, IREE_HAL_QUEUE_AFFINITY_ANY, empty_wait, signal,
+            source_buffer.get(), /*source_offset=*/0, file.get(),
+            /*target_offset=*/17, /*length=*/40, IREE_HAL_WRITE_FLAG_NONE)),
+        StatusIs(StatusCode::kPermissionDenied));
+    EXPECT_THAT(file.ReadContents(/*offset=*/0, file_length),
+                ContainerEq(file_contents));
+  });
+}
+
+TEST_P(FileTest, ReadFromWriteOnlyFileIsDenied) {
+  ForEachProvider([&](const FileProvider& provider) {
+    const iree_device_size_t file_length = 72;
+    TestFile file;
+    if (!TryCreateTestFile(provider, IREE_HAL_MEMORY_ACCESS_WRITE,
+                           MakeDeterministicBytes(file_length), &file)) {
+      return;
+    }
+
+    Ref<iree_hal_buffer_t> target_buffer;
+    IREE_ASSERT_OK(CreateUninitializedDeviceBuffer(48, target_buffer.out()));
+    SemaphoreList empty_wait;
+    SemaphoreList signal(device_, {0}, {1});
+    EXPECT_THAT(
+        Status(iree_hal_device_queue_read(
+            device_, IREE_HAL_QUEUE_AFFINITY_ANY, empty_wait, signal,
+            file.get(), /*source_offset=*/11, target_buffer.get(),
+            /*target_offset=*/0, /*length=*/29, IREE_HAL_READ_FLAG_NONE)),
+        StatusIs(StatusCode::kPermissionDenied));
   });
 }
 

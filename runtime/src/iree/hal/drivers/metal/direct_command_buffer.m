@@ -655,8 +655,17 @@ static iree_status_t iree_hal_metal_command_buffer_prepare_fill_buffer(
 
   id<MTLBuffer> target_device_buffer =
       iree_hal_metal_buffer_handle(iree_hal_buffer_allocated_buffer(target_ref.buffer));
-  iree_device_size_t target_offset =
-      iree_hal_buffer_byte_offset(target_ref.buffer) + target_ref.offset;
+  iree_device_size_t target_offset = 0;
+  iree_device_size_t target_length = 0;
+  IREE_RETURN_AND_END_ZONE_IF_ERROR(
+      z0, iree_hal_buffer_calculate_range(iree_hal_buffer_byte_offset(target_ref.buffer),
+                                          iree_hal_buffer_byte_length(target_ref.buffer),
+                                          target_ref.offset, target_ref.length, &target_offset,
+                                          &target_length));
+  if (target_length == 0) {
+    IREE_TRACE_ZONE_END(z0);
+    return iree_ok_status();
+  }
 
   // Allocate the command segment and keep track of all necessary API data.
   uint8_t* storage_base = NULL;
@@ -676,7 +685,7 @@ static iree_status_t iree_hal_metal_command_buffer_prepare_fill_buffer(
 
   segment->fill_buffer.target_buffer = target_device_buffer;
   segment->fill_buffer.target_offset = target_offset;
-  segment->fill_buffer.length = target_ref.length;
+  segment->fill_buffer.length = target_length;
   segment->fill_buffer.pattern = (const void*)pattern_ptr;
   segment->fill_buffer.pattern_length = pattern_length;
 

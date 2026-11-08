@@ -36,6 +36,7 @@ iree_cc_library(
     iree::hal
     iree::hal::cts::util::profile_test_util
     iree::hal::cts::util::test_base
+    iree::hal::memory::fixed_block_pool
   TESTONLY
   ALWAYSLINK
   PUBLIC
