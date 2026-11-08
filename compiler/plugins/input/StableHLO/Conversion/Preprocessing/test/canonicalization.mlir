@@ -1163,9 +1163,9 @@ func.func @boolean_reduce_repeated_argument() -> tensor<i1> {
 
 // Valid boolean inputs can have a wider bitwise accumulator.
 // CHECK-LABEL: func.func @boolean_reduce_promoted_accumulator
-// CHECK: %[[RESULT:.+]] = stablehlo.reduce
-// CHECK-SAME: -> tensor<i32>
-// CHECK: stablehlo.and %{{.+}}, %{{.+}} : tensor<i32>
+// CHECK: %[[INPUT:.+]] = stablehlo.convert %{{.+}} : (tensor<2xi1>) -> tensor<2xi32>
+// CHECK: %[[RESULT:.+]] = stablehlo.reduce(%[[INPUT]] init: %{{.+}}) applies stablehlo.and
+// CHECK-SAME: (tensor<2xi32>, tensor<i32>) -> tensor<i32>
 // CHECK: return %[[RESULT]] : tensor<i32>
 func.func @boolean_reduce_promoted_accumulator() -> tensor<i32> {
   %c = stablehlo.constant dense<true> : tensor<2xi1>
