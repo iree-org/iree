@@ -145,13 +145,26 @@ FailureOr<std::pair<Value, Value>> rewriteRfft(Operation *op, Value operand,
 enum class FFTDirection { Forward, Backward };
 enum class FFTNormalization {
   NoNormalize,
-  Normalize // multiply by `1 / fftLength` at the end
+  Normalize // scale inputs by `1 / fftLength`
 };
 FailureOr<std::pair<Value, Value>> rewriteFft(Operation *op, Value operand,
                                               int64_t fftLength,
                                               FFTDirection direction,
                                               FFTNormalization normalization,
                                               PatternRewriter &rewriter);
+
+/// Runs the complex FFT of `rewriteFft` along `dim`, whose static extent is
+/// the transform length (a power of two). Other dimensions are batch. Requires
+/// a static complex floating-point tensor. Returns failure without mutation
+/// when these conditions are not met; otherwise returns real/imaginary parts.
+FailureOr<std::pair<Value, Value>>
+rewriteFftAlongDim(Operation *op, Value complexOperand, int64_t dim,
+                   FFTDirection direction, FFTNormalization normalization,
+                   PatternRewriter &rewriter);
+
+/// Packs equal-shaped static floating-point real and imaginary tensors into
+/// a complex tensor. The input element types must agree.
+Value createComplexTensor(OpBuilder &b, Location loc, Value real, Value imag);
 
 /// Rewrite IRFFT (inverse real FFT).
 /// Takes half-sized complex input (due to conjugate symmetry) and produces

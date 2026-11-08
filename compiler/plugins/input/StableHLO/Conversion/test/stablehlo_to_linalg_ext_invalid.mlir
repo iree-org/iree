@@ -34,3 +34,28 @@ func.func @select_and_scatter_dynamic_window(%operand: tensor<3xf32>, %source: t
   }) {window_dimensions = array<i64: -9223372036854775808>} : (tensor<3xf32>, tensor<?xf32>, tensor<f32>) -> tensor<3xf32>
   return %result : tensor<3xf32>
 }
+
+// -----
+
+// Complex transforms use the operand extent, independently of fft_length.
+func.func @fft_non_power_of_two_operand(%input: tensor<3xcomplex<f32>>) -> tensor<3xcomplex<f32>> {
+  // expected-error @+1 {{FFT length 3 is not a power of two}}
+  %result = stablehlo.fft %input, type = FFT, length = [4] : (tensor<3xcomplex<f32>>) -> tensor<3xcomplex<f32>>
+  return %result : tensor<3xcomplex<f32>>
+}
+
+// -----
+
+func.func @rfft_non_power_of_two_length(%input: tensor<3xf32>) -> tensor<2xcomplex<f32>> {
+  // expected-error @+1 {{FFT length 3 is not a power of two}}
+  %result = stablehlo.fft %input, type = RFFT, length = [3] : (tensor<3xf32>) -> tensor<2xcomplex<f32>>
+  return %result : tensor<2xcomplex<f32>>
+}
+
+// -----
+
+func.func @irfft_non_power_of_two_length(%input: tensor<4xcomplex<f32>>) -> tensor<6xf32> {
+  // expected-error @+1 {{FFT length 6 is not a power of two}}
+  %result = stablehlo.fft %input, type = IRFFT, length = [6] : (tensor<4xcomplex<f32>>) -> tensor<6xf32>
+  return %result : tensor<6xf32>
+}

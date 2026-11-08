@@ -668,59 +668,165 @@ struct SelectAndScatterOpConversion final
 // FftOp
 //===----------------------------------------------------------------------===//
 
+// The transform length of each FFT axis: FFT and IFFT transform the operand
+// extents, RFFT and IRFFT the requested lengths.
+static SmallVector<int64_t> getFftAxisLengths(mlir::stablehlo::FftOp op) {
+  mlir::stablehlo::FftType fftType = op.getFftType();
+  ArrayRef<int64_t> requested = op.getFftLength();
+  if (fftType == mlir::stablehlo::FftType::RFFT ||
+      fftType == mlir::stablehlo::FftType::IRFFT) {
+    return llvm::to_vector(requested);
+  }
+  auto operandType = cast<RankedTensorType>(op.getOperand().getType());
+  return llvm::to_vector(operandType.getShape().take_back(requested.size()));
+}
+
+// A zero extent leaves the FFT result without elements.
+static bool hasEmptyFftResult(mlir::stablehlo::FftOp op) {
+  auto resultType = cast<RankedTensorType>(op.getType());
+  return llvm::is_contained(resultType.getShape(), 0);
+}
+
+// Diagnose unsupported lengths before conversion would obscure the cause.
+static LogicalResult verifySupportedFftLengths(Operation *root) {
+  WalkResult result = root->walk([](mlir::stablehlo::FftOp op) {
+    if (hasEmptyFftResult(op)) {
+      return WalkResult::advance();
+    }
+    for (int64_t length : getFftAxisLengths(op)) {
+      if (ShapedType::isStatic(length) && !llvm::isPowerOf2_64(length)) {
+        op.emitError() << "FFT length " << length << " is not a power of two";
+        return WalkResult::interrupt();
+      }
+    }
+    return WalkResult::advance();
+  });
+  return failure(result.wasInterrupted());
+}
+
+// Rewrites the inclusive axis range from innermost to outermost, packing the
+// parts between transforms. The caller has checked all lengths and shapes
+// and supplies a nonempty axis range.
+static FailureOr<std::pair<Value, Value>>
+rewriteComplexFftAxes(mlir::stablehlo::FftOp op, Value operand,
+                      int64_t firstAxis, int64_t lastAxis,
+                      IREE::LinalgExt::FFTDirection direction,
+                      IREE::LinalgExt::FFTNormalization normalization,
+                      ConversionPatternRewriter &rewriter) {
+  std::pair<Value, Value> parts;
+  for (int64_t axis = lastAxis; axis >= firstAxis; --axis) {
+    auto step = IREE::LinalgExt::rewriteFftAlongDim(
+        op, operand, axis, direction, normalization, rewriter);
+    if (failed(step)) {
+      return failure();
+    }
+    parts = *step;
+    if (axis > firstAxis) {
+      operand = IREE::LinalgExt::createComplexTensor(rewriter, op.getLoc(),
+                                                     parts.first, parts.second);
+    }
+  }
+  return parts;
+}
+
 struct FftOpConversion final : OpConversionPattern<mlir::stablehlo::FftOp> {
   using Base::Base;
 
   LogicalResult
   matchAndRewrite(mlir::stablehlo::FftOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-
-    // Only handle 1D ffts.
-    if (op.getFftLength().size() != 1) {
-      return rewriter.notifyMatchFailure(op, "only 1D FFTs supported");
-    }
-    int64_t fftLength = op.getFftLength().front();
-    if (!llvm::isPowerOf2_64(fftLength)) {
-      return rewriter.notifyMatchFailure(
-          op, "expected FFT length to be a power of two");
-    }
+    using IREE::LinalgExt::FFTDirection;
+    using IREE::LinalgExt::FFTNormalization;
     mlir::stablehlo::FftType fftType = op.getFftType();
-    FailureOr<std::pair<Value, Value>> rewriteRes;
-    if (fftType == mlir::stablehlo::FftType::RFFT) {
-      rewriteRes = IREE::LinalgExt::rewriteRfft(op, adaptor.getOperand(),
-                                                fftLength, rewriter);
-    } else if (fftType == mlir::stablehlo::FftType::FFT) {
-      rewriteRes = IREE::LinalgExt::rewriteFft(
-          op, adaptor.getOperand(), fftLength,
-          IREE::LinalgExt::FFTDirection::Forward,
-          IREE::LinalgExt::FFTNormalization::NoNormalize, rewriter);
-    } else if (fftType == mlir::stablehlo::FftType::IFFT) {
-      rewriteRes = IREE::LinalgExt::rewriteFft(
-          op, adaptor.getOperand(), fftLength,
-          IREE::LinalgExt::FFTDirection::Backward,
-          IREE::LinalgExt::FFTNormalization::Normalize, rewriter);
-    } else if (fftType == mlir::stablehlo::FftType::IRFFT) {
-      rewriteRes = IREE::LinalgExt::rewriteIrfft(op, adaptor.getOperand(),
-                                                 fftLength, rewriter);
-    } else {
-      // Not implemented.
-      return failure();
+    auto resultType =
+        getTypeConverter()->convertType<RankedTensorType>(op.getType());
+    if (hasEmptyFftResult(op) && resultType && resultType.hasStaticShape()) {
+      rewriter.replaceOpWithNewOp<tensor::EmptyOp>(op, resultType.getShape(),
+                                                   resultType.getElementType());
+      return success();
+    }
+    auto operandType =
+        dyn_cast<RankedTensorType>(adaptor.getOperand().getType());
+    SmallVector<int64_t> lengths = getFftAxisLengths(op);
+    if (!operandType || !operandType.hasStaticShape() ||
+        operandType.getRank() < static_cast<int64_t>(lengths.size())) {
+      return rewriter.notifyMatchFailure(
+          op, "expected a static FFT operand covering every transform axis");
+    }
+    if (!llvm::all_of(lengths, [](int64_t length) {
+          return ShapedType::isStatic(length) && llvm::isPowerOf2_64(length);
+        })) {
+      return rewriter.notifyMatchFailure(
+          op, "expected FFT lengths to be powers of two");
     }
 
-    if (failed(rewriteRes)) {
-      return failure();
+    int64_t rank = operandType.getRank();
+    int64_t firstAxis = rank - static_cast<int64_t>(lengths.size());
+    int64_t lastAxis = rank - 1;
+    std::pair<Value, Value> parts;
+
+    switch (fftType) {
+    case mlir::stablehlo::FftType::FFT:
+    case mlir::stablehlo::FftType::IFFT: {
+      bool inverse = fftType == mlir::stablehlo::FftType::IFFT;
+      auto result = rewriteComplexFftAxes(
+          op, adaptor.getOperand(), firstAxis, lastAxis,
+          inverse ? FFTDirection::Backward : FFTDirection::Forward,
+          inverse ? FFTNormalization::Normalize : FFTNormalization::NoNormalize,
+          rewriter);
+      if (failed(result)) {
+        return failure();
+      }
+      parts = *result;
+      break;
+    }
+    case mlir::stablehlo::FftType::RFFT: {
+      FailureOr<std::pair<Value, Value>> real = IREE::LinalgExt::rewriteRfft(
+          op, adaptor.getOperand(), lengths.back(), rewriter);
+      if (failed(real)) {
+        return failure();
+      }
+      parts = *real;
+      if (firstAxis < lastAxis) {
+        Value complexValue = IREE::LinalgExt::createComplexTensor(
+            rewriter, op.getLoc(), parts.first, parts.second);
+        auto result = rewriteComplexFftAxes(
+            op, complexValue, firstAxis, lastAxis - 1, FFTDirection::Forward,
+            FFTNormalization::NoNormalize, rewriter);
+        if (failed(result)) {
+          return failure();
+        }
+        parts = *result;
+      }
+      break;
+    }
+    case mlir::stablehlo::FftType::IRFFT: {
+      Value complexValue = adaptor.getOperand();
+      if (firstAxis < lastAxis) {
+        auto result = rewriteComplexFftAxes(
+            op, complexValue, firstAxis, lastAxis - 1, FFTDirection::Backward,
+            FFTNormalization::Normalize, rewriter);
+        if (failed(result)) {
+          return failure();
+        }
+        parts = *result;
+        complexValue = IREE::LinalgExt::createComplexTensor(
+            rewriter, op.getLoc(), parts.first, parts.second);
+      }
+      FailureOr<std::pair<Value, Value>> real = IREE::LinalgExt::rewriteIrfft(
+          op, complexValue, lengths.back(), rewriter);
+      if (failed(real)) {
+        return failure();
+      }
+      // The output is real-valued.
+      rewriter.replaceOp(op, real->first);
+      return success();
+    }
     }
 
-    auto [real, imag] = rewriteRes.value();
-
-    // For IRFFT, return only the real part (output is real-valued)
-    if (fftType == mlir::stablehlo::FftType::IRFFT) {
-      rewriter.replaceOp(op, real);
-    } else {
-      // For other FFT types, return complex output
-      rewriter.replaceOpWithNewOp<mlir::stablehlo::ComplexOp>(op, op.getType(),
-                                                              real, imag);
-    }
+    // For other FFT types, return complex output
+    rewriter.replaceOpWithNewOp<mlir::stablehlo::ComplexOp>(
+        op, op.getType(), parts.first, parts.second);
     return success();
   }
 };
@@ -1637,6 +1743,9 @@ struct ConvertStableHloToLinalgExt final
 
   void runOnOperation() override {
     MLIRContext *context = &getContext();
+    if (failed(verifySupportedFftLengths(getOperation()))) {
+      return signalPassFailure();
+    }
     // A scatter is not illegal, so a declined general lowering must fail here
     // rather than leave the scatter behind after its diagnostic.
     WalkResult unsupportedScatter =

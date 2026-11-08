@@ -4,12 +4,15 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+#include <algorithm>
+
 #include "iree/compiler/Dialect/LinalgExt/IR/LinalgExtOps.h"
 #include "iree/compiler/Dialect/LinalgExt/Transforms/Transforms.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Complex/IR/Complex.h"
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
+#include "mlir/Dialect/Utils/IndexingUtils.h"
 
 namespace mlir::iree_compiler::IREE::LinalgExt {
 
@@ -148,9 +151,11 @@ getBitReversalOrderComplex(ImplicitLocOpBuilder &b, Value complexTensor,
   return genericOp.getResults();
 }
 
-// Get FFT coefficients for `stage` and FFT `direction`.
-static SmallVector<Value> getCoeffConstants(ImplicitLocOpBuilder &b,
-                                            FFTDirection direction, int stage) {
+// Coefficients must share the component type of the butterfly arithmetic.
+static SmallVector<Value> createFftCoefficientConstants(ImplicitLocOpBuilder &b,
+                                                        FFTDirection direction,
+                                                        int stage,
+                                                        FloatType elementType) {
   constexpr std::complex<double> kI(0, 1);
   const double sign = FFTDirection::Forward == direction ? -1.0 : 1.0;
   int m = 1 << stage;
@@ -158,10 +163,10 @@ static SmallVector<Value> getCoeffConstants(ImplicitLocOpBuilder &b,
   SmallVector<Attribute> real, imag;
   for (auto i : llvm::seq<unsigned>(0, mh)) {
     auto v = std::exp(sign * 2.0 * M_PI * i / m * kI);
-    real.push_back(b.getF32FloatAttr(v.real()));
-    imag.push_back(b.getF32FloatAttr(v.imag()));
+    real.push_back(b.getFloatAttr(elementType, v.real()));
+    imag.push_back(b.getFloatAttr(elementType, v.imag()));
   }
-  auto type = RankedTensorType::get({mh}, b.getF32Type());
+  auto type = RankedTensorType::get({mh}, elementType);
   return {
       arith::ConstantOp::create(b, type, DenseFPElementsAttr::get(type, real)),
       arith::ConstantOp::create(b, type, DenseFPElementsAttr::get(type, imag))};
@@ -173,11 +178,13 @@ static SmallVector<Value> generateFFT(ImplicitLocOpBuilder &b,
                                       int64_t fftLength, FFTDirection direction,
                                       const SmallVector<Value> &inputs) {
   SmallVector<Value> results = inputs;
+  auto elementType = cast<FloatType>(
+      cast<ShapedType>(inputs.front().getType()).getElementType());
   int64_t lognPlus1 = std::log(fftLength) / std::log<int64_t>(2) + 1;
   for (auto s : llvm::seq<uint64_t>(1, lognPlus1)) {
     SmallVector<Value> inputs;
     inputs.push_back(arith::ConstantIndexOp::create(b, s));
-    inputs.append(getCoeffConstants(b, direction, s));
+    inputs.append(createFftCoefficientConstants(b, direction, s, elementType));
     results =
         FftOp::create(b, TypeRange{results[0].getType(), results[1].getType()},
                       /*stage=*/inputs[0],
@@ -252,6 +259,23 @@ static Value expandConjugateSymmetry(ImplicitLocOpBuilder &b,
   return result;
 }
 
+// Builds the complex transform after its static shape, floating-point element
+// type and power-of-two length have been checked by the calling rewrite.
+static std::pair<Value, Value> buildComplexFft(Operation *op, Value operand,
+                                               int64_t fftLength,
+                                               FFTDirection direction,
+                                               FFTNormalization normalization,
+                                               PatternRewriter &rewriter) {
+  ImplicitLocOpBuilder b(op->getLoc(), rewriter);
+
+  SmallVector<Value> inputs = getBitReversalOrderComplex(
+      b, operand, fftLength, normalization == FFTNormalization::Normalize,
+      1.0 / (double)fftLength);
+
+  SmallVector<Value> results = generateFFT(b, fftLength, direction, inputs);
+  return std::make_pair(results[0], results[1]);
+}
+
 // Rewrite complex FFT, including direction and normalization.
 FailureOr<std::pair<Value, Value>> rewriteFft(Operation *op, Value operand,
                                               int64_t fftLength,
@@ -260,7 +284,6 @@ FailureOr<std::pair<Value, Value>> rewriteFft(Operation *op, Value operand,
                                               PatternRewriter &rewriter) {
   assert(llvm::isPowerOf2_64(fftLength) &&
          "expected FFT length to be a power of two");
-  Location loc = op->getLoc();
 
   auto operandType = dyn_cast<RankedTensorType>(operand.getType());
   if (!operandType || !operandType.hasStaticShape()) {
@@ -273,14 +296,75 @@ FailureOr<std::pair<Value, Value>> rewriteFft(Operation *op, Value operand,
     return rewriter.notifyMatchFailure(op, "expected complex<float> types");
   }
 
-  ImplicitLocOpBuilder b(loc, rewriter);
+  return buildComplexFft(op, operand, fftLength, direction, normalization,
+                         rewriter);
+}
 
-  SmallVector<Value> inputs = getBitReversalOrderComplex(
-      b, operand, fftLength, normalization == FFTNormalization::Normalize,
-      1.0 / (double)fftLength);
+// Swaps `dim` and the innermost dimension; the permutation is its own inverse.
+static Value transposeInnermost(ImplicitLocOpBuilder &b, Value tensor,
+                                int64_t dim) {
+  auto type = cast<RankedTensorType>(tensor.getType());
+  SmallVector<int64_t> permutation =
+      llvm::to_vector(llvm::seq<int64_t>(0, type.getRank()));
+  std::swap(permutation[dim], permutation.back());
+  SmallVector<int64_t> shape = applyPermutation(type.getShape(), permutation);
+  Value init = tensor::EmptyOp::create(b, shape, type.getElementType());
+  return linalg::TransposeOp::create(b, tensor, init, permutation)
+      .getResult()[0];
+}
 
-  SmallVector<Value> results = generateFFT(b, fftLength, direction, inputs);
-  return std::make_pair(results[0], results[1]);
+FailureOr<std::pair<Value, Value>>
+rewriteFftAlongDim(Operation *op, Value complexOperand, int64_t dim,
+                   FFTDirection direction, FFTNormalization normalization,
+                   PatternRewriter &rewriter) {
+  auto operandType = dyn_cast<RankedTensorType>(complexOperand.getType());
+  if (!operandType || !operandType.hasStaticShape() || dim < 0 ||
+      dim >= operandType.getRank()) {
+    return rewriter.notifyMatchFailure(op, "expected a static FFT dimension");
+  }
+  auto complexType = dyn_cast<ComplexType>(operandType.getElementType());
+  if (!complexType || !complexType.getElementType().isFloat()) {
+    return rewriter.notifyMatchFailure(op, "expected complex<float> types");
+  }
+  if (!llvm::isPowerOf2_64(operandType.getDimSize(dim))) {
+    return rewriter.notifyMatchFailure(
+        op, "expected FFT length to be a power of two");
+  }
+  int64_t innermost = operandType.getRank() - 1;
+  int64_t fftLength = operandType.getDimSize(dim);
+  if (dim == innermost) {
+    return buildComplexFft(op, complexOperand, fftLength, direction,
+                           normalization, rewriter);
+  }
+  ImplicitLocOpBuilder b(op->getLoc(), rewriter);
+  Value transposed = transposeInnermost(b, complexOperand, dim);
+  auto result = buildComplexFft(op, transposed, fftLength, direction,
+                                normalization, rewriter);
+  return std::make_pair(transposeInnermost(b, result.first, dim),
+                        transposeInnermost(b, result.second, dim));
+}
+
+Value createComplexTensor(OpBuilder &b, Location loc, Value real, Value imag) {
+  auto realType = cast<RankedTensorType>(real.getType());
+  auto complexType = RankedTensorType::get(
+      realType.getShape(), ComplexType::get(realType.getElementType()));
+  Value init = tensor::EmptyOp::create(b, loc, complexType.getShape(),
+                                       complexType.getElementType());
+  int64_t rank = realType.getRank();
+  SmallVector<AffineMap> maps(3, b.getMultiDimIdentityMap(rank));
+  SmallVector<utils::IteratorType> iterTypes(rank,
+                                             utils::IteratorType::parallel);
+  return linalg::GenericOp::create(
+             b, loc, TypeRange{complexType}, ValueRange{real, imag},
+             ValueRange{init}, maps, iterTypes,
+             [complexType](OpBuilder &nested, Location nestedLoc,
+                           ValueRange args) {
+               Value element = complex::CreateOp::create(
+                   nested, nestedLoc, complexType.getElementType(), args[0],
+                   args[1]);
+               linalg::YieldOp::create(nested, nestedLoc, element);
+             })
+      .getResult(0);
 }
 
 // Rewrite real to half-sized complex forward FFT by doing a full FFT with an

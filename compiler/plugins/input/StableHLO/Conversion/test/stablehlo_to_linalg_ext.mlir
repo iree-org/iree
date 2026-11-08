@@ -1629,3 +1629,158 @@ func.func @sort_negative_axis(%input: tensor<2x3xi32>) -> tensor<2x3xi32> {
   return %sorted : tensor<2x3xi32>
 }
 // CHECK: iree_linalg_ext.sort dimension(1)
+
+// -----
+
+// CHECK-LABEL: func.func @fft_uses_operand_length
+// CHECK-NOT: stablehlo.fft
+// CHECK: arith.constant dense<{{.+}}> : tensor<1xf32>
+// CHECK: arith.constant dense<{{.+}}> : tensor<1xf32>
+// CHECK: iree_linalg_ext.fft ins({{.*}} : index, tensor<1xf32>, tensor<1xf32>)
+// CHECK: arith.constant dense<{{.+}}> : tensor<2xf32>
+// CHECK: arith.constant dense<{{.+}}> : tensor<2xf32>
+// CHECK: iree_linalg_ext.fft ins({{.*}} : index, tensor<2xf32>, tensor<2xf32>)
+// CHECK-NOT: iree_linalg_ext.fft
+// CHECK-NOT: stablehlo.fft
+func.func @fft_uses_operand_length(%input: tensor<4xcomplex<f32>>) -> tensor<4xcomplex<f32>> {
+  %result = "stablehlo.fft"(%input) {
+    fft_length = array<i64: 8>, fft_type = #stablehlo<fft_type FFT>
+  } : (tensor<4xcomplex<f32>>) -> tensor<4xcomplex<f32>>
+  return %result : tensor<4xcomplex<f32>>
+}
+
+// -----
+
+// CHECK-LABEL: func.func @ifft_uses_operand_length
+// CHECK-NOT: stablehlo.fft
+// CHECK: arith.constant dense<{{.+}}> : tensor<1xf32>
+// CHECK: arith.constant dense<{{.+}}> : tensor<1xf32>
+// CHECK: iree_linalg_ext.fft ins({{.*}} : index, tensor<1xf32>, tensor<1xf32>)
+// CHECK: arith.constant dense<{{.+}}> : tensor<2xf32>
+// CHECK: arith.constant dense<{{.+}}> : tensor<2xf32>
+// CHECK: iree_linalg_ext.fft ins({{.*}} : index, tensor<2xf32>, tensor<2xf32>)
+// CHECK-NOT: iree_linalg_ext.fft
+// CHECK-NOT: stablehlo.fft
+func.func @ifft_uses_operand_length(%input: tensor<4xcomplex<f32>>) -> tensor<4xcomplex<f32>> {
+  %result = "stablehlo.fft"(%input) {
+    fft_length = array<i64: 8>, fft_type = #stablehlo<fft_type IFFT>
+  } : (tensor<4xcomplex<f32>>) -> tensor<4xcomplex<f32>>
+  return %result : tensor<4xcomplex<f32>>
+}
+
+// -----
+
+// Two axes: the innermost transform runs first, then the next axis moves
+// innermost for its transform and back.
+// CHECK-LABEL: func.func @fft_two_axes
+// CHECK-NOT: stablehlo.fft
+// CHECK: iree_linalg_ext.fft ins({{.*}} : index, tensor<4xf32>, tensor<4xf32>)
+// CHECK: linalg.transpose ins({{.*}} : tensor<3x4x8xcomplex<f32>>) outs({{.*}} : tensor<3x8x4xcomplex<f32>>) permutation = [0, 2, 1]
+// CHECK: iree_linalg_ext.fft ins({{.*}} : index, tensor<2xf32>, tensor<2xf32>)
+// CHECK-NOT: iree_linalg_ext.fft
+// CHECK: linalg.transpose ins({{.*}} : tensor<3x8x4xf32>) outs({{.*}} : tensor<3x4x8xf32>) permutation = [0, 2, 1]
+// CHECK: stablehlo.complex {{.*}} : tensor<3x4x8xcomplex<f32>>
+func.func @fft_two_axes(%input: tensor<3x4x8xcomplex<f32>>) -> tensor<3x4x8xcomplex<f32>> {
+  %result = "stablehlo.fft"(%input) {
+    fft_length = array<i64: 4, 8>, fft_type = #stablehlo<fft_type FFT>
+  } : (tensor<3x4x8xcomplex<f32>>) -> tensor<3x4x8xcomplex<f32>>
+  return %result : tensor<3x4x8xcomplex<f32>>
+}
+
+// -----
+
+// RFFT: the real transform on the last axis, then a complex one on the other.
+// CHECK-LABEL: func.func @rfft_two_axes
+// CHECK-NOT: stablehlo.fft
+// CHECK: iree_linalg_ext.fft ins({{.*}} : index, tensor<4xf32>, tensor<4xf32>)
+// CHECK: tensor.extract_slice {{.*}} : tensor<3x4x8xf32> to tensor<3x4x5xf32>
+// CHECK: linalg.transpose ins({{.*}} : tensor<3x4x5xcomplex<f32>>) outs({{.*}} : tensor<3x5x4xcomplex<f32>>) permutation = [0, 2, 1]
+// CHECK: iree_linalg_ext.fft ins({{.*}} : index, tensor<2xf32>, tensor<2xf32>)
+// CHECK-NOT: iree_linalg_ext.fft
+// CHECK: stablehlo.complex {{.*}} : tensor<3x4x5xcomplex<f32>>
+func.func @rfft_two_axes(%input: tensor<3x4x8xf32>) -> tensor<3x4x5xcomplex<f32>> {
+  %result = "stablehlo.fft"(%input) {
+    fft_length = array<i64: 4, 8>, fft_type = #stablehlo<fft_type RFFT>
+  } : (tensor<3x4x8xf32>) -> tensor<3x4x5xcomplex<f32>>
+  return %result : tensor<3x4x5xcomplex<f32>>
+}
+
+// -----
+
+// IRFFT: the complex inverse on the other axis first, the real one last.
+// CHECK-LABEL: func.func @irfft_two_axes
+// CHECK-NOT: stablehlo.fft
+// CHECK: linalg.transpose ins({{.*}} : tensor<3x4x5xcomplex<f32>>) outs({{.*}} : tensor<3x5x4xcomplex<f32>>) permutation = [0, 2, 1]
+// CHECK: iree_linalg_ext.fft ins({{.*}} : index, tensor<2xf32>, tensor<2xf32>)
+// CHECK: iree_linalg_ext.fft ins({{.*}} : index, tensor<4xf32>, tensor<4xf32>)
+// CHECK-NOT: iree_linalg_ext.fft
+// CHECK: return {{.*}} : tensor<3x4x8xf32>
+func.func @irfft_two_axes(%input: tensor<3x4x5xcomplex<f32>>) -> tensor<3x4x8xf32> {
+  %result = "stablehlo.fft"(%input) {
+    fft_length = array<i64: 4, 8>, fft_type = #stablehlo<fft_type IRFFT>
+  } : (tensor<3x4x5xcomplex<f32>>) -> tensor<3x4x8xf32>
+  return %result : tensor<3x4x8xf32>
+}
+
+// -----
+
+// A zero transform extent gives an empty result.
+// CHECK-LABEL: func.func @fft_zero_extent(
+//       CHECK:   %[[EMPTY:.+]] = tensor.empty() : tensor<3x0x8xcomplex<f32>>
+//   CHECK-NOT:   iree_linalg_ext.fft
+//       CHECK:   return %[[EMPTY]]
+func.func @fft_zero_extent(%input: tensor<3x0x8xcomplex<f32>>) -> tensor<3x0x8xcomplex<f32>> {
+  %0 = "stablehlo.fft"(%input) {
+    fft_length = array<i64: 0, 8>, fft_type = #stablehlo<fft_type FFT>
+  } : (tensor<3x0x8xcomplex<f32>>) -> tensor<3x0x8xcomplex<f32>>
+  return %0 : tensor<3x0x8xcomplex<f32>>
+}
+
+// -----
+
+// CHECK-LABEL: func.func @rfft_zero_extent(
+//       CHECK:   %[[EMPTY:.+]] = tensor.empty() : tensor<5x4x0xcomplex<f32>>
+//   CHECK-NOT:   iree_linalg_ext.fft
+//       CHECK:   return %[[EMPTY]]
+func.func @rfft_zero_extent(%input: tensor<5x4x0xf32>) -> tensor<5x4x0xcomplex<f32>> {
+  %0 = "stablehlo.fft"(%input) {
+    fft_length = array<i64: 4, 0>, fft_type = #stablehlo<fft_type RFFT>
+  } : (tensor<5x4x0xf32>) -> tensor<5x4x0xcomplex<f32>>
+  return %0 : tensor<5x4x0xcomplex<f32>>
+}
+
+// -----
+
+// The number of axes is the only role of fft_length for complex FFTs.
+// CHECK-LABEL: func.func @fft_ignores_non_power_of_two_request
+// CHECK: iree_linalg_ext.fft ins({{.*}} : index, tensor<2xf32>, tensor<2xf32>)
+// CHECK-NOT: stablehlo.fft
+func.func @fft_ignores_non_power_of_two_request(%input: tensor<4xcomplex<f32>>) -> tensor<4xcomplex<f32>> {
+  %result = stablehlo.fft %input, type = FFT, length = [3] : (tensor<4xcomplex<f32>>) -> tensor<4xcomplex<f32>>
+  return %result : tensor<4xcomplex<f32>>
+}
+
+// -----
+
+// Coefficients must have the component type used by the butterfly arithmetic.
+// CHECK-LABEL: func.func @fft_f64_coefficients
+// CHECK-NOT: f32
+// CHECK: iree_linalg_ext.fft ins({{.*}} : index, tensor<1xf64>, tensor<1xf64>)
+// CHECK: iree_linalg_ext.fft ins({{.*}} : index, tensor<2xf64>, tensor<2xf64>)
+// CHECK-NOT: f32
+func.func @fft_f64_coefficients(%input: tensor<4xcomplex<f64>>) -> tensor<4xcomplex<f64>> {
+  %result = stablehlo.fft %input, type = FFT, length = [4] : (tensor<4xcomplex<f64>>) -> tensor<4xcomplex<f64>>
+  return %result : tensor<4xcomplex<f64>>
+}
+
+// -----
+
+// An empty real inverse result needs no conjugate expansion of its input.
+// CHECK-LABEL: func.func @irfft_zero_result
+// CHECK: %[[EMPTY:.*]] = tensor.empty() : tensor<0xf32>
+// CHECK-NOT: iree_linalg_ext.fft
+// CHECK: return %[[EMPTY]]
+func.func @irfft_zero_result(%input: tensor<1xcomplex<f32>>) -> tensor<0xf32> {
+  %result = stablehlo.fft %input, type = IRFFT, length = [0] : (tensor<1xcomplex<f32>>) -> tensor<0xf32>
+  return %result : tensor<0xf32>
+}
