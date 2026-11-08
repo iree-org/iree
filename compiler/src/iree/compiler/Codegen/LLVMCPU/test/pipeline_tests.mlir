@@ -810,3 +810,48 @@ func.func @batchless_conv_vectorized() attributes {hal.executable.target = #exec
 }
 // CHECK-LABEL: func.func @batchless_conv_vectorized
 //       CHECK:   vector.fma
+
+// -----
+
+// Retaining both the scaled input and softmax output must not create a
+// whole dynamic row copy between equivalent peeled producer loops.
+#layout = #hal.pipeline.layout<constants = 1, bindings = [#hal.pipeline.binding<storage_buffer>, #hal.pipeline.binding<storage_buffer>, #hal.pipeline.binding<storage_buffer>]>
+#target = #hal.executable.target<"llvm-cpu", "embedded-elf-arm_64", {cpu = "generic", cpu_features = "+neon", data_layout = "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128", native_vector_size = 16 : i64, target_triple = "aarch64-unknown-unknown-eabi-elf"}>
+func.func @exported_softmax_input_dynamic() attributes {hal.executable.target = #target} {
+  %c0 = arith.constant 0 : index
+  %n_i32 = hal.interface.constant.load layout(#layout) ordinal(0) : i32
+  %n = arith.index_castui %n_i32 : i32 to index
+  %scale = arith.constant 0.0625 : f32
+  %input_buffer = hal.interface.binding.subspan layout(#layout) binding(0) alignment(64) offset(%c0) : !iree_tensor_ext.dispatch.tensor<readonly:tensor<4x?xf32>>{%n}
+  %scaled_output = hal.interface.binding.subspan layout(#layout) binding(1) alignment(64) offset(%c0) : !iree_tensor_ext.dispatch.tensor<writeonly:tensor<4x?xf32>>{%n}
+  %softmax_output = hal.interface.binding.subspan layout(#layout) binding(2) alignment(64) offset(%c0) : !iree_tensor_ext.dispatch.tensor<writeonly:tensor<4x?xf32>>{%n}
+  %input = iree_tensor_ext.dispatch.tensor.load %input_buffer, offsets = [0, 0], sizes = [4, %n], strides = [1, 1] : !iree_tensor_ext.dispatch.tensor<readonly:tensor<4x?xf32>>{%n} -> tensor<4x?xf32>
+  %empty = tensor.empty(%n) : tensor<4x?xf32>
+  %scaled = linalg.generic {
+    indexing_maps = [affine_map<(m, n) -> (m, n)>, affine_map<(m, n) -> (m, n)>],
+    iterator_types = ["parallel", "parallel"]
+  } ins(%input : tensor<4x?xf32>) outs(%empty : tensor<4x?xf32>) {
+  ^bb0(%value: f32, %unused: f32):
+    %product = arith.mulf %value, %scale : f32
+    linalg.yield %product : f32
+  } -> tensor<4x?xf32>
+  %result = linalg.softmax dimension(1) ins(%scaled : tensor<4x?xf32>) outs(%empty : tensor<4x?xf32>) -> tensor<4x?xf32>
+  iree_tensor_ext.dispatch.tensor.store %result, %softmax_output, offsets = [0, 0], sizes = [4, %n], strides = [1, 1] : tensor<4x?xf32> -> !iree_tensor_ext.dispatch.tensor<writeonly:tensor<4x?xf32>>{%n}
+  iree_tensor_ext.dispatch.tensor.store %scaled, %scaled_output, offsets = [0, 0], sizes = [4, %n], strides = [1, 1] : tensor<4x?xf32> -> !iree_tensor_ext.dispatch.tensor<writeonly:tensor<4x?xf32>>{%n}
+  return
+}
+// CHECK-LABEL: func.func @exported_softmax_input_dynamic
+// CHECK-NOT: memref.alloca(%{{.*}}) {{.*}} : memref<1x?xf32
+// CHECK: %[[SCALED_BUFFER:.*]] = hal.interface.binding.subspan {{.*}} binding(1)
+// CHECK: %[[SCALED:.*]] = memref.assume_alignment %[[SCALED_BUFFER]], 64
+// CHECK: %[[SOFTMAX_BUFFER:.*]] = hal.interface.binding.subspan {{.*}} binding(2)
+// CHECK: %[[SOFTMAX:.*]] = memref.assume_alignment %[[SOFTMAX_BUFFER]], 64
+// CHECK: %[[SOFTMAX_ROW:.*]] = memref.subview %[[SOFTMAX]]
+// CHECK: %[[SCALED_ROW:.*]] = memref.subview %[[SCALED]]
+// CHECK-NOT: memref.alloca(%{{.*}}) {{.*}} : memref<1x?xf32
+// CHECK: vector.store %{{.*}}, %[[SCALED_ROW]]
+// CHECK-NOT: memref.alloca(%{{.*}}) {{.*}} : memref<1x?xf32
+// CHECK: %[[RESULT:.*]] = arith.divf
+// CHECK: vector.store %[[RESULT]], %[[SOFTMAX_ROW]]
+// CHECK-NOT: memref.alloca(%{{.*}}) {{.*}} : memref<1x?xf32
+// CHECK: return

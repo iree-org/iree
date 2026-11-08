@@ -247,7 +247,11 @@ void addMultiTilingExpertPassPipeline(
     options.vectorizeToTransferGather =
         pipelineOpt.cpuOpts.enableTransferGather;
     funcPassManager.addPass(createGenericVectorizationPass(options));
-    funcPassManager.addPass(createOptimizeTensorInsertExtractSlicesPass());
+    // Identity slice wrappers can hide equivalent peeled producer loops from
+    // CSE and force dynamic copies when their results remain live together.
+    funcPassManager.addPass(createOptimizeTensorInsertExtractSlicesPass(
+        OptimizeTensorInsertExtractSlicesPassOptions{
+            /*foldIdentitySlices=*/true}));
     funcPassManager.addPass(createCanonicalizerPass());
     funcPassManager.addPass(createCSEPass());
     if (clFailOnLargeVector) {
