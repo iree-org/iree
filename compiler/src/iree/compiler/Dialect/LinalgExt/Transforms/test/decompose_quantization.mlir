@@ -382,15 +382,18 @@ func.func @quantize_affine_reciprocal_i32(%input: tensor<4xf32>, %scale: tensor<
 //       CHECK:     %[[ADD:.+]] = arith.addf %[[RND]], %[[ZF]] : f32
 //   CHECK-NOT:     f64
 //       CHECK:     %[[GLO:.+]] = arith.constant -2.14748365E+9 : f32
+//       CHECK:     %[[GHI:.+]] = arith.constant 2.14748352E+9 : f32
 //       CHECK:     %[[LO:.+]] = arith.maxnumf %[[ADD]], %[[GLO]] : f32
-//       CHECK:     %[[GHI:.+]] = arith.constant 4.2949673E+9 : f32
 //       CHECK:     %[[HI:.+]] = arith.minnumf %[[LO]], %[[GHI]] : f32
-//       CHECK:     %[[WIDE:.+]] = arith.fptosi %[[HI]] : f32 to i64
-//       CHECK:     %[[QMIN:.+]] = arith.constant -2147483648 : i64
-//       CHECK:     %[[SATLO:.+]] = arith.maxsi %[[WIDE]], %[[QMIN]] : i64
-//       CHECK:     %[[QMAX:.+]] = arith.constant 2147483647 : i64
-//       CHECK:     %[[SAT:.+]] = arith.minsi %[[SATLO]], %[[QMAX]] : i64
-//       CHECK:     arith.trunci %[[SAT]] : i64 to i32
+//       CHECK:     %[[INTEGER:.+]] = arith.fptosi %[[HI]] : f32 to i32
+//       CHECK:     %[[QMIN:.+]] = arith.constant -2147483648 : i32
+//       CHECK:     %[[SATLO:.+]] = arith.maxsi %[[INTEGER]], %[[QMIN]] : i32
+//       CHECK:     %[[QMAX:.+]] = arith.constant 2147483647 : i32
+//       CHECK:     %[[SAT:.+]] = arith.minsi %[[SATLO]], %[[QMAX]] : i32
+//       CHECK:     %[[ABOVE:.+]] = arith.cmpf ogt, %[[ADD]], %[[GHI]] : f32
+//       CHECK:     %[[UPPER:.+]] = arith.select %[[ABOVE]], %[[QMAX]], %[[SAT]] : i32
+//       CHECK:     %[[BELOW:.+]] = arith.cmpf ult, %[[ADD]], %[[GLO]] : f32
+//       CHECK:     %[[RESULT:.+]] = arith.select %[[BELOW]], %[[QMIN]], %[[UPPER]] : i32
 //   CHECK-NOT:     f64
 
 // -----
@@ -416,15 +419,18 @@ func.func @quantize_affine_reciprocal_i32_2d(%input: tensor<6x5xf32>, %scale: te
 //       CHECK:     %[[ADD:.+]] = arith.addf %[[RND]], %[[ZF]] : f32
 //   CHECK-NOT:     f64
 //       CHECK:     %[[GLO:.+]] = arith.constant -2.14748365E+9 : f32
+//       CHECK:     %[[GHI:.+]] = arith.constant 2.14748352E+9 : f32
 //       CHECK:     %[[LO:.+]] = arith.maxnumf %[[ADD]], %[[GLO]] : f32
-//       CHECK:     %[[GHI:.+]] = arith.constant 4.2949673E+9 : f32
 //       CHECK:     %[[HI:.+]] = arith.minnumf %[[LO]], %[[GHI]] : f32
-//       CHECK:     %[[WIDE:.+]] = arith.fptosi %[[HI]] : f32 to i64
-//       CHECK:     %[[QMIN:.+]] = arith.constant -2147483648 : i64
-//       CHECK:     %[[SATLO:.+]] = arith.maxsi %[[WIDE]], %[[QMIN]] : i64
-//       CHECK:     %[[QMAX:.+]] = arith.constant 2147483647 : i64
-//       CHECK:     %[[SAT:.+]] = arith.minsi %[[SATLO]], %[[QMAX]] : i64
-//       CHECK:     arith.trunci %[[SAT]] : i64 to i32
+//       CHECK:     %[[INTEGER:.+]] = arith.fptosi %[[HI]] : f32 to i32
+//       CHECK:     %[[QMIN:.+]] = arith.constant -2147483648 : i32
+//       CHECK:     %[[SATLO:.+]] = arith.maxsi %[[INTEGER]], %[[QMIN]] : i32
+//       CHECK:     %[[QMAX:.+]] = arith.constant 2147483647 : i32
+//       CHECK:     %[[SAT:.+]] = arith.minsi %[[SATLO]], %[[QMAX]] : i32
+//       CHECK:     %[[ABOVE:.+]] = arith.cmpf ogt, %[[ADD]], %[[GHI]] : f32
+//       CHECK:     %[[UPPER:.+]] = arith.select %[[ABOVE]], %[[QMAX]], %[[SAT]] : i32
+//       CHECK:     %[[BELOW:.+]] = arith.cmpf ult, %[[ADD]], %[[GLO]] : f32
+//       CHECK:     %[[RESULT:.+]] = arith.select %[[BELOW]], %[[QMIN]], %[[UPPER]] : i32
 //   CHECK-NOT:     f64
 
 // -----
@@ -450,15 +456,18 @@ func.func @quantize_affine_division_i32(%input: tensor<4xf32>, %scale: tensor<f3
 //       CHECK:     %[[ADD:.+]] = arith.addf %[[RND]], %[[ZF]] : f32
 //   CHECK-NOT:     f64
 //       CHECK:     %[[GLO:.+]] = arith.constant -2.14748365E+9 : f32
+//       CHECK:     %[[GHI:.+]] = arith.constant 2.14748352E+9 : f32
 //       CHECK:     %[[LO:.+]] = arith.maxnumf %[[ADD]], %[[GLO]] : f32
-//       CHECK:     %[[GHI:.+]] = arith.constant 4.2949673E+9 : f32
 //       CHECK:     %[[HI:.+]] = arith.minnumf %[[LO]], %[[GHI]] : f32
-//       CHECK:     %[[WIDE:.+]] = arith.fptosi %[[HI]] : f32 to i64
-//       CHECK:     %[[QMIN:.+]] = arith.constant -2147483648 : i64
-//       CHECK:     %[[SATLO:.+]] = arith.maxsi %[[WIDE]], %[[QMIN]] : i64
-//       CHECK:     %[[QMAX:.+]] = arith.constant 2147483647 : i64
-//       CHECK:     %[[SAT:.+]] = arith.minsi %[[SATLO]], %[[QMAX]] : i64
-//       CHECK:     arith.trunci %[[SAT]] : i64 to i32
+//       CHECK:     %[[INTEGER:.+]] = arith.fptosi %[[HI]] : f32 to i32
+//       CHECK:     %[[QMIN:.+]] = arith.constant -2147483648 : i32
+//       CHECK:     %[[SATLO:.+]] = arith.maxsi %[[INTEGER]], %[[QMIN]] : i32
+//       CHECK:     %[[QMAX:.+]] = arith.constant 2147483647 : i32
+//       CHECK:     %[[SAT:.+]] = arith.minsi %[[SATLO]], %[[QMAX]] : i32
+//       CHECK:     %[[ABOVE:.+]] = arith.cmpf ogt, %[[ADD]], %[[GHI]] : f32
+//       CHECK:     %[[UPPER:.+]] = arith.select %[[ABOVE]], %[[QMAX]], %[[SAT]] : i32
+//       CHECK:     %[[BELOW:.+]] = arith.cmpf ult, %[[ADD]], %[[GLO]] : f32
+//       CHECK:     %[[RESULT:.+]] = arith.select %[[BELOW]], %[[QMIN]], %[[UPPER]] : i32
 //   CHECK-NOT:     f64
 
 // -----
@@ -482,15 +491,18 @@ func.func @quantize_affine_division_i32_2d(%input: tensor<6x5xf32>, %scale: tens
 //       CHECK:     %[[ADD:.+]] = arith.addf %[[RND]], %[[ZF]] : f32
 //   CHECK-NOT:     f64
 //       CHECK:     %[[GLO:.+]] = arith.constant -2.14748365E+9 : f32
+//       CHECK:     %[[GHI:.+]] = arith.constant 2.14748352E+9 : f32
 //       CHECK:     %[[LO:.+]] = arith.maxnumf %[[ADD]], %[[GLO]] : f32
-//       CHECK:     %[[GHI:.+]] = arith.constant 4.2949673E+9 : f32
 //       CHECK:     %[[HI:.+]] = arith.minnumf %[[LO]], %[[GHI]] : f32
-//       CHECK:     %[[WIDE:.+]] = arith.fptosi %[[HI]] : f32 to i64
-//       CHECK:     %[[QMIN:.+]] = arith.constant -2147483648 : i64
-//       CHECK:     %[[SATLO:.+]] = arith.maxsi %[[WIDE]], %[[QMIN]] : i64
-//       CHECK:     %[[QMAX:.+]] = arith.constant 2147483647 : i64
-//       CHECK:     %[[SAT:.+]] = arith.minsi %[[SATLO]], %[[QMAX]] : i64
-//       CHECK:     arith.trunci %[[SAT]] : i64 to i32
+//       CHECK:     %[[INTEGER:.+]] = arith.fptosi %[[HI]] : f32 to i32
+//       CHECK:     %[[QMIN:.+]] = arith.constant -2147483648 : i32
+//       CHECK:     %[[SATLO:.+]] = arith.maxsi %[[INTEGER]], %[[QMIN]] : i32
+//       CHECK:     %[[QMAX:.+]] = arith.constant 2147483647 : i32
+//       CHECK:     %[[SAT:.+]] = arith.minsi %[[SATLO]], %[[QMAX]] : i32
+//       CHECK:     %[[ABOVE:.+]] = arith.cmpf ogt, %[[ADD]], %[[GHI]] : f32
+//       CHECK:     %[[UPPER:.+]] = arith.select %[[ABOVE]], %[[QMAX]], %[[SAT]] : i32
+//       CHECK:     %[[BELOW:.+]] = arith.cmpf ult, %[[ADD]], %[[GLO]] : f32
+//       CHECK:     %[[RESULT:.+]] = arith.select %[[BELOW]], %[[QMIN]], %[[UPPER]] : i32
 //   CHECK-NOT:     f64
 
 // -----
@@ -516,13 +528,56 @@ func.func @quantize_affine_inverse_i32(%input: tensor<4xf32>, %scale: tensor<f32
 //       CHECK:     %[[ADD:.+]] = arith.addf %[[RND]], %[[ZF]] : f32
 //   CHECK-NOT:     f64
 //       CHECK:     %[[GLO:.+]] = arith.constant -2.14748365E+9 : f32
+//       CHECK:     %[[GHI:.+]] = arith.constant 2.14748352E+9 : f32
 //       CHECK:     %[[LO:.+]] = arith.maxnumf %[[ADD]], %[[GLO]] : f32
-//       CHECK:     %[[GHI:.+]] = arith.constant 4.2949673E+9 : f32
 //       CHECK:     %[[HI:.+]] = arith.minnumf %[[LO]], %[[GHI]] : f32
-//       CHECK:     %[[WIDE:.+]] = arith.fptosi %[[HI]] : f32 to i64
-//       CHECK:     %[[QMIN:.+]] = arith.constant -2147483648 : i64
-//       CHECK:     %[[SATLO:.+]] = arith.maxsi %[[WIDE]], %[[QMIN]] : i64
-//       CHECK:     %[[QMAX:.+]] = arith.constant 2147483647 : i64
-//       CHECK:     %[[SAT:.+]] = arith.minsi %[[SATLO]], %[[QMAX]] : i64
-//       CHECK:     arith.trunci %[[SAT]] : i64 to i32
+//       CHECK:     %[[INTEGER:.+]] = arith.fptosi %[[HI]] : f32 to i32
+//       CHECK:     %[[QMIN:.+]] = arith.constant -2147483648 : i32
+//       CHECK:     %[[SATLO:.+]] = arith.maxsi %[[INTEGER]], %[[QMIN]] : i32
+//       CHECK:     %[[QMAX:.+]] = arith.constant 2147483647 : i32
+//       CHECK:     %[[SAT:.+]] = arith.minsi %[[SATLO]], %[[QMAX]] : i32
+//       CHECK:     %[[ABOVE:.+]] = arith.cmpf ogt, %[[ADD]], %[[GHI]] : f32
+//       CHECK:     %[[UPPER:.+]] = arith.select %[[ABOVE]], %[[QMAX]], %[[SAT]] : i32
+//       CHECK:     %[[BELOW:.+]] = arith.cmpf ult, %[[ADD]], %[[GLO]] : f32
+//       CHECK:     %[[RESULT:.+]] = arith.select %[[BELOW]], %[[QMIN]], %[[UPPER]] : i32
 //   CHECK-NOT:     f64
+
+// -----
+
+// Nonrepresentable integer bounds must not round in the computation type.
+// CHECK-LABEL: func.func @quantize_affine_f16_i16
+func.func @quantize_affine_f16_i16(%x: tensor<2xf16>, %scale: tensor<f16>, %init: tensor<2xi16>) -> tensor<2xi16> {
+  %r = iree_linalg_ext.quantize_affine
+    <indexing_maps = [affine_map<(d0) -> (d0)>, affine_map<(d0) -> ()>, affine_map<(d0) -> (d0)>], quant_min = -2049, quant_max = 2049, inverse_scale>
+    ins(%x, %scale : tensor<2xf16>, tensor<f16>) outs(%init : tensor<2xi16>) -> tensor<2xi16>
+  return %r : tensor<2xi16>
+}
+// CHECK: arith.maxnumf
+// CHECK: arith.minnumf
+// CHECK: arith.fptosi {{.*}} : f16 to i16
+// CHECK: arith.maxsi
+// CHECK: arith.minsi
+// CHECK: arith.cmpf ogt
+// CHECK: arith.select
+// CHECK: arith.cmpf ult
+// CHECK: arith.select
+
+// -----
+
+// Nonrepresentable integer bounds must not round in the computation type.
+// CHECK-LABEL: func.func @quantize_affine_f32_i64
+func.func @quantize_affine_f32_i64(%x: tensor<2xf32>, %scale: tensor<f32>, %init: tensor<2xi64>) -> tensor<2xi64> {
+  %r = iree_linalg_ext.quantize_affine
+    <indexing_maps = [affine_map<(d0) -> (d0)>, affine_map<(d0) -> ()>, affine_map<(d0) -> (d0)>], quant_min = -9223372036854775808, quant_max = 9223372036854775807, inverse_scale>
+    ins(%x, %scale : tensor<2xf32>, tensor<f32>) outs(%init : tensor<2xi64>) -> tensor<2xi64>
+  return %r : tensor<2xi64>
+}
+// CHECK: arith.maxnumf
+// CHECK: arith.minnumf
+// CHECK: arith.fptosi {{.*}} : f32 to i64
+// CHECK: arith.maxsi
+// CHECK: arith.minsi
+// CHECK: arith.cmpf ogt
+// CHECK: arith.select
+// CHECK: arith.cmpf ult
+// CHECK: arith.select

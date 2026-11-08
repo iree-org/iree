@@ -3082,3 +3082,13 @@ func.func @quantize_affine_reciprocal_and_inverse_scale(
       outs(%init : tensor<128x64xi8>) -> tensor<128x64xi8>
   return %0 : tensor<128x64xi8>
 }
+
+// -----
+
+func.func @quantize_affine_unsigned_i64_negative_range(%x: tensor<2xf32>, %scale: tensor<f32>, %init: tensor<2xi64>) -> tensor<2xi64> {
+  // expected-error @+1 {{expected a nonnegative quantization range for unsigned storage}}
+  %r = iree_linalg_ext.quantize_affine
+    <indexing_maps = [affine_map<(d0) -> (d0)>, affine_map<(d0) -> ()>, affine_map<(d0) -> (d0)>], quant_min = -1, quant_max = 8, storage_unsigned>
+    ins(%x, %scale : tensor<2xf32>, tensor<f32>) outs(%init : tensor<2xi64>) -> tensor<2xi64>
+  return %r : tensor<2xi64>
+}

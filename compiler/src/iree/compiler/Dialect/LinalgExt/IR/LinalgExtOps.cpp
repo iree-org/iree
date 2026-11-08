@@ -3416,8 +3416,13 @@ static LogicalResult verifyQuantizationRange(Operation *op, Type storageType,
            << quantMin << ", " << quantMax << "]";
   }
   auto integerType = dyn_cast<IntegerType>(storageType);
-  // Ranges of 64 bit (and wider) storage types cannot overflow anything we can
-  // express in the attribute, so there is nothing to check.
+  if (isUnsigned && quantMin < 0 && integerType &&
+      integerType.getWidth() >= 64) {
+    return op->emitOpError("expected a nonnegative quantization range for ")
+           << "unsigned storage";
+  }
+  // Nonnegative ranges fit unsigned storage of 64 bits or wider. Signed
+  // ranges fit because the bounds themselves are signed 64-bit values.
   if (!integerType || integerType.getWidth() >= 64) {
     return success();
   }

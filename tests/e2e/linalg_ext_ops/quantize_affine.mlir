@@ -1,7 +1,6 @@
-// Exercises the default division and opt-in reciprocal quantize_affine modes at
-// qint32 endpoints, the adjacent f32 values, infinities, NaN (quant_min), and
-// ties-to-even rounding; then unsigned 32-bit storage and a signed subrange
-// whose bounds f32 cannot represent.
+// Exercises affine quantization modes, ties-to-even rounding, signed and
+// unsigned endpoints, infinities, NaN (quant_min), and integer bounds that
+// are not representable in the computation type.
 module {
   func.func @quantize_i32_division_endpoints() {
     %input = util.unfoldable_constant dense<[0x4F000000, 0xCF000000,
@@ -161,4 +160,25 @@ module {
     check.expect_eq_const(%inverse, dense<[4, 5]> : tensor<2xi8>) : tensor<2xi8>
     return
   }
+func.func @quantize_half_subrange() {
+  %input = util.unfoldable_constant dense<[-2050.0, 2050.0]> : tensor<2xf16>
+  %scale = arith.constant dense<1.0> : tensor<f16>
+  %init = tensor.empty() : tensor<2xi16>
+  %r = iree_linalg_ext.quantize_affine
+    <indexing_maps = [affine_map<(d0) -> (d0)>, affine_map<(d0) -> ()>, affine_map<(d0) -> (d0)>], quant_min = -2049, quant_max = 2049, inverse_scale>
+    ins(%input, %scale : tensor<2xf16>, tensor<f16>) outs(%init : tensor<2xi16>) -> tensor<2xi16>
+  check.expect_eq_const(%r, dense<[-2049, 2049]> : tensor<2xi16>) : tensor<2xi16>
+  return
+}
+
+func.func @quantize_i64_endpoints() {
+  %input = util.unfoldable_constant dense<[0x5F000000, 0xDF000000, 0x7FC00000]> : tensor<3xf32>
+  %scale = arith.constant dense<1.0> : tensor<f32>
+  %init = tensor.empty() : tensor<3xi64>
+  %r = iree_linalg_ext.quantize_affine
+    <indexing_maps = [affine_map<(d0) -> (d0)>, affine_map<(d0) -> ()>, affine_map<(d0) -> (d0)>], quant_min = -9223372036854775808, quant_max = 9223372036854775807>
+    ins(%input, %scale : tensor<3xf32>, tensor<f32>) outs(%init : tensor<3xi64>) -> tensor<3xi64>
+  check.expect_eq_const(%r, dense<[9223372036854775807, -9223372036854775808, -9223372036854775808]> : tensor<3xi64>) : tensor<3xi64>
+  return
+}
 }

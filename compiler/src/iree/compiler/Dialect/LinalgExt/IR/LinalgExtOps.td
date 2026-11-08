@@ -2172,9 +2172,9 @@ def IREELinalgExt_QuantizeAffineOp
     `input * (1 / scale)` instead. The reciprocal and multiplication each round
     in the scale element type, and zero-point addition remains in that type.
     This mode is opt-in because it can produce different rounded results than
-    division; absent the attribute, the division form is retained. For f32
-    computation into 32-bit storage, saturation preserves the exact integer
-    bounds even when they are not representable in f32.
+    division; absent the attribute, the division form is retained. Saturation
+    preserves the exact integer bounds even when they are not representable
+    in the computation type.
 
     When `inverse_scale` is present, `scale` holds the inverse of the
     quantization scale and the arithmetic uses `input * scale`. This permits

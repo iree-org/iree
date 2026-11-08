@@ -8,6 +8,8 @@
 #include "iree/compiler/Dialect/LinalgExt/IR/LinalgExtOps.h"
 #include "iree/compiler/Dialect/LinalgExt/Utils/IndexingUtils.h"
 #include "iree/compiler/Dialect/LinalgExt/Utils/Utils.h"
+#include "llvm/ADT/APFloat.h"
+#include "llvm/ADT/APInt.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/CommandLine.h"
@@ -1463,38 +1465,83 @@ DequantizeAffineOp::decomposeOperation(OpBuilder &b) {
       });
 }
 
-// Converts an integral f32 value to the exact signed or unsigned 32-bit
-// quantization range. NaN maps to quantMin. The floating-point guard keeps the
-// conversion to i64 defined before saturation enforces the integer bounds.
-static Value convertToI32WithSaturation(OpBuilder &builder, Location loc,
-                                        Value shifted, int64_t quantMin,
-                                        int64_t quantMax) {
-  // f32 cannot hold every 32-bit bound, so guard to [-2^31, 2^32],
-  // both exact in f32 and in i64, and saturate on integers.
-  Type wideType = builder.getI64Type();
-  Value guard = arith::MaxNumFOp::create(
-      builder, loc, shifted,
-      arith::ConstantOp::create(builder, loc,
-                                builder.getF32FloatAttr(-2147483648.0f)));
-  guard = arith::MinNumFOp::create(
-      builder, loc, guard,
-      arith::ConstantOp::create(builder, loc,
-                                builder.getF32FloatAttr(4294967296.0f)));
-  Value wide = arith::FPToSIOp::create(builder, loc, wideType, guard);
-  Value saturated = arith::MaxSIOp::create(
-      builder, loc, wide,
-      arith::ConstantIntOp::create(builder, loc, wideType, quantMin));
-  saturated = arith::MinSIOp::create(
-      builder, loc, saturated,
-      arith::ConstantIntOp::create(builder, loc, wideType, quantMax));
-  return arith::TruncIOp::create(builder, loc, builder.getI32Type(), saturated);
+// The ordinary floating-point clamp is exact when both integer bounds are
+// representable in the computation type.
+static bool hasExactlyRepresentableBounds(FloatType type, int64_t quantMin,
+                                          int64_t quantMax) {
+  return llvm::all_of(
+      ArrayRef<int64_t>{quantMin, quantMax}, [type](int64_t bound) {
+        APFloat value = APFloat::getZero(type.getFloatSemantics());
+        return value.convertFromAPInt(APInt(64, bound, /*isSigned=*/true),
+                                      /*isSigned=*/true,
+                                      APFloat::rmNearestTiesToEven) ==
+               APFloat::opOK;
+      });
+}
+
+// Converts a rounded value and clamps it to exact integer bounds. First guard
+// the conversion with representable floating-point limits inside the storage
+// range. Then clamp in integers. Values outside that floating-point range take
+// the corresponding quantization endpoint; NaN takes quantMin.
+static Value convertWithExactIntegerBounds(OpBuilder &builder, Location loc,
+                                           Value shifted,
+                                           IntegerType storageType,
+                                           int64_t quantMin, int64_t quantMax,
+                                           bool storageUnsigned) {
+  auto computeType = cast<FloatType>(shifted.getType());
+  unsigned width = storageType.getWidth();
+  auto createGuard = [&builder, loc, computeType, storageUnsigned](
+                         const APInt &limit, APFloat::roundingMode rounding) {
+    APFloat value = APFloat::getZero(computeType.getFloatSemantics());
+    value.convertFromAPInt(limit, /*isSigned=*/!storageUnsigned, rounding);
+    return arith::ConstantOp::create(builder, loc,
+                                     builder.getFloatAttr(computeType, value));
+  };
+  Value lowerGuard = createGuard(
+      storageUnsigned ? APInt::getZero(width) : APInt::getSignedMinValue(width),
+      APFloat::rmTowardPositive);
+  Value upperGuard =
+      createGuard(storageUnsigned ? APInt::getMaxValue(width)
+                                  : APInt::getSignedMaxValue(width),
+                  APFloat::rmTowardNegative);
+  Value guarded = arith::MaxNumFOp::create(builder, loc, shifted, lowerGuard);
+  guarded = arith::MinNumFOp::create(builder, loc, guarded, upperGuard);
+  Value integer = convertScalarToDtype(builder, loc, guarded, storageType,
+                                       /*isUnsignedCast=*/storageUnsigned);
+  Value lowerBound =
+      arith::ConstantIntOp::create(builder, loc, storageType, quantMin);
+  Value saturated =
+      storageUnsigned
+          ? Value(arith::MaxUIOp::create(builder, loc, integer, lowerBound))
+          : arith::MaxSIOp::create(builder, loc, integer, lowerBound);
+  Value upperBound =
+      arith::ConstantIntOp::create(builder, loc, storageType, quantMax);
+  saturated =
+      storageUnsigned
+          ? Value(arith::MinUIOp::create(builder, loc, saturated, upperBound))
+          : arith::MinSIOp::create(builder, loc, saturated, upperBound);
+  Value above = arith::CmpFOp::create(builder, loc, arith::CmpFPredicate::OGT,
+                                      shifted, upperGuard);
+  saturated =
+      arith::SelectOp::create(builder, loc, above, upperBound, saturated);
+  Value belowOrNaN = arith::CmpFOp::create(
+      builder, loc, arith::CmpFPredicate::ULT, shifted, lowerGuard);
+  return arith::SelectOp::create(builder, loc, belowOrNaN, lowerBound,
+                                 saturated);
 }
 
 FailureOr<SmallVector<Value>>
 QuantizeAffineOp::decomposeOperation(OpBuilder &b) {
   // The op defines its arithmetic in the element type of the scale, which need
   // not be the element type of the input or the output.
-  Type computeType = getScaleElementType();
+  auto computeType = cast<FloatType>(getScaleElementType());
+  // Rounding and the conversion guard need zero and both signs. Decline
+  // formats such as f8E8M0FNU before constructing any IR or APFloat zero.
+  const auto &semantics = computeType.getFloatSemantics();
+  if (!APFloat::semanticsHasZero(semantics) ||
+      !APFloat::semanticsHasSignedRepr(semantics)) {
+    return failure();
+  }
   Type storageType = getOutputType().getElementType();
   bool storageUnsigned = getStorageUnsigned();
   bool zpUnsigned = getZpUnsigned();
@@ -1503,12 +1550,14 @@ QuantizeAffineOp::decomposeOperation(OpBuilder &b) {
   bool symmetric = isSymmetric();
   int64_t quantMin = getQuantMin();
   int64_t quantMax = getQuantMax();
+  bool needsIntegerClamp = !hasExactlyRepresentableBounds(
+      cast<FloatType>(computeType), quantMin, quantMax);
 
   return buildQuantizationGeneric(
       *this, b,
       [computeType, storageType, storageUnsigned, zpUnsigned, reciprocalScale,
-       inverseScale, symmetric, quantMin,
-       quantMax](OpBuilder &nested, Location loc, ValueRange args) -> Value {
+       inverseScale, symmetric, quantMin, quantMax, needsIntegerClamp](
+          OpBuilder &nested, Location loc, ValueRange args) -> Value {
         Value real = convertScalarToDtype(nested, loc, args[0], computeType,
                                           /*isUnsignedCast=*/false);
         Value scale = args[1];
@@ -1542,10 +1591,10 @@ QuantizeAffineOp::decomposeOperation(OpBuilder &b) {
         // `maximumf`/`minimumf` would propagate the NaN into the conversion
         // and make it poison anyway. A NaN input therefore quantizes to
         // quant_min, which the frontends leave implementation-defined.
-        if (computeType.isF32() &&
-            cast<IntegerType>(storageType).getWidth() == 32) {
-          return convertToI32WithSaturation(nested, loc, shifted, quantMin,
-                                            quantMax);
+        if (needsIntegerClamp) {
+          return convertWithExactIntegerBounds(
+              nested, loc, shifted, cast<IntegerType>(storageType), quantMin,
+              quantMax, storageUnsigned);
         }
         Value lowerBound = arith::ConstantOp::create(
             nested, loc,
