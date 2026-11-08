@@ -131,9 +131,10 @@ module @zext_i32_i64 {
 module @sext_i1_i32 {
   // CHECK: vm.func private @fn(%[[ARG0:.+]]: i32)
   func.func @fn(%arg0: i1) -> i32 {
-    // CHECK-DAG: %[[ZEROS:.+]] = vm.const.i32.zero
-    // CHECK-DAG: %[[ONES:.+]] = vm.const.i32 -1
-    // CHECK: vm.select.i32 %[[ARG0]], %[[ONES]], %[[ZEROS]] : i32
+    // CHECK: %[[SHIFT:.+]] = vm.const.i32 31
+    // CHECK: %[[SIGN:.+]] = vm.shl.i32 %[[ARG0]], %[[SHIFT]]
+    // CHECK: %[[SIGNED:.+]] = vm.shr.i32.s %[[SIGN]], %[[SHIFT]]
+    // CHECK: vm.return %[[SIGNED]] : i32
     %0 = arith.extsi %arg0 : i1 to i32
     return %0 : i32
   }
@@ -212,9 +213,10 @@ module @sext_i16_i32 {
 module @sext_i1_i64 {
   // CHECK: vm.func private @fn(%[[ARG0:.+]]: i32)
   func.func @fn(%arg0: i1) -> i64 {
-    // CHECK-DAG: %[[ZEROS:.+]] = vm.const.i64.zero
-    // CHECK-DAG: %[[ONES:.+]] = vm.const.i64 -1
-    // CHECK: vm.select.i64 %[[ARG0]], %[[ONES]], %[[ZEROS]] : i64
+    // CHECK: %[[SHIFT:.+]] = vm.const.i32 31
+    // CHECK: %[[SIGN:.+]] = vm.shl.i32 %[[ARG0]], %[[SHIFT]]
+    // CHECK: %[[SIGNED:.+]] = vm.shr.i32.s %[[SIGN]], %[[SHIFT]]
+    // CHECK: vm.ext.i32.i64.s %[[SIGNED]] : i32 -> i64
     %0 = arith.extsi %arg0 : i1 to i64
     return %0 : i64
   }
@@ -666,4 +668,36 @@ module @fptoui_f64_i64 {
     %result = arith.fptoui %arg : f64 to i64
     return %result : i64
   }
+}
+
+// -----
+
+// i1 addition can leave a carry in the register, so nonzero is not its sign.
+// CHECK-LABEL: @i1_carry_sign
+func.func @i1_carry_sign(%a: i1, %b: i1) -> i32 {
+  // CHECK: %[[SUM:.+]] = vm.add.i32
+  // CHECK: %[[SHIFT:.+]] = vm.const.i32 31
+  // CHECK: %[[ISOLATED:.+]] = vm.shl.i32 %[[SUM]], %[[SHIFT]]
+  // CHECK: vm.shr.i32.s %[[ISOLATED]], %[[SHIFT]]
+  %sum = arith.addi %a, %b : i1
+  %sign = arith.extsi %sum : i1 to i32
+  return %sign : i32
+}
+
+// -----
+
+// Widths admitted into i32 registers use the same low-bit cast contract.
+// CHECK-LABEL: @integer_i7_casts
+func.func @integer_i7_casts(%a: i7, %b: i32) -> (i32, i64, i7) {
+  // CHECK: %[[MASK:.+]] = vm.const.i32 127
+  // CHECK: %[[ZERO:.+]] = vm.and.i32 %{{.+}}, %[[MASK]]
+  // CHECK: %[[SHIFT:.+]] = vm.const.i32 25
+  // CHECK: %[[SIGN:.+]] = vm.shl.i32 %{{.+}}, %[[SHIFT]]
+  // CHECK: %[[SIGNED:.+]] = vm.shr.i32.s %[[SIGN]], %[[SHIFT]]
+  // CHECK: vm.ext.i32.i64.s %[[SIGNED]]
+  // CHECK: vm.and.i32 %{{.+}}, %[[MASK]]
+  %zero = arith.extui %a : i7 to i32
+  %sign = arith.extsi %a : i7 to i64
+  %low = arith.trunci %b : i32 to i7
+  return %zero, %sign, %low : i32, i64, i7
 }

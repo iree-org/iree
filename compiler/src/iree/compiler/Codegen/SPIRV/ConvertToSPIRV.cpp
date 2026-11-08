@@ -808,7 +808,9 @@ static LogicalResult setEntryPointABIs(ModuleOp moduleOp) {
 // 32 bits every operation whose result depends on the logical integer width.
 // Ceil and floor divisions are expanded first: the widening patterns handle
 // the divisions, remainders and comparisons the expansion produces, but not
-// the ceil and floor division ops themselves.
+// the ceil and floor division ops themselves. Bit counts on any integer
+// narrower than 32 bits are also computed at 32 bits, because shader bit-count
+// instructions require 32-bit operands even when the narrow type is native.
 static LogicalResult
 widenEmulatedNarrowIntegerOps(ModuleOp moduleOp,
                               const SPIRVTypeConverter &typeConverter) {
@@ -820,9 +822,15 @@ widenEmulatedNarrowIntegerOps(ModuleOp moduleOp,
     Type converted = typeConverter.convertType(integer);
     return converted && converted != integer;
   };
+  auto needsWideBitCount = [](Type type) {
+    auto integer = dyn_cast<IntegerType>(getElementTypeOrSelf(type));
+    return integer && integer.getWidth() < 32;
+  };
   RewritePatternSet narrowPatterns(moduleOp.getContext());
   arith::populateCeilFloorDivExpandOpsPatterns(narrowPatterns);
   populateWidenNarrowIntegerHighBitOpPatterns(narrowPatterns, 32, isEmulated);
+  populateWidenNarrowIntegerBitCountPatterns(narrowPatterns, 32,
+                                             needsWideBitCount);
   return applyPatternsGreedily(moduleOp, std::move(narrowPatterns));
 }
 

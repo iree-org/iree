@@ -475,6 +475,64 @@ struct BinaryArithmeticOpConversion final : OpConversionPattern<SrcOpTy> {
   }
 };
 
+// A narrow integer lives in the low bits of a 32-bit register, so ops that
+// read the high bits first extend their operands; the high bits hold a zero or
+// sign extension or carries.
+template <typename SrcOpTy, typename ExtOpTy>
+struct NarrowIntegerOpConversion final : OpConversionPattern<SrcOpTy> {
+  using OpConversionPattern<SrcOpTy>::OpConversionPattern;
+  LogicalResult
+  matchAndRewrite(SrcOpTy srcOp, typename SrcOpTy::Adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto type = dyn_cast<IntegerType>(srcOp.getType());
+    if (!type || type.getWidth() >= 32) {
+      return rewriter.notifyMatchFailure(srcOp, "not a narrow integer");
+    }
+    Location loc = srcOp.getLoc();
+    Type i32 = rewriter.getI32Type();
+    Value lhs = ExtOpTy::create(rewriter, loc, i32, srcOp.getLhs());
+    Value rhs = ExtOpTy::create(rewriter, loc, i32, srcOp.getRhs());
+    Value wide = SrcOpTy::create(rewriter, loc, lhs, rhs);
+    rewriter.replaceOpWithNewOp<arith::TruncIOp>(srcOp, type, wide);
+    return success();
+  }
+};
+
+struct NarrowCmpIOpConversion final : OpConversionPattern<arith::CmpIOp> {
+  using Base::Base;
+  LogicalResult
+  matchAndRewrite(arith::CmpIOp srcOp, OpAdaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto type = dyn_cast<IntegerType>(srcOp.getLhs().getType());
+    if (!type || type.getWidth() >= 32) {
+      return rewriter.notifyMatchFailure(srcOp, "not a narrow integer");
+    }
+    bool isSigned = false;
+    switch (srcOp.getPredicate()) {
+    case arith::CmpIPredicate::slt:
+    case arith::CmpIPredicate::sle:
+    case arith::CmpIPredicate::sgt:
+    case arith::CmpIPredicate::sge:
+      isSigned = true;
+      break;
+    default:
+      break;
+    }
+    Location loc = srcOp.getLoc();
+    Type i32 = rewriter.getI32Type();
+    auto extend = [&rewriter, loc, i32, isSigned](Value value) -> Value {
+      if (isSigned) {
+        return arith::ExtSIOp::create(rewriter, loc, i32, value);
+      }
+      return arith::ExtUIOp::create(rewriter, loc, i32, value);
+    };
+    rewriter.replaceOpWithNewOp<arith::CmpIOp>(srcOp, srcOp.getPredicate(),
+                                               extend(srcOp.getLhs()),
+                                               extend(srcOp.getRhs()));
+    return success();
+  }
+};
+
 template <typename SrcOpTy, typename Dst32OpTy, typename Dst64OpTy>
 struct ShiftArithmeticOpConversion : OpConversionPattern<SrcOpTy> {
   using OpConversionPattern<SrcOpTy>::OpConversionPattern;
@@ -531,26 +589,28 @@ struct ZeroExtendIOpConversion : OpConversionPattern<arith::ExtUIOp> {
   LogicalResult
   matchAndRewrite(arith::ExtUIOp srcOp, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    auto srcType = srcOp.getIn().getType();
+    auto srcType = dyn_cast<IntegerType>(srcOp.getIn().getType());
     auto dstType = getTypeConverter()->convertType(srcOp.getResult().getType());
-    unsigned srcBits = srcType.getIntOrFloatBitWidth();
+    if (!srcType || !dstType || !isa<IntegerType>(dstType)) {
+      return rewriter.notifyMatchFailure(srcOp,
+                                         "unsupported integer extension");
+    }
+    unsigned srcBits = srcType.getWidth();
 
-    // Handle sub-byte integers (i1, i2, i4) that are stored in i32.
-    // The adaptor value is already i32, but we need to mask to the correct
-    // number of bits for proper zero extension semantics.
-    if (llvm::isPowerOf2_32(srcBits) && srcBits < 8) {
-      unsigned mask = (1u << srcBits) - 1;
+    // Other narrow widths share i32 registers but have no dedicated VM cast.
+    if (srcBits < 32 && srcBits != 8 && srcBits != 16) {
+      if (!dstType.isInteger(32) && !dstType.isInteger(64)) {
+        return rewriter.notifyMatchFailure(srcOp, "unsupported extension");
+      }
+      int64_t mask = (int64_t{1} << srcBits) - 1;
       auto maskedValue = rewriter.createOrFold<IREE::VM::AndI32Op>(
           srcOp.getLoc(), rewriter.getI32Type(), adaptor.getIn(),
           rewriter.createOrFold<IREE::VM::ConstI32Op>(srcOp.getLoc(), mask));
       if (dstType.isInteger(32)) {
         rewriter.replaceOp(srcOp, maskedValue);
-      } else if (dstType.isInteger(64)) {
+      } else {
         rewriter.replaceOpWithNewOp<IREE::VM::ExtI32I64UOp>(srcOp, dstType,
                                                             maskedValue);
-      } else {
-        return rewriter.notifyMatchFailure(srcOp,
-                                           "unsupported sub-byte extension");
       }
     } else if (srcType.isInteger(8) && dstType.isInteger(32)) {
       rewriter.replaceOpWithNewOp<IREE::VM::ExtI8I32UOp>(srcOp, dstType,
@@ -579,33 +639,19 @@ struct SignExtendIOpConversion : OpConversionPattern<arith::ExtSIOp> {
   LogicalResult
   matchAndRewrite(arith::ExtSIOp srcOp, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    auto srcType = srcOp.getIn().getType();
+    auto srcType = dyn_cast<IntegerType>(srcOp.getIn().getType());
     auto dstType = getTypeConverter()->convertType(srcOp.getResult().getType());
-    unsigned srcBits = srcType.getIntOrFloatBitWidth();
+    if (!srcType || !dstType || !isa<IntegerType>(dstType)) {
+      return rewriter.notifyMatchFailure(srcOp,
+                                         "unsupported integer extension");
+    }
+    unsigned srcBits = srcType.getWidth();
 
-    // Handle sub-byte integers (i1, i2, i4) with shift-based sign extension.
-    // For i1, we use select for efficiency; for others, shift left then
-    // arithmetic shift right to sign-extend.
-    if (srcBits == 1) {
-      if (dstType.isInteger(32)) {
-        rewriter.replaceOpWithNewOp<IREE::VM::SelectI32Op>(
-            srcOp, dstType, adaptor.getIn(),
-            IREE::VM::ConstI32Op::create(rewriter, srcOp.getLoc(), 0xFFFFFFFFu),
-            IREE::VM::ConstI32ZeroOp::create(rewriter, srcOp.getLoc()));
-      } else if (dstType.isInteger(64)) {
-        rewriter.replaceOpWithNewOp<IREE::VM::SelectI64Op>(
-            srcOp, dstType, adaptor.getIn(),
-            IREE::VM::ConstI64Op::create(rewriter, srcOp.getLoc(),
-                                         0xFFFFFFFFFFFFFFFFull),
-            IREE::VM::ConstI64ZeroOp::create(rewriter, srcOp.getLoc()));
-      } else {
-        return rewriter.notifyMatchFailure(srcOp,
-                                           "unsupported i1 sign extension");
-      }
-    } else if (llvm::isPowerOf2_32(srcBits) && srcBits < 8) {
+    // Isolate the original sign bit even if arithmetic left nonzero high
+    // bits in the register. This also handles carried i1 values correctly.
+    if (srcBits < 32 && srcBits != 8 && srcBits != 16) {
       if (!dstType.isInteger(32) && !dstType.isInteger(64)) {
-        return rewriter.notifyMatchFailure(srcOp,
-                                           "unsupported sub-byte sign ext");
+        return rewriter.notifyMatchFailure(srcOp, "unsupported sign extension");
       }
       // Sign extend by shifting left then arithmetic right.
       // This puts the sign bit in the MSB, then propagates it.
@@ -648,10 +694,16 @@ struct TruncateIOpConversion : OpConversionPattern<arith::TruncIOp> {
   LogicalResult
   matchAndRewrite(arith::TruncIOp srcOp, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    auto srcType = srcOp.getIn().getType();
-    auto resultType = srcOp.getResult().getType();
+    auto srcType = dyn_cast<IntegerType>(srcOp.getIn().getType());
+    auto resultType = dyn_cast<IntegerType>(srcOp.getResult().getType());
+    if (!srcType || !resultType) {
+      return rewriter.notifyMatchFailure(srcOp, "not a scalar integer cast");
+    }
     auto dstType = getTypeConverter()->convertType(resultType);
-    unsigned resultBits = resultType.getIntOrFloatBitWidth();
+    if (!dstType) {
+      return rewriter.notifyMatchFailure(srcOp, "unsupported integer width");
+    }
+    unsigned resultBits = resultType.getWidth();
 
     // Handle sub-byte results (i1, i2, i4) by masking.
     // These are all represented as i32 in VM.
@@ -683,6 +735,16 @@ struct TruncateIOpConversion : OpConversionPattern<arith::TruncIOp> {
     } else if (srcType.isInteger(64) && resultType.isInteger(32)) {
       rewriter.replaceOpWithNewOp<IREE::VM::TruncI64I32Op>(srcOp, dstType,
                                                            adaptor.getIn());
+    } else if (resultBits < 32) {
+      Value value = adaptor.getIn();
+      if (srcType.isInteger(64)) {
+        value = rewriter.createOrFold<IREE::VM::TruncI64I32Op>(srcOp.getLoc(),
+                                                               dstType, value);
+      }
+      int64_t mask = (int64_t{1} << resultBits) - 1;
+      rewriter.replaceOpWithNewOp<IREE::VM::AndI32Op>(
+          srcOp, dstType, value,
+          rewriter.createOrFold<IREE::VM::ConstI32Op>(srcOp.getLoc(), mask));
     } else {
       return rewriter.notifyMatchFailure(srcOp, "unsupported truncation");
     }
@@ -1101,6 +1163,20 @@ void populateArithToVMPatterns(MLIRContext *context,
   patterns.insert<SIToFPOpConversion, UIToFPOpConversion, FPToSIOpConversion,
                   FPToUIOpConversion, BitcastOpConversion>(typeConverter,
                                                            context);
+
+  // Narrow integer ops that read the high bits, ahead of the 32-bit patterns.
+  patterns.insert<NarrowIntegerOpConversion<arith::DivUIOp, arith::ExtUIOp>,
+                  NarrowIntegerOpConversion<arith::RemUIOp, arith::ExtUIOp>,
+                  NarrowIntegerOpConversion<arith::ShRUIOp, arith::ExtUIOp>,
+                  NarrowIntegerOpConversion<arith::MinUIOp, arith::ExtUIOp>,
+                  NarrowIntegerOpConversion<arith::MaxUIOp, arith::ExtUIOp>,
+                  NarrowIntegerOpConversion<arith::DivSIOp, arith::ExtSIOp>,
+                  NarrowIntegerOpConversion<arith::RemSIOp, arith::ExtSIOp>,
+                  NarrowIntegerOpConversion<arith::ShRSIOp, arith::ExtSIOp>,
+                  NarrowIntegerOpConversion<arith::MinSIOp, arith::ExtSIOp>,
+                  NarrowIntegerOpConversion<arith::MaxSIOp, arith::ExtSIOp>,
+                  NarrowCmpIOpConversion>(typeConverter, context,
+                                          /*benefit=*/2);
 
   // Shift ops.
   patterns

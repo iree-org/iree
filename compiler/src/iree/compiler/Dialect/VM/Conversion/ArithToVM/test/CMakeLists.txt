@@ -21,6 +21,7 @@ iree_lit_test_suite(
     "conversion_ops.mlir"
     "float_truncation.mlir"
     "float_truncation_invalid.mlir"
+    "integer_conversion_invalid.mlir"
     "reject_narrow_float_arithmetic.mlir"
   TOOLS
     FileCheck

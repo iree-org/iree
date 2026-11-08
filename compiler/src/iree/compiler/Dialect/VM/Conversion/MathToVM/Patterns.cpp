@@ -10,6 +10,7 @@
 #include "iree/compiler/Dialect/VM/Conversion/TargetOptions.h"
 #include "iree/compiler/Dialect/VM/Conversion/TypeConverter.h"
 #include "iree/compiler/Dialect/VM/IR/VMOps.h"
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/IR/Attributes.h"
 #include "mlir/IR/Builders.h"
@@ -51,6 +52,84 @@ class UnaryArithmeticOpConversion final : public OpConversionPattern<SrcOpTy> {
     default:
       return rewriter.notifyMatchFailure(srcOp, "unsupported bit width");
     }
+    return success();
+  }
+};
+
+// A narrow integer lives in the low bits of a 32-bit register: count the
+// zero-extended value and discount the leading zeros above its width.
+class NarrowCountLeadingZerosOpConversion final
+    : public OpConversionPattern<math::CountLeadingZerosOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(math::CountLeadingZerosOp srcOp, OpAdaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto type = dyn_cast<IntegerType>(srcOp.getType());
+    if (!type || type.getWidth() >= 32) {
+      return rewriter.notifyMatchFailure(srcOp, "not a narrow integer");
+    }
+    Location loc = srcOp.getLoc();
+    Type i32 = rewriter.getI32Type();
+    Value wide = arith::ExtUIOp::create(rewriter, loc, i32, srcOp.getOperand());
+    Value count = math::CountLeadingZerosOp::create(rewriter, loc, wide);
+    Value extra =
+        arith::ConstantIntOp::create(rewriter, loc, i32, 32 - type.getWidth());
+    Value narrow = arith::SubIOp::create(rewriter, loc, count, extra);
+    rewriter.replaceOpWithNewOp<arith::TruncIOp>(srcOp, type, narrow);
+    return success();
+  }
+};
+
+// The VM has no population count, so this counts the bits of each byte in
+// parallel and sums the bytes with a multiply (Hacker's Delight 5-2).
+class CtPopOpConversion final : public OpConversionPattern<math::CtPopOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(math::CtPopOp srcOp, OpAdaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto type = dyn_cast<IntegerType>(srcOp.getType());
+    if (!type || (type.getWidth() > 32 && type.getWidth() != 64)) {
+      return rewriter.notifyMatchFailure(srcOp, "not a scalar integer");
+    }
+    Location loc = srcOp.getLoc();
+    unsigned wordWidth = type.getWidth() <= 32 ? 32 : 64;
+    Type wordType = rewriter.getIntegerType(wordWidth);
+    Value x = srcOp.getOperand();
+    if (type.getWidth() < wordWidth) {
+      x = arith::ExtUIOp::create(rewriter, loc, wordType, x);
+    }
+    auto buildConstant = [&rewriter, loc, wordType](uint64_t value) -> Value {
+      return arith::ConstantIntOp::create(rewriter, loc, wordType,
+                                          static_cast<int64_t>(value));
+    };
+    auto buildLogicalShiftRight = [&rewriter, loc, &buildConstant](
+                                      Value value, unsigned amount) -> Value {
+      return arith::ShRUIOp::create(rewriter, loc, value,
+                                    buildConstant(amount));
+    };
+    auto buildMaskedValue =
+        [&rewriter, loc, &buildConstant](Value value, uint64_t mask) -> Value {
+      return arith::AndIOp::create(rewriter, loc, value, buildConstant(mask));
+    };
+    x = arith::SubIOp::create(
+        rewriter, loc, x,
+        buildMaskedValue(buildLogicalShiftRight(x, 1), 0x5555555555555555ull));
+    x = arith::AddIOp::create(
+        rewriter, loc, buildMaskedValue(x, 0x3333333333333333ull),
+        buildMaskedValue(buildLogicalShiftRight(x, 2), 0x3333333333333333ull));
+    x = buildMaskedValue(
+        arith::AddIOp::create(rewriter, loc, x, buildLogicalShiftRight(x, 4)),
+        0x0F0F0F0F0F0F0F0Full);
+    x = buildLogicalShiftRight(
+        arith::MulIOp::create(rewriter, loc, x,
+                              buildConstant(0x0101010101010101ull)),
+        wordWidth - 8);
+    if (type.getWidth() < wordWidth) {
+      x = arith::TruncIOp::create(rewriter, loc, type, x);
+    }
+    rewriter.replaceOp(srcOp, x);
     return success();
   }
 };
@@ -129,6 +208,9 @@ class TernaryArithmeticOpConversion final
 void populateMathToVMPatterns(MLIRContext *context,
                               TypeConverter &typeConverter,
                               RewritePatternSet &patterns) {
+  patterns.insert<NarrowCountLeadingZerosOpConversion>(typeConverter, context,
+                                                       /*benefit=*/2);
+  patterns.insert<CtPopOpConversion>(typeConverter, context);
   patterns.insert<
       UnaryArithmeticOpConversion<math::AbsIOp, IREE::VM::AbsI32Op,
                                   IREE::VM::AbsI64Op>,

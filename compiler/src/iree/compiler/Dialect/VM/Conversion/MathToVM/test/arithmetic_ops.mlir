@@ -107,3 +107,74 @@ func.func @arithmetic_f32_i64(%arg0: f32, %arg1: i64) -> f32 {
 
   return %0 : f32
 }
+
+// -----
+
+// A narrow count of leading zeros discounts the zeros above its width.
+// CHECK-LABEL: @ctlz_i8
+// CHECK-SAME: %[[ARG:[a-zA-Z0-9$._-]+]]
+func.func @ctlz_i8(%arg0: i8) -> i8 {
+  // CHECK: %[[WIDE:.+]] = vm.ext.i8.i32.u %[[ARG]]
+  // CHECK: %[[COUNT:.+]] = vm.ctlz.i32 %[[WIDE]]
+  // CHECK: %[[EXTRA:.+]] = vm.const.i32 24
+  // CHECK: %[[NARROW:.+]] = vm.sub.i32 %[[COUNT]], %[[EXTRA]]
+  // CHECK: vm.trunc.i32.i8 %[[NARROW]]
+  %0 = math.ctlz %arg0 : i8
+  return %0 : i8
+}
+
+// -----
+
+// The VM has no population count; the bits of each byte are counted in
+// parallel and the bytes summed by a multiply.
+// CHECK-LABEL: @ctpop_i16
+// CHECK-SAME: %[[ARG:[a-zA-Z0-9$._-]+]]
+func.func @ctpop_i16(%arg0: i16) -> i16 {
+  // CHECK: %[[WIDE:.+]] = vm.ext.i16.i32.u %[[ARG]]
+  // CHECK: vm.const.i32 1431655765
+  // CHECK: vm.const.i32 858993459
+  // CHECK: vm.const.i32 252645135
+  // CHECK: %[[SUM:.+]] = vm.mul.i32 %{{.+}}, %{{.+}}
+  // CHECK: %[[TOP:.+]] = vm.const.i32 24
+  // CHECK: %[[COUNT:.+]] = vm.shr.i32.u %[[SUM]], %[[TOP]]
+  // CHECK: vm.trunc.i32.i16 %[[COUNT]]
+  %0 = math.ctpop %arg0 : i16
+  return %0 : i16
+}
+
+// -----
+
+// CHECK-LABEL: @ctpop_i64
+func.func @ctpop_i64(%arg0: i64) -> i64 {
+  // CHECK: vm.const.i64 6148914691236517205
+  // CHECK: %[[SUM:.+]] = vm.mul.i64
+  // CHECK: %[[TOP:.+]] = vm.const.i32 56
+  // CHECK: vm.shr.i64.u %[[SUM]], %[[TOP]]
+  %0 = math.ctpop %arg0 : i64
+  return %0 : i64
+}
+
+// -----
+
+// CHECK-LABEL: @ctlz_i1
+func.func @ctlz_i1(%a: i1) -> i1 {
+  // CHECK: vm.and.i32
+  // CHECK: vm.ctlz.i32
+  // CHECK: vm.const.i32 31
+  // CHECK: vm.sub.i32
+  %count = math.ctlz %a : i1
+  return %count : i1
+}
+
+// -----
+
+// CHECK-LABEL: @ctpop_i7
+func.func @ctpop_i7(%a: i7) -> i7 {
+  // CHECK: %[[MASK:.+]] = vm.const.i32 127
+  // CHECK: vm.and.i32 %{{.+}}, %[[MASK]]
+  // CHECK: vm.mul.i32
+  // CHECK: vm.shr.i32.u
+  // CHECK: vm.and.i32 %{{.+}}, %[[MASK]]
+  %count = math.ctpop %a : i7
+  return %count : i7
+}

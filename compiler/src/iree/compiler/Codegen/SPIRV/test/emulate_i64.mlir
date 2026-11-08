@@ -163,6 +163,120 @@ func.func @no_emulation() attributes {hal.executable.target = #executable_target
 
 // -----
 
+#executable_target_vulkan_spirv_fb = #hal.executable.target<"vulkan-spirv", "vulkan-spirv-fb", {
+  iree_codegen.target_info = #iree_gpu.target<arch = "", features = "spirv:v1.6,cap:Shader", wgp = <
+    compute = fp32|int32, storage = b32, subgroup = none,
+    subgroup_size_choices = [32], max_workgroup_sizes = [1024, 1024, 1024],
+    max_thread_count_per_workgroup = 1024, max_workgroup_memory_bytes = 65536,
+    max_workgroup_counts = [65535, 65535, 65535]>>
+}>
+#pipeline_layout = #hal.pipeline.layout<bindings = [
+  #hal.pipeline.binding<storage_buffer>,
+  #hal.pipeline.binding<storage_buffer>
+]>
+// Dispatch entry points carry i64 values through buffers, not their signatures.
+// CHECK-LABEL: func.func @population_count_i64()
+// CHECK: %[[INPUT:.+]] = memref.load {{.*}} : memref<1xvector<2xi32>, #spirv.storage_class<StorageBuffer>>
+// CHECK-DAG: %[[LOW:.+]] = vector.extract %[[INPUT]][0]
+// CHECK-DAG: %[[HIGH:.+]] = vector.extract %[[INPUT]][1]
+// CHECK: %[[LOW_COUNT:.+]] = math.ctpop %[[LOW]] : i32
+// CHECK: %[[HIGH_COUNT:.+]] = math.ctpop %[[HIGH]] : i32
+// CHECK: arith.addi %[[LOW_COUNT]], %[[HIGH_COUNT]] : i32
+// CHECK-NOT: math.ctpop {{.*}} : i64
+func.func @population_count_i64() attributes {hal.executable.target = #executable_target_vulkan_spirv_fb} {
+  %zero = arith.constant 0 : index
+  %in = hal.interface.binding.subspan layout(#pipeline_layout) binding(0) : memref<1xi64, #spirv.storage_class<StorageBuffer>>
+  %out = hal.interface.binding.subspan layout(#pipeline_layout) binding(1) : memref<1xi64, #spirv.storage_class<StorageBuffer>>
+  %value = memref.load %in[%zero] : memref<1xi64, #spirv.storage_class<StorageBuffer>>
+  %count = math.ctpop %value : i64
+  memref.store %count, %out[%zero] : memref<1xi64, #spirv.storage_class<StorageBuffer>>
+  return
+}
+
+// Integer range narrowing can truncate the signed remainder before the
+// comparison. Both positive and negative odd exponents still compare nonzero.
+// CHECK-LABEL: func.func @power_exponent_parity_i64()
+// CHECK: arith.andi
+// CHECK-NOT: arith.remsi
+// CHECK: arith.cmpi eq, {{.*}} : i32
+// CHECK: memref.store
+func.func @power_exponent_parity_i64() attributes {hal.executable.target = #executable_target_vulkan_spirv_fb} {
+  %index = arith.constant 0 : index
+  %two = arith.constant 2 : i64
+  %zero = arith.constant 0 : i32
+  %in = hal.interface.binding.subspan layout(#pipeline_layout) binding(0) : memref<1xi64, #spirv.storage_class<StorageBuffer>>
+  %out = hal.interface.binding.subspan layout(#pipeline_layout) binding(1) : memref<1xi32, #spirv.storage_class<StorageBuffer>>
+  %value = memref.load %in[%index] : memref<1xi64, #spirv.storage_class<StorageBuffer>>
+  %remainder = arith.remsi %value, %two : i64
+  %narrow = arith.trunci %remainder : i64 to i32
+  %even = arith.cmpi eq, %narrow, %zero : i32
+  %result = arith.extui %even : i1 to i32
+  memref.store %result, %out[%index] : memref<1xi32, #spirv.storage_class<StorageBuffer>>
+  return
+}
+
+// CHECK-LABEL: func.func @zero_shift_i64()
+// CHECK: %[[INPUT:.+]] = memref.load {{.*}} : memref<1xvector<2xi32>, #spirv.storage_class<StorageBuffer>>
+// CHECK-NOT: arith.shli
+// CHECK: memref.store %[[INPUT]],
+func.func @zero_shift_i64() attributes {hal.executable.target = #executable_target_vulkan_spirv_fb} {
+  %index = arith.constant 0 : index
+  %in = hal.interface.binding.subspan layout(#pipeline_layout) binding(0) : memref<1xi64, #spirv.storage_class<StorageBuffer>>
+  %out = hal.interface.binding.subspan layout(#pipeline_layout) binding(1) : memref<1xi64, #spirv.storage_class<StorageBuffer>>
+  %value = memref.load %in[%index] : memref<1xi64, #spirv.storage_class<StorageBuffer>>
+  %zero = arith.constant 0 : i64
+  %result = arith.shli %value, %zero : i64
+  memref.store %result, %out[%index] : memref<1xi64, #spirv.storage_class<StorageBuffer>>
+  return
+}
+
+// CHECK-LABEL: func.func @dynamic_shift_i64()
+// CHECK: %[[INPUT:.+]] = memref.load
+// CHECK: %[[AMOUNT:.+]] = memref.load
+// CHECK-DAG: %[[AMOUNT_LOW:.+]] = vector.extract %[[AMOUNT]][0]
+// CHECK-DAG: %[[AMOUNT_HIGH:.+]] = vector.extract %[[AMOUNT]][1]
+// CHECK: %[[LOW_ZERO:.+]] = arith.cmpi eq, %[[AMOUNT_LOW]], %{{.+}} : i32
+// CHECK: %[[HIGH_ZERO:.+]] = arith.cmpi eq, %[[AMOUNT_HIGH]], %{{.+}} : i32
+// CHECK: %[[IS_ZERO:.+]] = arith.andi %[[LOW_ZERO]], %[[HIGH_ZERO]] : i1
+// CHECK: arith.select %[[IS_ZERO]], %{{.+}}, %{{.+}} : i32
+// CHECK: arith.ori
+// CHECK-DAG: %[[INPUT_LOW:.+]] = vector.extract %[[INPUT]][0]
+// CHECK-DAG: %[[INPUT_HIGH:.+]] = vector.extract %[[INPUT]][1]
+// CHECK: %[[RESULT_LOW:.+]] = arith.select %[[IS_ZERO]], %[[INPUT_LOW]], %{{.+}} : i32
+// CHECK: %[[RESULT_HIGH:.+]] = arith.select %[[IS_ZERO]], %[[INPUT_HIGH]], %{{.+}} : i32
+// CHECK: %[[RESULT:.+]] = vector.from_elements %[[RESULT_LOW]], %[[RESULT_HIGH]] : vector<2xi32>
+// CHECK: memref.store %[[RESULT]],
+func.func @dynamic_shift_i64() attributes {hal.executable.target = #executable_target_vulkan_spirv_fb} {
+  %zero = arith.constant 0 : index
+  %in = hal.interface.binding.subspan layout(#pipeline_layout) binding(0) : memref<1xi64, #spirv.storage_class<StorageBuffer>>
+  %out = hal.interface.binding.subspan layout(#pipeline_layout) binding(1) : memref<1xi64, #spirv.storage_class<StorageBuffer>>
+  %value = memref.load %in[%zero] : memref<1xi64, #spirv.storage_class<StorageBuffer>>
+  %amount = memref.load %out[%zero] : memref<1xi64, #spirv.storage_class<StorageBuffer>>
+  %result = arith.shrui %value, %amount : i64
+  memref.store %result, %out[%zero] : memref<1xi64, #spirv.storage_class<StorageBuffer>>
+  return
+}
+
+// -----
+
+#executable_target_vulkan_spirv_fb = #hal.executable.target<"vulkan-spirv", "vulkan-spirv-fb", {
+  iree_codegen.target_info = #iree_gpu.target<arch = "", features = "spirv:v1.6,cap:Shader", wgp = <
+    compute = fp32|int64|int32, storage = b32, subgroup = none,
+    subgroup_size_choices = [32], max_workgroup_sizes = [1024, 1024, 1024],
+    max_thread_count_per_workgroup = 1024, max_workgroup_memory_bytes = 65536,
+    max_workgroup_counts = [65535, 65535, 65535]>>
+}>
+// A native target retains its math and integer operations.
+// CHECK-LABEL: func.func @native_population_count_i64(
+// CHECK-SAME: %[[INPUT:[^:]+]]: i64
+// CHECK: math.ctpop %[[INPUT]] : i64
+func.func @native_population_count_i64(%value: i64) -> i64 attributes {hal.executable.target = #executable_target_vulkan_spirv_fb} {
+  %count = math.ctpop %value : i64
+  return %count : i64
+}
+
+// -----
+
 #pipeline_layout = #hal.pipeline.layout<bindings = [
   #hal.pipeline.binding<storage_buffer>,
   #hal.pipeline.binding<storage_buffer>,
