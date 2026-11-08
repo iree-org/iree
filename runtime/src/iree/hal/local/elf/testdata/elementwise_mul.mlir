@@ -1,7 +1,5 @@
 // An elementwise multiply of two 4xf32 values:
 //   %dst = arith.mulf %lhs, %rhs : tensor<4xf32>
-// This program could be that simple however this example demonstrates how to
-// perform workgroup-level tiling.
 //
 // Can be run with:
 // iree/hal/local/executable_library_benchmark \
@@ -47,28 +45,19 @@ hal.executable.source public @ex {
       %lhs = hal.interface.binding.subspan layout(#pipeline_layout) binding(0) alignment(32) : !iree_tensor_ext.dispatch.tensor<readonly:tensor<4xf32>>
       %rhs = hal.interface.binding.subspan layout(#pipeline_layout) binding(1) alignment(32) : !iree_tensor_ext.dispatch.tensor<readonly:tensor<4xf32>>
       %dst = hal.interface.binding.subspan layout(#pipeline_layout) binding(2) alignment(32) : !iree_tensor_ext.dispatch.tensor<writeonly:tensor<4xf32>>
-      %workgroup_size_x = hal.interface.workgroup.size[0] : index
-      %workgroup_id_x = hal.interface.workgroup.id[0] : index
-      %workgroup_count_x = hal.interface.workgroup.count[0] : index
-      %base_i = affine.apply affine_map<()[s0, s1] -> (s0 * s1)>()[%workgroup_id_x, %workgroup_size_x]
-      %step_i = affine.apply affine_map<()[s0, s1] -> (s0 * s1)>()[%workgroup_count_x, %workgroup_size_x]
-      %end_i = arith.constant 4 : index
-      scf.for %i = %base_i to %end_i step %step_i {
-        %remaining = affine.min affine_map<(d0)[s0] -> (s0, -d0 + 4)>(%i)[%workgroup_size_x]
-        %lhs_tile = iree_tensor_ext.dispatch.tensor.load %lhs, offsets = [%i], sizes = [%remaining], strides = [1] : !iree_tensor_ext.dispatch.tensor<readonly:tensor<4xf32>> -> tensor<?xf32>
-        %rhs_tile = iree_tensor_ext.dispatch.tensor.load %rhs, offsets = [%i], sizes = [%remaining], strides = [1] : !iree_tensor_ext.dispatch.tensor<readonly:tensor<4xf32>> -> tensor<?xf32>
-        %dst_init = tensor.empty(%remaining) : tensor<?xf32>
-        %dst_tile = linalg.generic {
-          indexing_maps = [affine_map<(d0) -> (d0)>, affine_map<(d0) -> (d0)>, affine_map<(d0) -> (d0)>],
-          iterator_types = ["parallel"]
-        } ins(%lhs_tile, %rhs_tile : tensor<?xf32>, tensor<?xf32>)
-          outs(%dst_init : tensor<?xf32>) {
-          ^bb0(%lhs_value: f32, %rhs_value: f32, %init_value: f32):
-            %dst_value = arith.mulf %lhs_value, %rhs_value : f32
-            linalg.yield %dst_value : f32
-          } -> tensor<?xf32>
-        iree_tensor_ext.dispatch.tensor.store %dst_tile, %dst, offsets = [%i], sizes = [%remaining], strides = [1] : tensor<?xf32> -> !iree_tensor_ext.dispatch.tensor<writeonly:tensor<4xf32>>
-      }
+      %lhs_value = iree_tensor_ext.dispatch.tensor.load %lhs, offsets = [0], sizes = [4], strides = [1] : !iree_tensor_ext.dispatch.tensor<readonly:tensor<4xf32>> -> tensor<4xf32>
+      %rhs_value = iree_tensor_ext.dispatch.tensor.load %rhs, offsets = [0], sizes = [4], strides = [1] : !iree_tensor_ext.dispatch.tensor<readonly:tensor<4xf32>> -> tensor<4xf32>
+      %dst_init = tensor.empty() : tensor<4xf32>
+      %dst_value = linalg.generic {
+        indexing_maps = [affine_map<(d0) -> (d0)>, affine_map<(d0) -> (d0)>, affine_map<(d0) -> (d0)>],
+        iterator_types = ["parallel"]
+      } ins(%lhs_value, %rhs_value : tensor<4xf32>, tensor<4xf32>)
+        outs(%dst_init : tensor<4xf32>) {
+        ^bb0(%lhs_element: f32, %rhs_element: f32, %init_element: f32):
+          %product = arith.mulf %lhs_element, %rhs_element : f32
+          linalg.yield %product : f32
+        } -> tensor<4xf32>
+      iree_tensor_ext.dispatch.tensor.store %dst_value, %dst, offsets = [0], sizes = [4], strides = [1] : tensor<4xf32> -> !iree_tensor_ext.dispatch.tensor<writeonly:tensor<4xf32>>
       return
     }
   }

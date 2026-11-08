@@ -83,7 +83,8 @@ static iree_status_t run_test() {
   }
 
   const iree_hal_executable_library_header_t* header = *library.header;
-  if (header->version != IREE_HAL_EXECUTABLE_LIBRARY_VERSION_LATEST) {
+  if (header->version < IREE_HAL_EXECUTABLE_LIBRARY_VERSION_OLDEST ||
+      header->version > IREE_HAL_EXECUTABLE_LIBRARY_VERSION_LATEST) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "library version error");
   }
@@ -99,9 +100,10 @@ static iree_status_t run_test() {
   }
 
   // ret0 = arg0 * arg1
-  float arg0[4] = {1.0f, 2.0f, 3.0f, 4.0f};
-  float arg1[4] = {100.0f, 200.0f, 300.0f, 400.0f};
-  float ret0[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+  // Match the executable source's binding alignment.
+  iree_alignas(32) float arg0[4] = {1.0f, 2.0f, 3.0f, 4.0f};
+  iree_alignas(32) float arg1[4] = {100.0f, 200.0f, 300.0f, 400.0f};
+  iree_alignas(32) float ret0[4] = {0.0f, 0.0f, 0.0f, 0.0f};
   const float expected[4] = {100.0f, 400.0f, 900.0f, 1600.0f};
 
   size_t binding_lengths[3] = {
@@ -122,7 +124,7 @@ static iree_status_t run_test() {
       .workgroup_count_y = 1,
       .workgroup_count_z = 1,
       .max_concurrency = 1,
-      .binding_count = 1,
+      .binding_count = IREE_ARRAYSIZE(binding_ptrs),
       .binding_lengths = binding_lengths,
       .binding_ptrs = binding_ptrs,
   };
