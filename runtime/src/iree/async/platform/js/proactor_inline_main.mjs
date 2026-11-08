@@ -82,7 +82,7 @@ context.exports = instance.exports;
 // Run the wasm program. WASI.start() calls _start() on the instance.
 let exitStatus = 0;
 try {
-  wasi.start(instance);
+  exitStatus = wasi.start(instance);
 } catch (error) {
   // WASI proc_exit throws to unwind the wasm call stack. process.exitCode
   // is already set by the WASI runtime. If it was not set, this is a

@@ -10,8 +10,8 @@
 // under the worker test runner, timers fire via setTimeout on the event host
 // thread and completions are delivered through a SharedArrayBuffer ring.
 //
-// Currently supports NOP and timer operations. Socket, event, and notification
-// operations return UNAVAILABLE.
+// Supports NOP, timer, local notification and semaphore operations. Socket
+// operations remain unavailable.
 
 #include "iree/async/cts/util/registry.h"
 #include "iree/async/platform/js/proactor.h"

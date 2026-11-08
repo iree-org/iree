@@ -49,6 +49,9 @@ enum iree_async_js_operation_internal_flags_e {
 };
 
 // JS proactor state. Single-threaded — no synchronization needed.
+typedef struct iree_async_js_semaphore_tracker_t
+    iree_async_js_semaphore_tracker_t;
+
 typedef struct iree_async_proactor_js_t {
   // Must be first for safe casting.
   iree_async_proactor_t base;
@@ -66,6 +69,14 @@ typedef struct iree_async_proactor_js_t {
   // completion. Signaling only moves satisfied waits to the ready queue;
   // callbacks run during poll, after the pending list is no longer traversed.
   iree_async_operation_t* notification_waits;
+
+  // Semaphore operations whose outcome is known, completed during poll with
+  // their status. Singly-linked through the tracker.
+  iree_async_js_semaphore_tracker_t* semaphore_head;
+  iree_async_js_semaphore_tracker_t* semaphore_tail;
+  // Semaphore operations submitted and not yet completed, queued or waiting
+  // on their timepoints.
+  iree_host_size_t semaphore_tracker_count;
 
   // Buffer for ring_drain results. Points into trailing allocation data.
   iree_async_js_completion_entry_t* completion_buffer;
@@ -100,6 +111,11 @@ iree_status_t iree_async_proactor_create_js(
 iree_status_t iree_async_proactor_js_submit_external(
     iree_async_proactor_t* proactor, iree_async_operation_t* operation,
     uint32_t* out_token);
+
+// Returns true when no JS completion, notification wait or semaphore operation
+// is outstanding and no completion waits for the next poll; only then may the
+// proactor be destroyed.
+bool iree_async_proactor_js_is_idle(iree_async_proactor_t* proactor);
 
 #ifdef __cplusplus
 }  // extern "C"

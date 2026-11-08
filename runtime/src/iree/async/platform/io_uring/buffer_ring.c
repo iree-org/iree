@@ -78,11 +78,22 @@ iree_status_t iree_io_uring_buffer_ring_allocate(
                             buffer_count, IREE_IO_URING_MAX_PBUF_RING_ENTRIES);
   }
 
-  // Determine page alignment.
+  // Determine page alignment. The kernel needs the ring on a page boundary.
+  const iree_host_size_t normal_page_size =
+      iree_memory_query_info().normal_page_size;
   iree_host_size_t page_alignment = options.page_alignment;
   if (page_alignment == 0) {
-    iree_memory_info_t memory_info = iree_memory_query_info();
-    page_alignment = memory_info.normal_page_size;
+    page_alignment = normal_page_size;
+  }
+  if (!iree_host_size_is_power_of_two(page_alignment) ||
+      page_alignment < normal_page_size ||
+      !iree_host_size_has_alignment(page_alignment, normal_page_size)) {
+    IREE_TRACE_ZONE_END(z0);
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "page_alignment %" PRIhsz
+                            " must be a power of two multiple of the %" PRIhsz
+                            "-byte page size",
+                            page_alignment, normal_page_size);
   }
 
   // Calculate kernel ring memory size with overflow checking.
@@ -124,6 +135,14 @@ iree_status_t iree_io_uring_buffer_ring_allocate(
 #endif
   }
 
+  if (iree_status_is_ok(status) &&
+      !iree_host_size_has_alignment(
+          (iree_host_size_t)(uintptr_t)ring->kernel_ring, normal_page_size)) {
+    status = iree_make_status(IREE_STATUS_INTERNAL,
+                              "aligned allocation returned a ring that is not "
+                              "page aligned");
+  }
+
   // Register the buffer ring with the kernel.
   if (iree_status_is_ok(status)) {
     iree_io_uring_buf_reg_t reg = {0};
@@ -139,9 +158,19 @@ iree_status_t iree_io_uring_buffer_ring_allocate(
 
     if (ret < 0) {
       int err = errno;
-      status = iree_make_status(iree_status_code_from_errno(err),
-                                "IORING_REGISTER_PBUF_RING failed: %s",
-                                strerror(err));
+      if (err == EINVAL) {
+        // The request was validated above, so this is the kernel declining it.
+        status = iree_make_status(
+            IREE_STATUS_UNAVAILABLE,
+            "provided buffer ring registration unavailable for this io_uring "
+            "instance: kernel rejected validated IORING_REGISTER_PBUF_RING "
+            "request for %" PRIhsz " entries in group %u (EINVAL)",
+            buffer_count, (unsigned)options.group_id);
+      } else {
+        status = iree_make_status(iree_status_code_from_errno(err),
+                                  "IORING_REGISTER_PBUF_RING failed: %s",
+                                  strerror(err));
+      }
     }
   }
 

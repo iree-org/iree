@@ -29,9 +29,11 @@
 
 load(
     "//build_tools/bazel:build_defs.oss.bzl",
+    "iree_runtime_cc_binary",
     "iree_runtime_cc_library",
     "iree_runtime_cc_test",
 )
+load("//build_tools/bazel:iree_cc_test.bzl", "iree_cc_test")
 
 package(
     default_visibility = ["//visibility:public"],
@@ -139,4 +141,28 @@ iree_runtime_cc_test(
     deps = _CTS_INLINE_DEPS + [
         "//runtime/src/iree/async/cts/core:nop_test",
     ],
+)
+
+# iree_cc_test bundles the wasm with its JS entry point.
+iree_runtime_cc_binary(
+    name = "inline_semaphore_async_tests_bin",
+    testonly = True,
+    srcs = ["//runtime/src/iree/async/cts/util:test_main.cc"],
+    tags = ["skip-bazel_to_cmake"],
+    target_compatible_with = _WASM_ONLY,
+    deps = _CTS_INLINE_DEPS + [
+        "//runtime/src/iree/async/cts/sync:semaphore_async_test",
+    ],
+)
+
+iree_cc_test(
+    name = "inline_semaphore_async_tests",
+    # Inline wasm has no threads to signal from.
+    args = ["--gtest_filter=-*WaitSinglePending*:*WaitSemaphoreFailed/*"],
+    binary = ":inline_semaphore_async_tests_bin",
+    cc_deps = _CTS_INLINE_DEPS + [
+        "//runtime/src/iree/async/cts/sync:semaphore_async_test",
+    ],
+    tags = ["skip-bazel_to_cmake"],
+    target_compatible_with = _WASM_ONLY,
 )

@@ -10,7 +10,9 @@
 
 #include "iree/async/notification.h"
 #include "iree/async/operations/scheduling.h"
+#include "iree/async/operations/semaphore.h"
 #include "iree/async/proactor.h"
+#include "iree/async/semaphore.h"
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
 
@@ -422,6 +424,36 @@ TEST_F(JsProactorTest, SubmitNop) {
                                           &poll_completed));
   EXPECT_EQ(completed_count, 1);
   EXPECT_EQ(poll_completed, 1);
+}
+
+// A wait on an unsignalled semaphore keeps the proactor busy until it
+// completes.
+TEST_F(JsProactorTest, PendingSemaphoreWaitIsNotIdle) {
+  iree_async_semaphore_t* semaphore = NULL;
+  IREE_ASSERT_OK(iree_async_semaphore_create(
+      proactor_, /*initial_value=*/0,
+      /*frontier_capacity=*/0, iree_allocator_system(), &semaphore));
+  int completed_count = 0;
+  uint64_t value = 1;
+  iree_async_semaphore_wait_operation_t wait;
+  memset(&wait, 0, sizeof(wait));
+  wait.base.type = IREE_ASYNC_OPERATION_TYPE_SEMAPHORE_WAIT;
+  wait.base.completion_fn = CountingCallback;
+  wait.base.user_data = &completed_count;
+  wait.semaphores = &semaphore;
+  wait.values = &value;
+  wait.count = 1;
+  wait.mode = IREE_ASYNC_WAIT_MODE_ALL;
+  IREE_ASSERT_OK(iree_async_proactor_submit_one(proactor_, &wait.base));
+  EXPECT_FALSE(iree_async_proactor_js_is_idle(proactor_));
+
+  IREE_ASSERT_OK(iree_async_semaphore_signal(semaphore, 1, /*frontier=*/NULL));
+  iree_host_size_t poll_completed = 0;
+  IREE_ASSERT_OK(iree_async_proactor_poll(proactor_, iree_make_timeout_ms(0),
+                                          &poll_completed));
+  EXPECT_EQ(completed_count, 1);
+  EXPECT_TRUE(iree_async_proactor_js_is_idle(proactor_));
+  iree_async_semaphore_release(semaphore);
 }
 
 TEST_F(JsProactorTest, SubmitMultipleNops) {

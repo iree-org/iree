@@ -119,9 +119,11 @@ iree_io_uring_buffer_ring_options_default(void) {
 // IORING_REGISTER_PBUF_RING, and populates all buffer entries as initially
 // available.
 //
-// Returns IREE_STATUS_INVALID_ARGUMENT if buffer_count is not a power of 2.
-// Returns IREE_STATUS_UNAVAILABLE if PBUF_RING is not supported (kernel
-// < 5.19).
+// Returns IREE_STATUS_INVALID_ARGUMENT if buffer_count is not a power of 2 or
+// page_alignment is not a power-of-two multiple of the page size.
+// Returns IREE_STATUS_UNAVAILABLE if the kernel rejects the validated
+// registration with EINVAL, as kernels before 5.19 do and some later ones do.
+// MULTISHOT capability does not guarantee this registration succeeds.
 iree_status_t iree_io_uring_buffer_ring_allocate(
     int ring_fd, iree_io_uring_buffer_ring_options_t options,
     iree_allocator_t allocator, iree_io_uring_buffer_ring_t** out_ring);

@@ -100,6 +100,42 @@ TEST_P(SemaphoreAsyncTest, SignalSingle) {
   iree_async_semaphore_release(semaphore);
 }
 
+// Cancelling a submitted signal leaves it signalled and successful: the
+// semaphores advanced at submit.
+TEST_P(SemaphoreAsyncTest, SignalCancelledAfterSubmitSucceeds) {
+  iree_async_semaphore_t* semaphore = nullptr;
+  IREE_ASSERT_OK(iree_async_semaphore_create(
+      proactor_,
+      /*initial_value=*/3, IREE_ASYNC_SEMAPHORE_DEFAULT_FRONTIER_CAPACITY,
+      iree_allocator_system(), &semaphore));
+
+  iree_async_semaphore_t* semaphore_ptr = semaphore;
+  uint64_t target_value = 7;
+
+  CompletionTracker tracker;
+  iree_async_semaphore_signal_operation_t signal_op;
+  memset(&signal_op, 0, sizeof(signal_op));
+  signal_op.base.type = IREE_ASYNC_OPERATION_TYPE_SEMAPHORE_SIGNAL;
+  signal_op.base.completion_fn = CompletionTracker::Callback;
+  signal_op.base.user_data = &tracker;
+  signal_op.semaphores = &semaphore_ptr;
+  signal_op.values = &target_value;
+  signal_op.count = 1;
+  signal_op.frontier = NULL;
+
+  IREE_ASSERT_OK(iree_async_proactor_submit_one(proactor_, &signal_op.base));
+  IREE_ASSERT_OK(iree_async_proactor_cancel(proactor_, &signal_op.base));
+
+  PollUntil(/*min_completions=*/1,
+            /*total_budget=*/iree_make_duration_ms(5000));
+
+  EXPECT_EQ(tracker.call_count, 1);
+  IREE_EXPECT_OK(tracker.ConsumeStatus());
+  EXPECT_EQ(iree_async_semaphore_query(semaphore), 7u);
+
+  iree_async_semaphore_release(semaphore);
+}
+
 // Signal operation with multiple semaphores, all advance.
 TEST_P(SemaphoreAsyncTest, SignalMultiple) {
   iree_async_semaphore_t* sem1 = nullptr;

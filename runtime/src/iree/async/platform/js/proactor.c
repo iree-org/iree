@@ -10,8 +10,10 @@
 
 #include "iree/async/notification.h"
 #include "iree/async/operations/scheduling.h"
+#include "iree/async/operations/semaphore.h"
 #include "iree/async/platform/js/imports.h"
 #include "iree/async/platform/js/token_table.h"
+#include "iree/async/semaphore.h"
 #include "iree/async/util/sequence_emulation.h"
 
 // Forward-declare the vtable (defined at bottom of file).
@@ -177,6 +179,185 @@ static void iree_async_proactor_js_complete(
 }
 
 //===----------------------------------------------------------------------===//
+// Semaphore operations
+//===----------------------------------------------------------------------===//
+
+// Tracks one SEMAPHORE_WAIT or SEMAPHORE_SIGNAL until poll completes it. A wait
+// owns one timepoint per semaphore; a signal owns none. Everything runs on the
+// one wasm thread, so no field needs atomics.
+struct iree_async_js_semaphore_tracker_t {
+  iree_async_js_semaphore_tracker_t* next;
+  iree_async_proactor_js_t* proactor;
+  iree_async_operation_t* operation;
+  iree_allocator_t allocator;
+  // First failure, cancellation, or OK.
+  iree_status_t status;
+  // ALL mode: timepoints still pending. ANY mode: unused.
+  iree_host_size_t remaining;
+  // Timepoints acquired, and so to cancel before freeing.
+  iree_host_size_t registered_count;
+  bool enqueued;
+  iree_async_semaphore_timepoint_t timepoints[];
+};
+
+// Queues |tracker| for completion on the next poll.
+static void iree_async_proactor_js_semaphore_enqueue(
+    iree_async_js_semaphore_tracker_t* tracker) {
+  if (tracker->enqueued) return;
+  tracker->enqueued = true;
+  iree_async_proactor_js_t* proactor = tracker->proactor;
+  tracker->next = NULL;
+  if (proactor->semaphore_tail) {
+    proactor->semaphore_tail->next = tracker;
+  } else {
+    proactor->semaphore_head = tracker;
+  }
+  proactor->semaphore_tail = tracker;
+  iree_async_js_import_schedule_drain();
+}
+
+static void iree_async_proactor_js_semaphore_record_status(
+    iree_async_js_semaphore_tracker_t* tracker, iree_status_t status) {
+  if (iree_status_is_ok(tracker->status)) {
+    tracker->status = status;
+  } else {
+    iree_status_ignore(status);
+  }
+}
+
+static void iree_async_proactor_js_semaphore_timepoint_fired(
+    void* user_data, iree_async_semaphore_timepoint_t* timepoint,
+    iree_status_t status) {
+  iree_async_js_semaphore_tracker_t* tracker =
+      (iree_async_js_semaphore_tracker_t*)user_data;
+  iree_async_semaphore_wait_operation_t* wait_op =
+      (iree_async_semaphore_wait_operation_t*)tracker->operation;
+  if (!iree_status_is_ok(status)) {
+    iree_async_proactor_js_semaphore_record_status(tracker, status);
+    iree_async_proactor_js_semaphore_enqueue(tracker);
+    return;
+  }
+  if (wait_op->mode == IREE_ASYNC_WAIT_MODE_ANY) {
+    if (!tracker->enqueued) {
+      wait_op->satisfied_index =
+          (iree_host_size_t)(timepoint - tracker->timepoints);
+      iree_async_proactor_js_semaphore_enqueue(tracker);
+    }
+  } else if (--tracker->remaining == 0) {
+    iree_async_proactor_js_semaphore_enqueue(tracker);
+  }
+}
+
+static iree_status_t iree_async_proactor_js_semaphore_tracker_allocate(
+    iree_async_proactor_js_t* proactor, iree_async_operation_t* operation,
+    iree_host_size_t timepoint_count,
+    iree_async_js_semaphore_tracker_t** out_tracker) {
+  iree_host_size_t total_size = 0;
+  IREE_RETURN_IF_ERROR(IREE_STRUCT_LAYOUT(
+      sizeof(iree_async_js_semaphore_tracker_t), &total_size,
+      IREE_STRUCT_FIELD_FAM(timepoint_count,
+                            iree_async_semaphore_timepoint_t)));
+  iree_allocator_t allocator = proactor->base.allocator;
+  iree_async_js_semaphore_tracker_t* tracker = NULL;
+  IREE_RETURN_IF_ERROR(
+      iree_allocator_malloc(allocator, total_size, (void**)&tracker));
+  memset(tracker, 0, total_size);
+  tracker->proactor = proactor;
+  ++proactor->semaphore_tracker_count;
+  tracker->operation = operation;
+  tracker->allocator = allocator;
+  tracker->status = iree_ok_status();
+  *out_tracker = tracker;
+  return iree_ok_status();
+}
+
+static iree_status_t iree_async_proactor_js_submit_semaphore_wait(
+    iree_async_proactor_js_t* proactor,
+    iree_async_semaphore_wait_operation_t* wait_op) {
+  iree_async_js_semaphore_tracker_t* tracker = NULL;
+  IREE_RETURN_IF_ERROR(iree_async_proactor_js_semaphore_tracker_allocate(
+      proactor, &wait_op->base, wait_op->count, &tracker));
+  iree_async_operation_retain_resources(&wait_op->base);
+  // The tracker is reachable from the operation for cancellation.
+  wait_op->base.next = (iree_async_operation_t*)tracker;
+  tracker->remaining = wait_op->count;
+  if (wait_op->count == 0) {
+    iree_async_proactor_js_semaphore_enqueue(tracker);
+    return iree_ok_status();
+  }
+  // Timepoints already satisfied or failed fire during acquire.
+  for (iree_host_size_t i = 0; i < wait_op->count && !tracker->enqueued; ++i) {
+    iree_async_semaphore_timepoint_t* timepoint = &tracker->timepoints[i];
+    timepoint->callback = iree_async_proactor_js_semaphore_timepoint_fired;
+    timepoint->user_data = tracker;
+    iree_status_t status = iree_async_semaphore_acquire_timepoint(
+        wait_op->semaphores[i], wait_op->values[i], timepoint);
+    if (!iree_status_is_ok(status)) {
+      iree_async_proactor_js_semaphore_record_status(tracker, status);
+      iree_async_proactor_js_semaphore_enqueue(tracker);
+      break;
+    }
+    tracker->registered_count = i + 1;
+  }
+  return iree_ok_status();
+}
+
+static iree_status_t iree_async_proactor_js_submit_semaphore_signal(
+    iree_async_proactor_js_t* proactor,
+    iree_async_semaphore_signal_operation_t* signal_op) {
+  iree_async_js_semaphore_tracker_t* tracker = NULL;
+  IREE_RETURN_IF_ERROR(iree_async_proactor_js_semaphore_tracker_allocate(
+      proactor, &signal_op->base, /*timepoint_count=*/0, &tracker));
+  iree_async_operation_retain_resources(&signal_op->base);
+  signal_op->base.next = (iree_async_operation_t*)tracker;
+  // Errors arrive through the completion callback, as on other backends.
+  for (iree_host_size_t i = 0; i < signal_op->count; ++i) {
+    iree_status_t status = iree_async_semaphore_signal(
+        signal_op->semaphores[i], signal_op->values[i], signal_op->frontier);
+    if (!iree_status_is_ok(status)) {
+      iree_async_proactor_js_semaphore_record_status(tracker, status);
+      break;
+    }
+  }
+  iree_async_proactor_js_semaphore_enqueue(tracker);
+  return iree_ok_status();
+}
+
+// Completes every queued semaphore operation.
+static iree_host_size_t iree_async_proactor_js_drain_semaphores(
+    iree_async_proactor_js_t* proactor) {
+  iree_host_size_t count = 0;
+  while (proactor->semaphore_head) {
+    iree_async_js_semaphore_tracker_t* tracker = proactor->semaphore_head;
+    proactor->semaphore_head = tracker->next;
+    if (!proactor->semaphore_head) proactor->semaphore_tail = NULL;
+    iree_async_operation_t* operation = tracker->operation;
+    if (operation->type == IREE_ASYNC_OPERATION_TYPE_SEMAPHORE_WAIT) {
+      iree_async_semaphore_wait_operation_t* wait_op =
+          (iree_async_semaphore_wait_operation_t*)operation;
+      for (iree_host_size_t i = 0; i < tracker->registered_count; ++i) {
+        iree_async_semaphore_cancel_timepoint(wait_op->semaphores[i],
+                                              &tracker->timepoints[i]);
+      }
+    }
+    iree_async_operation_internal_flags_t internal_flags =
+        iree_atomic_load(&operation->internal_flags, iree_memory_order_relaxed);
+    iree_status_t status = tracker->status;
+    if (iree_status_is_ok(status) &&
+        (internal_flags & IREE_ASYNC_JS_OPERATION_INTERNAL_FLAG_CANCELLED)) {
+      status = iree_status_from_code(IREE_STATUS_CANCELLED);
+    }
+    operation->next = NULL;
+    --proactor->semaphore_tracker_count;
+    iree_allocator_free(tracker->allocator, tracker);
+    iree_async_proactor_js_complete(proactor, operation, status,
+                                    IREE_ASYNC_COMPLETION_FLAG_NONE);
+    ++count;
+  }
+  return count;
+}
+
+//===----------------------------------------------------------------------===//
 // Submit
 //===----------------------------------------------------------------------===//
 
@@ -266,6 +447,14 @@ static iree_status_t iree_async_proactor_js_submit_one(
       }
     }
 
+    case IREE_ASYNC_OPERATION_TYPE_SEMAPHORE_WAIT:
+      return iree_async_proactor_js_submit_semaphore_wait(
+          proactor, (iree_async_semaphore_wait_operation_t*)operation);
+
+    case IREE_ASYNC_OPERATION_TYPE_SEMAPHORE_SIGNAL:
+      return iree_async_proactor_js_submit_semaphore_signal(
+          proactor, (iree_async_semaphore_signal_operation_t*)operation);
+
     default:
       return iree_make_status(IREE_STATUS_UNIMPLEMENTED,
                               "JS proactor does not support operation type %u",
@@ -340,6 +529,14 @@ iree_status_t iree_async_proactor_js_submit_external(
     iree_async_operation_release_resources(operation);
   }
   return status;
+}
+
+bool iree_async_proactor_js_is_idle(iree_async_proactor_t* proactor) {
+  IREE_ASSERT_ARGUMENT(proactor);
+  iree_async_proactor_js_t* js_proactor = iree_async_proactor_js_cast(proactor);
+  return iree_async_js_token_table_count(&js_proactor->token_table) == 0 &&
+         !js_proactor->ready_head && !js_proactor->notification_waits &&
+         js_proactor->semaphore_tracker_count == 0;
 }
 
 //===----------------------------------------------------------------------===//
@@ -420,6 +617,9 @@ static iree_status_t iree_async_proactor_js_poll(
   // Drain ready operations, including satisfied notification waits.
   completed_count += iree_async_proactor_js_drain_ready(js_proactor);
 
+  // Complete semaphore operations whose outcome is known.
+  completed_count += iree_async_proactor_js_drain_semaphores(js_proactor);
+
   // Drain completions from the JS ring.
   completed_count += iree_async_proactor_js_drain_ring(js_proactor);
 
@@ -469,6 +669,12 @@ static iree_status_t iree_async_proactor_js_cancel(
     }
   }
 
+  // A signal applied its values at submit; only its completion is queued.
+  if (operation->type == IREE_ASYNC_OPERATION_TYPE_SEMAPHORE_SIGNAL) {
+    IREE_TRACE_ZONE_END(z0);
+    return iree_ok_status();
+  }
+
   // Set the CANCELLED flag. Since we're single-threaded, relaxed ordering is
   // sufficient.
   iree_atomic_fetch_or(&operation->internal_flags,
@@ -514,6 +720,15 @@ static iree_status_t iree_async_proactor_js_cancel(
       // NOP is in the ready queue. The CANCELLED flag is checked when it's
       // dequeued during poll.
       break;
+
+    case IREE_ASYNC_OPERATION_TYPE_SEMAPHORE_WAIT: {
+      // The tracker completes it with CANCELLED on the next poll, unless its
+      // outcome is already queued.
+      iree_async_js_semaphore_tracker_t* tracker =
+          (iree_async_js_semaphore_tracker_t*)operation->next;
+      if (tracker) iree_async_proactor_js_semaphore_enqueue(tracker);
+      break;
+    }
 
     case IREE_ASYNC_OPERATION_TYPE_SEQUENCE:
       IREE_TRACE_ZONE_END(z0);
@@ -760,6 +975,8 @@ static void iree_async_proactor_js_destroy(iree_async_proactor_t* proactor) {
               "JS proactor destroyed with operations in ready queue");
   IREE_ASSERT(js_proactor->notification_waits == NULL,
               "JS proactor destroyed with pending notification waits");
+  IREE_ASSERT(js_proactor->semaphore_tracker_count == 0,
+              "JS proactor destroyed with semaphore operations pending");
 
   iree_async_js_token_table_deinitialize(&js_proactor->token_table);
   iree_allocator_free(allocator, js_proactor);
@@ -826,6 +1043,8 @@ iree_status_t iree_async_proactor_create_js(
   // Ready queue starts empty.
   proactor->ready_head = NULL;
   proactor->ready_tail = NULL;
+  proactor->semaphore_head = NULL;
+  proactor->semaphore_tail = NULL;
 
   // Initialize sequence emulator for SEQUENCE operation support. Uses the
   // public submit_one API which re-enters through the vtable submit path.
