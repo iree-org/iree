@@ -152,7 +152,9 @@ static void moveScalarAndBindingUniformCode(gpu::WarpExecuteOnLane0Op warpOp) {
     bool hasVectorResult = llvm::any_of(op.getResults(), [](Value result) {
       return isa<VectorType>(result.getType());
     });
-    if ((!hasVectorResult || isUniformLoad(&op)) &&
+    // A step vector is identical on every lane. Hoist it so scalar extracts
+    // can follow it instead of requiring a shared-memory index broadcast.
+    if ((!hasVectorResult || isa<vector::StepOp>(op) || isUniformLoad(&op)) &&
         canBeHoisted(&op, isDefinedOutsideOfBody)) {
       opsToMove.insert(&op);
     }

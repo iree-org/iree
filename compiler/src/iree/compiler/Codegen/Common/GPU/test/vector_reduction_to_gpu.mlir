@@ -1,5 +1,5 @@
-// RUN: iree-opt --split-input-file --iree-gpu-test-target=sm_60 --pass-pipeline='builtin.module(func.func(iree-codegen-vector-reduction-to-gpu, cse))' %s | FileCheck %s
-// RUN: iree-opt --split-input-file --iree-gpu-test-target=gfx942 --pass-pipeline='builtin.module(func.func(iree-codegen-vector-reduction-to-gpu, cse))' %s | FileCheck %s --check-prefix=CDNA3
+// RUN: iree-opt --split-input-file --iree-gpu-test-target=sm_60 --pass-pipeline='builtin.module(func.func(iree-codegen-vector-reduction-to-gpu, cse))' %s | FileCheck %s --check-prefixes=CHECK,COMMON
+// RUN: iree-opt --split-input-file --iree-gpu-test-target=gfx942 --pass-pipeline='builtin.module(func.func(iree-codegen-vector-reduction-to-gpu, cse))' %s | FileCheck %s --check-prefixes=CDNA3,COMMON
 
 #pipeline_layout = #hal.pipeline.layout<bindings = [
   #hal.pipeline.binding<storage_buffer>,
@@ -353,3 +353,38 @@ module {
 //       CHECK:   %[[IDS:.+]]:2 = affine.delinearize_index %{{.*}} into (4, 8) : index, index
 //       CHECK:   %[[INNER_ID:.+]] = affine.apply #[[$MAP]]()[%[[IDS]]#1]
 //       CHECK:   vector.transfer_write %[[RD]], %{{.*}}[%[[IDS]]#0, %[[INNER_ID]]] {{.*}} : vector<1x128xf32>
+
+// -----
+
+// A scalar extracted from a step vector is uniform. Broadcasting it through
+// workgroup memory creates index storage that SPIR-V cannot lower.
+#layout = #hal.pipeline.layout<bindings = [
+  #hal.pipeline.binding<storage_buffer>,
+  #hal.pipeline.binding<storage_buffer>
+]>
+#translation = #iree_codegen.translation_info<pipeline = #iree_codegen.no_pipeline workgroup_size = [32, 1, 1] subgroup_size = 32>
+module {
+  func.func @uniform_step_index() attributes {translation_info = #translation} {
+    %c0 = arith.constant 0 : index
+    %zero = arith.constant 0.0 : f32
+    %input = hal.interface.binding.subspan layout(#layout) binding(0) alignment(64) offset(%c0) : memref<64xf32>
+    %output = hal.interface.binding.subspan layout(#layout) binding(1) alignment(64) offset(%c0) : memref<1xf32>
+    %step = vector.step : vector<4xindex>
+    %offset = vector.extract %step[3] : index from vector<4xindex>
+    %values = vector.transfer_read %input[%offset], %zero {in_bounds = [true]} : memref<64xf32>, vector<32xf32>
+    %sum = vector.reduction <add>, %values : vector<32xf32> into f32
+    %result = vector.broadcast %sum : f32 to vector<1xf32>
+    vector.transfer_write %result, %output[%c0] {in_bounds = [true]} : vector<1xf32>, memref<1xf32>
+    return
+  }
+}
+
+// COMMON-LABEL: func.func @uniform_step_index()
+// COMMON-NOT: memref.alloc
+// COMMON: %[[STEP:.*]] = vector.step : vector<4xindex>
+// COMMON: %[[OFFSET:.*]] = vector.extract %[[STEP]][3] : index from vector<4xindex>
+// COMMON-NOT: memref.alloc
+// COMMON: %[[INDEX:.*]] = affine.apply {{.*}}[%[[OFFSET]], %{{.*}}]
+// COMMON: vector.transfer_read %{{.*}}[%[[INDEX]]]{{.*}} : memref<64xf32>, vector<1xf32>
+// COMMON-NOT: memref.alloc
+// COMMON: return
