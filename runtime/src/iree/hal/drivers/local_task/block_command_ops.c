@@ -17,6 +17,9 @@
 
 void iree_hal_cmd_build_rollback(iree_hal_cmd_block_builder_t* builder,
                                  iree_hal_cmd_build_token_t token) {
+  if (token.command->opcode == IREE_HAL_CMD_COLLECTIVE) {
+    --builder->collective_count;
+  }
   iree_hal_cmd_block_builder_pop_cmd(builder, token.cmd_bytes, token.flags,
                                      token.fixup_count, token.binding_count,
                                      token.tile_count);

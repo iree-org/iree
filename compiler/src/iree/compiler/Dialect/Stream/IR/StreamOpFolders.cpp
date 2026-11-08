@@ -3621,7 +3621,8 @@ struct CloneCapturedCmdExecuteSubviewOps : OpRewritePattern<CmdExecuteOp> {
 };
 
 // Elides stream.cmd.execute ops when they have no meaningful work.
-// The returned timepoint is replaced with an immediately resolved timepoint.
+// The completion retains its awaited timepoint, or resolves immediately when
+// the execution waits on nothing.
 struct ElideNoOpCmdExecuteOp : OpRewritePattern<CmdExecuteOp> {
   using Base::Base;
   LogicalResult matchAndRewrite(CmdExecuteOp op,

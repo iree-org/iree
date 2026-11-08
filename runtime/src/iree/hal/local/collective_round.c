@@ -1326,9 +1326,11 @@ void iree_hal_local_collective_participant_abort(
   iree_slim_mutex_lock(&world->mutex);
   // Remembered so the participant cannot join later and root groups formed
   // without it fail.
-  const bool recorded = iree_status_is_ok(iree_allocator_realloc_array(
+  iree_status_t record_status = iree_allocator_realloc_array(
       world->host_allocator, world->aborted_count + 1, sizeof(*world->aborted),
-      (void**)&world->aborted));
+      (void**)&world->aborted);
+  const bool recorded = iree_status_is_ok(record_status);
+  iree_status_ignore(record_status);
   if (recorded) {
     iree_hal_local_collective_aborted_t* aborted =
         &world->aborted[world->aborted_count++];

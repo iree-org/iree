@@ -792,6 +792,15 @@ TEST_F(BlockBuilderTest, BuildCollective) {
   fixups[0].host_ptr = NULL;
   fixups[0].slot = 2;
 
+  // A failed binding resolution removes the command and its request index.
+  iree_hal_cmd_build_rollback(&builder, token);
+  EXPECT_EQ(builder.collective_count, 1);
+  IREE_ASSERT_OK(iree_hal_cmd_build_collective(
+      &builder, channel, op, /*param=*/0, /*element_count=*/4,
+      /*has_send=*/true, /*has_recv=*/false, &fixups, &token));
+  fixups[0].host_ptr = NULL;
+  fixups[0].slot = 2;
+
   iree_hal_cmd_block_recording_t recording;
   IREE_ASSERT_OK(iree_hal_cmd_block_builder_end(&builder, &recording));
   EXPECT_EQ(recording.collective_count, 2);

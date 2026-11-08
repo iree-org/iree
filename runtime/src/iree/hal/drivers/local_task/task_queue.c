@@ -2309,7 +2309,7 @@ static iree_status_t iree_hal_task_queue_compute_process_drain(
             .worker_index = local_worker_index,
             .processor_id = worker_context->processor_id,
             .local_memory = worker_context->local_memory,
-    };
+        };
     iree_hal_cmd_block_processor_drain_result_t processor_result;
     memset(&processor_result, 0, sizeof(processor_result));
     iree_hal_cmd_block_processor_drain(item->processor_context,
@@ -2860,7 +2860,7 @@ static iree_status_t iree_hal_task_queue_process_drain(
           .worker_index = worker_context->worker_index,
           .processor_id = worker_context->processor_id,
           .local_memory = worker_context->local_memory,
-  };
+      };
 
   iree_hal_task_queue_op_t* operation =
       iree_hal_task_queue_op_slist_pop(&queue->ready_list);
