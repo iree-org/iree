@@ -7,6 +7,7 @@
 #include "compiler/plugins/input/StableHLO/Conversion/StableHLOBufferComplex.h"
 #include "compiler/plugins/input/StableHLO/Conversion/Passes.h"
 #include "compiler/plugins/input/StableHLO/Conversion/StableHLOBufferTargets.h"
+#include "iree/compiler/Dialect/HAL/IR/HALDialect.h"
 #include "iree/compiler/Utils/ComplexScalarProjection.h"
 
 #include <gtest/gtest.h>
@@ -287,7 +288,7 @@ TEST_F(StableHLOBufferComplexTest,
   bool hasHALOp = false;
   module->walk([&](Operation *op) {
     hasAlloc |= isa<memref::AllocOp>(op);
-    hasHALOp |= op->getName().getDialectNamespace() == "iree_hal";
+    hasHALOp |= isa<IREE::HAL::HALDialect>(op->getDialect());
   });
   EXPECT_TRUE(hasAlloc);
   EXPECT_FALSE(hasHALOp);
