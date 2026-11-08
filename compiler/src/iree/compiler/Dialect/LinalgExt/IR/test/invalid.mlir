@@ -3092,3 +3092,49 @@ func.func @quantize_affine_unsigned_i64_negative_range(%x: tensor<2xf32>, %scale
     ins(%x, %scale : tensor<2xf32>, tensor<f32>) outs(%init : tensor<2xi64>) -> tensor<2xi64>
   return %r : tensor<2xi64>
 }
+
+// -----
+
+// A constant zero point that is off the quantized grid would be silently
+// truncated by the lowering, so it is rejected here.
+func.func @dequantize_affine_zp_off_grid(%input: tensor<128x64xi8>,
+    %scale: tensor<128xf32>, %init: tensor<128x64xf32>) -> tensor<128x64xf32> {
+  %zp = arith.constant dense<300> : tensor<128xi32>
+  // expected-error @+1 {{zero point 300 is not representable in the storage type 'i8', whose range is [-128, 127]}}
+  %0 = iree_linalg_ext.dequantize_affine
+      <indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>,
+                        affine_map<(d0, d1) -> (d0)>,
+                        affine_map<(d0, d1) -> (d0)>,
+                        affine_map<(d0, d1) -> (d0, d1)>]>
+      ins(%input, %scale, %zp : tensor<128x64xi8>, tensor<128xf32>, tensor<128xi32>)
+      outs(%init : tensor<128x64xf32>) -> tensor<128x64xf32>
+  return %0 : tensor<128x64xf32>
+}
+
+// -----
+
+// Do not truncate an unsigned i64 zero point to a negative host integer.
+func.func @invalid_dequantize_unsigned_zero_point(%input: tensor<1xi8>, %init: tensor<1xf32>) -> tensor<1xf32> {
+  %scale = arith.constant dense<1.0> : tensor<f32>
+  %zp = arith.constant dense<18446744073709551615> : tensor<i64>
+  // expected-error @+1 {{zero point 18446744073709551615 is not representable in the storage type 'i8', whose range is [-128, 127]}}
+  %r = iree_linalg_ext.dequantize_affine
+    <indexing_maps = [affine_map<(d0) -> (d0)>, affine_map<(d0) -> ()>, affine_map<(d0) -> ()>, affine_map<(d0) -> (d0)>], zp_unsigned>
+    ins(%input, %scale, %zp : tensor<1xi8>, tensor<f32>, tensor<i64>)
+    outs(%init : tensor<1xf32>) -> tensor<1xf32>
+  return %r : tensor<1xf32>
+}
+
+// -----
+
+// A zero point wider than 64 bits must diagnose rather than assert.
+func.func @invalid_dequantize_wide_zero_point(%input: tensor<1xi8>, %init: tensor<1xf32>) -> tensor<1xf32> {
+  %scale = arith.constant dense<1.0> : tensor<f32>
+  %zp = arith.constant dense<18446744073709551616> : tensor<i128>
+  // expected-error @+1 {{zero point 18446744073709551616 is not representable in the storage type 'i8', whose range is [-128, 127]}}
+  %r = iree_linalg_ext.dequantize_affine
+    <indexing_maps = [affine_map<(d0) -> (d0)>, affine_map<(d0) -> ()>, affine_map<(d0) -> ()>, affine_map<(d0) -> (d0)>]>
+    ins(%input, %scale, %zp : tensor<1xi8>, tensor<f32>, tensor<i128>)
+    outs(%init : tensor<1xf32>) -> tensor<1xf32>
+  return %r : tensor<1xf32>
+}

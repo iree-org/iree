@@ -3326,3 +3326,56 @@ func.func @cholesky_memref_upper_complex(%a: memref<2x4x4xcomplex<f64>>, %l: mem
 //       CHECK:   iree_linalg_ext.cholesky lower(false)
 //  CHECK-SAME:     outs(%{{.+}} : memref<2x4x4xcomplex<f64>>)
 //   CHECK-NOT:     ->
+//  CHECK-NEXT:    return
+
+// -----
+
+// A constant i64 zero point whose values are on the storage type's grid, which
+// is what PT2E emits. The verifier checks constant zero points against the grid
+// because the lowering narrows them, so this guards against a false positive.
+func.func @dequantize_affine_constant_wide_zp(%input: tensor<128x64xi8>,
+    %scale: tensor<128xf32>, %init: tensor<128x64xf32>) -> tensor<128x64xf32> {
+  %zp = arith.constant dense<-128> : tensor<128xi64>
+  %0 = iree_linalg_ext.dequantize_affine
+      <indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>,
+                        affine_map<(d0, d1) -> (d0)>,
+                        affine_map<(d0, d1) -> (d0)>,
+                        affine_map<(d0, d1) -> (d0, d1)>]>
+      ins(%input, %scale, %zp : tensor<128x64xi8>, tensor<128xf32>, tensor<128xi64>)
+      outs(%init : tensor<128x64xf32>) -> tensor<128x64xf32>
+  return %0 : tensor<128x64xf32>
+}
+// CHECK-LABEL: func.func @dequantize_affine_constant_wide_zp(
+//       CHECK:   %[[ZP:.+]] = arith.constant dense<-128> : tensor<128xi64>
+//       CHECK:   iree_linalg_ext.dequantize_affine
+//  CHECK-SAME:     ins(%{{.+}}, %{{.+}}, %[[ZP]] :
+
+// -----
+
+// Valid endpoints remain accepted even with wider zero-point storage.
+// CHECK-LABEL: func.func @dequantize_affine_i128_signed_endpoint(
+// CHECK: iree_linalg_ext.dequantize_affine
+func.func @dequantize_affine_i128_signed_endpoint(%input: tensor<1xi8>, %init: tensor<1xf32>) -> tensor<1xf32> {
+  %scale = arith.constant dense<1.0> : tensor<f32>
+  %zp = arith.constant dense<-128> : tensor<i128>
+  %r = iree_linalg_ext.dequantize_affine
+    <indexing_maps = [affine_map<(d0) -> (d0)>, affine_map<(d0) -> ()>, affine_map<(d0) -> ()>, affine_map<(d0) -> (d0)>]>
+    ins(%input, %scale, %zp : tensor<1xi8>, tensor<f32>, tensor<i128>)
+    outs(%init : tensor<1xf32>) -> tensor<1xf32>
+  return %r : tensor<1xf32>
+}
+
+// -----
+
+// Valid endpoints remain accepted even with wider zero-point storage.
+// CHECK-LABEL: func.func @dequantize_affine_i128_unsigned_endpoint(
+// CHECK: iree_linalg_ext.dequantize_affine
+func.func @dequantize_affine_i128_unsigned_endpoint(%input: tensor<1xi8>, %init: tensor<1xf32>) -> tensor<1xf32> {
+  %scale = arith.constant dense<1.0> : tensor<f32>
+  %zp = arith.constant dense<255> : tensor<i128>
+  %r = iree_linalg_ext.dequantize_affine
+    <indexing_maps = [affine_map<(d0) -> (d0)>, affine_map<(d0) -> ()>, affine_map<(d0) -> ()>, affine_map<(d0) -> (d0)>], input_unsigned, zp_unsigned>
+    ins(%input, %scale, %zp : tensor<1xi8>, tensor<f32>, tensor<i128>)
+    outs(%init : tensor<1xf32>) -> tensor<1xf32>
+  return %r : tensor<1xf32>
+}

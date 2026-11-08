@@ -17,6 +17,7 @@
 #include "llvm/ADT/SmallSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/SmallVectorExtras.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/InterleavedRange.h"
@@ -3477,6 +3478,43 @@ std::optional<IntegerType> DequantizeAffineOp::getZeroPointDifferenceType() {
   return IntegerType::get(getContext(), width);
 }
 
+// Storage and difference types have been verified before this check. Dynamic
+// zero points retain the documented grid precondition; reject known constants
+// outside that grid before the lowering would truncate them.
+static LogicalResult verifyConstantDequantizeZeroPoint(DequantizeAffineOp op) {
+  DenseIntElementsAttr zeroPointAttr;
+  if (!matchPattern(op.getZeroPoint(), m_Constant(&zeroPointAttr))) {
+    return success();
+  }
+  unsigned storageWidthInBits =
+      cast<IntegerType>(op.getInputType().getElementType()).getWidth();
+  bool storageUnsigned = op.getInputUnsigned();
+  bool zeroPointUnsigned = op.getZpUnsigned();
+  int64_t lowerBound = storageUnsigned ? 0 : llvm::minIntN(storageWidthInBits);
+  int64_t upperBound =
+      storageUnsigned ? static_cast<int64_t>(llvm::maxUIntN(storageWidthInBits))
+                      : llvm::maxIntN(storageWidthInBits);
+  for (const APInt &value : zeroPointAttr.getValues<APInt>()) {
+    bool fitsStorageGrid;
+    if (storageUnsigned) {
+      fitsStorageGrid = (zeroPointUnsigned || value.isNonNegative()) &&
+                        value.isIntN(storageWidthInBits);
+    } else {
+      fitsStorageGrid = zeroPointUnsigned
+                            ? value.isIntN(storageWidthInBits - 1)
+                            : value.isSignedIntN(storageWidthInBits);
+    }
+    if (!fitsStorageGrid) {
+      return op.emitOpError("zero point ")
+             << llvm::toString(value, 10, !zeroPointUnsigned)
+             << " is not representable in the storage type "
+             << op.getInputType().getElementType() << ", whose range is ["
+             << lowerBound << ", " << upperBound << "]";
+    }
+  }
+  return success();
+}
+
 LogicalResult DequantizeAffineOp::verify() {
   if (failed(verifyAffineQuantizationOp(*this))) {
     return failure();
@@ -3496,6 +3534,9 @@ LogicalResult DequantizeAffineOp::verify() {
   if (getZeroPoint() && !getZeroPointDifferenceType()) {
     return emitOpError("cannot subtract a zero point from a ")
            << storageType << " value without exceeding 64 bits";
+  }
+  if (getZeroPoint() && failed(verifyConstantDequantizeZeroPoint(*this))) {
+    return failure();
   }
   std::optional<int64_t> quantMin = getQuantMin();
   std::optional<int64_t> quantMax = getQuantMax();

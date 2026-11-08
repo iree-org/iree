@@ -1880,3 +1880,18 @@ func.func @cholesky_refined_result(%a: tensor<?x4x4xf32>) -> tensor<3x4x4xf32> {
   %0 = "stablehlo.cholesky"(%a) {lower = true} : (tensor<?x4x4xf32>) -> tensor<3x4x4xf32>
   return %0 : tensor<3x4x4xf32>
 }
+
+// -----
+
+// FFT transforms the operand extents; fft_length = [3, 8] does not count.
+// CHECK-LABEL: func.func @fft_two_axes_uses_operand_extents
+// CHECK-NOT: stablehlo.fft
+// CHECK: iree_linalg_ext.fft ins({{.*}} : index, tensor<4xf32>, tensor<4xf32>)
+// CHECK: iree_linalg_ext.fft ins({{.*}} : index, tensor<2xf32>, tensor<2xf32>)
+// CHECK-NOT: iree_linalg_ext.fft
+func.func @fft_two_axes_uses_operand_extents(%input: tensor<2x4x8xcomplex<f32>>) -> tensor<2x4x8xcomplex<f32>> {
+  %result = "stablehlo.fft"(%input) {
+    fft_length = array<i64: 3, 8>, fft_type = #stablehlo<fft_type FFT>
+  } : (tensor<2x4x8xcomplex<f32>>) -> tensor<2x4x8xcomplex<f32>>
+  return %result : tensor<2x4x8xcomplex<f32>>
+}
