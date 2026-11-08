@@ -52,6 +52,7 @@ iree_cc_library(
     ::PassesIncGen
     LLVMSupport
     MLIRArithDialect
+    MLIRComplexDialect
     MLIRControlFlowTransforms
     MLIRFuncDialect
     MLIRFunctionInterfaces

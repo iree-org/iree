@@ -182,7 +182,7 @@ static Value buildF32FromF64Bits(ImplicitLocOpBuilder &b, Value bits,
 // Ranked tensors need elementwise construction to support dynamic extents;
 // the scalar/vector integer builders cannot create dynamic tensor constants.
 static Value buildElementwiseBitcast(
-    PatternRewriter &rewriter, Location loc, Value input, Type resultType,
+    OpBuilder &rewriter, Location loc, Value input, Type resultType,
     function_ref<Value(ImplicitLocOpBuilder &, Value)> buildElement) {
   auto tensorType = dyn_cast<RankedTensorType>(resultType);
   if (!tensorType) {
@@ -255,7 +255,37 @@ struct TruncateF64Bitcast final : OpRewritePattern<arith::TruncFOp> {
 
 } // namespace
 
+Value buildF64PrecisionMaterialization(OpBuilder &builder, Location loc,
+                                       Type resultType, Value input) {
+  Type sourceElement = getElementTypeOrSelf(input);
+  Type resultElement = getElementTypeOrSelf(resultType);
+  if (!hasSupportedBitcastShape(input.getType()) ||
+      !hasSupportedBitcastShape(resultType) ||
+      !((sourceElement.isF32() && resultElement.isF64()) ||
+        (sourceElement.isF64() && resultElement.isF32()))) {
+    return {};
+  }
+  return buildElementwiseBitcast(
+      builder, loc, input, resultType,
+      [resultElement](ImplicitLocOpBuilder &b, Value value) -> Value {
+        Type i64Type = b.getI64Type();
+        Type targetType = resultElement;
+        if (auto vector = dyn_cast<VectorType>(value.getType())) {
+          i64Type = vector.clone(i64Type);
+          targetType = vector.clone(targetType);
+        }
+        if (resultElement.isF64()) {
+          return arith::BitcastOp::create(b, targetType,
+                                          buildF64BitsFromF32(b, value));
+        }
+        Value bits = arith::BitcastOp::create(b, i64Type, value);
+        return buildF32FromF64Bits(b, bits, targetType);
+      });
+}
+
 void populateDemotedF64BitcastPatterns(RewritePatternSet &patterns) {
+  arith::BitcastOp::getCanonicalizationPatterns(patterns,
+                                                patterns.getContext());
   patterns.add<WidenedF32Bitcast, TruncateF64Bitcast>(patterns.getContext());
 }
 

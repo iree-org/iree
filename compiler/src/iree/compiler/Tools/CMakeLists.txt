@@ -89,6 +89,7 @@ iree_cc_library(
     MLIRControlFlowBufferizableOpInterfaceImpl
     MLIRControlFlowDialect
     MLIRControlFlowTransforms
+    MLIRDLTIDialect
     MLIRFuncInlinerExtension
     MLIRGPUDialect
     MLIRGPUToSPIRV

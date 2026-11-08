@@ -111,6 +111,11 @@ def ConvertUnsupportedFloatToIntBuffersPass :
 
     The actual float arithmetic should already be emulated by
     ConvertUnsupportedFloatArithPass before this pass runs.
+
+    The optional f64 mode accepts bit reinterpretation and data movement only;
+    it rejects unsupported uses before changing types. Complex f64 storage uses
+    four i32 words in target byte order (low-word-first when unspecified),
+    retaining the real component before the imaginary component.
   }];
   let options = [
     Option<"includeBf16", "include-bf16", "bool", /*default=*/"true",
@@ -127,6 +132,8 @@ def ConvertUnsupportedFloatToIntBuffersPass :
            "Convert F8E8M0FNU (MX scale) buffers to i8">,
     Option<"includeF16", "include-f16", "bool", /*default=*/"false",
            "Convert F16 buffers to i16 after arithmetic emulation">,
+    Option<"includeF64", "include-f64", "bool", /*default=*/"false",
+           "Convert f64 and complex<f64> buffers to integer storage">,
   ];
 }
 

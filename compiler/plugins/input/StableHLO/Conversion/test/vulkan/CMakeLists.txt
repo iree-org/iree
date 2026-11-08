@@ -19,6 +19,8 @@ iree_lit_test_suite(
     lit
   SRCS
     "composite_placement_mixed.mlir"
+    "qdq_fp64_capability.mlir"
+    "qdq_fp64_capable_target.mlir"
   TOOLS
     ${IREE_LLD_TARGET}
     FileCheck

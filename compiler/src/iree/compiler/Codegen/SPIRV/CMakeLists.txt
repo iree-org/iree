@@ -58,6 +58,7 @@ iree_cc_library(
     "SPIRVBreakDownLargeVector.cpp"
     "SPIRVConvertGPUTarget.cpp"
     "SPIRVEmulateF16Storage.cpp"
+    "SPIRVEmulateF64Storage.cpp"
     "SPIRVEmulateI64.cpp"
     "SPIRVEraseStorageBufferStaticShape.cpp"
     "SPIRVFinalVectorLowering.cpp"

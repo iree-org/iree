@@ -251,6 +251,7 @@ static void addSPIRVLoweringPasses(OpPassManager &modulePassManager) {
       .addPass(createCanonicalizerPass)
       .addPass(createCSEPass)
       .addPass(createSPIRVMapMemRefStorageClassPass)
+      .addPass(createSPIRVEmulateF64StoragePass)
       .addPass(createConvertBf16ArithToF32Pass)
       .addPass([]() {
         // Convert unsupported float buffer types to integer types.

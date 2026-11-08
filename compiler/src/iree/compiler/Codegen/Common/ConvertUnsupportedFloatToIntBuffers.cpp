@@ -11,17 +11,24 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include <utility>
+
+#include "iree/compiler/Codegen/Common/UnsupportedFloatStorage.h"
 #include "iree/compiler/Codegen/Dialect/Codegen/IR/IREECodegenDialect.h"
 #include "iree/compiler/Dialect/HAL/IR/HALDialect.h"
 #include "iree/compiler/Dialect/HAL/IR/HALOps.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/FormatVariadic.h"
 #include "mlir/Dialect/AMDGPU/IR/AMDGPUDialect.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Arith/Transforms/Passes.h"
+#include "mlir/Dialect/Complex/IR/Complex.h"
+#include "mlir/Dialect/DLTI/DLTI.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/Func/Transforms/FuncConversions.h"
+#include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/MemRef/Transforms/Transforms.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
@@ -29,6 +36,8 @@
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/PatternMatch.h"
+#include "mlir/Interfaces/DataLayoutInterfaces.h"
+#include "mlir/Interfaces/FunctionInterfaces.h"
 #include "mlir/Transforms/DialectConversion.h"
 
 #define DEBUG_TYPE "iree-codegen-convert-unsupported-float-to-int-buffers"
@@ -58,8 +67,19 @@ public:
       return ty;
     });
 
+    addConversion([this](ComplexType ty) -> std::optional<Type> {
+      if (this->options.includeF64 && ty.getElementType().isF64()) {
+        return VectorType::get({4}, IntegerType::get(ty.getContext(), 32));
+      }
+      return ty;
+    });
+
     addConversion([this](ShapedType ty) -> std::optional<Type> {
-      return ty.clone(convertType(ty.getElementType()));
+      Type elementType = convertType(ty.getElementType());
+      if (isa<VectorType>(elementType) && !isa<BaseMemRefType>(ty)) {
+        return std::nullopt;
+      }
+      return ty.clone(elementType);
     });
 
     addConversion([this](FunctionType ty) -> std::optional<Type> {
@@ -85,6 +105,9 @@ private:
   /// Returns the integer type to use for the given float type, or nullptr if
   /// the float type should not be converted.
   IntegerType getIntTypeForFloat(FloatType ty) const {
+    if (options.includeF64 && ty.isF64()) {
+      return IntegerType::get(ty.getContext(), 64);
+    }
     if ((options.includeBf16 && ty.isBF16()) ||
         (options.includeF16 && ty.isF16())) {
       return IntegerType::get(ty.getContext(), 16);
@@ -109,6 +132,66 @@ private:
   }
   ConvertUnsupportedFloatToIntBuffersPassOptions options;
 };
+
+static bool hasF64StorageType(Type type) {
+  while (auto shaped = dyn_cast<ShapedType>(type)) {
+    type = shaped.getElementType();
+  }
+  if (auto complex = dyn_cast<ComplexType>(type)) {
+    type = complex.getElementType();
+  }
+  return type.isF64();
+}
+
+// Only memrefs can contain the vector used for a complex storage element.
+// Tensors must be bufferised before this representation is introduced.
+static bool hasUnsupportedComplexStorage(Type type) {
+  auto shaped = dyn_cast<ShapedType>(type);
+  return shaped && !isa<BaseMemRefType>(type) &&
+         isa<ComplexType>(shaped.getElementType()) && hasF64StorageType(type);
+}
+
+// Inspect both SSA types and function signatures, including declarations.
+static bool hasMatchingStorageType(Operation *op,
+                                   function_ref<bool(Type)> matches) {
+  if (llvm::any_of(op->getOperandTypes(), matches) ||
+      llvm::any_of(op->getResultTypes(), matches)) {
+    return true;
+  }
+  auto function = dyn_cast<FunctionOpInterface>(op);
+  return function && (llvm::any_of(function.getArgumentTypes(), matches) ||
+                      llvm::any_of(function.getResultTypes(), matches));
+}
+
+static bool isF64Arithmetic(Operation *op) {
+  return !op->hasTrait<OpTrait::ConstantLike>() &&
+         isa<arith::ArithDialect, math::MathDialect, complex::ComplexDialect>(
+             op->getDialect());
+}
+
+// Only operations whose meaning is independent of float arithmetic may be
+// retyped to integer bits. In particular, memref.atomic_rmw is not a copy.
+static bool supportsF64BitStorage(Operation *op) {
+  return isa<arith::ConstantOp, arith::BitcastOp, arith::SelectOp,
+             complex::ConstantOp, complex::CreateOp, complex::ReOp,
+             complex::ImOp, func::ReturnOp, scf::ForOp, scf::IfOp, scf::WhileOp,
+             scf::YieldOp, scf::ConditionOp, scf::ExecuteRegionOp,
+             IREE::HAL::InterfaceBindingSubspanOp, memref::AllocOp,
+             memref::AllocaOp, memref::DeallocOp, memref::LoadOp,
+             memref::StoreOp, memref::CopyOp, memref::CastOp, memref::SubViewOp,
+             memref::ViewOp, memref::ReinterpretCastOp, memref::CollapseShapeOp,
+             memref::ExpandShapeOp, memref::AssumeAlignmentOp, memref::DimOp,
+             memref::ExtractStridedMetadataOp, vector::BroadcastOp,
+             vector::ShuffleOp, vector::ExtractOp, vector::InsertOp,
+             vector::ScalableInsertOp, vector::ScalableExtractOp,
+             vector::InsertStridedSliceOp, vector::ExtractStridedSliceOp,
+             vector::TransferReadOp, vector::TransferWriteOp, vector::LoadOp,
+             vector::StoreOp, vector::MaskedLoadOp, vector::MaskedStoreOp,
+             vector::GatherOp, vector::ScatterOp, vector::ExpandLoadOp,
+             vector::CompressStoreOp, vector::ShapeCastOp, vector::BitCastOp,
+             vector::MaskOp, vector::TransposeOp, vector::YieldOp,
+             vector::FromElementsOp, vector::ToElementsOp>(op);
+}
 
 //===----------------------------------------------------------------------===//
 // Rewrite patterns
@@ -285,6 +368,94 @@ struct ConvertMemRefStore final : OpConversionPattern<memref::StoreOp> {
   }
 };
 
+// Each complex component occupies two words in its own layout scope. The
+// unspecified layout follows the low-word-first wide-integer representation.
+static std::pair<int64_t, int64_t> getLowAndHighWordIndices(Operation *op) {
+  auto endianness =
+      dyn_cast_if_present<StringAttr>(DataLayout::closest(op).getEndianness());
+  bool littleEndian = !endianness || endianness.getValue() == "little";
+  return littleEndian ? std::pair<int64_t, int64_t>{0, 1}
+                      : std::pair<int64_t, int64_t>{1, 0};
+}
+
+struct ConvertComplexCreate final : OpConversionPattern<complex::CreateOp> {
+  using Base::Base;
+  LogicalResult
+  matchAndRewrite(complex::CreateOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto type = dyn_cast_if_present<VectorType>(
+        getTypeConverter()->convertType(op.getType()));
+    if (!type || !op.getType().getElementType().isF64()) {
+      return rewriter.notifyMatchFailure(op,
+                                         "not an integer-stored complex<f64>");
+    }
+    auto [lowWord, highWord] = getLowAndHighWordIndices(op);
+    SmallVector<Value> words(4);
+    for (auto [component, bits] : llvm::enumerate(
+             ValueRange{adaptor.getReal(), adaptor.getImaginary()})) {
+      Value low = arith::TruncIOp::create(rewriter, op.getLoc(),
+                                          rewriter.getI32Type(), bits);
+      Value shift = arith::ConstantIntOp::create(rewriter, op.getLoc(), 32, 64);
+      Value high = arith::TruncIOp::create(
+          rewriter, op.getLoc(), rewriter.getI32Type(),
+          arith::ShRUIOp::create(rewriter, op.getLoc(), bits, shift));
+      words[2 * component + lowWord] = low;
+      words[2 * component + highWord] = high;
+    }
+    rewriter.replaceOpWithNewOp<vector::FromElementsOp>(op, type, words);
+    return success();
+  }
+};
+
+template <typename OpTy, int64_t component>
+struct ConvertComplexComponent final : OpConversionPattern<OpTy> {
+  using OpConversionPattern<OpTy>::OpConversionPattern;
+  LogicalResult
+  matchAndRewrite(OpTy op, typename OpTy::Adaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    if (!isa<VectorType>(adaptor.getComplex().getType())) {
+      return rewriter.notifyMatchFailure(op, "not integer-stored complex");
+    }
+    auto [lowWord, highWord] = getLowAndHighWordIndices(op);
+    Value low = vector::ExtractOp::create(
+        rewriter, op.getLoc(), adaptor.getComplex(), 2 * component + lowWord);
+    Value high = vector::ExtractOp::create(
+        rewriter, op.getLoc(), adaptor.getComplex(), 2 * component + highWord);
+    low = arith::ExtUIOp::create(rewriter, op.getLoc(), rewriter.getI64Type(),
+                                 low);
+    high = arith::ExtUIOp::create(rewriter, op.getLoc(), rewriter.getI64Type(),
+                                  high);
+    Value shift = arith::ConstantIntOp::create(rewriter, op.getLoc(), 32, 64);
+    high = arith::ShLIOp::create(rewriter, op.getLoc(), high, shift);
+    rewriter.template replaceOpWithNewOp<arith::OrIOp>(op, low, high);
+    return success();
+  }
+};
+
+struct ConvertComplexConstant final : OpConversionPattern<complex::ConstantOp> {
+  using Base::Base;
+  LogicalResult
+  matchAndRewrite(complex::ConstantOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto type = dyn_cast_if_present<VectorType>(
+        getTypeConverter()->convertType(op.getType()));
+    if (!type || !op.getType().getElementType().isF64()) {
+      return rewriter.notifyMatchFailure(op,
+                                         "not an integer-stored complex<f64>");
+    }
+    auto [lowWord, highWord] = getLowAndHighWordIndices(op);
+    SmallVector<APInt> words(4, APInt(32, 0));
+    for (auto [component, value] : llvm::enumerate(op.getValue())) {
+      APInt bits = cast<FloatAttr>(value).getValue().bitcastToAPInt();
+      words[2 * component + lowWord] = bits.trunc(32);
+      words[2 * component + highWord] = bits.lshr(32).trunc(32);
+    }
+    rewriter.replaceOpWithNewOp<arith::ConstantOp>(
+        op, DenseIntElementsAttr::get(type, words));
+    return success();
+  }
+};
+
 struct ConvertAmdgpuFatRawBufferCast final
     : OpConversionPattern<amdgpu::FatRawBufferCastOp> {
   using Base::Base;
@@ -326,10 +497,13 @@ populateIreeUnsupportedFloatEmulationPatterns(RewritePatternSet &patterns,
                                                                  typeConverter);
   populateCallOpTypeConversionPattern(patterns, typeConverter);
   populateReturnOpTypeConversionPattern(patterns, typeConverter);
-  patterns.add<GenericTypeConversionPattern, ConvertHalInterfaceBindingSubspan,
-               ConvertMemRefAlloc, ConvertMemRefLoad, ConvertMemRefStore,
-               ConvertAmdgpuFatRawBufferCast>(typeConverter,
-                                              patterns.getContext());
+  patterns
+      .add<GenericTypeConversionPattern, ConvertHalInterfaceBindingSubspan,
+           ConvertMemRefAlloc, ConvertMemRefLoad, ConvertMemRefStore,
+           ConvertAmdgpuFatRawBufferCast, ConvertComplexCreate,
+           ConvertComplexComponent<complex::ReOp, 0>,
+           ConvertComplexComponent<complex::ImOp, 1>, ConvertComplexConstant>(
+          typeConverter, patterns.getContext());
 }
 
 //===----------------------------------------------------------------------===//
@@ -342,7 +516,8 @@ struct ConvertUnsupportedFloatToIntBuffersPass final
   using Base::Base;
 
   void getDependentDialects(DialectRegistry &registry) const override {
-    registry.insert<vector::VectorDialect>();
+    registry.insert<arith::ArithDialect, complex::ComplexDialect, DLTIDialect,
+                    vector::VectorDialect>();
   }
 
   void runOnOperation() override {
@@ -352,6 +527,15 @@ struct ConvertUnsupportedFloatToIntBuffersPass final
     ConvertUnsupportedFloatToIntBuffersPassOptions opts;
     opts.includeBf16 = includeBf16;
     opts.includeF16 = includeF16;
+    opts.includeF64 = includeF64;
+    if (includeF64) {
+      if (Operation *unsupported = getF64StorageInfo(op).unsupportedOp) {
+        unsupported->emitOpError(
+            "f64 storage conversion requires arithmetic and unsupported "
+            "storage operations to be lowered first");
+        return signalPassFailure();
+      }
+    }
     opts.includeF8E5M2 = includeF8E5M2;
     opts.includeF8E4M3FN = includeF8E4M3FN;
     opts.includeF8E5M2FNUZ = includeF8E5M2FNUZ;
@@ -371,7 +555,7 @@ struct ConvertUnsupportedFloatToIntBuffersPass final
       target.addLegalOp<arith::TruncFOp, arith::ExtFOp, ModuleOp>();
       target.addDynamicallyLegalDialect<
           arith::ArithDialect, func::FuncDialect, IREE::HAL::HALDialect,
-          memref::MemRefDialect, scf::SCFDialect,
+          memref::MemRefDialect, scf::SCFDialect, complex::ComplexDialect,
           IREE::Codegen::IREECodegenDialect>([&typeConverter](Operation *op) {
         bool legal = typeConverter.isLegal(op);
         LLVM_DEBUG(if (!legal) llvm::dbgs()
@@ -411,4 +595,34 @@ struct ConvertUnsupportedFloatToIntBuffersPass final
 };
 
 } // namespace
+
+F64StorageInfo getF64StorageInfo(Operation *root) {
+  F64StorageInfo info;
+  Operation *arithmetic = nullptr;
+  Operation *other = nullptr;
+  root->walk([&info, &arithmetic, &other](Operation *op) {
+    if (!hasMatchingStorageType(op, hasF64StorageType)) {
+      return WalkResult::advance();
+    }
+    info.containsF64 = true;
+    auto function = dyn_cast<FunctionOpInterface>(op);
+    bool unsupportedShape =
+        hasMatchingStorageType(op, hasUnsupportedComplexStorage);
+    if (!unsupportedShape &&
+        ((function && !function.isExternal()) || supportsF64BitStorage(op))) {
+      return WalkResult::advance();
+    }
+    if (isF64Arithmetic(op)) {
+      arithmetic = op;
+      return WalkResult::interrupt();
+    }
+    if (!other) {
+      other = op;
+    }
+    return WalkResult::advance();
+  });
+  info.unsupportedOp = arithmetic ? arithmetic : other;
+  return info;
+}
+
 } // namespace mlir::iree_compiler

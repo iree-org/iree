@@ -44,6 +44,17 @@ def SPIRVEmulateF16StoragePass :
   }];
 }
 
+def SPIRVEmulateF64StoragePass : InterfacePass<"iree-spirv-emulate-f64-storage",
+                                               "mlir::FunctionOpInterface"> {
+  let summary = "Preserve f64 and complex<f64> storage using integer bits";
+  let description = [{
+    Converts data movement and bit reinterpretation of f64 storage to i64, and
+    complex<f64> storage to four i32 words. Arithmetic must already be
+    lowered to supported types. Unsupported arithmetic or storage operations
+    are diagnosed before conversion. Native-f64 targets are left unchanged.
+  }];
+}
+
 def SPIRVEmulateI64Pass :
     InterfacePass<"iree-spirv-emulate-i64", "mlir::FunctionOpInterface"> {
   let summary = "Emulate 64-bit integer ops with 32-bit integer ops";

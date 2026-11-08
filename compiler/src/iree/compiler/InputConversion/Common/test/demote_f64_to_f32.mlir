@@ -184,3 +184,56 @@ util.func public @vectorBitcasts(%input: vector<2x3xf64>) -> (vector<2x3xi64>, v
   %value = arith.bitcast %bits : vector<2x3xi64> to vector<2x3xf64>
   util.return %bits, %value : vector<2x3xi64>, vector<2x3xf64>
 }
+
+
+// -----
+
+// The physical f64 representation is ready before the completion fence is
+// signalled, even though the function's logical input has been demoted.
+// CHECK-LABEL: util.func public @transfersKeepF64Storage
+// CHECK-SAME: %[[INPUT:.+]]: tensor<4x3xf32>
+// CHECK: %[[WIDE:.+]] = linalg.map ins(%[[INPUT]] : tensor<4x3xf32>)
+// CHECK: arith.bitcast %{{.+}} : i64 to f64
+// CHECK: %[[READY:.+]] = hal.tensor.barrier join(%[[WIDE]] : tensor<4x3xf64>) => %arg1
+// CHECK: %[[VIEW:.+]] = hal.tensor.export %[[READY]] : tensor<4x3xf64> -> !hal.buffer_view
+// CHECK: %[[IMPORTED:.+]] = hal.tensor.import %arg2 : !hal.buffer_view -> tensor<4x3xf64>
+// CHECK: linalg.map ins(%[[IMPORTED]] : tensor<4x3xf64>)
+// CHECK: arith.bitcast %{{.+}} : f64 to i64
+// CHECK: util.return
+util.func public @transfersKeepF64Storage(%input: tensor<4x3xf64>, %fence: !hal.fence, %buffer: !hal.buffer_view) -> (!hal.buffer_view, tensor<4x3xf64>) {
+  %ready = hal.tensor.barrier join(%input : tensor<4x3xf64>) => %fence : !hal.fence
+  %view = hal.tensor.export %ready : tensor<4x3xf64> -> !hal.buffer_view
+  %imported = hal.tensor.import %buffer : !hal.buffer_view -> tensor<4x3xf64>
+  util.return %view, %imported : !hal.buffer_view, tensor<4x3xf64>
+}
+
+// -----
+
+// CHECK-LABEL: util.func public @complexTransfersKeepF64Storage
+// CHECK-SAME: %[[INPUT:.+]]: tensor<?x5xcomplex<f32>>
+// CHECK: tensor.dim %[[INPUT]]
+// CHECK: %[[WIDE:.+]] = linalg.map ins(%[[INPUT]] : tensor<?x5xcomplex<f32>>)
+// CHECK: complex.re
+// CHECK: complex.im
+// CHECK: arith.bitcast %{{.+}} : i64 to f64
+// CHECK: complex.create
+// CHECK: hal.tensor.export %[[WIDE]] : tensor<?x5xcomplex<f64>>{{.*}} -> !hal.buffer_view
+util.func public @complexTransfersKeepF64Storage(%input: tensor<?x5xcomplex<f64>>) -> !hal.buffer_view {
+  %zero = arith.constant 0 : index
+  %n = tensor.dim %input, %zero : tensor<?x5xcomplex<f64>>
+  %view = hal.tensor.export %input : tensor<?x5xcomplex<f64>>{%n} -> !hal.buffer_view
+  util.return %view : !hal.buffer_view
+}
+
+// -----
+
+// Explicit view layout, byte offset, ownership, affinity and wait fence remain
+// part of the import contract while its logical consumer uses f32.
+// CHECK-LABEL: util.func public @importMetadata
+// CHECK: hal.tensor.import on({{.+}}) wait(%arg1) => consume %arg0 offset(%arg2) "payload" : !hal.buffer -> tensor<2x3xf64>
+// CHECK: linalg.map
+// CHECK: util.return %{{.+}} : tensor<2x3xf32>
+util.func public @importMetadata(%buffer: !hal.buffer, %fence: !hal.fence, %offset: index) -> tensor<2x3xf64> {
+  %input = hal.tensor.import on(#hal.device.affinity<@device>) wait(%fence) => consume %buffer offset(%offset) "payload" : !hal.buffer -> tensor<2x3xf64>
+  util.return %input : tensor<2x3xf64>
+}

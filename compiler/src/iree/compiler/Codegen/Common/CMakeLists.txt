@@ -65,6 +65,7 @@ iree_cc_library(
     "TileAndFuseUtils.h"
     "TileInferenceUtils.h"
     "Transforms.h"
+    "UnsupportedFloatStorage.h"
     "UserConfig.h"
     "WidenNarrowIntegers.h"
   SRCS
@@ -201,6 +202,9 @@ iree_cc_library(
     MLIRBufferizationDialect
     MLIRBufferizationTransforms
     MLIRBytecodeWriter
+    MLIRComplexDialect
+    MLIRDLTIDialect
+    MLIRDataLayoutInterfaces
     MLIRDestinationStyleOpInterface
     MLIRFuncDialect
     MLIRFuncTransforms

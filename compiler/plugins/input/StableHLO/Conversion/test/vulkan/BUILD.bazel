@@ -29,6 +29,8 @@ iree_lit_test_suite(
         # keep sorted
         [
             "composite_placement_mixed.mlir",
+            "qdq_fp64_capability.mlir",
+            "qdq_fp64_capable_target.mlir",
         ],
         include = ["*.mlir"],
     ),

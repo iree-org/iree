@@ -7,6 +7,7 @@
 #include <memory>
 #include <utility>
 
+#include "iree/compiler/Dialect/HAL/IR/HALOps.h"
 #include "iree/compiler/Dialect/Util/IR/UtilOps.h"
 #include "iree/compiler/Dialect/Util/IR/UtilTypes.h"
 #include "iree/compiler/InputConversion/Common/DemotedF64Bitcasts.h"
@@ -16,6 +17,7 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/Complex/IR/Complex.h"
 #include "mlir/Dialect/ControlFlow/Transforms/StructuralTypeConversions.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
@@ -43,12 +45,19 @@ namespace mlir::iree_compiler::InputConversion {
 
 namespace {
 
-Value convertRankedFloat(OpBuilder &builder, Type type, ValueRange inputs,
-                         Location loc) {
+static Value convertRankedFloat(OpBuilder &builder, Type type,
+                                ValueRange inputs, Location loc) {
+  if (inputs.size() != 1) {
+    return nullptr;
+  }
   Type eTy = getElementTypeOrSelf(type);
   Type inputETy = getElementTypeOrSelf(inputs[0].getType());
-  if (!isa<FloatType>(getElementTypeOrSelf(type))) {
+  if (!isa<FloatType>(eTy) || !isa<FloatType>(inputETy)) {
     return nullptr;
+  }
+
+  if ((inputETy.isF32() && eTy.isF64()) || (inputETy.isF64() && eTy.isF32())) {
+    return buildF64PrecisionMaterialization(builder, loc, type, inputs[0]);
   }
 
   if (inputETy.getIntOrFloatBitWidth() > eTy.getIntOrFloatBitWidth()) {
@@ -62,6 +71,52 @@ Value convertRankedFloat(OpBuilder &builder, Type type, ValueRange inputs,
 
   return nullptr;
 };
+
+// Precision conversion for complex storage converts each component, while
+// retaining the tensor's shape and encoding at the transfer boundary.
+static Value convertRankedComplex(OpBuilder &builder, Type type,
+                                  ValueRange inputs, Location loc) {
+  if (inputs.size() != 1) {
+    return {};
+  }
+  auto resultElement = dyn_cast<ComplexType>(getElementTypeOrSelf(type));
+  auto sourceElement = dyn_cast<ComplexType>(getElementTypeOrSelf(inputs[0]));
+  if (!resultElement || !sourceElement ||
+      !isa<FloatType>(resultElement.getElementType()) ||
+      !isa<FloatType>(sourceElement.getElementType()) ||
+      resultElement.getElementType().getIntOrFloatBitWidth() ==
+          sourceElement.getElementType().getIntOrFloatBitWidth()) {
+    return {};
+  }
+  auto tensorType = dyn_cast<RankedTensorType>(type);
+  if ((!tensorType || !isa<RankedTensorType>(inputs[0].getType())) &&
+      (!isa<ComplexType>(type) || !isa<ComplexType>(inputs[0].getType()))) {
+    return {};
+  }
+  auto buildElement = [resultElement](OpBuilder &b, Location loc, Value value) {
+    Value real = complex::ReOp::create(b, loc, value);
+    Value imag = complex::ImOp::create(b, loc, value);
+    Type component = resultElement.getElementType();
+    real = convertRankedFloat(b, component, real, loc);
+    imag = convertRankedFloat(b, component, imag, loc);
+    return complex::CreateOp::create(b, loc, resultElement, real, imag)
+        .getResult();
+  };
+  if (!tensorType) {
+    return buildElement(builder, loc, inputs[0]);
+  }
+  Value init = tensor::EmptyOp::create(
+      builder, loc, tensor::getMixedSizes(builder, loc, inputs[0]),
+      resultElement, tensorType.getEncoding());
+  return linalg::MapOp::create(
+             builder, loc, inputs[0], init,
+             [buildElement](OpBuilder &b, Location loc, ValueRange args) {
+               linalg::YieldOp::create(b, loc,
+                                       buildElement(b, loc, args.front()));
+             })
+      .getResult()
+      .front();
+}
 
 Value convertRankedInteger(OpBuilder &builder, Type type, ValueRange inputs,
                            Location loc) {
@@ -134,6 +189,8 @@ struct FloatTypeConverter : PrimitiveTypeConverter<SourceType, TargetType> {
   explicit FloatTypeConverter() {
     this->addSourceMaterialization(convertRankedFloat);
     this->addTargetMaterialization(convertRankedFloat);
+    this->addSourceMaterialization(convertRankedComplex);
+    this->addTargetMaterialization(convertRankedComplex);
   }
 };
 
@@ -254,12 +311,14 @@ static bool hasLegalPrimitiveTypes(Operation *op,
   return typeConverter.isLegal(op);
 }
 
-template <typename Base, typename Converter, bool preserveBitcasts = false>
+template <typename Base, typename Converter,
+          bool preserveStorageRepresentations = false>
 struct ConvertTypesPass : Base {
   using Base::Base;
   void getDependentDialects(DialectRegistry &registry) const override {
-    registry.insert<arith::ArithDialect, math::MathDialect,
-                    linalg::LinalgDialect, tensor::TensorDialect>();
+    registry
+        .insert<arith::ArithDialect, complex::ComplexDialect, math::MathDialect,
+                linalg::LinalgDialect, tensor::TensorDialect>();
   }
 
   void runOnOperation() override {
@@ -319,12 +378,15 @@ struct ConvertTypesPass : Base {
     cf::populateCFStructuralTypeConversionsAndLegality(typeConverter, patterns,
                                                        target);
 
-    // Bitcasts observe the original representation. Materializations connect
-    // them to demoted values without changing either side of the bitcast.
+    // HAL transfers expose the original storage, and barriers must signal
+    // after its conversion is complete. Materializations therefore join the
+    // logical values to unchanged storage-facing types before the barrier.
+    // Bitcasts likewise observe their original representation.
     // Other operations are legal if they contain no illegal type.
     target.markUnknownOpDynamicallyLegal([this](Operation *op) {
-      if constexpr (preserveBitcasts) {
-        if (isa<arith::BitcastOp>(op)) {
+      if constexpr (preserveStorageRepresentations) {
+        if (isa<arith::BitcastOp, IREE::HAL::TensorImportOp,
+                IREE::HAL::TensorExportOp, IREE::HAL::TensorBarrierOp>(op)) {
           return true;
         }
       }
@@ -337,7 +399,7 @@ struct ConvertTypesPass : Base {
       return this->signalPassFailure();
     }
 
-    if constexpr (preserveBitcasts) {
+    if constexpr (preserveStorageRepresentations) {
       RewritePatternSet bitcastPatterns(context);
       populateDemotedF64BitcastPatterns(bitcastPatterns);
       if (failed(applyPatternsGreedily(this->getOperation(),
@@ -435,7 +497,7 @@ struct DemoteF64ToF32Converter : FloatTypeConverter<Float64Type, Float32Type> {
 class DemoteF64ToF32Pass final
     : public ConvertTypesPass<impl::DemoteF64ToF32PassBase<DemoteF64ToF32Pass>,
                               DemoteF64ToF32Converter,
-                              /*preserveBitcasts=*/true> {};
+                              /*preserveStorageRepresentations=*/true> {};
 } // namespace
 
 } // namespace mlir::iree_compiler::InputConversion
