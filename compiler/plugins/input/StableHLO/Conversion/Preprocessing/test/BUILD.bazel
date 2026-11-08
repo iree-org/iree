@@ -36,6 +36,7 @@ iree_lit_test_suite(
             "report_result_accuracy.mlir",
             "specialize_composite_affinities.mlir",
             "stablehlo_to_stablehlo.mlir",
+            "topk_aliases.mlir",
             "unfuse_batch_norm.mlir",
         ],
         include = ["*.mlir"],

@@ -41,6 +41,8 @@ iree_cc_library(
     "Passes.h"
   SRCS
     "ConvertPrimitiveType.cpp"
+    "DemotedF64Bitcasts.cpp"
+    "DemotedF64Bitcasts.h"
     "IREEImportPublic.cpp"
     "ImportMLProgram.cpp"
     "Passes.cpp"
@@ -58,6 +60,7 @@ iree_cc_library(
     MLIRLinalgTransforms
     MLIRLinalgUtils
     MLIRMLProgramDialect
+    MLIRMathDialect
     MLIRMemRefTransforms
     MLIRPass
     MLIRSCFDialect

@@ -72,6 +72,14 @@ def DemoteF32ToF16Pass : Pass<"iree-input-conversion-demote-f32-to-f16", "mlir::
 
 def DemoteF64ToF32Pass : Pass<"iree-input-conversion-demote-f64-to-f32", "mlir::ModuleOp"> {
   let summary = "Demotes f64 types to f32 types.";
+  let description = [{
+    Converts f64 arithmetic and function signatures to f32. Bitcasts preserve
+    the f64 representation at the boundary: f32 values are widened exactly
+    before their bits are observed, and f64 bit patterns round to nearest-even
+    f32. These boundaries preserve subnormals and signed zero independently of
+    floating-point conversion modes. NaNs retain their sign and representable
+    payload bits and become quiet during conversion.
+  }];
 }
 
 def PromoteF16ToF32Pass : Pass<"iree-input-conversion-promote-f16-to-f32", "mlir::ModuleOp"> {

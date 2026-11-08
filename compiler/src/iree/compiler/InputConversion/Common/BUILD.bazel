@@ -51,6 +51,8 @@ iree_compiler_cc_library(
     name = "Common",
     srcs = [
         "ConvertPrimitiveType.cpp",
+        "DemotedF64Bitcasts.cpp",
+        "DemotedF64Bitcasts.h",
         "IREEImportPublic.cpp",
         "ImportMLProgram.cpp",
         "Passes.cpp",
@@ -81,6 +83,7 @@ iree_compiler_cc_library(
         "@llvm-project//mlir:LinalgTransforms",
         "@llvm-project//mlir:LinalgUtils",
         "@llvm-project//mlir:MLProgramDialect",
+        "@llvm-project//mlir:MathDialect",
         "@llvm-project//mlir:MemRefTransforms",
         "@llvm-project//mlir:Pass",
         "@llvm-project//mlir:SCFDialect",

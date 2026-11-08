@@ -12,6 +12,7 @@
 #include "compiler/plugins/input/StableHLO/Conversion/Preprocessing/Rewriters.h"
 #include "compiler/plugins/input/StableHLO/Conversion/Rewriters.h"
 #include "compiler/plugins/input/StableHLO/Conversion/StableHLOBufferTargets.h"
+#include "compiler/plugins/input/StableHLO/Conversion/StableHLODynamicTopK.h"
 #include "compiler/plugins/input/StableHLO/Conversion/StableHLOTorchQuantization.h"
 #include "compiler/plugins/input/StableHLO/Conversion/TargetRegistry.h"
 #include "iree/compiler/Dialect/Flow/IR/FlowDialect.h"
@@ -1606,7 +1607,8 @@ private:
   TargetRegistry builtinTargets = [] {
     TargetRegistry registry;
     if (failed(populateBufferTargetRegistry(registry)) ||
-        failed(populateTorchQuantizationTargetRegistry(registry))) {
+        failed(populateTorchQuantizationTargetRegistry(registry)) ||
+        failed(populateDynamicTopKTargetRegistry(registry))) {
       llvm::report_fatal_error("built-in target registration failed");
     }
     return registry;

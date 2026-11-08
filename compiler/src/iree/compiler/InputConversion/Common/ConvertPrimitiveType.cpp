@@ -9,6 +9,7 @@
 
 #include "iree/compiler/Dialect/Util/IR/UtilOps.h"
 #include "iree/compiler/Dialect/Util/IR/UtilTypes.h"
+#include "iree/compiler/InputConversion/Common/DemotedF64Bitcasts.h"
 #include "iree/compiler/InputConversion/Common/Passes.h"
 #include "iree/compiler/Utils/ConversionUtils.h"
 #include "llvm/ADT/APFloat.h"
@@ -17,6 +18,9 @@
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/ControlFlow/Transforms/StructuralTypeConversions.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/Linalg/IR/Linalg.h"
+#include "mlir/Dialect/Math/IR/Math.h"
+#include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/IR/Attributes.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/BuiltinTypeInterfaces.h"
@@ -173,7 +177,8 @@ struct GenericTypeConversionPattern : ConversionPattern {
       TypeConverter::SignatureConversion result(newRegion.getNumArguments());
       (void)getTypeConverter()->convertSignatureArgs(
           newRegion.getArgumentTypes(), result);
-      rewriter.applySignatureConversion(&newRegion.front(), result);
+      rewriter.applySignatureConversion(&newRegion.front(), result,
+                                        getTypeConverter());
     }
 
     rewriter.replaceOp(op, newOp->getResults());
@@ -233,9 +238,30 @@ struct ConvertTypeSensitiveArithCastOp : OpConversionPattern<OpTy> {
   }
 };
 
-template <typename Base, typename Converter>
+// Global storage and function signatures carry types beyond ordinary SSA
+// operands/results, so include them in primitive conversion legality.
+static bool hasLegalPrimitiveTypes(Operation *op,
+                                   const TypeConverter &typeConverter) {
+  if (auto global = dyn_cast<IREE::Util::GlobalOpInterface>(op)) {
+    return typeConverter.isLegal(global.getGlobalType());
+  }
+  if (auto function = dyn_cast<FunctionOpInterface>(op)) {
+    if (!typeConverter.isLegal(function.getArgumentTypes()) ||
+        !typeConverter.isLegal(function.getResultTypes())) {
+      return false;
+    }
+  }
+  return typeConverter.isLegal(op);
+}
+
+template <typename Base, typename Converter, bool preserveBitcasts = false>
 struct ConvertTypesPass : Base {
   using Base::Base;
+  void getDependentDialects(DialectRegistry &registry) const override {
+    registry.insert<arith::ArithDialect, math::MathDialect,
+                    linalg::LinalgDialect, tensor::TensorDialect>();
+  }
+
   void runOnOperation() override {
     MLIRContext *context = &this->getContext();
 
@@ -293,39 +319,31 @@ struct ConvertTypesPass : Base {
     cf::populateCFStructuralTypeConversionsAndLegality(typeConverter, patterns,
                                                        target);
 
-    // Operations are legal if they don't contain any illegal type.
-    target.markUnknownOpDynamicallyLegal([&](Operation *op) {
-      if (auto globalOp = dyn_cast<IREE::Util::GlobalOpInterface>(op)) {
-        return typeConverter.isLegal(globalOp.getGlobalType());
-      } else if (auto funcOp = dyn_cast<mlir::FunctionOpInterface>(op)) {
-        for (Type type : funcOp.getArgumentTypes()) {
-          if (!typeConverter.isLegal(type)) {
-            return false;
-          }
-        }
-        for (Type type : funcOp.getResultTypes()) {
-          if (!typeConverter.isLegal(type)) {
-            return false;
-          }
+    // Bitcasts observe the original representation. Materializations connect
+    // them to demoted values without changing either side of the bitcast.
+    // Other operations are legal if they contain no illegal type.
+    target.markUnknownOpDynamicallyLegal([this](Operation *op) {
+      if constexpr (preserveBitcasts) {
+        if (isa<arith::BitcastOp>(op)) {
+          return true;
         }
       }
-      for (Type type : op->getResultTypes()) {
-        if (!typeConverter.isLegal(type)) {
-          return false;
-        }
-      }
-      for (Type type : op->getOperandTypes()) {
-        if (!typeConverter.isLegal(type)) {
-          return false;
-        }
-      }
-      return true;
+      return hasLegalPrimitiveTypes(op, typeConverter);
     });
 
     // Note that this will fail if we can't convert any types.
     if (failed(applyFullConversion(this->getOperation(), target,
                                    std::move(patterns)))) {
       return this->signalPassFailure();
+    }
+
+    if constexpr (preserveBitcasts) {
+      RewritePatternSet bitcastPatterns(context);
+      populateDemotedF64BitcastPatterns(bitcastPatterns);
+      if (failed(applyPatternsGreedily(this->getOperation(),
+                                       std::move(bitcastPatterns)))) {
+        return this->signalPassFailure();
+      }
     }
 
     // Warn any public functions changed as part of the conversion.
@@ -409,15 +427,15 @@ class PromoteBF16ToF32Pass final
 } // namespace
 
 namespace {
-struct DemoteF64ToF32Converter
-    : PrimitiveTypeConverter<Float64Type, Float32Type> {
+struct DemoteF64ToF32Converter : FloatTypeConverter<Float64Type, Float32Type> {
   Type getTargetType(Float64Type type) override {
     return Float32Type::get(type.getContext());
   }
 };
 class DemoteF64ToF32Pass final
     : public ConvertTypesPass<impl::DemoteF64ToF32PassBase<DemoteF64ToF32Pass>,
-                              DemoteF64ToF32Converter> {};
+                              DemoteF64ToF32Converter,
+                              /*preserveBitcasts=*/true> {};
 } // namespace
 
 } // namespace mlir::iree_compiler::InputConversion

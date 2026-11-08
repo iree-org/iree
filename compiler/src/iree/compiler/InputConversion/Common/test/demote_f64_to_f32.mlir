@@ -105,3 +105,82 @@ llvm.func @unsupported_llvm_func() -> f32 {
   %0 = llvm.mlir.constant(3.000000e+00 : f32) : f32
   llvm.return %0 : f32
 }
+
+// -----
+
+// A bitcast observes the f64 representation of the demoted f32 value. Integer
+// arithmetic preserves that representation even when native conversion flushes
+// subnormals; no f64 computation remains in these demoted boundaries.
+
+// CHECK-LABEL: util.func public @bitcastF64ToBits
+//  CHECK-SAME:     %[[INPUT:.+]]: tensor<2x3xf32>
+//       CHECK:   linalg.generic
+//  CHECK-SAME:     ins(%[[INPUT]] : tensor<2x3xf32>)
+//       CHECK:   ^bb0(%[[IN:.+]]: f32, %{{.+}}: i64):
+//   CHECK-NOT:     f64
+//       CHECK:     arith.bitcast %[[IN]] : f32 to i32
+//       CHECK:     math.ctlz
+//       CHECK:     linalg.yield %{{.+}} : i64
+util.func public @bitcastF64ToBits(%input: tensor<2x3xf64>) -> tensor<2x3xi64> {
+  %empty = tensor.empty() : tensor<2x3xi64>
+  %bits = linalg.generic {indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d0, d1)>], iterator_types = ["parallel", "parallel"]} ins(%input : tensor<2x3xf64>) outs(%empty : tensor<2x3xi64>) {
+  ^bb0(%in: f64, %out: i64):
+    %cast = arith.bitcast %in : f64 to i64
+    linalg.yield %cast : i64
+  } -> tensor<2x3xi64>
+  util.return %bits : tensor<2x3xi64>
+}
+
+// -----
+
+// CHECK-LABEL: util.func public @bitcastBitsToF64
+//       CHECK:   linalg.generic
+//       CHECK:   ^bb0(%[[IN:.+]]: i64, %{{.+}}: f32):
+//   CHECK-NOT:     f64
+//       CHECK:     arith.minsi
+//       CHECK:     arith.maxsi
+//       CHECK:     %[[NARROW:.+]] = arith.bitcast %{{.+}} : i32 to f32
+//       CHECK:     linalg.yield %[[NARROW]] : f32
+//       CHECK:   -> tensor<3x2xf32>
+util.func public @bitcastBitsToF64(%bits: tensor<3x2xi64>) -> tensor<3x2xf64> {
+  %empty = tensor.empty() : tensor<3x2xf64>
+  %value = linalg.generic {indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d0, d1)>], iterator_types = ["parallel", "parallel"]} ins(%bits : tensor<3x2xi64>) outs(%empty : tensor<3x2xf64>) {
+  ^bb0(%in: i64, %out: f64):
+    %cast = arith.bitcast %in : i64 to f64
+    linalg.yield %cast : f64
+  } -> tensor<3x2xf64>
+  util.return %value : tensor<3x2xf64>
+}
+
+// -----
+
+// Dynamic tensors require elementwise construction, not scalar constants with
+// a dynamic tensor type.
+// CHECK-LABEL: util.func public @tensorBitcasts
+// CHECK-SAME: tensor<?x3xf32>
+// CHECK: tensor.empty
+// CHECK: linalg.map
+// CHECK: math.ctlz
+// CHECK: linalg.map
+// CHECK: arith.minsi
+// CHECK: arith.maxsi
+// CHECK: util.return
+util.func public @tensorBitcasts(%input: tensor<?x3xf64>) -> (tensor<?x3xi64>, tensor<?x3xf64>) {
+  %bits = arith.bitcast %input : tensor<?x3xf64> to tensor<?x3xi64>
+  %value = arith.bitcast %bits : tensor<?x3xi64> to tensor<?x3xf64>
+  util.return %bits, %value : tensor<?x3xi64>, tensor<?x3xf64>
+}
+
+// -----
+
+// CHECK-LABEL: util.func public @vectorBitcasts
+// CHECK-SAME: vector<2x3xf32>
+// CHECK: arith.bitcast %{{.+}} : vector<2x3xf32> to vector<2x3xi32>
+// CHECK: math.ctlz
+// CHECK: arith.bitcast %{{.+}} : vector<2x3xi32> to vector<2x3xf32>
+// CHECK: util.return
+util.func public @vectorBitcasts(%input: vector<2x3xf64>) -> (vector<2x3xi64>, vector<2x3xf64>) {
+  %bits = arith.bitcast %input : vector<2x3xf64> to vector<2x3xi64>
+  %value = arith.bitcast %bits : vector<2x3xi64> to vector<2x3xf64>
+  util.return %bits, %value : vector<2x3xi64>, vector<2x3xf64>
+}

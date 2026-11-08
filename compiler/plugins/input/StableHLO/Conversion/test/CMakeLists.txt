@@ -45,6 +45,7 @@ iree_lit_test_suite(
     "dynamic_gqa_attention.mlir"
     "dynamic_reshape.mlir"
     "dynamic_shape_ops.mlir"
+    "dynamic_top_k.mlir"
     "einsum.mlir"
     "exact_dot_algorithm_defaults.mlir"
     "host_transfers.mlir"
