@@ -331,8 +331,17 @@ vm.func @test_call_yieldable_import_waits() -> () {
   %i0 = vm.const.i32 9  // 0x00000009
   %i1 = vm.const.i32 101  // 0x00000065
   %i2 = vm.const.i32 100  // 0x00000064
+  %i3 = vm.const.i32 1
+  %i4 = vm.global.load.i32 .rwdata[0]
+  %i5 = vm.add.i32 %i4, %i3
+  vm.global.store.i32 %i5, .rwdata[0]
   vm.call.yieldable @yieldable_test.wait_once(%i2) -> ^bb1(%i2)
 ^bb1:
+  // Resuming after the wait grows the stack must not repeat earlier effects.
+  %i4 = vm.global.load.i32 .rwdata[0]
+  %i5 = vm.cmp.ne.i32 %i4, %i3
+  vm.cond_br %i5, ^bb3(), ^bb4()
+^bb4:
   %i1 = vm.cmp.ne.i32 %i2, %i1
   vm.cond_br %i1, ^bb3(), ^bb2()
 ^bb2:

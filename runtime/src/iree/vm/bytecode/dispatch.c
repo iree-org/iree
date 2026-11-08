@@ -879,6 +879,17 @@ static iree_status_t iree_vm_bytecode_call_import_variadic(
       dst_reg_list, out_caller_frame, out_caller_registers);
 }
 
+// Finds a caller again after an import may have relocated the stack. Its depth
+// remains stable while native and wait frames are pushed or popped above it.
+static iree_vm_stack_frame_t* iree_vm_bytecode_find_frame_at_depth(
+    iree_vm_stack_t* stack, uint32_t depth) {
+  iree_vm_stack_frame_t* frame = iree_vm_stack_top(stack);
+  while (frame && frame->depth > depth) {
+    frame = iree_vm_stack_frame_parent(frame);
+  }
+  return frame && frame->depth == depth ? frame : NULL;
+}
+
 // Issues a yieldable import call that supports deferral with results.
 // Uses frame->return_registers to track begin vs resume state:
 //   - NULL: Fresh call, will call begin_call and set return_registers
@@ -891,6 +902,7 @@ static iree_status_t iree_vm_bytecode_call_import_yieldable(
     uint32_t import_ordinal, const iree_vm_registers_t caller_registers,
     const iree_vm_register_list_t* IREE_RESTRICT src_reg_list,
     const iree_vm_register_list_t* IREE_RESTRICT dst_reg_list,
+    iree_vm_stack_frame_t * IREE_RESTRICT * out_caller_frame,
     iree_vm_registers_t* out_caller_registers) {
   // Get frame storage to check/set return_registers for begin/resume tracking.
   // NOTE: We must use the passed-in caller_frame, not
@@ -899,6 +911,7 @@ static iree_status_t iree_vm_bytecode_call_import_yieldable(
   iree_vm_bytecode_frame_storage_t* frame_storage =
       (iree_vm_bytecode_frame_storage_t*)iree_vm_stack_frame_storage(
           caller_frame);
+  uint32_t caller_depth = caller_frame->depth;
 
   // Prepare |call| by looking up the import information.
   const iree_vm_bytecode_import_t* import = NULL;
@@ -938,6 +951,16 @@ static iree_status_t iree_vm_bytecode_call_import_yieldable(
                                                     stack, call.results);
   }
 
+  caller_frame = iree_vm_bytecode_find_frame_at_depth(stack, caller_depth);
+  if (IREE_UNLIKELY(!caller_frame)) {
+    iree_status_ignore(call_status);
+    return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
+                            "yieldable import removed its caller frame");
+  }
+  *out_caller_frame = caller_frame;
+  frame_storage =
+      (iree_vm_bytecode_frame_storage_t*)iree_vm_stack_frame_storage(
+          caller_frame);
   if (iree_status_is_deferred(call_status)) {
     // Still waiting - return_registers stays set for next resume.
     return call_status;
@@ -947,9 +970,7 @@ static iree_status_t iree_vm_bytecode_call_import_yieldable(
                                 iree_make_cstring_view("while calling import"));
   }
 
-  // Call completed. Update output registers.
-  // The bytecode frame doesn't move during import calls, so we use
-  // caller_frame.
+  // Call completed. Update registers from the possibly relocated caller.
   *out_caller_registers = iree_vm_bytecode_get_register_storage(caller_frame);
 
   // Get dst_reg_list from return_registers.
@@ -1003,6 +1024,7 @@ static iree_status_t iree_vm_bytecode_call_import_variadic_yieldable(
     const iree_vm_register_list_t* IREE_RESTRICT segment_size_list,
     const iree_vm_register_list_t* IREE_RESTRICT src_reg_list,
     const iree_vm_register_list_t* IREE_RESTRICT dst_reg_list,
+    iree_vm_stack_frame_t * IREE_RESTRICT * out_caller_frame,
     iree_vm_registers_t* out_caller_registers) {
   // Get frame storage to check/set return_registers for begin/resume tracking.
   // NOTE: We must use the passed-in caller_frame, not
@@ -1011,6 +1033,7 @@ static iree_status_t iree_vm_bytecode_call_import_variadic_yieldable(
   iree_vm_bytecode_frame_storage_t* frame_storage =
       (iree_vm_bytecode_frame_storage_t*)iree_vm_stack_frame_storage(
           caller_frame);
+  uint32_t caller_depth = caller_frame->depth;
 
   // Prepare |call| by looking up the import information.
   const iree_vm_bytecode_import_t* import = NULL;
@@ -1051,6 +1074,16 @@ static iree_status_t iree_vm_bytecode_call_import_variadic_yieldable(
                                                     stack, call.results);
   }
 
+  caller_frame = iree_vm_bytecode_find_frame_at_depth(stack, caller_depth);
+  if (IREE_UNLIKELY(!caller_frame)) {
+    iree_status_ignore(call_status);
+    return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
+                            "yieldable import removed its caller frame");
+  }
+  *out_caller_frame = caller_frame;
+  frame_storage =
+      (iree_vm_bytecode_frame_storage_t*)iree_vm_stack_frame_storage(
+          caller_frame);
   if (iree_status_is_deferred(call_status)) {
     // Still waiting - return_registers stays set for next resume.
     return call_status;
@@ -1060,9 +1093,7 @@ static iree_status_t iree_vm_bytecode_call_import_variadic_yieldable(
         call_status, iree_make_cstring_view("while calling variadic import"));
   }
 
-  // Call completed. Update output registers.
-  // The bytecode frame doesn't move during import calls, so we use
-  // caller_frame.
+  // Call completed. Update registers from the possibly relocated caller.
   *out_caller_registers = iree_vm_bytecode_get_register_storage(caller_frame);
 
   // Get dst_reg_list from return_registers.
@@ -2232,7 +2263,7 @@ static iree_status_t iree_vm_bytecode_dispatch(
         // Call import (handles begin/resume via return_registers).
         iree_status_t call_status = iree_vm_bytecode_call_import_yieldable(
             stack, current_frame, module_state, function_ordinal, regs,
-            src_reg_list, dst_reg_list, &regs);
+            src_reg_list, dst_reg_list, &current_frame, &regs);
         if (iree_status_is_deferred(call_status)) {
           // Import yielded - set PC to re-execute this instruction on resume.
           current_frame->pc = instruction_pc;
@@ -2288,7 +2319,8 @@ static iree_status_t iree_vm_bytecode_dispatch(
       iree_status_t call_status =
           iree_vm_bytecode_call_import_variadic_yieldable(
               stack, current_frame, module_state, function_ordinal, regs,
-              segment_size_list, src_reg_list, dst_reg_list, &regs);
+              segment_size_list, src_reg_list, dst_reg_list, &current_frame,
+              &regs);
       if (iree_status_is_deferred(call_status)) {
         // Import yielded - set PC to re-execute this instruction on resume.
         current_frame->pc = instruction_pc;

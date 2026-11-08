@@ -214,8 +214,12 @@ static iree_status_t yieldable_test_module_wait_once_shim(
     }
     memcpy(&state->accumulator, args_storage.data, sizeof(int32_t));
     iree_vm_wait_frame_t* wait_frame = NULL;
+    // Force relocation while the bytecode caller is suspended. UNTIL waits
+    // use only the deadline; the extra source storage exercises stack growth.
+    iree_host_size_t wait_count =
+        IREE_VM_STACK_DEFAULT_SIZE / sizeof(iree_wait_source_t) + 1;
     IREE_RETURN_IF_ERROR(iree_vm_stack_wait_enter(
-        stack, IREE_VM_WAIT_UNTIL, /*wait_count=*/0, iree_immediate_timeout(),
+        stack, IREE_VM_WAIT_UNTIL, wait_count, iree_immediate_timeout(),
         /*trace_zone=*/0, &wait_frame));
     return iree_status_from_code(IREE_STATUS_DEFERRED);
   }
