@@ -7,6 +7,7 @@
 #include "iree/compiler/Codegen/Common/EmulateNarrowType.h"
 #include "iree/compiler/Codegen/Common/Transforms.h"
 #include "iree/compiler/Codegen/Dialect/Codegen/IR/IREECodegenDialect.h"
+#include "iree/compiler/Codegen/Utils/Utils.h"
 #include "iree/compiler/Dialect/HAL/IR/HALDialect.h"
 #include "iree/compiler/Dialect/HAL/IR/HALOps.h"
 #include "llvm/Support/FormatVariadic.h"
@@ -20,6 +21,7 @@
 #include "mlir/Dialect/MemRef/Utils/MemRefUtils.h"
 #include "mlir/Dialect/Vector/IR/VectorOps.h"
 #include "mlir/Dialect/Vector/Transforms/VectorTransforms.h"
+#include "mlir/Interfaces/ViewLikeInterface.h"
 #include "mlir/Pass/Pass.h"
 #include "mlir/Transforms/DialectConversion.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
@@ -117,8 +119,9 @@ struct ConvertHalInterfaceBindingSubspan final
     SmallVector<OpFoldResult> sizes = getMixedValues(
         currentType.getShape(), adaptor.getDynamicDims(), rewriter);
     memref::LinearizedMemRefInfo linearizedMemRefInfo =
-        memref::getLinearizedMemRefOffsetAndSize(rewriter, loc, srcBits,
-                                                 dstBits, elementOffset, sizes);
+        memref::getLinearizedMemRefOffsetAndSize(
+            rewriter, loc, srcBits, dstBits, elementOffset, sizes,
+            memref::LinearizedDivKind::Ceil);
 
     SmallVector<Value> dynamicLinearizedSize;
     if (newResultType.getRank() > 0 && !newResultType.hasStaticShape()) {
@@ -147,6 +150,133 @@ static void populateIreeNarrowTypeEmulationPatterns(
 //===----------------------------------------------------------------------===//
 // Pass Definition
 //===----------------------------------------------------------------------===//
+
+// A reinterpret_cast states its sizes, which emulation rewrites into bytes.
+struct DimOfReinterpretCast final : OpRewritePattern<memref::DimOp> {
+  using Base::Base;
+
+  LogicalResult matchAndRewrite(memref::DimOp op,
+                                PatternRewriter &rewriter) const override {
+    auto cast = op.getSource().getDefiningOp<memref::ReinterpretCastOp>();
+    std::optional<int64_t> index = op.getConstantIndex();
+    if (!cast || !index) {
+      return rewriter.notifyMatchFailure(
+          op, "dimension is not a valid constant reinterpret-cast dimension");
+    }
+    SmallVector<OpFoldResult> sizes = cast.getMixedSizes();
+    if (*index < 0 || *index >= static_cast<int64_t>(sizes.size())) {
+      return rewriter.notifyMatchFailure(
+          op, "dimension is not a valid constant reinterpret-cast dimension");
+    }
+    rewriter.replaceOp(op, getValueOrCreateConstantIndexOp(
+                               rewriter, op.getLoc(), sizes[*index]));
+    return success();
+  }
+};
+
+static bool isRankZeroPackedMemRef(Type type) {
+  auto memrefType = dyn_cast<MemRefType>(type);
+  return memrefType && memrefType.getRank() == 0 &&
+         getPackedElementsPerByte(memrefType).has_value();
+}
+
+// Collect the rank-preserving view closure before any type or index changes.
+static FailureOr<SmallVector<Value>> collectRankZeroPackedViews(Value source) {
+  SmallVector<Value> views = {source};
+  for (size_t i = 0; i < views.size(); ++i) {
+    for (Operation *user : views[i].getUsers()) {
+      if (isa<memref::LoadOp, memref::DeallocOp>(user) ||
+          (isa<memref::StoreOp>(user) &&
+           cast<memref::StoreOp>(user).getMemRef() == views[i])) {
+        continue;
+      }
+      auto view = dyn_cast<ViewLikeOpInterface>(user);
+      if (!view || view.getViewSource() != views[i] ||
+          user->getNumResults() != 1 ||
+          !isRankZeroPackedMemRef(user->getResult(0).getType())) {
+        user->emitOpError("unsupported use of a rank-zero packed buffer");
+        return failure();
+      }
+      if (isa<OffsetSizeAndStrideOpInterface, memref::ReshapeOp,
+              memref::TransposeOp, memref::CollapseShapeOp,
+              memref::ExpandShapeOp>(user)) {
+        user->emitOpError(
+            "requires flattening rank-defining packed views before "
+            "rank-zero storage emulation");
+        return failure();
+      }
+      views.push_back(user->getResult(0));
+    }
+  }
+  return views;
+}
+
+// Retype a checked view and add the rank-one zero index to scalar accesses.
+static void convertRankZeroPackedView(IRRewriter &rewriter, Value view,
+                                      MemRefType rankOneType) {
+  rewriter.modifyOpInPlace(view.getDefiningOp(), [view, rankOneType]() mutable {
+    view.setType(rankOneType);
+  });
+  // Growing operand storage can invalidate use-list iterators.
+  SmallVector<Operation *> users = llvm::to_vector(view.getUsers());
+  for (Operation *user : users) {
+    if (!isa<memref::LoadOp, memref::StoreOp>(user)) {
+      continue;
+    }
+    rewriter.setInsertionPoint(user);
+    Value zero = arith::ConstantIndexOp::create(rewriter, user->getLoc(), 0);
+    rewriter.modifyOpInPlace(user, [user, zero] {
+      if (auto load = dyn_cast<memref::LoadOp>(user)) {
+        load.getIndicesMutable().assign(zero);
+      } else {
+        cast<memref::StoreOp>(user).getIndicesMutable().assign(zero);
+      }
+    });
+  }
+}
+
+// Present scalar packed storage as one-element buffers. Retain the original
+// layout offsets and memory spaces; rank-defining views need prior flattening.
+static LogicalResult convertRankZeroPackedMemRefsToRankOne(Operation *root) {
+  SmallVector<Value> sources;
+  root->walk([&sources](Operation *op) {
+    if (isa<IREE::HAL::InterfaceBindingSubspanOp, memref::AllocOp,
+            memref::AllocaOp>(op) &&
+        op->getNumResults() == 1 &&
+        isRankZeroPackedMemRef(op->getResult(0).getType())) {
+      sources.push_back(op->getResult(0));
+    }
+  });
+  IRRewriter rewriter(root->getContext());
+  for (Value source : sources) {
+    FailureOr<SmallVector<Value>> views = collectRankZeroPackedViews(source);
+    if (failed(views)) {
+      return failure();
+    }
+    SmallVector<std::pair<Value, MemRefType>> rankOneViews;
+    for (Value view : *views) {
+      auto type = cast<MemRefType>(view.getType());
+      SmallVector<int64_t> strides;
+      int64_t offset;
+      if (failed(type.getStridesAndOffset(strides, offset))) {
+        return view.getDefiningOp()->emitOpError(
+            "requires a strided layout for rank-zero packed storage");
+      }
+      MemRefLayoutAttrInterface layout;
+      if (!type.getLayout().isIdentity()) {
+        layout = StridedLayoutAttr::get(root->getContext(), offset,
+                                        /*strides=*/{1});
+      }
+      rankOneViews.emplace_back(view,
+                                MemRefType::get({1}, type.getElementType(),
+                                                layout, type.getMemorySpace()));
+    }
+    for (auto [view, rankOneType] : rankOneViews) {
+      convertRankZeroPackedView(rewriter, view, rankOneType);
+    }
+  }
+  return success();
+}
 
 struct EmulateNarrowTypePass final
     : impl::EmulateNarrowTypePassBase<EmulateNarrowTypePass> {
@@ -209,11 +339,16 @@ static LogicalResult emulateNarrowTypeForStorage(
   {
     RewritePatternSet dimPatterns(ctx);
     memref::populateResolveRankedShapedTypeResultDimsPatterns(dimPatterns);
+    dimPatterns.add<DimOfReinterpretCast>(ctx);
     GreedyRewriteConfig config;
     config.setRegionSimplificationLevel(GreedySimplifyRegionLevel::Disabled);
     if (failed(applyPatternsGreedily(root, std::move(dimPatterns), config))) {
       return root->emitOpError("failed to resolve shaped type result dims");
     }
+  }
+
+  if (failed(convertRankZeroPackedMemRefsToRankOne(root))) {
+    return failure();
   }
 
   arith::NarrowTypeEmulationConverter typeConverter(loadStoreBitwidth);

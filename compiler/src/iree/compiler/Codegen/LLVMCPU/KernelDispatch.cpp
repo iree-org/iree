@@ -6,6 +6,7 @@
 
 #include "iree/compiler/Codegen/LLVMCPU/KernelDispatch.h"
 
+#include "iree/compiler/Codegen/Common/TensorDynamicDimAnalysis.h"
 #include "iree/compiler/Codegen/Common/TileAndFuseUtils.h"
 #include "iree/compiler/Codegen/Dialect/CPU/IR/IREECPUTypes.h"
 #include "iree/compiler/Codegen/Dialect/Codegen/IR/IREECodegenAttrs.h"
@@ -1025,6 +1026,11 @@ public:
     distTileSizes.assign(tileSizes);
   }
 
+  void setDistributionInterchange(ArrayRef<int64_t> interchange) {
+    assert(distInterchange.empty() && "expected to set only once");
+    distInterchange.assign(interchange);
+  }
+
   void setCacheTileSizes(ArrayRef<int64_t> tileSizes) {
     assert(cacheTileSizes.empty() && "expected to set only once");
     cacheTileSizes.assign(tileSizes);
@@ -1042,7 +1048,13 @@ public:
   /// sizes, unless the rootOp does not implement TilingInterface.
   IREE::CPU::LoweringConfigAttr generateCPULoweringConfig() {
     SmallVector<NamedAttribute> items;
-    if (!distTileSizes.empty()) {
+    if (!distInterchange.empty()) {
+      items.emplace_back(
+          IREE::CPU::getTilingLevelName(
+              IREE::CPU::TilingLevel::DistributionTiles),
+          IREE::Codegen::LoweringConfigTilingLevelAttr::get(
+              ctx, distTileSizes, distInterchange, /*scalableFlags=*/{}));
+    } else if (!distTileSizes.empty()) {
       appendLoweringConfigLevelAttr(
           items, IREE::CPU::TilingLevel::DistributionTiles, distTileSizes);
     } else if (auto op = dyn_cast<TilingInterface>(rootOp)) {
@@ -1105,6 +1117,9 @@ private:
   // The tile sizes for distribution from the `rootOp`'s perspective.
   SmallVector<int64_t> distTileSizes;
 
+  // The order of the distributed loops; the last one varies fastest.
+  SmallVector<int64_t> distInterchange;
+
   // The tile sizes for cache level tiling from the `rootOp`'s perspective.
   SmallVector<int64_t> cacheTileSizes;
 
@@ -1122,7 +1137,7 @@ getNewLoweringConfig(MLIRContext *ctx,
                      ArrayRef<IREE::CPU::LoweringConfigLevelInfo> tilingInfo,
                      bool setDistributionConfig) {
   SmallVector<NamedAttribute> newItems;
-  for (auto [level, tileSizes, scalableFlags] : tilingInfo) {
+  for (auto [level, tileSizes, scalableFlags, interchange] : tilingInfo) {
     if (!setDistributionConfig &&
         level == IREE::CPU::TilingLevel::DistributionTiles) {
       continue;
@@ -1135,8 +1150,8 @@ getNewLoweringConfig(MLIRContext *ctx,
       continue;
     }
     newItems.emplace_back(IREE::CPU::getTilingLevelName(level),
-                          IREE::CPU::LoweringConfigAttr::getTilingLevelAttr(
-                              ctx, tileSizes, scalableFlags));
+                          IREE::Codegen::LoweringConfigTilingLevelAttr::get(
+                              ctx, tileSizes, interchange, scalableFlags));
   }
   return IREE::CPU::LoweringConfigAttr::get(ctx,
                                             DictionaryAttr::get(ctx, newItems));
@@ -1957,6 +1972,14 @@ getMmt4dLoweringConfig(Operation *op, Value lhs, Value rhs, Value acc,
 
   LoweringConfigGenerator generator(op);
   generator.setDistributionTileSizes(distTileSizes);
+  // Neighbouring workgroups share the outer tile; make it the larger matrix's.
+  if (m1 != selectedTileM && n1 != selectedTileN &&
+      N * rhsTypeBits > M * lhsTypeBits) {
+    SmallVector<int64_t> interchange =
+        llvm::to_vector(llvm::seq<int64_t>(numLoops));
+    std::swap(interchange[mmt4dDimBase + 0], interchange[mmt4dDimBase + 1]);
+    generator.setDistributionInterchange(interchange);
+  }
   generator.setVectorTileSizes(vecTileSizes, vecScalableTileFlags);
   return generator.generateCPULoweringConfig();
 }
@@ -3780,6 +3803,11 @@ public:
   /// from non-root ops. Pack ops are prioritized for good performance.
   void fillTileSizesWithNonRootOps();
 
+  /// Aligns the distribution and vector parallel tile sizes along the
+  /// innermost dimension of every packed sub-byte result to whole bytes, so
+  /// each byte has one writer.
+  void alignPackedSubByteTiles();
+
   /// Fill `VectorReduction` on all reduction dimensions of non-root generic
   /// operations. At this stage, common/inner dimensions have not yet been
   /// split, so use values from `VectorCommonParallelTiles` to fill.
@@ -3993,11 +4021,16 @@ void MultiLoweringConfigGenerator::adjustTileSizesForRootOp() {
   auto overwrite = [](auto oldVal, auto newVal) { return newVal; };
   // Adjust root op tiling sizes with non-root op.
   for (auto &[op, vecTileSize] : nonRootOpVecTileSizes) {
-    if (isa<linalg::PackOp>(op)) {
+    if (auto packOp = dyn_cast<linalg::PackOp>(op)) {
       if (isa<IREE::LinalgExt::OnlineAttentionOp>(rootOperation)) {
         // Pack tile-size adjustment is mainly for producer/consumer fusion. For
         // online attention, the downstream pack represents the store-side
         // layout and should not drive the attention's tiling config.
+        continue;
+      }
+      // A pack of a dispatch input feeds packed-domain ops, where its sizes,
+      // scaled to unpacked elements, would count whole outer tiles.
+      if (!llvm::is_contained(computeOps, packOp.getSource().getDefiningOp())) {
         continue;
       }
       // For pack op, align the distribution tile size and overwrite the
@@ -4078,6 +4111,48 @@ void MultiLoweringConfigGenerator::adjustTileSizesForRootOp() {
       vecTileSize.back() = 8;
       adjust(rootOperation, vecTileSize,
              IREE::CPU::TilingLevel::VectorCommonParallelTiles, align);
+    }
+  }
+}
+
+void MultiLoweringConfigGenerator::alignPackedSubByteTiles() {
+  ArrayRef<int64_t> rootOpGlobalDims =
+      dimTracker.getAllGlobalDimIdx(rootOperation);
+  for (Operation *op : computeOps) {
+    auto linalgOp = dyn_cast<linalg::LinalgOp>(op);
+    if (!linalgOp) {
+      continue;
+    }
+    for (OpResult result : op->getResults()) {
+      auto shapedType = dyn_cast<ShapedType>(result.getType());
+      std::optional<int64_t> elementsPerByte =
+          shapedType && shapedType.hasRank()
+              ? getPackedElementsPerByte(shapedType)
+              : std::nullopt;
+      if (!elementsPerByte) {
+        continue;
+      }
+      AffineMap map = linalgOp.getIndexingMapMatchingResult(result);
+      if (map.getNumResults() == 0) {
+        continue;
+      }
+      auto dimExpr = dyn_cast<AffineDimExpr>(map.getResults().back());
+      if (!dimExpr) {
+        continue;
+      }
+      int64_t globalDimIdx =
+          dimTracker.getGlobalDimIdx(op, dimExpr.getPosition());
+      if (!llvm::is_contained(rootOpGlobalDims, globalDimIdx)) {
+        continue;
+      }
+      for (IREE::CPU::TilingLevel level :
+           {IREE::CPU::TilingLevel::DistributionTiles,
+            IREE::CPU::TilingLevel::VectorCommonParallelTiles}) {
+        int64_t &tile = globalTileSizes[level][globalDimIdx];
+        if (tile > 0) {
+          tile = llvm::alignTo(tile, *elementsPerByte);
+        }
+      }
     }
   }
 }
@@ -4231,6 +4306,8 @@ void MultiLoweringConfigGenerator::setNewTilingConfigs() {
     tilingLevels.push_back(entry.first);
   }
   std::sort(tilingLevels.begin(), tilingLevels.end());
+  SmallVector<int64_t> rootInterchange =
+      getLoweringConfig(rootOperation).getWorkgroupInterchange();
 
   for (auto op : computeOps) {
     SmallVector<utils::IteratorType> iterTypes =
@@ -4303,8 +4380,14 @@ void MultiLoweringConfigGenerator::setNewTilingConfigs() {
         }
       }
       // Append tiling info.
-      newTilingInfo.push_back(
-          {level, std::move(tileSizes), std::move(scalableFlags)});
+      SmallVector<int64_t> interchange;
+      if (op == rootOperation &&
+          level == IREE::CPU::TilingLevel::DistributionTiles) {
+        interchange = rootInterchange;
+      }
+      newTilingInfo.push_back({level, std::move(tileSizes),
+                               std::move(scalableFlags),
+                               std::move(interchange)});
     }
     IREE::Codegen::LoweringConfigAttrInterface config =
         getNewLoweringConfig(rootOperation->getContext(), newTilingInfo,
@@ -4554,6 +4637,7 @@ setLoweringConfigForComputeOps(mlir::FunctionOpInterface entryPointFn,
 
   // Step 3: Assign tile sizes for any remaining unspecified dimensions.
   generator->fillTileSizesWithNonRootOps();
+  generator->alignPackedSubByteTiles();
 
   // Step 4: Derive reduction-level tiling sizes for non-root operations.
   generator->getGenericReductionTileSizes();
@@ -4733,7 +4817,23 @@ setTranslationInfoAndRootConfig(mlir::FunctionOpInterface entryPointFn,
 }
 
 LogicalResult initCPULaunchConfig(FunctionOpInterface funcOp) {
-  if (getTranslationInfo(funcOp)) {
+  if (IREE::Codegen::TranslationInfoAttr translationInfo =
+          getTranslationInfo(funcOp)) {
+    if (translationInfo.getPassPipeline() !=
+            IREE::CPU::PipelineAttr::get(funcOp.getContext(),
+                                         CPUPipeline::Default) &&
+        (!hasProvablyByteAlignedSubByteAccesses(funcOp) ||
+         !hasByteOwnedPackedTiles(
+             getComputeOps(funcOp),
+             {llvm::to_underlying(IREE::CPU::TilingLevel::DistributionTiles),
+              llvm::to_underlying(
+                  IREE::CPU::TilingLevel::VectorCommonParallelTiles),
+              llvm::to_underlying(
+                  IREE::CPU::TilingLevel::VectorInnerParallelTiles)}))) {
+      return funcOp.emitOpError(
+          "lowering configuration may split a packed sub-byte byte between "
+          "tiles; use whole-byte tiles or the default pipeline");
+    }
     return success();
   }
 
@@ -4743,9 +4843,38 @@ LogicalResult initCPULaunchConfig(FunctionOpInterface funcOp) {
     return lowerUsingDefaultPipeline(funcOp);
   }
 
+  // Sub-byte accesses that may share a byte with a neighbouring row, tile or
+  // workgroup are emulated element by element, with atomic partial-byte
+  // writes.
+  if (!hasProvablyByteAlignedSubByteAccesses(funcOp)) {
+    return lowerUsingDefaultPipeline(funcOp);
+  }
+
   SmallVector<Operation *> computeOps = getComputeOps(funcOp);
   if (failed(setTranslationInfoAndRootConfig(funcOp, computeOps))) {
     return failure();
+  }
+
+  // A configuration that splits a packed byte between two tiles is replaced
+  // by the element-wise pipeline.
+  IREE::Codegen::TranslationInfoAttr translationInfo =
+      getTranslationInfo(funcOp);
+  if (translationInfo &&
+      translationInfo.getPassPipeline() !=
+          IREE::CPU::PipelineAttr::get(funcOp.getContext(),
+                                       CPUPipeline::Default) &&
+      !hasByteOwnedPackedTiles(
+          computeOps,
+          {llvm::to_underlying(IREE::CPU::TilingLevel::DistributionTiles),
+           llvm::to_underlying(
+               IREE::CPU::TilingLevel::VectorCommonParallelTiles),
+           llvm::to_underlying(
+               IREE::CPU::TilingLevel::VectorInnerParallelTiles)})) {
+    for (Operation *op : computeOps) {
+      eraseLoweringConfig(op);
+    }
+    eraseTranslationInfo(funcOp);
+    return lowerUsingDefaultPipeline(funcOp);
   }
 
   // The root configuration setting introduces `tensor.dim` operations.

@@ -7,6 +7,7 @@
 #include "iree/compiler/Dialect/Util/IR/UtilTypes.h"
 #include "mlir/Analysis/DataFlow/IntegerRangeAnalysis.h"
 #include "mlir/Analysis/DataFlowFramework.h"
+#include "mlir/Interfaces/FunctionInterfaces.h"
 
 namespace mlir::iree_compiler {
 
@@ -51,6 +52,10 @@ public:
     return it->second;
   }
 
+  // Returns the divisibility of the integer or index value `v`, if known.
+  std::optional<IREE::Util::ConstantIntDivisibility>
+  getDivisibilityInfo(Value v) const;
+
 private:
   DataFlowSolver solver;
 
@@ -61,5 +66,9 @@ private:
   TensorDimDivisibilityInfo divisibilityInfo;
   TensorDimRangeInfo rangeInfo;
 };
+
+/// Returns true if every packed sub-byte access is whole-byte, using the
+/// divisibility of dynamic sizes and offsets.
+bool hasProvablyByteAlignedSubByteAccesses(FunctionOpInterface funcOp);
 
 } // namespace mlir::iree_compiler

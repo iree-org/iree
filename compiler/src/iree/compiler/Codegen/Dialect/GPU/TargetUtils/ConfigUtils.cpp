@@ -2213,7 +2213,8 @@ LogicalResult setDirectConvolutionLoweringConfig(
 LogicalResult setSortConfig(IREE::GPU::TargetAttr target,
                             mlir::FunctionOpInterface entryPoint,
                             Operation *op) {
-  assert(isa<IREE::LinalgExt::SortOp>(op) && "expected linalg_ext.sort op");
+  assert((isa<IREE::LinalgExt::SortOp, IREE::LinalgExt::TopkOp>(op)) &&
+         "expected linalg_ext.sort or linalg_ext.topk op");
   MLIRContext *context = op->getContext();
   Builder b(context);
 
@@ -2257,13 +2258,16 @@ LogicalResult setSortConfig(IREE::GPU::TargetAttr target,
   }
 
   // Tile to have one element per thread.
-  ArrayRef loopBounds = cast<IREE::LinalgExt::SortOp>(op).getOperandShape();
+  ArrayRef<int64_t> loopBounds =
+      isa<IREE::LinalgExt::SortOp>(op)
+          ? cast<IREE::LinalgExt::SortOp>(op).getOperandShape()
+          : cast<IREE::LinalgExt::TopkOp>(op).getInputType().getShape();
   int64_t residualWorkgroupSize = workgroupSize[0];
   for (int64_t depth = numLoops - 1; depth >= 0; --depth) {
     if (!partitionedLoopsSet.contains(depth)) {
       continue;
     }
-    if (ShapedType::isDynamic(loopBounds[depth])) {
+    if (ShapedType::isDynamic(loopBounds[depth]) || loopBounds[depth] == 0) {
       continue;
     }
     if (residualWorkgroupSize % loopBounds[depth] == 0) {

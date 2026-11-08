@@ -54,3 +54,28 @@ module attributes {spirv.target_env = #spirv.target_env<#spirv.vce<v1.0, [Shader
     return %0 : i8
   }
 }
+
+// -----
+
+// An emulated i4 sign-extended into native i8 must discard the packed high nibble.
+#layout = #hal.pipeline.layout<constants = 1, bindings = [#hal.pipeline.binding<storage_buffer>]>
+hal.executable private @subbyte_to_native_i8 {
+  hal.executable.variant @vulkan target(<"vulkan-spirv", "vulkan-spirv-fb">) {
+    hal.executable.export public @subbyte_to_native_i8 layout(#layout) <workgroup_size = [1: index, 1: index, 1: index]>
+    builtin.module attributes {spirv.target_env = #spirv.target_env<#spirv.vce<v1.3, [Shader, Int8, StorageBuffer8BitAccess], [SPV_KHR_8bit_storage]>, #spirv.resource_limits<>>} {
+      // CHECK-LABEL: spirv.func @subbyte_to_native_i8()
+      // CHECK: %[[LEFT:.+]] = spirv.ShiftLeftLogical %{{.+}}, %{{.+}} : i32, i32
+      // CHECK: %[[SIGNED:.+]] = spirv.ShiftRightArithmetic %[[LEFT]], %{{.+}} : i32, i32
+      // CHECK: spirv.{{[SU]}}Convert %[[SIGNED]] : i32 to i8
+      func.func @subbyte_to_native_i8() {
+        %value = hal.interface.constant.load layout(#layout) ordinal(0) : i32
+        %narrow = arith.trunci %value : i32 to i4
+        %extended = arith.extsi %narrow : i4 to i8
+        %out = hal.interface.binding.subspan layout(#layout) binding(0) : memref<4xi8, #spirv.storage_class<StorageBuffer>>
+        %zero = arith.constant 0 : index
+        memref.store %extended, %out[%zero] : memref<4xi8, #spirv.storage_class<StorageBuffer>>
+        return
+      }
+    }
+  }
+}

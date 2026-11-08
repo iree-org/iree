@@ -1162,12 +1162,29 @@ func.func @mmt4d_with_large_reduction(%3: tensor<7x18176x16x1xf32>, %4: tensor<2
 }
 
 //  CHECK-DAG: #[[CONFIG:.+]] = #iree_cpu.lowering_config<vector_common_parallel = [1, 1, 2, 16]>
-//  CHECK-DAG: #[[CONFIG1:.+]] = #iree_cpu.lowering_config<distribution = [1, 1, 0, 0, 0, 0], vector_common_parallel = [1, 1, 0, 2, 16, 0], vector_reduction = [0, 0, 1, 0, 0, 1]>
+//  CHECK-DAG: #[[CONFIG1:.+]] = #iree_cpu.lowering_config<distribution = {sizes = [1, 1, 0, 0, 0, 0], interchange = [1, 0, 2, 3, 4, 5]}, vector_common_parallel = [1, 1, 0, 2, 16, 0], vector_reduction = [0, 0, 1, 0, 0, 1]>
 //      CHECK: func.func @mmt4d_with_large_reduction(
 //      CHECK:   linalg.fill
 // CHECK-SAME:     lowering_config = #[[CONFIG]]
 //      CHECK:   linalg.mmt4d
 // CHECK-SAME:     lowering_config = #[[CONFIG1]]
+
+// -----
+
+#executable_target_embedded_elf_x86_64_ = #hal.executable.target<"llvm-cpu", "embedded-elf-x86_64", {cpu = "cascadelake", cpu_features = "", data_layout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-f80:128-n8:16:32:64-S128", native_vector_size = 64 : index, target_triple = "x86_64-unknown-unknown-eabi-elf"}>
+func.func @mmt4d_larger_lhs(%lhs: tensor<96x1024x16x1xf32>, %rhs: tensor<6x1024x16x1xf32>) -> tensor<96x6x16x16xf32> attributes {hal.executable.target = #executable_target_embedded_elf_x86_64_} {
+  %cst = arith.constant 0.000000e+00 : f32
+  %empty = tensor.empty() : tensor<96x6x16x16xf32>
+  %fill = linalg.fill ins(%cst : f32) outs(%empty : tensor<96x6x16x16xf32>) -> tensor<96x6x16x16xf32>
+  %mmt4d = linalg.mmt4d ins(%lhs, %rhs : tensor<96x1024x16x1xf32>, tensor<6x1024x16x1xf32>) outs(%fill : tensor<96x6x16x16xf32>) -> tensor<96x6x16x16xf32>
+  return %mmt4d : tensor<96x6x16x16xf32>
+}
+
+// The LHS is the larger matrix, so N stays the fastest workgroup dimension.
+//  CHECK-DAG: #[[CONFIG:.+]] = #iree_cpu.lowering_config<distribution = [12, 2, 0, 0, 0, 0], vector_common_parallel
+//      CHECK: func.func @mmt4d_larger_lhs(
+//      CHECK:   linalg.mmt4d
+// CHECK-SAME:     lowering_config = #[[CONFIG]]
 
 // -----
 
@@ -1845,7 +1862,7 @@ func.func @attention_dynamic_3d(%query: tensor<?x?x?xf32>, %key: tensor<?x?x?xf3
 #executable_target_embedded_elf_x86_64 = #hal.executable.target<"llvm-cpu", "embedded-elf-x86_64", {cpu_features = "+avx512f", native_vector_size = 64 : i64, target_triple = "x86_64-unknown-unknown-eabi-elf"}>
 #map = affine_map<(d0, d1, d2, d3) -> (d0, d1, d2, d3)>
 //      CHECK: #[[MMT_FILL_CONFIG:.+]] = #iree_cpu.lowering_config<vector_common_parallel = [1, 1, 16, 16]>
-//      CHECK: #[[MMT_MMT4D_CONFIG:.+]] = #iree_cpu.lowering_config<distribution = [1, 1, 0, 0, 0, 0], vector_common_parallel = [1, 1, 0, 16, 16, 0], vector_reduction = [0, 0, 1, 0, 0, 1]>
+//      CHECK: #[[MMT_MMT4D_CONFIG:.+]] = #iree_cpu.lowering_config<distribution = {sizes = [1, 1, 0, 0, 0, 0], interchange = [1, 0, 2, 3, 4, 5]}, vector_common_parallel = [1, 1, 0, 16, 16, 0], vector_reduction = [0, 0, 1, 0, 0, 1]>
 //      CHECK: #[[MMT_UNPACK_CONFIG:.+]] = #iree_cpu.lowering_config<vector_common_parallel = [16, 16]>
 func.func @mmt4d_generic_unpack_pack(%arg0: tensor<5x4096x16x1xf16>, %arg1: tensor<640x4096x16x1xf16>) -> tensor<5x10240x16x1xf16> attributes {hal.executable.target = #executable_target_embedded_elf_x86_64} {
   %cst = arith.constant 0.000000e+00 : f16
@@ -2068,3 +2085,35 @@ func.func @attention_large_static_head(%query: tensor<4x96x160xf32>, %key: tenso
 //      CHECK: func.func @attention_large_static_head
 //      CHECK:   iree_linalg_ext.online_attention
 // CHECK-SAME:     lowering_config = #[[CONFIG]]
+
+// -----
+
+// The packed 1-D input feeds the epilogue in the packed domain, so it leaves
+// the mmt4d's outer vector tiles at one tile each.
+#executable_target_embedded_elf_x86_64_ = #hal.executable.target<"llvm-cpu", "embedded-elf-x86_64", {cpu = "znver4", cpu_features = "+avx512f", data_layout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-f80:128-n8:16:32:64-S128", native_vector_size = 64 : i64, target_triple = "x86_64-unknown-unknown-eabi-elf"}>
+#lhs_bcast = affine_map<(d0, d1, d2, d3, d4) -> (d1, d3)>
+#rhs_bcast = affine_map<(d0, d1, d2, d3, d4) -> (d2, d4)>
+#identity = affine_map<(d0, d1, d2, d3, d4) -> (d0, d1, d2, d3, d4)>
+func.func @mmt4d_epilogue_with_input_pack(%lhs: tensor<3x5x4x16x1xf32>, %rhs: tensor<3x7x4x16x1xf32>, %mask: tensor<107xi8>) -> tensor<3x75x107xf32> attributes {hal.executable.target = #executable_target_embedded_elf_x86_64_} {
+  %c0_i8 = arith.constant 0 : i8
+  %zero = arith.constant 0.000000e+00 : f32
+  %lowest = arith.constant -3.40282347E+38 : f32
+  %packed_init = tensor.empty() : tensor<7x16xi8>
+  %packed_mask = linalg.pack %mask padding_value(%c0_i8 : i8) outer_dims_perm = [0] inner_dims_pos = [0] inner_tiles = [16] into %packed_init : tensor<107xi8> -> tensor<7x16xi8>
+  %acc_init = tensor.empty() : tensor<3x5x7x16x16xf32>
+  %acc = linalg.fill ins(%zero : f32) outs(%acc_init : tensor<3x5x7x16x16xf32>) -> tensor<3x5x7x16x16xf32>
+  %mm = linalg.batch_mmt4d ins(%lhs, %rhs : tensor<3x5x4x16x1xf32>, tensor<3x7x4x16x1xf32>) outs(%acc : tensor<3x5x7x16x16xf32>) -> tensor<3x5x7x16x16xf32>
+  %masked = linalg.generic {indexing_maps = [#rhs_bcast, #identity, #identity], iterator_types = ["parallel", "parallel", "parallel", "parallel", "parallel"]} ins(%packed_mask, %mm : tensor<7x16xi8>, tensor<3x5x7x16x16xf32>) outs(%acc_init : tensor<3x5x7x16x16xf32>) {
+  ^bb0(%m: i8, %in: f32, %out: f32):
+    %keep = arith.trunci %m : i8 to i1
+    %value = arith.select %keep, %in, %lowest : f32
+    linalg.yield %value : f32
+  } -> tensor<3x5x7x16x16xf32>
+  %result_init = tensor.empty() : tensor<3x75x107xf32>
+  %unpack = linalg.unpack %masked outer_dims_perm = [0, 1, 2] inner_dims_pos = [1, 2] inner_tiles = [16, 16] into %result_init : tensor<3x5x7x16x16xf32> -> tensor<3x75x107xf32>
+  return %unpack : tensor<3x75x107xf32>
+}
+//  CHECK-DAG: #[[MMT4D:.+]] = #iree_cpu.lowering_config<distribution = [1, 1, 7, 0, 0, 0, 0], vector_common_parallel = [1, 1, 1, 0, 16, 16, 0], vector_reduction = [0, 0, 0, 1, 0, 0, 1]>
+//      CHECK: func.func @mmt4d_epilogue_with_input_pack(
+//      CHECK:   linalg.batch_mmt4d
+// CHECK-SAME:       lowering_config = #[[MMT4D]]

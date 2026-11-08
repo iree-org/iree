@@ -12,6 +12,7 @@
 
 #include "compiler/src/iree/compiler/Codegen/LLVMGPU/Utils/LLVMGPUSelectUKernels.h"
 #include "iree/compiler/Codegen/Common/GPU/GPUHeuristics.h"
+#include "iree/compiler/Codegen/Common/TensorDynamicDimAnalysis.h"
 #include "iree/compiler/Codegen/Dialect/Codegen/IR/IREECodegenAttrs.h"
 #include "iree/compiler/Codegen/Dialect/Codegen/IR/IREECodegenOps.h"
 #include "iree/compiler/Codegen/Dialect/GPU/IR/GPULoweringConfigUtils.h"
@@ -2519,6 +2520,10 @@ static LogicalResult setRootConfig(IREE::GPU::TargetAttr target,
         LDBG() << "Sort Config";
         return IREE::GPU::setSortConfig(target, entryPointFn, sortOp);
       })
+      .Case([&](IREE::LinalgExt::TopkOp topkOp) {
+        LDBG() << "Topk Config";
+        return IREE::GPU::setSortConfig(target, entryPointFn, topkOp);
+      })
       .Case([&](IREE::LinalgExt::ArgCompareOp argCompareOp) {
         LDBG() << "ArgCompare Config";
         if (succeeded(IREE::GPU::setReductionConfig(
@@ -2589,6 +2594,74 @@ propagateLoweringConfig(Operation *rootOperation,
 //===----------------------------------------------------------------------===//
 // Entry Point
 //===----------------------------------------------------------------------===//
+/// Propagates the root's lowering config unless the chosen pipeline does not
+/// use propagation.
+static void propagateRootConfig(mlir::FunctionOpInterface funcOp,
+                                Operation *rootOperation,
+                                const SmallVector<Operation *> &computeOps) {
+  if (IREE::Codegen::TranslationInfoAttr translationInfo =
+          getTranslationInfo(funcOp)) {
+    // Currently some ROCDL requires propagation of user lowering configs.
+    if (!needsLoweringConfigPropagation(translationInfo.getPassPipeline())) {
+      return;
+    }
+  }
+  propagateLoweringConfig(rootOperation, computeOps);
+}
+
+/// Returns true if an op in |computeOps| has a packed sub-byte result.
+static bool hasPackedSubByteResult(ArrayRef<Operation *> computeOps) {
+  return llvm::any_of(computeOps, [](Operation *op) {
+    return llvm::any_of(op->getResultTypes(), [](Type type) {
+      auto shapedType = dyn_cast<ShapedType>(type);
+      return shapedType && shapedType.hasRank() &&
+             getPackedElementsPerByte(shapedType);
+    });
+  });
+}
+
+/// Returns true if every packed sub-byte result has whole-byte workgroup and
+/// thread tiles. Other lowering configs, and matrix intrinsics whose lanes
+/// write elements no tile size describes, prove nothing about packed results.
+static bool hasGPUByteOwnedPackedTiles(ArrayRef<Operation *> computeOps) {
+  if (!hasPackedSubByteResult(computeOps)) {
+    return true;
+  }
+  for (Operation *op : computeOps) {
+    IREE::Codegen::LoweringConfigAttrInterface config = getLoweringConfig(op);
+    if (!config) {
+      continue;
+    }
+    auto gpuConfig = dyn_cast<IREE::GPU::LoweringConfigAttr>(config);
+    if (!gpuConfig || IREE::GPU::getMmaKind(gpuConfig) ||
+        gpuConfig.hasTilingLevel(
+            llvm::to_underlying(IREE::GPU::TilingLevel::Subgroup)) ||
+        gpuConfig.hasTilingLevel(
+            llvm::to_underlying(IREE::GPU::TilingLevel::Lane))) {
+      return false;
+    }
+  }
+  return hasByteOwnedPackedTiles(
+      computeOps, {llvm::to_underlying(IREE::GPU::TilingLevel::Workgroup),
+                   llvm::to_underlying(IREE::GPU::TilingLevel::Thread)});
+}
+
+/// Returns true if |funcOp| runs on one thread of one workgroup.
+static bool isSingleThreadDispatch(mlir::FunctionOpInterface funcOp,
+                                   ArrayRef<Operation *> computeOps) {
+  IREE::Codegen::TranslationInfoAttr translationInfo =
+      getTranslationInfo(funcOp);
+  if (!translationInfo || translationInfo.getWorkgroupSize().empty() ||
+      llvm::any_of(translationInfo.getWorkgroupSize(),
+                   [](int64_t size) { return size != 1; })) {
+    return false;
+  }
+  return llvm::none_of(computeOps, [](Operation *op) {
+    IREE::Codegen::LoweringConfigAttrInterface config = getLoweringConfig(op);
+    return config && config.hasWorkgroupTilingLevel();
+  });
+}
+
 LogicalResult initGPULaunchConfig(FunctionOpInterface funcOp) {
   IREE::GPU::TargetAttr target = getGPUTargetAttr(funcOp);
   if (!target) {
@@ -2628,6 +2701,16 @@ LogicalResult initGPULaunchConfig(FunctionOpInterface funcOp) {
           break;
         }
       }
+    }
+    // A user or tuning-spec configuration must not split a packed byte
+    // between writers.
+    if (hasPackedSubByteResult(computeOps) &&
+        !isSingleThreadDispatch(funcOp, computeOps) &&
+        (!hasProvablyByteAlignedSubByteAccesses(funcOp) ||
+         !hasGPUByteOwnedPackedTiles(computeOps))) {
+      return funcOp.emitOpError(
+          "lowering configuration may split a packed sub-byte byte between "
+          "threads; use whole-byte workgroup and thread tiles or one thread");
     }
     // Translation info (lowering pipeline) is already set.
     return success();
@@ -2717,19 +2800,26 @@ LogicalResult initGPULaunchConfig(FunctionOpInterface funcOp) {
     return success();
   }
 
-  if (failed(setRootConfig(target, funcOp, rootOperation))) {
-    return funcOp.emitOpError("failed to set root config");
-  }
-
-  if (IREE::Codegen::TranslationInfoAttr translationInfo =
-          getTranslationInfo(funcOp)) {
-    // Currently some ROCDL requires propagation of user lowering configs.
-    if (!needsLoweringConfigPropagation(translationInfo.getPassPipeline())) {
+  // Vectorized narrow-type emulation assumes whole bytes, and ROCDL writes
+  // partial bytes without atomics: a byte that two threads could share is
+  // written by one thread of one workgroup.
+  if (hasProvablyByteAlignedSubByteAccesses(funcOp)) {
+    if (failed(setRootConfig(target, funcOp, rootOperation))) {
+      return funcOp.emitOpError("failed to set root config");
+    }
+    propagateRootConfig(funcOp, rootOperation, computeOps);
+    if (hasGPUByteOwnedPackedTiles(computeOps)) {
       return success();
     }
+    for (Operation *op : computeOps) {
+      eraseLoweringConfig(op);
+    }
+    eraseTranslationInfo(funcOp);
   }
-
-  propagateLoweringConfig(rootOperation, computeOps);
+  if (failed(setSingleThreadConfig(funcOp, rootOperation))) {
+    return funcOp.emitOpError("failed to set single-thread config");
+  }
+  propagateRootConfig(funcOp, rootOperation, computeOps);
   return success();
 }
 

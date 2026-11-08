@@ -223,6 +223,7 @@ LoweringConfigAttr::getAvailableTilingInfo() {
     item.level = static_cast<TilingLevel>(i);
     llvm::append_range(item.sizes, attr.getSizes());
     llvm::append_range(item.scalableFlags, attr.getScalableFlags());
+    llvm::append_range(item.interchange, attr.getInterchange());
     result.push_back(item);
   }
   return result;
@@ -230,6 +231,15 @@ LoweringConfigAttr::getAvailableTilingInfo() {
 
 SmallVector<int64_t> LoweringConfigAttr::getWorkgroupTileSizes() const {
   return getTileSizes(getConfig(), TilingLevel::DistributionTiles);
+}
+
+SmallVector<int64_t> LoweringConfigAttr::getWorkgroupInterchange() const {
+  auto attr = getConfig().getAs<IREE::Codegen::LoweringConfigTilingLevelAttr>(
+      kDistributionConfigKey);
+  if (!attr) {
+    return {};
+  }
+  return SmallVector<int64_t>(attr.getInterchange());
 }
 
 SmallVector<OpFoldResult>

@@ -109,3 +109,14 @@ util.func public @insert_slice_dynamic_tensor_result_not_converted
   // CHECK: util.return %[[INSERTED_TENSOR]] : tensor<?x24x48xf32>
   util.return %2 : tensor<?x24x48xf32>
 }
+
+// -----
+
+// A host update moves whole bytes, so i4 updates must start and end on one.
+util.func public @insert_slice_i4(%source : tensor<1x3xi4>, %dest : tensor<4x8xi4>) -> tensor<4x8xi4> {
+  %0 = tensor.insert_slice %source into %dest[2, 0] [1, 3] [1, 1] : tensor<1x3xi4> into tensor<4x8xi4>
+  util.return %0 : tensor<4x8xi4>
+}
+// CHECK-LABEL: util.func public @insert_slice_i4
+//   CHECK-NOT:   flow.tensor.update
+//       CHECK:   tensor.insert_slice

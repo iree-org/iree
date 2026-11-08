@@ -158,3 +158,15 @@ util.func public @extract_slice_within_dispatch_workgroups_not_converted() -> te
   }
   util.return %0 : tensor<f32>
 }
+
+// -----
+
+// A host copy moves whole bytes, so i4 slices must start and end on one.
+util.func public @extract_slice_i4(%source : tensor<4x8xi4>) -> (tensor<2x8xi4>, tensor<1x4xi4>) {
+  %aligned = tensor.extract_slice %source[1, 0] [2, 8] [1, 1] : tensor<4x8xi4> to tensor<2x8xi4>
+  %unaligned = tensor.extract_slice %source[1, 3] [1, 4] [1, 1] : tensor<4x8xi4> to tensor<1x4xi4>
+  util.return %aligned, %unaligned : tensor<2x8xi4>, tensor<1x4xi4>
+}
+// CHECK-LABEL: util.func public @extract_slice_i4
+//       CHECK:   flow.tensor.slice %{{.+}} : tensor<4x8xi4> -> tensor<2x8xi4>
+//       CHECK:   tensor.extract_slice %{{.+}}[1, 3] [1, 4] [1, 1]

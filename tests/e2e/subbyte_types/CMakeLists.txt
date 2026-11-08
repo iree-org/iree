@@ -25,4 +25,125 @@ iree_check_single_backend_test_suite(
     "nowasm"
 )
 
+iree_check_single_backend_test_suite(
+  NAME
+    check_vmvx_subbyte_emulation
+  SRCS
+    "subbyte_types.mlir"
+  TARGET_BACKEND
+    "vmvx"
+  DRIVER
+    "local-task"
+)
+
+iree_check_single_backend_test_suite(
+  NAME
+    check_llvm-cpu_subbyte_storage
+  SRCS
+    "subbyte_storage.mlir"
+  TARGET_BACKEND
+    "llvm-cpu"
+  DRIVER
+    "local-task"
+  COMPILER_FLAGS
+    "--iree-llvmcpu-target-cpu=generic"
+  INPUT_TYPE
+    "stablehlo"
+  LABELS
+    "nowasm"
+)
+
+iree_check_single_backend_test_suite(
+  NAME
+    check_vmvx_subbyte_storage
+  SRCS
+    "subbyte_storage.mlir"
+  TARGET_BACKEND
+    "vmvx"
+  DRIVER
+    "local-task"
+  INPUT_TYPE
+    "stablehlo"
+)
+
+iree_check_single_backend_test_suite(
+  NAME
+    check_llvm-cpu_subbyte_extension
+  SRCS
+    "subbyte_extension.mlir"
+  TARGET_BACKEND
+    "llvm-cpu"
+  DRIVER
+    "local-task"
+  COMPILER_FLAGS
+    "--iree-llvmcpu-target-cpu=generic"
+  INPUT_TYPE
+    "stablehlo"
+  LABELS
+    "nowasm"
+)
+
+iree_check_single_backend_test_suite(
+  NAME
+    check_vmvx_subbyte_extension
+  SRCS
+    "subbyte_extension.mlir"
+  TARGET_BACKEND
+    "vmvx"
+  DRIVER
+    "local-task"
+  INPUT_TYPE
+    "stablehlo"
+)
+
+iree_check_single_backend_test_suite(
+  NAME
+    check_rocm_hip_subbyte_storage
+  SRCS
+    "subbyte_storage.mlir"
+  TARGET_BACKEND
+    "rocm"
+  DRIVER
+    "hip"
+  INPUT_TYPE
+    "stablehlo"
+)
+
+iree_check_single_backend_test_suite(
+  NAME
+    check_vulkan-spirv_subbyte_extension
+  SRCS
+    "subbyte_extension.mlir"
+  TARGET_BACKEND
+    "vulkan-spirv"
+  DRIVER
+    "vulkan"
+  INPUT_TYPE
+    "stablehlo"
+)
+
+iree_check_single_backend_test_suite(
+  NAME
+    check_vulkan-spirv_subbyte_emulation
+  SRCS
+    "subbyte_types.mlir"
+  TARGET_BACKEND
+    "vulkan-spirv"
+  DRIVER
+    "vulkan"
+)
+
+iree_check_single_backend_test_suite(
+  NAME
+    check_vulkan-spirv_subbyte_storage
+  SRCS
+    "subbyte_storage.mlir"
+  TARGET_BACKEND
+    "vulkan-spirv"
+  DRIVER
+    "vulkan"
+  INPUT_TYPE
+    "stablehlo"
+)
+
 ### BAZEL_TO_CMAKE_PRESERVES_ALL_CONTENT_BELOW_THIS_LINE ###

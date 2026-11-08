@@ -6,6 +6,7 @@
 
 #include "iree/compiler/Codegen/VMVX/KernelDispatch.h"
 
+#include "iree/compiler/Codegen/Common/TensorDynamicDimAnalysis.h"
 #include "iree/compiler/Codegen/Dialect/CPU/IR/IREECPUTypes.h"
 #include "iree/compiler/Codegen/Interfaces/PartitionableLoopsInterface.h"
 #include "iree/compiler/Codegen/Utils/CPUUtils.h"
@@ -162,6 +163,12 @@ static LogicalResult
 setConfigForKernel(mlir::FunctionOpInterface entryPointFn) {
   SmallVector<Operation *> computeOps = getComputeOps(entryPointFn);
   if (computeOps.empty()) {
+    return lowerUsingVMVXDefaultPipeline(entryPointFn);
+  }
+
+  // Narrow-type emulation on VMVX writes partial bytes without atomics, so a
+  // byte shared by two workgroups would race; one workgroup does all writes.
+  if (!hasProvablyByteAlignedSubByteAccesses(entryPointFn)) {
     return lowerUsingVMVXDefaultPipeline(entryPointFn);
   }
 

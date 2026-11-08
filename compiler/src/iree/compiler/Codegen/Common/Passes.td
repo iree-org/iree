@@ -1280,6 +1280,10 @@ def VectorTransferLoweringPass :
     Option<"enableScalableLowerings", "enable-scalable-lowerings", "bool",
       /*default=*/"false",
       "Enables scalable vector specific transfer lowerings">,
+    Option<"preserveSubByteMasks", "preserve-sub-byte-masks", "bool",
+      /*default=*/"false",
+      "Keeps vector.create_mask in functions with packed sub-byte memrefs, "
+      "so narrow-type emulation can compress the masks">,
   ];
 }
 

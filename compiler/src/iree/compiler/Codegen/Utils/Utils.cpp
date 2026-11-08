@@ -13,6 +13,8 @@
 #include "iree/compiler/Codegen/Interfaces/ProcessorOpInterfaces.h"
 #include "iree/compiler/Codegen/Interfaces/UKernelOpInterface.h"
 #include "iree/compiler/Codegen/Utils/CPUUtils.h"
+#include "iree/compiler/Codegen/Utils/SliceUtils.h"
+#include "iree/compiler/Dialect/Encoding/Utils/ElementPackingUtils.h"
 #include "iree/compiler/Dialect/HAL/IR/HALOps.h"
 #include "iree/compiler/Dialect/HAL/IR/HALTypes.h"
 #include "iree/compiler/Dialect/LinalgExt/IR/LinalgExtDialect.h"
@@ -2483,6 +2485,227 @@ SmallVector<Operation *> getTunerRootOps(Operation *scopeOp) {
   });
 
   return rootOps;
+}
+
+std::optional<int64_t> getPackedElementsPerByte(ShapedType type) {
+  // A tensor's encoding says whether i1 is packed; other shaped types have
+  // none.
+  auto tensorType = dyn_cast<RankedTensorType>(type);
+  if (!tensorType) {
+    tensorType = RankedTensorType::get(type.getShape(), type.getElementType());
+  }
+  if (!needToPackSubByteElements(tensorType)) {
+    return std::nullopt;
+  }
+  return 8 / type.getElementTypeBitWidth();
+}
+
+bool hasByteAlignedSubByteAccesses(
+    FunctionOpInterface funcOp, std::optional<SubByteDivisibilityFacts> facts) {
+  if (funcOp.isExternal()) {
+    return true;
+  }
+  auto isWholeBytes = [&](OpFoldResult value, int64_t elementsPerByte) {
+    if (std::optional<int64_t> constant = getConstantIntValue(value)) {
+      return *constant % elementsPerByte == 0;
+    }
+    return facts &&
+           facts->valueDivisor(cast<Value>(value)) % elementsPerByte == 0;
+  };
+  // The packed type an access reads or writes, and the dynamic dims of the
+  // buffer it addresses.
+  auto getAccessedType =
+      [&](Operation *op,
+          Value operand) -> std::optional<std::pair<ShapedType, ValueRange>> {
+    if (auto shapedType = dyn_cast<ShapedType>(operand.getType())) {
+      return std::make_pair(shapedType, ValueRange());
+    }
+    if (auto load = dyn_cast<IREE::TensorExt::DispatchTensorLoadOp>(op)) {
+      if (operand == load.getSource()) {
+        return std::make_pair(
+            ShapedType(load.getSourceType().asRankedTensorType()),
+            ValueRange(load.getSourceDims()));
+      }
+    }
+    if (auto store = dyn_cast<IREE::TensorExt::DispatchTensorStoreOp>(op)) {
+      if (operand == store.getTarget()) {
+        return std::make_pair(
+            ShapedType(store.getTargetType().asRankedTensorType()),
+            ValueRange(store.getTargetDims()));
+      }
+    }
+    return std::nullopt;
+  };
+  // Direct memref arguments have no defining result for the walk to inspect.
+  // Their rows obey the same byte-alignment contract as produced buffers.
+  for (BlockArgument argument : funcOp.getArguments()) {
+    auto type = dyn_cast<ShapedType>(argument.getType());
+    if (!type || !type.hasRank()) {
+      continue;
+    }
+    std::optional<int64_t> elementsPerByte = getPackedElementsPerByte(type);
+    if (!elementsPerByte) {
+      continue;
+    }
+    if (type.getRank() == 0) {
+      return false;
+    }
+    int64_t rowSize = type.getShape().back();
+    if (ShapedType::isStatic(rowSize)) {
+      if (rowSize % *elementsPerByte != 0) {
+        return false;
+      }
+    } else if (!facts || facts->dimDivisor(argument, type.getRank() - 1) %
+                                 *elementsPerByte !=
+                             0) {
+      return false;
+    }
+  }
+  WalkResult result = funcOp.walk([&](Operation *op) {
+    auto access = dyn_cast<OffsetSizeAndStrideOpInterface>(op);
+    for (OpResult opResult : op->getResults()) {
+      auto shapedType = dyn_cast<ShapedType>(opResult.getType());
+      if (!shapedType || !shapedType.hasRank()) {
+        continue;
+      }
+      std::optional<int64_t> elementsPerByte =
+          getPackedElementsPerByte(shapedType);
+      if (!elementsPerByte) {
+        continue;
+      }
+      if (shapedType.getRank() == 0) {
+        return WalkResult::interrupt();
+      }
+      int64_t rows = shapedType.getShape().back();
+      if (ShapedType::isStatic(rows)) {
+        if (rows % *elementsPerByte != 0) {
+          return WalkResult::interrupt();
+        }
+        continue;
+      }
+      // A slice's dynamic row length is its last size, checked below.
+      bool isCheckedSlice =
+          facts && access && !access.getMixedOffsets().empty();
+      if (!isCheckedSlice &&
+          !(facts && facts->dimDivisor(opResult, shapedType.getRank() - 1) %
+                             *elementsPerByte ==
+                         0)) {
+        return WalkResult::interrupt();
+      }
+    }
+    if (!access || access.getMixedOffsets().empty()) {
+      return WalkResult::advance();
+    }
+    for (Value operand : op->getOperands()) {
+      std::optional<std::pair<ShapedType, ValueRange>> accessed =
+          getAccessedType(op, operand);
+      if (!accessed || !accessed->first.hasRank()) {
+        continue;
+      }
+      auto [shapedType, dynamicDims] = *accessed;
+      std::optional<int64_t> elementsPerByte =
+          getPackedElementsPerByte(shapedType);
+      if (!elementsPerByte) {
+        continue;
+      }
+      if (!isWholeBytes(access.getMixedOffsets().back(), *elementsPerByte) ||
+          !isWholeBytes(access.getMixedSizes().back(), *elementsPerByte) ||
+          !isOneInteger(access.getMixedStrides().back())) {
+        return WalkResult::interrupt();
+      }
+      // The rows of the addressed buffer start on bytes only when they are
+      // whole bytes long.
+      if (!dynamicDims.empty() && shapedType.getRank() > 0 &&
+          ShapedType::isDynamic(shapedType.getShape().back()) &&
+          !isWholeBytes(dynamicDims.back(), *elementsPerByte)) {
+        return WalkResult::interrupt();
+      }
+      if (shapedType.getRank() > 0 &&
+          ShapedType::isStatic(shapedType.getShape().back()) &&
+          shapedType.getShape().back() % *elementsPerByte != 0) {
+        return WalkResult::interrupt();
+      }
+    }
+    return WalkResult::advance();
+  });
+  return !result.wasInterrupted();
+}
+
+bool hasByteOwnedPackedTiles(ArrayRef<Operation *> computeOps,
+                             ArrayRef<unsigned> levels) {
+  // Packed results and the innermost loop dimension of each.
+  SmallVector<std::tuple<Operation *, int64_t, int64_t>> packedResults;
+  for (Operation *op : computeOps) {
+    for (OpResult result : op->getResults()) {
+      auto shapedType = dyn_cast<ShapedType>(result.getType());
+      std::optional<int64_t> elementsPerByte =
+          shapedType && shapedType.hasRank()
+              ? getPackedElementsPerByte(shapedType)
+              : std::nullopt;
+      if (!elementsPerByte) {
+        continue;
+      }
+      // A pack's innermost result dimension is a whole inner tile, which no
+      // tiling level splits.
+      if (auto packOp = dyn_cast<linalg::PackOp>(op)) {
+        std::optional<int64_t> innerTile =
+            packOp.getStaticInnerTiles().empty()
+                ? std::nullopt
+                : std::optional<int64_t>(packOp.getStaticInnerTiles().back());
+        if (innerTile && ShapedType::isStatic(*innerTile) &&
+            *innerTile % *elementsPerByte == 0) {
+          continue;
+        }
+        return false;
+      }
+      auto linalgOp = dyn_cast<linalg::LinalgOp>(op);
+      if (!linalgOp) {
+        return false;
+      }
+      AffineMap map = linalgOp.getIndexingMapMatchingResult(result);
+      if (map.getNumResults() == 0) {
+        return false;
+      }
+      auto dimExpr = dyn_cast<AffineDimExpr>(map.getResults().back());
+      if (!dimExpr) {
+        return false;
+      }
+      packedResults.emplace_back(op, dimExpr.getPosition(), *elementsPerByte);
+    }
+  }
+  if (packedResults.empty()) {
+    return true;
+  }
+  SmallVector<Operation *> tileableOps = llvm::filter_to_vector(
+      computeOps, [](Operation *op) { return isa<TilingInterface>(op); });
+  IterationDimTracker dimTracker(tileableOps);
+  for (auto [op, loopDim, elementsPerByte] : packedResults) {
+    int64_t globalDimIdx = dimTracker.getGlobalDimIdx(op, loopDim);
+    for (Operation *configured : tileableOps) {
+      auto config = getLoweringConfig(configured);
+      if (!config) {
+        continue;
+      }
+      for (unsigned level : levels) {
+        if (!config.hasTilingLevel(level)) {
+          continue;
+        }
+        SmallVector<int64_t> sizes =
+            config.getStaticTilingLevelSizes(level, configured);
+        if (sizes.size() >
+            cast<TilingInterface>(configured).getLoopIteratorTypes().size()) {
+          return false;
+        }
+        for (auto [pos, size] : llvm::enumerate(sizes)) {
+          if (size > 0 && size % elementsPerByte != 0 &&
+              dimTracker.getGlobalDimIdx(configured, pos) == globalDimIdx) {
+            return false;
+          }
+        }
+      }
+    }
+  }
+  return true;
 }
 
 } // namespace mlir::iree_compiler

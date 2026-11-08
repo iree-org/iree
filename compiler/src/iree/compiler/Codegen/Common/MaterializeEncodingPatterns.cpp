@@ -311,6 +311,17 @@ static Value generateEncodingTransferOps(RewriterBase &rewriter, Value src,
   return value;
 }
 
+/// Returns whether `boundType` and `valueType` materialize to the same layout.
+/// An i1 binding keeps i1 in its bound type while its loads and stores carry
+/// the i8 storage type, so the element types are not compared.
+static bool haveSameMaterializedLayout(
+    const MaterializeEncodingTypeConverter &typeConverter,
+    RankedTensorType boundType, RankedTensorType valueType) {
+  return typeConverter.convertType(
+             boundType.clone(valueType.getElementType())) ==
+         typeConverter.convertType(valueType);
+}
+
 /// Pattern to convert `iree_tensor_ext.dispatch.tensor.load` operation when
 /// materializing the encoding.
 struct DecomposeMismatchEncodingTensorLoadOp
@@ -353,8 +364,10 @@ struct DecomposeMismatchEncodingTensorLoadOp
     // larger tensor shape for bound type.
     auto convertedSrcType =
         typeConverter.convertType<IREE::TensorExt::DispatchTensorType>(srcType);
-    if (typeConverter.convertType(convertedSrcType.getBoundType()) ==
-        typeConverter.convertType(destType)) {
+    if (haveSameMaterializedLayout(
+            typeConverter,
+            cast<RankedTensorType>(convertedSrcType.getBoundType()),
+            destType)) {
       return rewriter.notifyMatchFailure(
           loadOp, "the source type and the result type match after conversion");
     }
@@ -363,8 +376,8 @@ struct DecomposeMismatchEncodingTensorLoadOp
            << loadOp;
     Location loc = loadOp.getLoc();
     Value result = IREE::TensorExt::DispatchTensorLoadOp::create(
-        rewriter, loc, boundTensorType, loadOp.getSource(),
-        loadOp.getSourceDims(), loadOp.getMixedOffsets(),
+        rewriter, loc, boundTensorType.clone(destType.getElementType()),
+        loadOp.getSource(), loadOp.getSourceDims(), loadOp.getMixedOffsets(),
         loadOp.getMixedSizes(), loadOp.getMixedStrides());
     SmallVector<Value> dynamicDims = llvm::to_vector(loadOp.getSizes());
     result =
@@ -418,8 +431,10 @@ struct DecomposeMismatchEncodingTensorStoreOp
     auto convertedTargetType =
         typeConverter.convertType<IREE::TensorExt::DispatchTensorType>(
             targetType);
-    if (typeConverter.convertType(convertedTargetType.getBoundType()) ==
-        typeConverter.convertType(valueType)) {
+    if (haveSameMaterializedLayout(
+            typeConverter,
+            cast<RankedTensorType>(convertedTargetType.getBoundType()),
+            valueType)) {
       return rewriter.notifyMatchFailure(
           storeOp, "the value type and the target type match");
     }
@@ -429,8 +444,9 @@ struct DecomposeMismatchEncodingTensorStoreOp
     Location loc = storeOp.getLoc();
     Value valueToStore = storeOp.getValue();
     SmallVector<Value> dynamicDims = llvm::to_vector(storeOp.getSizes());
-    valueToStore = generateEncodingTransferOps(rewriter, valueToStore,
-                                               dynamicDims, boundTensorType);
+    valueToStore = generateEncodingTransferOps(
+        rewriter, valueToStore, dynamicDims,
+        boundTensorType.clone(valueType.getElementType()));
     IREE::TensorExt::DispatchTensorStoreOp::create(
         rewriter, loc, valueToStore, storeOp.getTarget(),
         storeOp.getTargetDims(), storeOp.getMixedOffsets(),

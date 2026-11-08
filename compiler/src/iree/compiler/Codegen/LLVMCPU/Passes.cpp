@@ -111,6 +111,7 @@ void buildLLVMCPUVectorLoweringPipeline(
   funcPassManager.addPass(createCanonicalizerPass());
 
   VectorTransferLoweringPassOptions transferLoweringOptions{};
+  transferLoweringOptions.preserveSubByteMasks = true;
   if (!options.enableArmSME) {
     // The ArmSME dialect has its own (more specific) lowerings for scalable
     // vectors that occur later in the pipeline, so only enable the general
@@ -613,6 +614,7 @@ static void addLowerToLLVMPasses(OpPassManager &modulePassManager,
   }
 
   VectorTransferLoweringPassOptions transferLoweringOptions;
+  transferLoweringOptions.preserveSubByteMasks = true;
   if (!pipelineOpts.enableAArch64SME) {
     // The ArmSME dialect has its own (more specific) lowerings for scalable
     // vectors that occur later in the pipeline, so only enable the general

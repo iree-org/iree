@@ -1935,3 +1935,32 @@ func.func @set_encoding_rhs_bitcast_ui4_to_i8(
 //  CHECK-SAME:       inner_dims_pos = [1, 0]
 //  CHECK-SAME:       inner_tiles = [32, 4]
 //       CHECK:   return %[[PACK]]
+
+// -----
+
+// An i1 binding holds i8 in the dispatch. Only the layout decides whether the
+// store needs a relayout, and the pack keeps the i8 type.
+#layout = #iree_encoding.layout<[#iree_cpu.cpu_encoding_resolver<configuration = {encoding_info = {innerDimsPos = [0, 1], innerTileSizes = [8, 16], outerDimsPerm = [0, 1]}}>]>
+#pipeline_layout = #hal.pipeline.layout<bindings = [
+  #hal.pipeline.binding<storage_buffer>,
+  #hal.pipeline.binding<storage_buffer>
+]>
+func.func @set_encoding_of_i1_binding_storage() attributes {
+   hal.executable.target = #hal.executable.target<"llvm-cpu", "xyz", {target_triple="x86_64-xyz-xyz", cpu_features="+avx512f", iree.encoding.resolver = #iree_cpu.cpu_encoding_resolver<>}>
+} {
+  %c0 = arith.constant 0 : index
+  %0 = hal.interface.binding.subspan layout(#pipeline_layout) binding(0) alignment(64) offset(%c0) flags(ReadOnly) : !iree_tensor_ext.dispatch.tensor<readonly:tensor<37x107xi1>>
+  %1 = hal.interface.binding.subspan layout(#pipeline_layout) binding(1) alignment(64) offset(%c0) : !iree_tensor_ext.dispatch.tensor<writeonly:tensor<37x107xi1, #layout>>
+  %2 = iree_tensor_ext.dispatch.tensor.load %0, offsets = [0, 0], sizes = [37, 107], strides = [1, 1] : !iree_tensor_ext.dispatch.tensor<readonly:tensor<37x107xi1>> -> tensor<37x107xi8>
+  %3 = iree_encoding.set_encoding %2 : tensor<37x107xi8> -> tensor<37x107xi8, #layout>
+  iree_tensor_ext.dispatch.tensor.store %3, %1, offsets = [0, 0], sizes = [37, 107], strides = [1, 1] : tensor<37x107xi8, #layout> -> !iree_tensor_ext.dispatch.tensor<writeonly:tensor<37x107xi1, #layout>>
+  return
+}
+// CHECK-LABEL: func.func @set_encoding_of_i1_binding_storage
+//   CHECK-DAG:   %[[PAD:.+]] = arith.constant 0 : i8
+//   CHECK-DAG:   %[[OUT:.+]] = hal.interface.binding.subspan {{.*}} binding(1) {{.*}} : !iree_tensor_ext.dispatch.tensor<writeonly:tensor<5x7x8x16xi1>>
+//       CHECK:   %[[SRC:.+]] = iree_tensor_ext.dispatch.tensor.load {{.*}} -> tensor<37x107xi8>
+//       CHECK:   %[[PACK:.+]] = linalg.pack %[[SRC]] padding_value(%[[PAD]] : i8)
+//  CHECK-SAME:     inner_tiles = [8, 16] into %{{.+}} : tensor<37x107xi8> -> tensor<5x7x8x16xi8>
+//   CHECK-NOT:   linalg.unpack
+//       CHECK:   iree_tensor_ext.dispatch.tensor.store %[[PACK]], %[[OUT]]

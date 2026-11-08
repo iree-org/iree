@@ -147,3 +147,23 @@ func.func @gather_to_lds_i2_2d(
 //       CHECK:     %[[DST_IDX:.*]] = arith.divui %[[J0]], %[[C4]]
 //       CHECK:     amdgpu.gather_to_lds %[[SRC]][%[[SRC_IDX]]], %[[DST]][%[[DST_IDX]]]
 //  CHECK-SAME:       : vector<4xi8>
+
+// -----
+
+// A rank-0 i4 binding reached through a buffer cast is viewed as rank 1 too.
+#pipeline_layout = #hal.pipeline.layout<bindings = [
+  #hal.pipeline.binding<storage_buffer>
+]>
+func.func @rank0_i4_through_fat_raw_buffer_cast(%offset: index) -> i4 {
+  %0 = hal.interface.binding.subspan layout(#pipeline_layout) binding(0) alignment(64) offset(%offset) flags(ReadOnly) : memref<i4, strided<[], offset: ?>>
+  %1 = memref.assume_alignment %0, 64 : memref<i4, strided<[], offset: ?>>
+  %2 = amdgpu.fat_raw_buffer_cast %1 resetOffset : memref<i4, strided<[], offset: ?>> to memref<i4, #amdgpu.address_space<fat_raw_buffer>>
+  %3 = memref.load %2[] : memref<i4, #amdgpu.address_space<fat_raw_buffer>>
+  return %3 : i4
+}
+// CHECK-LABEL: func.func @rank0_i4_through_fat_raw_buffer_cast
+//   CHECK-DAG:   %[[C0:.+]] = arith.constant 0 : index
+//       CHECK:   %[[CAST:.+]] = amdgpu.fat_raw_buffer_cast %{{.+}} resetOffset
+//  CHECK-SAME:       to memref<1xi8, #amdgpu.address_space<fat_raw_buffer>>
+//       CHECK:   %[[LOAD:.+]] = memref.load %[[CAST]][%[[C0]]] : memref<1xi8, #amdgpu.address_space<fat_raw_buffer>>
+//       CHECK:   arith.trunci %[[LOAD]] : i8 to i4

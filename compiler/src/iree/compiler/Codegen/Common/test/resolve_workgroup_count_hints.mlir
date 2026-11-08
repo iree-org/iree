@@ -455,6 +455,39 @@ hal.executable private @hint_operand_not_ordinal_error {
 
 // -----
 
+// A count region the source spells out keeps its values; hints are dropped.
+// CHECK-LABEL: hal.executable private @hint_without_from_slice
+//       CHECK:   hal.executable.export public @entry_point
+//   CHECK-DAG:     %[[C3:.+]] = arith.constant 3 : index
+//   CHECK-DAG:     %[[C1:.+]] = arith.constant 1 : index
+//       CHECK:     hal.return %[[C3]], %[[C1]], %[[C1]]
+//       CHECK:   func.func @entry_point()
+//   CHECK-NOT:     iree_codegen.workgroup_count_hint
+#pipeline_layout = #hal.pipeline.layout<bindings = [
+  #hal.pipeline.binding<storage_buffer>
+]>
+hal.executable private @hint_without_from_slice {
+  hal.executable.variant public @variant target(#hal.executable.target<"", "", {}>) {
+    hal.executable.export public @entry_point layout(#pipeline_layout)
+        count(%device: !hal.device) -> (index, index, index) {
+      %c3 = arith.constant 3 : index
+      %c1 = arith.constant 1 : index
+      hal.return %c3, %c1, %c1 : index, index, index
+    }
+    builtin.module {
+      func.func @entry_point() {
+        %c0 = arith.constant 0 : index
+        %binding = hal.interface.binding.subspan layout(#pipeline_layout) binding(0) alignment(64) offset(%c0) : memref<index>
+        %loaded = memref.load %binding[] : memref<index>
+        iree_codegen.workgroup_count_hint(%loaded, 1, 1)
+        return
+      }
+    }
+  }
+}
+
+// -----
+
 // Tests that hints that enclose vscale ops are resolved with their user-specified values.
 // This mechanism is a workaround until #21590 and #21317 are resolved.
 

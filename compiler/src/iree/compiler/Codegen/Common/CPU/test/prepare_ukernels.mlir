@@ -154,6 +154,18 @@ func.func @batch_mmt4d_with_cpu_lowering_config(%arg0: tensor<12x4x64x8x1xf16>, 
 
 // -----
 
+func.func @batch_mmt4d_with_distribution_interchange(%arg0: tensor<6x5x64x8x1xf16>, %arg1: tensor<6x9x64x8x1xf16>, %arg2: tensor<6x5x9x8x8xf16>) -> tensor<6x5x9x8x8xf16> attributes {
+  hal.executable.target = #hal.executable.target<"llvm-cpu", "xyz", {ukernels = "mmt4d", target_triple="x86_64-xyz-xyz", cpu_features=""}>
+} {
+  %0 = linalg.batch_mmt4d {lowering_config = #iree_cpu.lowering_config<distribution = {sizes = [1, 1, 3, 0, 0, 0, 0], interchange = [0, 2, 1, 3, 4, 5, 6]}, vector_common_parallel = [1, 1, 1, 0, 8, 8, 0], vector_reduction = [0, 0, 0, 1, 0, 0, 1]>} ins(%arg0, %arg1 : tensor<6x5x64x8x1xf16>, tensor<6x9x64x8x1xf16>) outs(%arg2 : tensor<6x5x9x8x8xf16>) -> tensor<6x5x9x8x8xf16>
+  return %0 : tensor<6x5x9x8x8xf16>
+}
+// CHECK:      #[[CONFIG:.+]] = #iree_cpu.lowering_config<distribution = {sizes = [1, 3, 0, 0, 0, 0], interchange = [1, 0, 2, 3, 4, 5]}, vector_common_parallel = [1, 1, 0, 8, 8, 0], vector_reduction = [0, 0, 1, 0, 0, 1]>
+// CHECK:      func.func @batch_mmt4d_with_distribution_interchange
+// CHECK:        linalg.mmt4d {lowering_config = #[[CONFIG]]}
+
+// -----
+
 func.func @pack_without_outer_dims_perm(%arg0: tensor<1x16384x512xbf16>, %arg1: tensor<1x1024x256x16x2xbf16>) -> tensor<1x1024x256x16x2xbf16> attributes {
   hal.executable.target = #hal.executable.target<"llvm-cpu", "xyz", {ukernels = "pack", target_triple="x86_64-xyz-xyz", cpu_features=""}>
 } {
@@ -316,3 +328,15 @@ func.func @unpack_5d_to_4d_regression(%arg0: tensor<32x2x1x1x16xf32>, %arg1: ten
 // CHECK-SAME:       outer_dims_perm = [1, 0] inner_dims_pos = [0, 1] inner_tiles = [1, 16]
 // CHECK-SAME:       into %[[DEST_SLICE]]
 // CHECK:        return %[[RES]]
+
+// -----
+
+func.func @unit_batch_nonleading_interchange(%arg0: tensor<1x5x64x8x1xf16>, %arg1: tensor<1x9x64x8x1xf16>, %arg2: tensor<1x5x9x8x8xf16>) -> tensor<1x5x9x8x8xf16> attributes {
+  hal.executable.target = #hal.executable.target<"llvm-cpu", "xyz", {ukernels = "mmt4d", target_triple="x86_64-xyz-xyz", cpu_features=""}>
+} {
+  %0 = linalg.batch_mmt4d {lowering_config = #iree_cpu.lowering_config<distribution = {sizes = [1, 1, 3, 0, 0, 0, 0], interchange = [2, 0, 1, 3, 4, 5, 6]}, vector_common_parallel = [1, 1, 1, 0, 8, 8, 0], vector_reduction = [0, 0, 0, 1, 0, 0, 1]>} ins(%arg0, %arg1 : tensor<1x5x64x8x1xf16>, tensor<1x9x64x8x1xf16>) outs(%arg2 : tensor<1x5x9x8x8xf16>) -> tensor<1x5x9x8x8xf16>
+  return %0 : tensor<1x5x9x8x8xf16>
+}
+// CHECK:      #[[CONFIG:.+]] = #iree_cpu.lowering_config<distribution = {sizes = [1, 3, 0, 0, 0, 0], interchange = [1, 0, 2, 3, 4, 5]}, vector_common_parallel = [1, 1, 0, 8, 8, 0], vector_reduction = [0, 0, 1, 0, 0, 1]>
+// CHECK:      func.func @unit_batch_nonleading_interchange
+// CHECK:        linalg.mmt4d {lowering_config = #[[CONFIG]]}

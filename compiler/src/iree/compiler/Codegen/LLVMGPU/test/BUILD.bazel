@@ -34,6 +34,7 @@ iree_lit_test_suite(
             "config_matvec.mlir",
             "config_root_op_attribute.mlir",
             "config_sort.mlir",
+            "config_topk.mlir",
             "config_winograd.mlir",
             "configure_tensor_layout.mlir",
             "conv_pipeline_test_cuda.mlir",

@@ -348,9 +348,14 @@ tileDispatchUsingSCFForOp(RewriterBase &rewriter, TilingInterface op,
         iterationDomain.size(), linalg::DistributionMethod::None);
     SmallVector<linalg::ProcInfo> procInfo;
     if (options.distribution) {
+      // |tiledLoops| indexes the loops before the interchange.
+      auto isTiled = [&](unsigned loopIdx) {
+        return tilingResult.tiledLoops.test(
+            interchangeVector.empty() ? loopIdx : interchangeVector[loopIdx]);
+      };
       SmallVector<Range> parallelLoopRanges;
       for (auto loopIdx : llvm::seq<unsigned>(0, numLoops)) {
-        if (tilingResult.tiledLoops.test(loopIdx)) {
+        if (isTiled(loopIdx)) {
           AffineExpr s0, s1;
           bindSymbols(rewriter.getContext(), s0, s1);
           OpFoldResult parallelLoopStep = affine::makeComposedFoldedAffineApply(
@@ -367,7 +372,7 @@ tileDispatchUsingSCFForOp(RewriterBase &rewriter, TilingInterface op,
 
       unsigned partitionedLoopIdx = 0;
       for (auto loopIdx : llvm::seq<unsigned>(0, numLoops)) {
-        if (!tilingResult.tiledLoops.test(loopIdx)) {
+        if (!isTiled(loopIdx)) {
           continue;
         }
         distributionMethods[loopIdx] =

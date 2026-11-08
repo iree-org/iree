@@ -13,6 +13,7 @@
 #include "iree/compiler/Codegen/Utils/Utils.h"
 #include "iree/compiler/Dialect/Encoding/IR/EncodingOps.h"
 #include "iree/compiler/Dialect/Encoding/IR/EncodingTypes.h"
+#include "iree/compiler/Dialect/Encoding/Utils/ElementPackingUtils.h"
 #include "iree/compiler/Dialect/Encoding/Utils/Utils.h"
 #include "llvm/Support/Casting.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -245,7 +246,9 @@ Value calculatePackedStorageSizeInBytesImpl(Attribute attr, Location loc,
 
   constexpr int64_t kNumBitsInByte = 8;
   int64_t numBytesPerElem = 1;
-  int64_t elementBits = type.getElementTypeBitWidth();
+  // As without a layout: i1 takes a byte unless packed storage asks for bits.
+  int64_t elementBits =
+      legalizeStorageElementType(type).getIntOrFloatBitWidth();
   if (elementBits > kNumBitsInByte) {
     numBytesPerElem *= elementBits / kNumBitsInByte;
   }

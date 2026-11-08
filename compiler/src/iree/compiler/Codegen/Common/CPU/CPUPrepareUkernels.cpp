@@ -8,6 +8,7 @@
 #include "iree/compiler/Codegen/Dialect/CPU/IR/IREECPUTypes.h"
 #include "iree/compiler/Codegen/Dialect/Codegen/IR/IREECodegenAttrs.h"
 #include "iree/compiler/Codegen/Utils/Utils.h"
+#include "llvm/ADT/STLExtras.h"
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
 #include "mlir/Dialect/Linalg/Transforms/Transforms.h"
 #include "mlir/Dialect/SCF/Transforms/TileUsingInterface.h"
@@ -157,15 +158,24 @@ dropBatchTileSize(IREE::CPU::LoweringConfigAttr config) {
   SmallVector<IREE::CPU::LoweringConfigLevelInfo> tilingInfo =
       config.getAvailableTilingInfo();
   SmallVector<NamedAttribute> newItems;
-  for (auto [level, tileSizes, scalableTileFlags] : tilingInfo) {
-    tileSizes.erase(tileSizes.begin());
+  for (auto [level, tileSizes, scalableTileFlags, interchange] : tilingInfo) {
+    if (!tileSizes.empty()) {
+      tileSizes.erase(tileSizes.begin());
+    }
     if (!scalableTileFlags.empty()) {
       scalableTileFlags.erase(scalableTileFlags.begin());
     }
+    // Remove the unit batch loop from any valid interchange order.
+    if (!interchange.empty()) {
+      llvm::erase(interchange, int64_t{0});
+      for (int64_t &dim : interchange) {
+        --dim;
+      }
+    }
     newItems.emplace_back(
         IREE::CPU::getTilingLevelName(level),
-        IREE::CPU::LoweringConfigAttr::getTilingLevelAttr(
-            config.getContext(), tileSizes, scalableTileFlags));
+        IREE::Codegen::LoweringConfigTilingLevelAttr::get(
+            config.getContext(), tileSizes, interchange, scalableTileFlags));
   }
   return IREE::CPU::LoweringConfigAttr::get(
       config.getContext(), DictionaryAttr::get(config.getContext(), newItems));

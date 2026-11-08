@@ -74,6 +74,8 @@ buildVectorVMVXTransformPassPipeline(OpPassManager &modulePassManager) {
         options.includeMath = true;
         return createConvertUnsupportedFloatArithPass(options);
       })
+      // Fold sub-byte view offsets into scalar accesses before packing bytes.
+      .addPass(memref::createFoldMemRefAliasOpsPass)
       .addPass([]() {
         return createEmulateNarrowTypePass(
             EmulateNarrowTypePassOptions{/*disableAtomicRMW=*/true});

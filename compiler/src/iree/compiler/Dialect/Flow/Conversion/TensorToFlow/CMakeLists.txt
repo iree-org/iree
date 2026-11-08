@@ -30,6 +30,7 @@ iree_cc_library(
     MLIRMemRefTransforms
     MLIRTensorDialect
     MLIRTensorUtils
+    iree::compiler::Dialect::Encoding::Utils
     iree::compiler::Dialect::Flow::IR
     iree::compiler::Dialect::TensorExt::IR
   PUBLIC

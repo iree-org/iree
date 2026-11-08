@@ -109,8 +109,7 @@ Value calculateStorageElementCountInBytes(Location loc,
   }
   if (needsPacking) {
     unsigned byteElements = 8 / elementBits;
-    // TODO(antiagainst): We may want to emit runtime check to make sure this is
-    // divisible.
+    // Reserve the final partial byte for both static and dynamic shapes.
     auto divisor = arith::ConstantIndexOp::create(builder, loc, byteElements);
     value = builder.createOrFold<arith::CeilDivUIOp>(loc, value, divisor);
   }

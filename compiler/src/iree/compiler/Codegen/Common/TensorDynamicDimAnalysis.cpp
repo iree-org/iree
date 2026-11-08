@@ -5,11 +5,15 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 #include "iree/compiler/Codegen/Common/TensorDynamicDimAnalysis.h"
+#include "iree/compiler/Codegen/Dialect/Codegen/IR/IREECodegenOps.h"
+#include "iree/compiler/Codegen/Utils/Utils.h"
+#include "iree/compiler/Dialect/HAL/IR/HALOps.h"
 #include "iree/compiler/Dialect/TensorExt/IR/TensorExtOps.h"
 #include "iree/compiler/Dialect/Util/Analysis/IntegerDivisibilityAnalysis.h"
 #include "llvm/Support/Debug.h"
 #include "mlir/Analysis/DataFlow/DeadCodeAnalysis.h"
 #include "mlir/Analysis/DataFlow/IntegerRangeAnalysis.h"
+#include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "mlir/Interfaces/DestinationStyleOpInterface.h"
@@ -123,6 +127,71 @@ static void updateTensorDimInfo(
   }
 }
 
+// Update the dimension information for the buffer of a
+// `hal.interface.binding.subspan` operation.
+static void updateTensorDimInfo(
+    IREE::HAL::InterfaceBindingSubspanOp subspanOp,
+    const DataFlowSolver &solver,
+    TensorDynamicDimAnalysis::TensorDimDivisibilityInfo &divisibilityInfo,
+    TensorDynamicDimAnalysis::TensorDimRangeInfo &rangeInfo) {
+  auto resultType = dyn_cast<ShapedType>(subspanOp.getType());
+  if (!resultType || !resultType.hasRank()) {
+    return;
+  }
+  Value result = subspanOp.getResult();
+  ValueRange dynamicDims = subspanOp.getDynamicDims();
+  int dimOperandIndex = 0;
+  for (auto [index, shape] : llvm::enumerate(resultType.getShape())) {
+    if (ShapedType::isStatic(shape)) {
+      continue;
+    }
+    updateTensorDimInfo(result, index, dynamicDims[dimOperandIndex++], solver,
+                        divisibilityInfo, rangeInfo);
+  }
+}
+
+// Update the dimension information for the result of a `memref.subview` that
+// keeps the source rank from its sizes.
+static void updateTensorDimInfo(
+    memref::SubViewOp subviewOp, const DataFlowSolver &solver,
+    TensorDynamicDimAnalysis::TensorDimDivisibilityInfo &divisibilityInfo,
+    TensorDynamicDimAnalysis::TensorDimRangeInfo &rangeInfo) {
+  if (subviewOp.getType().getRank() != subviewOp.getSourceType().getRank()) {
+    return;
+  }
+  Value result = subviewOp.getResult();
+  for (auto [index, size] : llvm::enumerate(subviewOp.getMixedSizes())) {
+    auto dynamicDim = dyn_cast<Value>(size);
+    if (!dynamicDim) {
+      continue;
+    }
+    updateTensorDimInfo(result, index, dynamicDim, solver, divisibilityInfo,
+                        rangeInfo);
+  }
+}
+
+// Update the tensor dimension information for result of an
+// `iree_codegen.load_from_buffer` operation from its buffer.
+static void updateTensorDimInfo(
+    IREE::Codegen::LoadFromBufferOp loadOp, const DataFlowSolver &solver,
+    TensorDynamicDimAnalysis::TensorDimDivisibilityInfo &divisibilityInfo,
+    TensorDynamicDimAnalysis::TensorDimRangeInfo &rangeInfo) {
+  Value buffer = loadOp.getBuffer();
+  Value result = loadOp.getResult();
+  for (auto index :
+       llvm::seq<unsigned>(0, loadOp.getTensor().getType().getRank())) {
+    auto rangeIt = rangeInfo.find({buffer, index});
+    if (rangeIt != rangeInfo.end()) {
+      updateRangeInfo(rangeInfo, result, index, rangeIt->second);
+    }
+    auto divisibilityIt = divisibilityInfo.find({buffer, index});
+    if (divisibilityIt != divisibilityInfo.end()) {
+      updateDivisibilityInfo(divisibilityInfo, result, index,
+                             divisibilityIt->second);
+    }
+  }
+}
+
 // Update the tensor dimension information for result of a `tensor.empty`
 // operation.
 static void updateTensorDimInfo(
@@ -175,10 +244,11 @@ static void updateTensorDimInfo(
   });
 
   TypeSwitch<Operation *, void>(op)
-      .Case<IREE::TensorExt::DispatchTensorLoadOp, tensor::EmptyOp>(
-          [&](auto op) {
-            updateTensorDimInfo(op, solver, divisibilityInfo, rangeInfo);
-          })
+      .Case<IREE::TensorExt::DispatchTensorLoadOp, tensor::EmptyOp,
+            IREE::HAL::InterfaceBindingSubspanOp, memref::SubViewOp,
+            IREE::Codegen::LoadFromBufferOp>([&](auto op) {
+        updateTensorDimInfo(op, solver, divisibilityInfo, rangeInfo);
+      })
       .Case([&](DestinationStyleOpInterface op) {
         updateTensorDimInfo(op, solver, divisibilityInfo, rangeInfo);
       });
@@ -224,6 +294,15 @@ TensorDynamicDimAnalysis::TensorDynamicDimAnalysis(Operation *rootOp)
   solver.load<IREE::Util::IntegerDivisibilityAnalysis>();
 }
 
+std::optional<IREE::Util::ConstantIntDivisibility>
+TensorDynamicDimAnalysis::getDivisibilityInfo(Value v) const {
+  auto *state = solver.lookupState<IREE::Util::IntegerDivisibilityLattice>(v);
+  if (!state || state->getValue().isUninitialized()) {
+    return std::nullopt;
+  }
+  return state->getValue().getValue();
+}
+
 LogicalResult TensorDynamicDimAnalysis::run() {
   if (failed(solver.initializeAndRun(rootOperation))) {
     return failure();
@@ -236,6 +315,28 @@ LogicalResult TensorDynamicDimAnalysis::run() {
   });
 
   return success();
+}
+
+bool hasProvablyByteAlignedSubByteAccesses(FunctionOpInterface funcOp) {
+  if (hasByteAlignedSubByteAccesses(funcOp)) {
+    return true;
+  }
+  TensorDynamicDimAnalysis analysis(funcOp);
+  if (failed(analysis.run())) {
+    return hasByteAlignedSubByteAccesses(funcOp);
+  }
+  auto valueDivisor = [&analysis](Value v) -> uint64_t {
+    std::optional<IREE::Util::ConstantIntDivisibility> divisibility =
+        analysis.getDivisibilityInfo(v);
+    return divisibility ? divisibility->udiv() : 1;
+  };
+  auto dimDivisor = [&analysis](Value v, unsigned dim) -> uint64_t {
+    std::optional<IREE::Util::ConstantIntDivisibility> divisibility =
+        analysis.getDivisibilityInfo(v, dim);
+    return divisibility ? divisibility->udiv() : 1;
+  };
+  return hasByteAlignedSubByteAccesses(
+      funcOp, SubByteDivisibilityFacts{valueDivisor, dimDivisor});
 }
 
 } // namespace mlir::iree_compiler

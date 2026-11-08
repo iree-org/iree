@@ -129,6 +129,7 @@ iree_check_single_backend_test_suite(
     name = "check_regression_vmvx",
     srcs = [
         "layernorm.mlir",
+        "narrow_tensor_tails.mlir",
     ] + BACKEND_TESTS,
     driver = "local-task",
     target_backend = "vmvx",
@@ -157,7 +158,7 @@ iree_check_single_backend_test_suite(
 iree_check_single_backend_test_suite(
     name = "check_regression_vulkan-spirv",
     # TODO(#10024): Fix layernorm.mlir on Pixel 6 and put in BACKEND_TESTS.
-    srcs = BACKEND_TESTS,
+    srcs = ["narrow_tensor_tails.mlir"] + BACKEND_TESTS,
     driver = "vulkan",
     target_backend = "vulkan-spirv",
 )

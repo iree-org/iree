@@ -26,6 +26,10 @@ iree_check_single_backend_test_suite(
             "subbyte_types.mlir",
         ],
         include = ["*.mlir"],
+        exclude = [
+            "subbyte_extension.mlir",
+            "subbyte_storage.mlir",
+        ],
     ),
     compiler_flags = [
         "--iree-llvmcpu-target-cpu=generic",
@@ -38,9 +42,112 @@ iree_check_single_backend_test_suite(
     target_backend = "llvm-cpu",
 )
 
+iree_check_single_backend_test_suite(
+    name = "check_vmvx_subbyte_emulation",
+    srcs = enforce_glob(
+        # keep sorted
+        [
+            "subbyte_types.mlir",
+        ],
+        include = ["*.mlir"],
+        exclude = [
+            "subbyte_extension.mlir",
+            "subbyte_storage.mlir",
+        ],
+    ),
+    driver = "local-task",
+    target_backend = "vmvx",
+)
+
+iree_check_single_backend_test_suite(
+    name = "check_llvm-cpu_subbyte_storage",
+    srcs = ["subbyte_storage.mlir"],
+    compiler_flags = [
+        "--iree-llvmcpu-target-cpu=generic",
+    ],
+    driver = "local-task",
+    input_type = "stablehlo",
+    tags = [
+        # subbyte support for wasm is not on priorities.
+        "nowasm",
+    ],
+    target_backend = "llvm-cpu",
+)
+
+iree_check_single_backend_test_suite(
+    name = "check_vmvx_subbyte_storage",
+    srcs = ["subbyte_storage.mlir"],
+    driver = "local-task",
+    input_type = "stablehlo",
+    target_backend = "vmvx",
+)
+
+iree_check_single_backend_test_suite(
+    name = "check_llvm-cpu_subbyte_extension",
+    srcs = ["subbyte_extension.mlir"],
+    compiler_flags = [
+        "--iree-llvmcpu-target-cpu=generic",
+    ],
+    driver = "local-task",
+    input_type = "stablehlo",
+    tags = [
+        # subbyte support for wasm is not on priorities.
+        "nowasm",
+    ],
+    target_backend = "llvm-cpu",
+)
+
+iree_check_single_backend_test_suite(
+    name = "check_vmvx_subbyte_extension",
+    srcs = ["subbyte_extension.mlir"],
+    driver = "local-task",
+    input_type = "stablehlo",
+    target_backend = "vmvx",
+)
+
+iree_check_single_backend_test_suite(
+    name = "check_rocm_hip_subbyte_storage",
+    srcs = ["subbyte_storage.mlir"],
+    driver = "hip",
+    input_type = "stablehlo",
+    target_backend = "rocm",
+)
+
+# The default Vulkan target emulates i8 and i16 in i32.
+iree_check_single_backend_test_suite(
+    name = "check_vulkan-spirv_subbyte_extension",
+    srcs = ["subbyte_extension.mlir"],
+    driver = "vulkan",
+    input_type = "stablehlo",
+    target_backend = "vulkan-spirv",
+)
+
+iree_check_single_backend_test_suite(
+    name = "check_vulkan-spirv_subbyte_emulation",
+    srcs = ["subbyte_types.mlir"],
+    driver = "vulkan",
+    target_backend = "vulkan-spirv",
+)
+
+iree_check_single_backend_test_suite(
+    name = "check_vulkan-spirv_subbyte_storage",
+    srcs = ["subbyte_storage.mlir"],
+    driver = "vulkan",
+    input_type = "stablehlo",
+    target_backend = "vulkan-spirv",
+)
+
 test_suite(
     name = "check",
     tests = [
         ":check_llvm-cpu_subbyte_emulation",
+        ":check_llvm-cpu_subbyte_extension",
+        ":check_llvm-cpu_subbyte_storage",
+        ":check_vmvx_subbyte_emulation",
+        ":check_vmvx_subbyte_extension",
+        ":check_vmvx_subbyte_storage",
+        ":check_vulkan-spirv_subbyte_emulation",
+        ":check_vulkan-spirv_subbyte_extension",
+        ":check_vulkan-spirv_subbyte_storage",
     ],
 )

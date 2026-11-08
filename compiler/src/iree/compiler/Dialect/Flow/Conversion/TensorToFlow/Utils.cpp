@@ -6,6 +6,7 @@
 
 #include "iree/compiler/Dialect/Flow/Conversion/TensorToFlow/Utils.h"
 
+#include "iree/compiler/Dialect/Encoding/Utils/ElementPackingUtils.h"
 #include "iree/compiler/Dialect/Flow/IR/FlowDialect.h"
 #include "iree/compiler/Dialect/Flow/IR/FlowOps.h"
 #include "llvm/ADT/STLExtras.h"
@@ -138,6 +139,27 @@ bool isOffsetSizeAndStrideMappableToFlow(ArrayRef<OpFoldResult> offsets,
   return true;
 }
 
+/// Returns true unless `type` packs sub-byte elements and the slice may start
+/// or end inside a byte; host copies move whole bytes only.
+static bool isByteAlignedSubByteSlice(RankedTensorType type,
+                                      ArrayRef<OpFoldResult> offsets,
+                                      ArrayRef<OpFoldResult> sizes) {
+  if (!needToPackSubByteElements(type)) {
+    return true;
+  }
+  if (type.getRank() == 0) {
+    return false;
+  }
+  int64_t elementsPerByte = 8 / type.getElementTypeBitWidth();
+  auto isWholeBytes = [&](OpFoldResult value) {
+    std::optional<int64_t> constant = getConstantIntValue(value);
+    return constant && *constant % elementsPerByte == 0;
+  };
+  int64_t rowLength = type.getShape().back();
+  return ShapedType::isStatic(rowLength) && rowLength % elementsPerByte == 0 &&
+         isWholeBytes(offsets.back()) && isWholeBytes(sizes.back());
+}
+
 LogicalResult
 convertInsertSliceOpToFlowUpdateOp(RewriterBase &rewriter,
                                    tensor::InsertSliceOp insertOp) {
@@ -145,6 +167,10 @@ convertInsertSliceOpToFlowUpdateOp(RewriterBase &rewriter,
   rewriter.setInsertionPoint(insertOp);
 
   if (insertOp->getParentOfType<Flow::DispatchWorkgroupsOp>()) {
+    return failure();
+  }
+  if (!isByteAlignedSubByteSlice(insertOp.getType(), insertOp.getMixedOffsets(),
+                                 insertOp.getMixedSizes())) {
     return failure();
   }
 
@@ -190,6 +216,11 @@ convertExtractSliceOpToFlowSliceOp(RewriterBase &rewriter,
   rewriter.setInsertionPoint(sliceOp);
 
   if (sliceOp->getParentOfType<Flow::DispatchWorkgroupsOp>()) {
+    return failure();
+  }
+  if (!isByteAlignedSubByteSlice(sliceOp.getSourceType(),
+                                 sliceOp.getMixedOffsets(),
+                                 sliceOp.getMixedSizes())) {
     return failure();
   }
 

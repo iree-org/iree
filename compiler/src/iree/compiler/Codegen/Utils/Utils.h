@@ -506,6 +506,33 @@ SmallVector<OpFoldResult> getCopyTileSizes(OpBuilder &b, memref::CopyOp copy);
 /// Returns the tile sizes for tiling a `linalg.copy` operation.
 std::optional<SmallVector<int64_t>> getCopyTileSizes(linalg::CopyOp);
 
+/// Returns the number of packed elements per byte of `type`, or std::nullopt
+/// if its elements are not packed sub-byte elements.
+std::optional<int64_t> getPackedElementsPerByte(ShapedType type);
+
+/// Known divisors of dynamic values, for proving sub-byte accesses whole-byte.
+/// A divisor of 1 means nothing is known.
+struct SubByteDivisibilityFacts {
+  /// Divisor of an integer or index value.
+  llvm::function_ref<uint64_t(Value)> valueDivisor;
+  /// Divisor of dimension `dim` of a tensor value.
+  llvm::function_ref<uint64_t(Value, unsigned)> dimDivisor;
+};
+
+/// Returns true if every packed sub-byte buffer has whole-byte innermost rows
+/// and every slice of one starts and ends on a byte boundary. Vectorized
+/// narrow-type emulation assumes this; element-wise emulation does not.
+/// Without `facts`, only static sizes and offsets count.
+bool hasByteAlignedSubByteAccesses(
+    FunctionOpInterface funcOp,
+    std::optional<SubByteDivisibilityFacts> facts = std::nullopt);
+
+/// Returns true if every packed sub-byte result of `computeOps` has tiles of
+/// whole bytes along its innermost dimension at each of the tiling `levels`
+/// that it is configured with, so each byte has one writer.
+bool hasByteOwnedPackedTiles(ArrayRef<Operation *> computeOps,
+                             ArrayRef<unsigned> levels);
+
 } // namespace mlir::iree_compiler
 
 #endif // IREE_COMPILER_CODEGEN_UTILS_UTILS_H_

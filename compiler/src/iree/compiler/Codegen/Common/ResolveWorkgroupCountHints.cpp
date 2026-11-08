@@ -916,27 +916,8 @@ static LogicalResult replaceFromSliceOpWithFunctionSlice(
 void ResolveWorkgroupCountHintsPass::runOnOperation() {
   ModuleOp innerModuleOp = getOperation();
 
-  // Run the analysis. If a function that contains a `workgroup_count_hint`
-  // fails processing, this results in a pass failure. Diagnostic information
-  // is emitted by the root cause of the failure so no failure message is
-  // needed here.
   llvm::DenseMap<FunctionOpInterface, FunctionSlice> slices;
   SymbolTableCollection symbolTables;
-  if (innerModuleOp
-          .walk([&](FunctionOpInterface func) -> WalkResult {
-            // Always skip on success. This skips walking inside the body of
-            // each function and saves on the outer most walk. `processFunction`
-            // walks the body so this still ends up as a full module walk.
-            if (slices.contains(func)) {
-              return WalkResult::skip();
-            }
-            return failed(processFunction(func, symbolTables, slices))
-                       ? WalkResult::interrupt()
-                       : WalkResult::skip();
-          })
-          .wasInterrupted()) {
-    return signalPassFailure();
-  }
 
   // Resolve from_slice placeholders in each dispatch_config body using the
   // workgroup count computation derived from workgroup_count_hint ops.
@@ -963,6 +944,12 @@ void ResolveWorkgroupCountHintsPass::runOnOperation() {
       continue;
     }
 
+    // Hints only fill a from_slice; a count region spelled out ignores them.
+    // Diagnostic information is emitted by the root cause of the failure so no
+    // failure message is needed here.
+    if (failed(processFunction(rootFuncOp, symbolTables, slices))) {
+      return signalPassFailure();
+    }
     auto sliceIt = slices.find(rootFuncOp);
     bool hasSlice = sliceIt != slices.end();
 

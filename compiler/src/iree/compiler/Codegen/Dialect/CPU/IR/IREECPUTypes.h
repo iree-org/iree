@@ -33,6 +33,7 @@ struct LoweringConfigLevelInfo {
   IREE::CPU::TilingLevel level;
   SmallVector<int64_t> sizes;
   SmallVector<bool> scalableFlags;
+  SmallVector<int64_t> interchange;
 };
 
 } // namespace mlir::iree_compiler::IREE::CPU

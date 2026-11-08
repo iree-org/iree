@@ -196,6 +196,7 @@ def IREECPU_LoweringConfigAttr :
     AttrDef<IREECPU_Dialect, "LoweringConfig", [
       DeclareAttrInterfaceMethods<IREECodegen_LoweringConfigAttrInterface, [
         "getWorkgroupTileSizes",
+        "getWorkgroupInterchange",
         "getTilingLevelSizes",
         "hasTilingLevel",
         "hasWorkgroupTilingLevel",
