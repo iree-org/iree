@@ -208,6 +208,10 @@ struct SortOpConversion final : OpConversionPattern<mlir::stablehlo::SortOp> {
                                                 resultTypes))) {
       return failure();
     };
+    int64_t dimension = op.getDimension();
+    if (dimension < 0) {
+      dimension += cast<RankedTensorType>(op.getOperand(0).getType()).getRank();
+    }
     SmallVector<Value> outputs;
     for (auto [input, resultType] :
          llvm::zip_equal(adaptor.getOperands(), resultTypes)) {
@@ -218,7 +222,7 @@ struct SortOpConversion final : OpConversionPattern<mlir::stablehlo::SortOp> {
     }
     auto sortOp = IREE::LinalgExt::SortOp::create(
         rewriter, loc, resultTypes, adaptor.getOperands(), outputs,
-        op.getDimension(), op.getIsStable());
+        dimension, op.getIsStable());
     rewriter.inlineRegionBefore(op.getComparator(), sortOp.getRegion(),
                                 sortOp.getRegion().begin());
     Region &region = sortOp.getRegion();

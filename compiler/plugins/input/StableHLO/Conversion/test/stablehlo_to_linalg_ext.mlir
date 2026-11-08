@@ -1615,3 +1615,17 @@ func.func @select_region_bf16_rounding() {
   }) {window_dimensions = array<i64: 2>, window_strides = array<i64: 1>} : (tensor<2xf16>, tensor<1xf16>, tensor<f16>) -> tensor<2xf16>
   return
 }
+
+// -----
+
+// Negative dimensions are normalized against the input rank.
+// CHECK-LABEL: func.func @sort_negative_axis
+func.func @sort_negative_axis(%input: tensor<2x3xi32>) -> tensor<2x3xi32> {
+  %sorted = "stablehlo.sort"(%input) ({
+    ^bb0(%lhs: tensor<i32>, %rhs: tensor<i32>):
+      %less = stablehlo.compare LT, %lhs, %rhs, SIGNED : (tensor<i32>, tensor<i32>) -> tensor<i1>
+      stablehlo.return %less : tensor<i1>
+  }) {dimension = -1 : i64, is_stable = false} : (tensor<2x3xi32>) -> tensor<2x3xi32>
+  return %sorted : tensor<2x3xi32>
+}
+// CHECK: iree_linalg_ext.sort dimension(1)
