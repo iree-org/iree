@@ -3449,6 +3449,10 @@ LogicalResult QuantizeAffineOp::verify() {
                        "type, got ")
            << storageType;
   }
+  if (getReciprocalScale() && getInverseScale()) {
+    return emitOpError("expected at most one of reciprocal_scale and "
+                       "inverse_scale");
+  }
   return verifyQuantizationRange(getOperation(), storageType, getQuantMin(),
                                  getQuantMax(), getStorageUnsigned());
 }

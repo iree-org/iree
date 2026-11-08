@@ -2168,6 +2168,19 @@ def IREELinalgExt_QuantizeAffineOp
     over an f16 input gives f32 arithmetic. Distinct floating-point formats of
     the same bit width, such as f16 and bf16, cannot be mixed.
 
+    When `reciprocal_scale` is present, the arithmetic uses
+    `input * (1 / scale)` instead. The reciprocal and multiplication each round
+    in the scale element type, and zero-point addition remains in that type.
+    This mode is opt-in because it can produce different rounded results than
+    division; absent the attribute, the division form is retained. For f32
+    computation into 32-bit storage, saturation preserves the exact integer
+    bounds even when they are not representable in f32.
+
+    When `inverse_scale` is present, `scale` holds the inverse of the
+    quantization scale and the arithmetic uses `input * scale`. This permits
+    a reciprocal computed in a wider type and rounded to the scale element
+    type before multiplication. It excludes `reciprocal_scale`.
+
     The `scale` and `zero_point` maps are independent projected permutations
     whose number of results is the granularity of that parameter:
 
@@ -2213,7 +2226,9 @@ def IREELinalgExt_QuantizeAffineOp
       IREELinalgExt_QuantizationBoundAttr:$quant_min,
       IREELinalgExt_QuantizationBoundAttr:$quant_max,
       UnitAttr:$storage_unsigned,
-      UnitAttr:$zp_unsigned
+      UnitAttr:$zp_unsigned,
+      UnitAttr:$reciprocal_scale,
+      UnitAttr:$inverse_scale
   );
   let results = (outs Variadic<AnyRankedTensor>:$result);
 

@@ -3065,3 +3065,20 @@ func.func @triangular_solve_static_output_extent(%a: tensor<2x2xf32>, %b: tensor
   %r = iree_linalg_ext.triangular_solve left_side(true) lower(true) unit_diagonal(false) transpose_a(no_transpose) ins(%a, %b : tensor<2x2xf32>, tensor<?x3xf32>) outs(%init : tensor<4x3xf32>) -> tensor<4x3xf32>
   return %r : tensor<4x3xf32>
 }
+
+// -----
+
+func.func @quantize_affine_reciprocal_and_inverse_scale(
+    %input: tensor<128x64xf32>, %scale: tensor<128xf32>,
+    %init: tensor<128x64xi8>) -> tensor<128x64xi8> {
+  // expected-error @+1 {{expected at most one of reciprocal_scale and inverse_scale}}
+  %0 = iree_linalg_ext.quantize_affine
+      <indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>,
+                        affine_map<(d0, d1) -> (d0)>,
+                        affine_map<(d0, d1) -> (d0, d1)>],
+       quant_min = -128, quant_max = 127,
+       reciprocal_scale, inverse_scale>
+      ins(%input, %scale : tensor<128x64xf32>, tensor<128xf32>)
+      outs(%init : tensor<128x64xi8>) -> tensor<128x64xi8>
+  return %0 : tensor<128x64xi8>
+}

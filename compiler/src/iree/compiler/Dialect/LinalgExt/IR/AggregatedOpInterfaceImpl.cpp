@@ -1463,6 +1463,33 @@ DequantizeAffineOp::decomposeOperation(OpBuilder &b) {
       });
 }
 
+// Converts an integral f32 value to the exact signed or unsigned 32-bit
+// quantization range. NaN maps to quantMin. The floating-point guard keeps the
+// conversion to i64 defined before saturation enforces the integer bounds.
+static Value convertToI32WithSaturation(OpBuilder &builder, Location loc,
+                                        Value shifted, int64_t quantMin,
+                                        int64_t quantMax) {
+  // f32 cannot hold every 32-bit bound, so guard to [-2^31, 2^32],
+  // both exact in f32 and in i64, and saturate on integers.
+  Type wideType = builder.getI64Type();
+  Value guard = arith::MaxNumFOp::create(
+      builder, loc, shifted,
+      arith::ConstantOp::create(builder, loc,
+                                builder.getF32FloatAttr(-2147483648.0f)));
+  guard = arith::MinNumFOp::create(
+      builder, loc, guard,
+      arith::ConstantOp::create(builder, loc,
+                                builder.getF32FloatAttr(4294967296.0f)));
+  Value wide = arith::FPToSIOp::create(builder, loc, wideType, guard);
+  Value saturated = arith::MaxSIOp::create(
+      builder, loc, wide,
+      arith::ConstantIntOp::create(builder, loc, wideType, quantMin));
+  saturated = arith::MinSIOp::create(
+      builder, loc, saturated,
+      arith::ConstantIntOp::create(builder, loc, wideType, quantMax));
+  return arith::TruncIOp::create(builder, loc, builder.getI32Type(), saturated);
+}
+
 FailureOr<SmallVector<Value>>
 QuantizeAffineOp::decomposeOperation(OpBuilder &b) {
   // The op defines its arithmetic in the element type of the scale, which need
@@ -1471,16 +1498,31 @@ QuantizeAffineOp::decomposeOperation(OpBuilder &b) {
   Type storageType = getOutputType().getElementType();
   bool storageUnsigned = getStorageUnsigned();
   bool zpUnsigned = getZpUnsigned();
+  bool reciprocalScale = getReciprocalScale();
+  bool inverseScale = getInverseScale();
   bool symmetric = isSymmetric();
   int64_t quantMin = getQuantMin();
   int64_t quantMax = getQuantMax();
 
   return buildQuantizationGeneric(
-      *this, b, [&](OpBuilder &nested, Location loc, ValueRange args) -> Value {
+      *this, b,
+      [computeType, storageType, storageUnsigned, zpUnsigned, reciprocalScale,
+       inverseScale, symmetric, quantMin,
+       quantMax](OpBuilder &nested, Location loc, ValueRange args) -> Value {
         Value real = convertScalarToDtype(nested, loc, args[0], computeType,
                                           /*isUnsignedCast=*/false);
         Value scale = args[1];
-        Value scaled = arith::DivFOp::create(nested, loc, real, scale);
+        Value scaled = real;
+        if (inverseScale) {
+          scaled = arith::MulFOp::create(nested, loc, real, scale);
+        } else if (reciprocalScale) {
+          Value one = arith::ConstantOp::create(
+              nested, loc, nested.getFloatAttr(computeType, 1.0));
+          Value reciprocal = arith::DivFOp::create(nested, loc, one, scale);
+          scaled = arith::MulFOp::create(nested, loc, real, reciprocal);
+        } else {
+          scaled = arith::DivFOp::create(nested, loc, real, scale);
+        }
 
         Value rounded = math::RoundEvenOp::create(nested, loc, scaled);
 
@@ -1500,6 +1542,11 @@ QuantizeAffineOp::decomposeOperation(OpBuilder &b) {
         // `maximumf`/`minimumf` would propagate the NaN into the conversion
         // and make it poison anyway. A NaN input therefore quantizes to
         // quant_min, which the frontends leave implementation-defined.
+        if (computeType.isF32() &&
+            cast<IntegerType>(storageType).getWidth() == 32) {
+          return convertToI32WithSaturation(nested, loc, shifted, quantMin,
+                                            quantMax);
+        }
         Value lowerBound = arith::ConstantOp::create(
             nested, loc,
             nested.getFloatAttr(computeType, static_cast<double>(quantMin)));

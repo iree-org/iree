@@ -280,3 +280,249 @@ func.func @quantize_affine_wider_scale(%input: tensor<3x3x8x16xf16>,
 //       CHECK:     %[[HI:.+]] = arith.minnumf %[[LO]], %[[MAX]] : f32
 //       CHECK:     %[[RES:.+]] = arith.fptosi %[[HI]] : f32 to i8
 //       CHECK:     linalg.yield %[[RES]]
+
+// -----
+
+func.func @quantize_affine_reciprocal_scale(%input: tensor<4xf32>, %scale: tensor<f32>,
+    %zp: tensor<i8>, %init: tensor<4xi8>) -> tensor<4xi8> {
+  %0 = iree_linalg_ext.quantize_affine
+      <indexing_maps = [affine_map<(d0) -> (d0)>,
+                        affine_map<(d0) -> ()>,
+                        affine_map<(d0) -> ()>,
+                        affine_map<(d0) -> (d0)>],
+       quant_min = -128, quant_max = 127,
+       reciprocal_scale>
+      ins(%input, %scale, %zp : tensor<4xf32>, tensor<f32>, tensor<i8>)
+      outs(%init : tensor<4xi8>) -> tensor<4xi8>
+  return %0 : tensor<4xi8>
+}
+// CHECK-LABEL: func.func @quantize_affine_reciprocal_scale(
+//       CHECK:   ^bb0(%[[X:.+]]: f32, %[[S:.+]]: f32, %[[Z:.+]]: i8, %{{.+}}: i8):
+//       CHECK:     %[[ONE:.+]] = arith.constant 1.000000e+00 : f32
+//       CHECK:     %[[RECIP:.+]] = arith.divf %[[ONE]], %[[S]] : f32
+//       CHECK:     %[[SCALED:.+]] = arith.mulf %[[X]], %[[RECIP]] : f32
+//       CHECK:     %[[RND:.+]] = math.roundeven %[[SCALED]] : f32
+//       CHECK:     %[[ZF:.+]] = arith.sitofp %[[Z]] : i8 to f32
+//       CHECK:     %[[ADD:.+]] = arith.addf %[[RND]], %[[ZF]] : f32
+//       CHECK:     %[[LO:.+]] = arith.maxnumf %[[ADD]], %{{.+}} : f32
+//       CHECK:     %[[HI:.+]] = arith.minnumf %[[LO]], %{{.+}} : f32
+//       CHECK:     arith.fptosi %[[HI]] : f32 to i8
+
+// -----
+
+func.func @quantize_affine_reciprocal_scale_2d(%input: tensor<6x5xf32>, %scale: tensor<f32>,
+    %zp: tensor<i8>, %init: tensor<6x5xi8>) -> tensor<6x5xi8> {
+  %0 = iree_linalg_ext.quantize_affine
+      <indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>,
+                        affine_map<(d0, d1) -> ()>,
+                        affine_map<(d0, d1) -> ()>,
+                        affine_map<(d0, d1) -> (d0, d1)>],
+       quant_min = -128, quant_max = 127,
+       reciprocal_scale>
+      ins(%input, %scale, %zp : tensor<6x5xf32>, tensor<f32>, tensor<i8>)
+      outs(%init : tensor<6x5xi8>) -> tensor<6x5xi8>
+  return %0 : tensor<6x5xi8>
+}
+// CHECK-LABEL: func.func @quantize_affine_reciprocal_scale_2d(
+//       CHECK:   ^bb0(%[[X:.+]]: f32, %[[S:.+]]: f32, %[[Z:.+]]: i8, %{{.+}}: i8):
+//       CHECK:     %[[ONE:.+]] = arith.constant 1.000000e+00 : f32
+//       CHECK:     %[[RECIP:.+]] = arith.divf %[[ONE]], %[[S]] : f32
+//       CHECK:     %[[SCALED:.+]] = arith.mulf %[[X]], %[[RECIP]] : f32
+//       CHECK:     %[[RND:.+]] = math.roundeven %[[SCALED]] : f32
+//       CHECK:     %[[ZF:.+]] = arith.sitofp %[[Z]] : i8 to f32
+//       CHECK:     %[[ADD:.+]] = arith.addf %[[RND]], %[[ZF]] : f32
+//       CHECK:     %[[LO:.+]] = arith.maxnumf %[[ADD]], %{{.+}} : f32
+//       CHECK:     %[[HI:.+]] = arith.minnumf %[[LO]], %{{.+}} : f32
+//       CHECK:     arith.fptosi %[[HI]] : f32 to i8
+
+// -----
+
+func.func @quantize_affine_inverse_scale(%input: tensor<6x5xf32>, %scale: tensor<f32>,
+    %zp: tensor<i64>, %init: tensor<6x5xi8>) -> tensor<6x5xi8> {
+  %0 = iree_linalg_ext.quantize_affine
+      <indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>,
+                        affine_map<(d0, d1) -> ()>,
+                        affine_map<(d0, d1) -> ()>,
+                        affine_map<(d0, d1) -> (d0, d1)>],
+       quant_min = -128, quant_max = 127,
+       inverse_scale>
+      ins(%input, %scale, %zp : tensor<6x5xf32>, tensor<f32>, tensor<i64>)
+      outs(%init : tensor<6x5xi8>) -> tensor<6x5xi8>
+  return %0 : tensor<6x5xi8>
+}
+// CHECK-LABEL: func.func @quantize_affine_inverse_scale(
+//       CHECK:   ^bb0(%[[X:.+]]: f32, %[[S:.+]]: f32, %[[Z:.+]]: i64, %{{.+}}: i8):
+//   CHECK-NOT:     arith.divf
+//       CHECK:     %[[SCALED:.+]] = arith.mulf %[[X]], %[[S]] : f32
+//       CHECK:     %[[RND:.+]] = math.roundeven %[[SCALED]] : f32
+//       CHECK:     %[[ZF:.+]] = arith.sitofp %[[Z]] : i64 to f32
+//       CHECK:     %[[ADD:.+]] = arith.addf %[[RND]], %[[ZF]] : f32
+//       CHECK:     arith.fptosi {{.*}} : f32 to i8
+
+// -----
+
+func.func @quantize_affine_reciprocal_i32(%input: tensor<4xf32>, %scale: tensor<f32>,
+    %zp: tensor<i32>, %init: tensor<4xi32>) -> tensor<4xi32> {
+  %0 = iree_linalg_ext.quantize_affine
+      <indexing_maps = [affine_map<(d0) -> (d0)>,
+                        affine_map<(d0) -> ()>,
+                        affine_map<(d0) -> ()>,
+                        affine_map<(d0) -> (d0)>],
+       quant_min = -2147483648, quant_max = 2147483647,
+       reciprocal_scale>
+      ins(%input, %scale, %zp : tensor<4xf32>, tensor<f32>, tensor<i32>)
+      outs(%init : tensor<4xi32>) -> tensor<4xi32>
+  return %0 : tensor<4xi32>
+}
+// CHECK-LABEL: func.func @quantize_affine_reciprocal_i32(
+//       CHECK:     %[[RECIP:.+]] = arith.divf {{.*}} : f32
+//       CHECK:     %[[SCALED:.+]] = arith.mulf {{.*}} : f32
+//       CHECK:     %[[RND:.+]] = math.roundeven %[[SCALED]] : f32
+//       CHECK:     %[[ZF:.+]] = arith.sitofp {{.*}} : i32 to f32
+//       CHECK:     %[[ADD:.+]] = arith.addf %[[RND]], %[[ZF]] : f32
+//   CHECK-NOT:     f64
+//       CHECK:     %[[GLO:.+]] = arith.constant -2.14748365E+9 : f32
+//       CHECK:     %[[LO:.+]] = arith.maxnumf %[[ADD]], %[[GLO]] : f32
+//       CHECK:     %[[GHI:.+]] = arith.constant 4.2949673E+9 : f32
+//       CHECK:     %[[HI:.+]] = arith.minnumf %[[LO]], %[[GHI]] : f32
+//       CHECK:     %[[WIDE:.+]] = arith.fptosi %[[HI]] : f32 to i64
+//       CHECK:     %[[QMIN:.+]] = arith.constant -2147483648 : i64
+//       CHECK:     %[[SATLO:.+]] = arith.maxsi %[[WIDE]], %[[QMIN]] : i64
+//       CHECK:     %[[QMAX:.+]] = arith.constant 2147483647 : i64
+//       CHECK:     %[[SAT:.+]] = arith.minsi %[[SATLO]], %[[QMAX]] : i64
+//       CHECK:     arith.trunci %[[SAT]] : i64 to i32
+//   CHECK-NOT:     f64
+
+// -----
+
+func.func @quantize_affine_reciprocal_i32_2d(%input: tensor<6x5xf32>, %scale: tensor<f32>,
+    %zp: tensor<i32>, %init: tensor<6x5xi32>) -> tensor<6x5xi32> {
+  %0 = iree_linalg_ext.quantize_affine
+      <indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>,
+                        affine_map<(d0, d1) -> ()>,
+                        affine_map<(d0, d1) -> ()>,
+                        affine_map<(d0, d1) -> (d0, d1)>],
+       quant_min = -2147483648, quant_max = 2147483647,
+       reciprocal_scale>
+      ins(%input, %scale, %zp : tensor<6x5xf32>, tensor<f32>, tensor<i32>)
+      outs(%init : tensor<6x5xi32>) -> tensor<6x5xi32>
+  return %0 : tensor<6x5xi32>
+}
+// CHECK-LABEL: func.func @quantize_affine_reciprocal_i32_2d(
+//       CHECK:     %[[RECIP:.+]] = arith.divf {{.*}} : f32
+//       CHECK:     %[[SCALED:.+]] = arith.mulf {{.*}} : f32
+//       CHECK:     %[[RND:.+]] = math.roundeven %[[SCALED]] : f32
+//       CHECK:     %[[ZF:.+]] = arith.sitofp {{.*}} : i32 to f32
+//       CHECK:     %[[ADD:.+]] = arith.addf %[[RND]], %[[ZF]] : f32
+//   CHECK-NOT:     f64
+//       CHECK:     %[[GLO:.+]] = arith.constant -2.14748365E+9 : f32
+//       CHECK:     %[[LO:.+]] = arith.maxnumf %[[ADD]], %[[GLO]] : f32
+//       CHECK:     %[[GHI:.+]] = arith.constant 4.2949673E+9 : f32
+//       CHECK:     %[[HI:.+]] = arith.minnumf %[[LO]], %[[GHI]] : f32
+//       CHECK:     %[[WIDE:.+]] = arith.fptosi %[[HI]] : f32 to i64
+//       CHECK:     %[[QMIN:.+]] = arith.constant -2147483648 : i64
+//       CHECK:     %[[SATLO:.+]] = arith.maxsi %[[WIDE]], %[[QMIN]] : i64
+//       CHECK:     %[[QMAX:.+]] = arith.constant 2147483647 : i64
+//       CHECK:     %[[SAT:.+]] = arith.minsi %[[SATLO]], %[[QMAX]] : i64
+//       CHECK:     arith.trunci %[[SAT]] : i64 to i32
+//   CHECK-NOT:     f64
+
+// -----
+
+// The default division mode keeps division, rounding, and zero-point addition
+// in f32, then widens the rounded sum for an exact qint32 clamp.
+func.func @quantize_affine_division_i32(%input: tensor<4xf32>, %scale: tensor<f32>,
+    %zp: tensor<i32>, %init: tensor<4xi32>) -> tensor<4xi32> {
+  %0 = iree_linalg_ext.quantize_affine
+      <indexing_maps = [affine_map<(d0) -> (d0)>,
+                        affine_map<(d0) -> ()>,
+                        affine_map<(d0) -> ()>,
+                        affine_map<(d0) -> (d0)>],
+       quant_min = -2147483648, quant_max = 2147483647>
+      ins(%input, %scale, %zp : tensor<4xf32>, tensor<f32>, tensor<i32>)
+      outs(%init : tensor<4xi32>) -> tensor<4xi32>
+  return %0 : tensor<4xi32>
+}
+// CHECK-LABEL: func.func @quantize_affine_division_i32(
+//       CHECK:     %[[DIV:.+]] = arith.divf {{.*}} : f32
+//       CHECK:     %[[RND:.+]] = math.roundeven %[[DIV]] : f32
+//       CHECK:     %[[ZF:.+]] = arith.sitofp {{.*}} : i32 to f32
+//       CHECK:     %[[ADD:.+]] = arith.addf %[[RND]], %[[ZF]] : f32
+//   CHECK-NOT:     f64
+//       CHECK:     %[[GLO:.+]] = arith.constant -2.14748365E+9 : f32
+//       CHECK:     %[[LO:.+]] = arith.maxnumf %[[ADD]], %[[GLO]] : f32
+//       CHECK:     %[[GHI:.+]] = arith.constant 4.2949673E+9 : f32
+//       CHECK:     %[[HI:.+]] = arith.minnumf %[[LO]], %[[GHI]] : f32
+//       CHECK:     %[[WIDE:.+]] = arith.fptosi %[[HI]] : f32 to i64
+//       CHECK:     %[[QMIN:.+]] = arith.constant -2147483648 : i64
+//       CHECK:     %[[SATLO:.+]] = arith.maxsi %[[WIDE]], %[[QMIN]] : i64
+//       CHECK:     %[[QMAX:.+]] = arith.constant 2147483647 : i64
+//       CHECK:     %[[SAT:.+]] = arith.minsi %[[SATLO]], %[[QMAX]] : i64
+//       CHECK:     arith.trunci %[[SAT]] : i64 to i32
+//   CHECK-NOT:     f64
+
+// -----
+
+func.func @quantize_affine_division_i32_2d(%input: tensor<6x5xf32>, %scale: tensor<f32>,
+    %zp: tensor<i32>, %init: tensor<6x5xi32>) -> tensor<6x5xi32> {
+  %0 = iree_linalg_ext.quantize_affine
+      <indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>,
+                        affine_map<(d0, d1) -> ()>,
+                        affine_map<(d0, d1) -> ()>,
+                        affine_map<(d0, d1) -> (d0, d1)>],
+       quant_min = -2147483648, quant_max = 2147483647>
+      ins(%input, %scale, %zp : tensor<6x5xf32>, tensor<f32>, tensor<i32>)
+      outs(%init : tensor<6x5xi32>) -> tensor<6x5xi32>
+  return %0 : tensor<6x5xi32>
+}
+// CHECK-LABEL: func.func @quantize_affine_division_i32_2d(
+//       CHECK:     %[[DIV:.+]] = arith.divf {{.*}} : f32
+//       CHECK:     %[[RND:.+]] = math.roundeven %[[DIV]] : f32
+//       CHECK:     %[[ZF:.+]] = arith.sitofp {{.*}} : i32 to f32
+//       CHECK:     %[[ADD:.+]] = arith.addf %[[RND]], %[[ZF]] : f32
+//   CHECK-NOT:     f64
+//       CHECK:     %[[GLO:.+]] = arith.constant -2.14748365E+9 : f32
+//       CHECK:     %[[LO:.+]] = arith.maxnumf %[[ADD]], %[[GLO]] : f32
+//       CHECK:     %[[GHI:.+]] = arith.constant 4.2949673E+9 : f32
+//       CHECK:     %[[HI:.+]] = arith.minnumf %[[LO]], %[[GHI]] : f32
+//       CHECK:     %[[WIDE:.+]] = arith.fptosi %[[HI]] : f32 to i64
+//       CHECK:     %[[QMIN:.+]] = arith.constant -2147483648 : i64
+//       CHECK:     %[[SATLO:.+]] = arith.maxsi %[[WIDE]], %[[QMIN]] : i64
+//       CHECK:     %[[QMAX:.+]] = arith.constant 2147483647 : i64
+//       CHECK:     %[[SAT:.+]] = arith.minsi %[[SATLO]], %[[QMAX]] : i64
+//       CHECK:     arith.trunci %[[SAT]] : i64 to i32
+//   CHECK-NOT:     f64
+
+// -----
+
+// The default division mode keeps division, rounding, and zero-point addition
+// in f32, then widens the rounded sum for an exact qint32 clamp.
+func.func @quantize_affine_inverse_i32(%input: tensor<4xf32>, %scale: tensor<f32>,
+    %zp: tensor<i32>, %init: tensor<4xi32>) -> tensor<4xi32> {
+  %0 = iree_linalg_ext.quantize_affine
+      <indexing_maps = [affine_map<(d0) -> (d0)>,
+                        affine_map<(d0) -> ()>,
+                        affine_map<(d0) -> ()>,
+                        affine_map<(d0) -> (d0)>],
+       quant_min = -2147483648, quant_max = 2147483647, inverse_scale>
+      ins(%input, %scale, %zp : tensor<4xf32>, tensor<f32>, tensor<i32>)
+      outs(%init : tensor<4xi32>) -> tensor<4xi32>
+  return %0 : tensor<4xi32>
+}
+// CHECK-LABEL: func.func @quantize_affine_inverse_i32(
+//       CHECK:     %[[SCALED:.+]] = arith.mulf {{.*}} : f32
+//       CHECK:     %[[RND:.+]] = math.roundeven %[[SCALED]] : f32
+//       CHECK:     %[[ZF:.+]] = arith.sitofp {{.*}} : i32 to f32
+//       CHECK:     %[[ADD:.+]] = arith.addf %[[RND]], %[[ZF]] : f32
+//   CHECK-NOT:     f64
+//       CHECK:     %[[GLO:.+]] = arith.constant -2.14748365E+9 : f32
+//       CHECK:     %[[LO:.+]] = arith.maxnumf %[[ADD]], %[[GLO]] : f32
+//       CHECK:     %[[GHI:.+]] = arith.constant 4.2949673E+9 : f32
+//       CHECK:     %[[HI:.+]] = arith.minnumf %[[LO]], %[[GHI]] : f32
+//       CHECK:     %[[WIDE:.+]] = arith.fptosi %[[HI]] : f32 to i64
+//       CHECK:     %[[QMIN:.+]] = arith.constant -2147483648 : i64
+//       CHECK:     %[[SATLO:.+]] = arith.maxsi %[[WIDE]], %[[QMIN]] : i64
+//       CHECK:     %[[QMAX:.+]] = arith.constant 2147483647 : i64
+//       CHECK:     %[[SAT:.+]] = arith.minsi %[[SATLO]], %[[QMAX]] : i64
+//       CHECK:     arith.trunci %[[SAT]] : i64 to i32
+//   CHECK-NOT:     f64
