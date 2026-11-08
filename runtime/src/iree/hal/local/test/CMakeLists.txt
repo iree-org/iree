@@ -64,4 +64,17 @@ iree_cc_test(
     iree::testing::gtest_main
 )
 
+iree_cc_test(
+  NAME
+    transient_buffer_test
+  SRCS
+    "transient_buffer_test.cc"
+  DEPS
+    iree::base
+    iree::hal
+    iree::hal::local::transient_buffer
+    iree::testing::gtest
+    iree::testing::gtest_main
+)
+
 ### BAZEL_TO_CMAKE_PRESERVES_ALL_CONTENT_BELOW_THIS_LINE ###
