@@ -13,31 +13,34 @@
 set -x
 set -e
 
+IREE_SRC_DIR="$(git rev-parse --show-toplevel)"
+IREE_BUILD_DIR="${IREE_BUILD_DIR:-${IREE_SRC_DIR?}/../build}"
+
 CLANG="${CLANG:-clang}"
 CLANGXX="${CLANGXX:-$(which clang++)}"
 LLVM_AS="${LLVM_AS:-${IREE_BUILD_DIR}/llvm-project/bin/llvm-as}"
 LLVM_LINK="${LLVM_LINK:-${IREE_BUILD_DIR}/llvm-project/bin/llvm-link}"
 LLVM_OPT="${LLVM_OPT:-${IREE_BUILD_DIR}/llvm-project/bin/opt}"
 
-IREE_SRC_DIR="$(git rev-parse --show-toplevel)"
-IREE_BUILD_DIR="${IREE_BUILD_DIR:-${IREE_SRC_DIR?}/../build}"
-
 SCRIPT_DIR="$(realpath `dirname $0`)"
 OUT="${SCRIPT_DIR?}/"
 SRC="${SCRIPT_DIR?}/.."
 
+# $1: IREE architecture name, $2: features, $3: musl architecture whose
+# headers match the target's integer data model.
 function make_arch_bc {
   local ARCH=$1
   local FEATURES=$2
+  local MUSL_ARCH=$3
   local FILE_BASENAME="${OUT}/libmusl_${ARCH}_${FEATURES}"
   local MUSL_MAKEFILE="${SCRIPT_DIR?}/../Makefile_${ARCH}.iree"
 
-  # Generate IR with 32-bit target.
+  # Configure headers for the target's integer data model.
   MUSL_DIR=${IREE_SRC_DIR?}/third_party/musl
   cd ${MUSL_DIR}
   rm -rf obj/
-  CC=${CLANG?} CXX=${CLANGXX?} ./configure
-  MUSL_DIR=${MUSL_DIR} make -f ${MUSL_MAKEFILE} iree
+  CC=${CLANG?} CXX=${CLANGXX?} ./configure --target=${MUSL_ARCH?}
+  MUSL_DIR=${MUSL_DIR} IREE_MUSL_SRC_DIR=${SRC?} make -f ${MUSL_MAKEFILE} iree
   MUSL_LL_FILES=`find obj/ -name "*.ll"`
   cp ${MUSL_LL_FILES?} ${OUT}
   rm ${MUSL_LL_FILES?}
@@ -61,6 +64,32 @@ function make_arch_bc {
     sed -i 's/^target triple.*$//' "${file}.opt.ll"
     sed -i 's/^\(attributes #[0-9]* = {\).*$/\1 inlinehint }/' "${file}.opt.ll"
 
+    # The generic library uses no extended floating point; the long-double ABI
+    # flag the headers leave behind would conflict with user bitcode at link
+    # time. Fail rather than hide a real dependency.
+    if grep -v 'long-double-type' "${file}.opt.ll" | grep -qE 'fp128|x86_fp80|ppc_fp128'; then
+      echo "error: ${file} uses an extended floating-point type" >&2
+      exit 1
+    fi
+    python3 - "${file}.opt.ll" <<'EOF_PY'
+import re
+import sys
+
+path = sys.argv[1]
+text = open(path).read()
+node = re.search(r'^(![0-9]+) = !\{i32 [0-9]+, !"long-double-type", [^\n]*\n', text, re.M)
+if node:
+    text = text.replace(node.group(0), "")
+
+    def drop(match):
+        flags = [f.strip() for f in match.group(1).split(",")]
+        flags = [f for f in flags if f and f != node.group(1)]
+        return "!llvm.module.flags = !{" + ", ".join(flags) + "}" if flags else ""
+
+    text = re.sub(r"^!llvm\.module\.flags = !\{([^}]*)\}", drop, text, flags=re.M)
+    open(path, "w").write(text)
+EOF_PY
+
     # Generate a binary bitcode file embedded into the compiler binary.
     # NOTE: we do this from stdin so that the filename on the user's system is not
     # embedded in the bitcode file (making it non-deterministic).
@@ -74,7 +103,5 @@ function make_arch_bc {
   rm ${ALL_BC_FILES}
 }
 
-make_arch_bc "wasm32" "generic" \
-    --target=wasm32
-make_arch_bc "wasm64" "generic" \
-    --target=wasm64
+make_arch_bc "wasm32" "generic" "i386"
+make_arch_bc "wasm64" "generic" "x86_64"

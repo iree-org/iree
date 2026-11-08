@@ -114,6 +114,7 @@ ALL_SRCS = enforce_glob(
         "dynamic_top_k_f64_precision.mlir",
         "select_and_scatter_general_f64_precision.mlir",
         "buffer_custom_calls_f64_precision.mlir",
+        "float_conversion_remainder.mlir",
     ],
 )
 
@@ -251,6 +252,7 @@ iree_check_single_backend_test_suite(
             "dynamic_top_k_f64_precision.mlir",
             "select_and_scatter_general_f64_precision.mlir",
             "buffer_custom_calls_f64_precision.mlir",
+            "float_conversion_remainder.mlir",
             "exponential_fp16.mlir",
             "fft_complex.mlir",
             "scatter_general.mlir",
@@ -402,6 +404,7 @@ iree_check_single_backend_test_suite(
             "dynamic_top_k_f64_precision.mlir",
             "select_and_scatter_general_f64_precision.mlir",
             "buffer_custom_calls_f64_precision.mlir",
+            "float_conversion_remainder.mlir",
             "exponential_fp16.mlir",
             "fft.mlir",  # TODO(#9583)
             "fft_complex.mlir",
@@ -591,6 +594,7 @@ iree_check_single_backend_test_suite(
             "select_and_scatter_general_f64_precision.mlir",
             "buffer_custom_calls_f64_precision.mlir",
             "reduce_window.mlir",  # TODO(#15012): fix test crash
+            "float_conversion_remainder.mlir",
             "scatter_general.mlir",
             "scatter_general_complex.mlir",
         ],
@@ -695,4 +699,32 @@ iree_check_test_suite(
         ("cuda", "cuda"),
         ("rocm", "hip"),
     ],
+)
+
+iree_check_single_backend_test_suite(
+    name = "check_llvm-cpu_local-task_float_conversion_remainder",
+    srcs = ["float_conversion_remainder.mlir"],
+    compiler_flags = [
+        "--iree-llvmcpu-target-cpu=generic",
+        "--iree-input-demote-f64-to-f32=false",
+        "--iree-vm-target-extension-f64",
+        "--iree-vm-target-truncate-unsupported-floats=false",
+    ],
+    driver = "local-task",
+    tags = ["nowasm"],
+    target_backend = "llvm-cpu",
+)
+
+iree_check_single_backend_test_suite(
+    name = "check_llvm-cpu_local-sync_float_conversion_remainder",
+    srcs = ["float_conversion_remainder.mlir"],
+    compiler_flags = [
+        "--iree-llvmcpu-target-cpu=generic",
+        "--iree-input-demote-f64-to-f32=false",
+        "--iree-vm-target-extension-f64",
+        "--iree-vm-target-truncate-unsupported-floats=false",
+    ],
+    driver = "local-sync",
+    tags = ["nowasm"],
+    target_backend = "llvm-cpu",
 )

@@ -24,6 +24,7 @@ iree_lit_test_suite(
             "early_data_tiling_x86_64.mlir",
             "executable_object_data.mlir",
             "hal_target_device_attributes.mlir",
+            "link_bitcode_long_double.mlir",
             "materialize_homogeneous_encodings.mlir",
             "roundeven_native_x86_64.mlir",
             "smoketest_embedded.mlir",
@@ -40,6 +41,10 @@ iree_lit_test_suite(
         ],
     ),
     cfg = "//compiler:lit.cfg.py",
+    data = [
+        "link_bitcode_fp128_helper.bc",
+        "link_bitcode_x87_helper.bc",
+    ],
     tools = [
         "//tools:iree-compile",
         "//tools:iree-opt",

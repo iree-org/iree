@@ -20,6 +20,7 @@ iree_lit_test_suite(
     "early_data_tiling_x86_64.mlir"
     "executable_object_data.mlir"
     "hal_target_device_attributes.mlir"
+    "link_bitcode_long_double.mlir"
     "materialize_homogeneous_encodings.mlir"
     "roundeven_native_x86_64.mlir"
     "smoketest_embedded.mlir"
@@ -31,6 +32,9 @@ iree_lit_test_suite(
     iree-compile
     iree-opt
     not
+  DATA
+    link_bitcode_fp128_helper.bc
+    link_bitcode_x87_helper.bc
 )
 
 iree_compiler_targeting_iree_arch(_IREE_COMPILER_TARGETING_ARM_64 "arm_64")

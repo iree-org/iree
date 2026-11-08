@@ -1005,6 +1005,42 @@ iree_check_test_suite(
     "--iree-stream-emulate-memset"
 )
 
+iree_check_single_backend_test_suite(
+  NAME
+    check_llvm-cpu_local-task_float_conversion_remainder
+  SRCS
+    "float_conversion_remainder.mlir"
+  TARGET_BACKEND
+    "llvm-cpu"
+  DRIVER
+    "local-task"
+  COMPILER_FLAGS
+    "--iree-llvmcpu-target-cpu=generic"
+    "--iree-input-demote-f64-to-f32=false"
+    "--iree-vm-target-extension-f64"
+    "--iree-vm-target-truncate-unsupported-floats=false"
+  LABELS
+    "nowasm"
+)
+
+iree_check_single_backend_test_suite(
+  NAME
+    check_llvm-cpu_local-sync_float_conversion_remainder
+  SRCS
+    "float_conversion_remainder.mlir"
+  TARGET_BACKEND
+    "llvm-cpu"
+  DRIVER
+    "local-sync"
+  COMPILER_FLAGS
+    "--iree-llvmcpu-target-cpu=generic"
+    "--iree-input-demote-f64-to-f32=false"
+    "--iree-vm-target-extension-f64"
+    "--iree-vm-target-truncate-unsupported-floats=false"
+  LABELS
+    "nowasm"
+)
+
 ### BAZEL_TO_CMAKE_PRESERVES_ALL_CONTENT_BELOW_THIS_LINE ###
 
 iree_check_single_backend_test_suite(

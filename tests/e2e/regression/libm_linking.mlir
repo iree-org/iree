@@ -1,5 +1,5 @@
-// RUN: iree-opt --split-input-file --pass-pipeline='builtin.module(iree-hal-assign-target-devices{targetDevices=local},iree-transformation-pipeline)' --iree-hal-local-target-device-backends=llvm-cpu %s | FileCheck %s
-// RUN: iree-opt --split-input-file --pass-pipeline='builtin.module(iree-hal-assign-target-devices{targetDevices=local},iree-transformation-pipeline)' --iree-hal-local-target-device-backends=llvm-cpu --iree-llvmcpu-link-embedded=false %s | FileCheck %s
+// RUN: iree-opt --split-input-file --pass-pipeline='builtin.module(iree-hal-assign-target-devices{targetDevices=local},iree-transformation-pipeline)' --iree-hal-local-target-device-backends=llvm-cpu --iree-vm-target-extension-f64 %s | FileCheck %s
+// RUN: iree-opt --split-input-file --pass-pipeline='builtin.module(iree-hal-assign-target-devices{targetDevices=local},iree-transformation-pipeline)' --iree-hal-local-target-device-backends=llvm-cpu --iree-llvmcpu-link-embedded=false --iree-vm-target-extension-f64 %s | FileCheck %s
 
 // When lowering to CPU code through LLVM, certain LLVM intrinsics require
 // linking against libm (the standard C library of math functions, `-lm`).
@@ -45,4 +45,12 @@ func.func @exp2(%input : tensor<f32>) -> (tensor<f32>) {
   // May lower to llvm.intr.exp2 (exp2f)
   %result = math.exp2 %input : tensor<f32>
   return %result : tensor<f32>
+}
+
+// -----
+
+// CHECK: vm.func private @remainder_f64
+func.func @remainder_f64(%lhs : tensor<4xf64>, %rhs : tensor<4xf64>) -> tensor<4xf64> {
+  %result = arith.remf %lhs, %rhs : tensor<4xf64>
+  return %result : tensor<4xf64>
 }
