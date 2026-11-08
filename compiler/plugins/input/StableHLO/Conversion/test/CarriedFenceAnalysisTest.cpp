@@ -8,6 +8,7 @@
 #include "compiler/plugins/input/StableHLO/Conversion/Rewriters.h"
 #include "iree/compiler/Dialect/Flow/IR/FlowDialect.h"
 #include "iree/compiler/Dialect/HAL/IR/HALDialect.h"
+#include "iree/compiler/Dialect/Stream/IR/StreamDialect.h"
 #include "iree/compiler/Dialect/Util/IR/UtilDialect.h"
 
 #include <gtest/gtest.h>
@@ -28,7 +29,7 @@ protected:
     context.loadDialect<arith::ArithDialect, cf::ControlFlowDialect,
                         func::FuncDialect, scf::SCFDialect,
                         IREE::Flow::FlowDialect, IREE::HAL::HALDialect,
-                        IREE::Util::UtilDialect>();
+                        IREE::Stream::StreamDialect, IREE::Util::UtilDialect>();
   }
 
   OwningOpRef<ModuleOp> parseLoop(StringRef helpers, StringRef body) {

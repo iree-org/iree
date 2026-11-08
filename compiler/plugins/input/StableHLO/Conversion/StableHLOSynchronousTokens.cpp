@@ -1519,10 +1519,16 @@ LogicalResult carrySynchronousCallWaits(ModuleOp module,
                                         ArrayRef<Operation *> waitingCalls) {
   MLIRContext *context = module.getContext();
   Type tokenType = mlir::stablehlo::TokenType::get(context);
-  SymbolTable symbols(module);
+  SymbolTableCollection symbols;
   llvm::SetVector<Operation *> imports;
   for (Operation *call : waitingCalls) {
-    imports.insert(symbols.lookup(cast<func::CallOp>(call).getCallee()));
+    auto callOp = cast<func::CallOp>(call);
+    auto import = symbols.lookupNearestSymbolFrom<func::FuncOp>(
+        callOp, callOp.getCalleeAttr());
+    if (!import) {
+      return callOp.emitError("cannot resolve the synchronous token import");
+    }
+    imports.insert(import);
   }
   llvm::SmallPtrSet<Operation *, 4> waiting(llvm::from_range, waitingCalls);
   for (Operation *operation : imports) {
@@ -1534,7 +1540,10 @@ LogicalResult carrySynchronousCallWaits(ModuleOp module,
                                      marker, import.getLoc()))) {
       return failure();
     }
-    std::optional<SymbolTable::UseRange> uses = import.getSymbolUses(module);
+    // A nested import and its consumers belong to that symbol table, even
+    // when another import has the same name in the enclosing module.
+    std::optional<SymbolTable::UseRange> uses =
+        import.getSymbolUses(import->getParentOp());
     if (!uses) {
       return import.emitError("cannot find every call of this import");
     }

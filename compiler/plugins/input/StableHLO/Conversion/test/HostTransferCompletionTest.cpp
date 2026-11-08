@@ -6,14 +6,17 @@
 
 #include "compiler/plugins/input/StableHLO/Conversion/Passes.h"
 #include "compiler/plugins/input/StableHLO/Conversion/Rewriters.h"
+#include "compiler/plugins/input/StableHLO/Conversion/StableHLOSynchronousTokens.h"
 #include "iree/compiler/Dialect/HAL/IR/HALDialect.h"
 #include "iree/compiler/Dialect/HAL/IR/HALOps.h"
 #include "iree/compiler/Dialect/Util/IR/UtilDialect.h"
 
 #include <gtest/gtest.h>
 
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/Verifier.h"
 #include "mlir/Parser/Parser.h"
@@ -391,6 +394,73 @@ TEST_F(HostTransferCompletionTest, DroppedPeerFenceJoinsHaveBoundedTraversal) {
     module->walk([&](IREE::HAL::FenceAwaitOp) { ++awaits; });
     EXPECT_EQ(awaits, ordered ? 0u : 1u);
   }
+}
+
+TEST_F(HostTransferCompletionTest, NestedImportsKeepTheirOwnWaitArguments) {
+  auto module = parseSourceString<ModuleOp>(R"mlir(
+    module {
+      func.func private @effect()
+      module @nested {
+        func.func private @effect()
+        func.func @waiting(%token: !stablehlo.token) {
+          func.call @effect() : () -> ()
+          return
+        }
+        func.func @plain() {
+          func.call @effect() : () -> ()
+          return
+        }
+      }
+    }
+  )mlir",
+                                            &context);
+  ASSERT_TRUE(module);
+  auto nested = module->lookupSymbol<ModuleOp>("nested");
+  auto waiting = nested.lookupSymbol<func::FuncOp>("waiting");
+  auto waitingCall = *waiting.front().getOps<func::CallOp>().begin();
+  // The registry rewrite has already appended the wait to this call. The
+  // signature update must find that call's import and its other consumers.
+  waitingCall->insertOperands(0, waiting.getArgument(0));
+  ASSERT_TRUE(succeeded(carrySynchronousCallWaits(*module, {waitingCall})));
+  EXPECT_EQ(module->lookupSymbol<func::FuncOp>("effect").getNumArguments(), 0u);
+  auto import = nested.lookupSymbol<func::FuncOp>("effect");
+  ASSERT_EQ(import.getNumArguments(), 1u);
+  EXPECT_TRUE(import.getArgAttrOfType<UnitAttr>(0, kWaitArgumentAttr));
+  auto plain = nested.lookupSymbol<func::FuncOp>("plain");
+  auto plainCall = *plain.front().getOps<func::CallOp>().begin();
+  ASSERT_EQ(plainCall.getNumOperands(), 1u);
+  EXPECT_TRUE(
+      plainCall.getOperand(0).getDefiningOp<mlir::stablehlo::CreateTokenOp>());
+  EXPECT_TRUE(succeeded(verify(*module)));
+}
+
+TEST_F(HostTransferCompletionTest, FenceLoopsWithoutTransfersNeedNoIOModule) {
+  context.loadDialect<arith::ArithDialect, scf::SCFDialect,
+                      IREE::HAL::HALDialect>();
+  auto module = parseSourceString<ModuleOp>(R"mlir(
+    module {
+      func.func @main(%seed: !hal.fence, %device: !hal.device,
+                      %n: index) -> !hal.fence {
+        %c0 = arith.constant 0 : index
+        %c1 = arith.constant 1 : index
+        %out = scf.for %i = %c0 to %n step %c1
+            iter_args(%state = %seed) -> (!hal.fence) {
+          %fresh = hal.fence.create device(%device : !hal.device)
+              flags("None") : !hal.fence
+          %joined = hal.fence.join at([%state, %fresh]) flags("None") -> !hal.fence
+          scf.yield %joined : !hal.fence
+        }
+        return %out : !hal.fence
+      }
+    }
+  )mlir",
+                                            &context);
+  ASSERT_TRUE(module);
+  PassManager manager(&context);
+  manager.addPass(createConvertStableHloToIreeInputDialects());
+  ASSERT_TRUE(succeeded(manager.run(*module)));
+  EXPECT_FALSE(module->lookupSymbol("stablehlo_io.consolidate_async"));
+  EXPECT_TRUE(succeeded(verify(*module)));
 }
 
 } // namespace

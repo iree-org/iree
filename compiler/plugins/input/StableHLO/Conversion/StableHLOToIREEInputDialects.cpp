@@ -964,19 +964,23 @@ struct ConvertStableHloToIreeInputDialects final
     }
     // A required transfer must fail before any conversion changes its payload
     // or signature. Host transfers have a separate lowering contract.
-    WalkResult transferValidation = getOperation()->walk([](Operation *op) {
-      auto send = dyn_cast<mlir::stablehlo::SendOp>(op);
-      auto recv = dyn_cast<mlir::stablehlo::RecvOp>(op);
-      if (isStableHLOHostStreamingOp(op)) {
-        return failed(validateInputHostTransfer(op)) ? WalkResult::interrupt()
-                                                     : WalkResult::advance();
-      }
-      if (!send && !recv) {
-        return WalkResult::advance();
-      }
-      return failed(verifyPeerTransfer(op)) ? WalkResult::interrupt()
-                                            : WalkResult::advance();
-    });
+    bool hasHostTransfers = false;
+    WalkResult transferValidation =
+        getOperation()->walk([&hasHostTransfers](Operation *op) {
+          auto send = dyn_cast<mlir::stablehlo::SendOp>(op);
+          auto recv = dyn_cast<mlir::stablehlo::RecvOp>(op);
+          if (isStableHLOHostStreamingOp(op)) {
+            hasHostTransfers = true;
+            return failed(validateInputHostTransfer(op))
+                       ? WalkResult::interrupt()
+                       : WalkResult::advance();
+          }
+          if (!send && !recv) {
+            return WalkResult::advance();
+          }
+          return failed(verifyPeerTransfer(op)) ? WalkResult::interrupt()
+                                                : WalkResult::advance();
+        });
     if (transferValidation.wasInterrupted() ||
         failed(flattenMeshAxesReplicaGroups(getOperation()))) {
       return signalPassFailure();
@@ -1094,7 +1098,10 @@ struct ConvertStableHloToIreeInputDialects final
 
     awaitTokenArguments(getOperation());
     awaitDroppedTransfers(getOperation());
-    if (failed(consolidateLoopCarriedFences(getOperation()))) {
+    // The optional host-I/O provider must not become a dependency of programs
+    // that only carry ordinary asynchronous fences.
+    if (hasHostTransfers &&
+        failed(consolidateLoopCarriedFences(getOperation()))) {
       return signalPassFailure();
     }
 

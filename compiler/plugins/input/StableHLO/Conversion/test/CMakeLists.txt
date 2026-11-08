@@ -417,6 +417,7 @@ iree_cc_test(
     gtest
     iree::compiler::Dialect::Flow::IR
     iree::compiler::Dialect::HAL::IR::HALDialect
+    iree::compiler::Dialect::Stream::IR
     iree::compiler::Dialect::Util::IR
     iree::compiler::plugins::input::StableHLO::Conversion::CarriedFenceAnalysis
     iree::compiler::plugins::input::StableHLO::Conversion::PassHeaders
@@ -447,6 +448,7 @@ iree_cc_test(
     iree::compiler::Dialect::Util::IR
     iree::compiler::plugins::input::StableHLO::Conversion::PassHeaders
     iree::compiler::plugins::input::StableHLO::Conversion::StableHLOLegalization
+    iree::compiler::plugins::input::StableHLO::Conversion::StableHLOSynchronousTokens
     iree::testing::gtest_main
 )
 
