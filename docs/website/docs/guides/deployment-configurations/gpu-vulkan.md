@@ -258,6 +258,17 @@ If no target is specified, then a safe but more limited default will be used.
     multi-targeting to generate code for multiple architectures if no explicit
     target is given.
 
+!!! note "64-bit floats"
+
+    The default target and many mobile GPUs lack the SPIR-V `Float64`
+    capability. IREE demotes most f64 values to f32 for them, but some PyTorch
+    quantization composites compute with their f64 scales: per-channel
+    quantization, dynamic quantization, and pt2e quantization with runtime
+    parameters. Compiling those for such a target fails with "requires 64-bit
+    float arithmetic, which target '...' lacks (the Float64 capability)",
+    followed by a note naming the composite. Choose a target with `Float64`,
+    such as `ampere` or `rdna3`, or run the computation on a CPU device.
+
 ### :octicons-terminal-16: Run a compiled program
 
 To run the compiled program:
