@@ -16,6 +16,8 @@ iree_cc_test(
     buffer_ring_test
   SRCS
     "buffer_ring_test.cc"
+  LINKOPTS
+    "-Wl,--wrap=syscall"
   DEPS
     iree::async::platform::io_uring::buffer_ring
     iree::async::platform::io_uring::defs
@@ -24,11 +26,6 @@ iree_cc_test(
     iree::testing::gtest
     iree::testing::gtest_main
 )
-endif()
-
-if(TARGET iree_async_platform_io_uring_test_buffer_ring_test)
-  target_link_options(iree_async_platform_io_uring_test_buffer_ring_test
-    PRIVATE "-Wl,--wrap=syscall")
 endif()
 
 ### BAZEL_TO_CMAKE_PRESERVES_ALL_CONTENT_BELOW_THIS_LINE ###

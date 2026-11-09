@@ -1565,7 +1565,8 @@ struct ShapeAssertionDrop final
         hasFuture |= isa<mlir::stablehlo::FutureType>(nested);
       });
       if (hasFuture) {
-        return rewriter.notifyMatchFailure(op, "future operands are unsupported");
+        return rewriter.notifyMatchFailure(op,
+                                           "future operands are unsupported");
       }
     }
     rewriter.eraseOp(op);
