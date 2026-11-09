@@ -4902,3 +4902,146 @@ module attributes { transform.with_named_sequence } {
 //       CHECK: %[[FFT:.+]]:2 = iree_linalg_ext.fft ins(%{{.+}} : index) outs(%[[REAL]], %[[IMAG]]
 //       CHECK: tensor.insert_slice %[[FFT]]#0
 //       CHECK: tensor.insert_slice %[[FFT]]#1
+
+// -----
+
+// Batch and right-hand-side tiles; a stays whole per batch tile.
+func.func @triangular_solve_tile(%a: tensor<3x5x5xf32>, %b: tensor<3x5x10xf32>) -> tensor<3x5x10xf32> {
+  %init = tensor.empty() : tensor<3x5x10xf32>
+  %0 = iree_linalg_ext.triangular_solve left_side(true) lower(true) unit_diagonal(false) transpose_a(no_transpose)
+         ins(%a, %b : tensor<3x5x5xf32>, tensor<3x5x10xf32>) outs(%init : tensor<3x5x10xf32>) -> tensor<3x5x10xf32>
+  return %0 : tensor<3x5x10xf32>
+}
+module attributes { transform.with_named_sequence } {
+  transform.named_sequence @__transform_main(%module_op: !transform.any_op {transform.readonly}) {
+    %0 = transform.structured.match ops{["iree_linalg_ext.triangular_solve"]} in %module_op : (!transform.any_op) -> !transform.any_op
+    %1, %loops:2 = transform.structured.tile_using_for %0 tile_sizes [2, 4, 0] : (!transform.any_op) -> (!transform.any_op, !transform.any_op, !transform.any_op)
+    transform.yield
+  }
+}
+// CHECK-LABEL: func.func @triangular_solve_tile(
+//  CHECK-SAME:   %[[A:[a-zA-Z0-9_]+]]: tensor<3x5x5xf32>, %[[B:[a-zA-Z0-9_]+]]: tensor<3x5x10xf32>
+//       CHECK:   scf.for %[[N:.+]] = %{{.+}} to %{{.+}} step %{{.+}} iter_args
+//       CHECK:     scf.for %[[R:.+]] = %{{.+}} to %{{.+}} step %{{.+}} iter_args(%[[DEST:.+]] =
+//       CHECK:       %[[NS:.+]] = affine.min
+//       CHECK:       %[[RS:.+]] = affine.min
+//       CHECK:       %[[AT:.+]] = tensor.extract_slice %[[A]][%[[N]], 0, 0] [%[[NS]], 5, 5]
+//       CHECK:       %[[BT:.+]] = tensor.extract_slice %[[B]][%[[N]], 0, %[[R]]] [%[[NS]], 5, %[[RS]]]
+//       CHECK:       %[[XT:.+]] = tensor.extract_slice %[[DEST]][%[[N]], 0, %[[R]]] [%[[NS]], 5, %[[RS]]]
+//       CHECK:       iree_linalg_ext.triangular_solve
+//  CHECK-SAME:         ins(%[[AT]], %[[BT]] : tensor<?x5x5xf32>, tensor<?x5x?xf32>) outs(%[[XT]] : tensor<?x5x?xf32>)
+
+// -----
+
+func.func @triangular_solve_tile_dynamic_batch(%a: tensor<?x5x5xf32>, %b: tensor<?x5x10xf32>, %init: tensor<?x5x10xf32>) -> tensor<?x5x10xf32> {
+  %0 = iree_linalg_ext.triangular_solve left_side(true) lower(true) unit_diagonal(false) transpose_a(no_transpose)
+         ins(%a, %b : tensor<?x5x5xf32>, tensor<?x5x10xf32>) outs(%init : tensor<?x5x10xf32>) -> tensor<?x5x10xf32>
+  return %0 : tensor<?x5x10xf32>
+}
+module attributes { transform.with_named_sequence } {
+  transform.named_sequence @__transform_main(%module_op: !transform.any_op {transform.readonly}) {
+    %0 = transform.structured.match ops{["iree_linalg_ext.triangular_solve"]} in %module_op : (!transform.any_op) -> !transform.any_op
+    %1, %loops:2 = transform.structured.tile_using_for %0 tile_sizes [2, 4, 0] : (!transform.any_op) -> (!transform.any_op, !transform.any_op, !transform.any_op)
+    transform.yield
+  }
+}
+// CHECK-LABEL: func.func @triangular_solve_tile_dynamic_batch(
+//  CHECK-SAME:   %[[A:[a-zA-Z0-9_]+]]: tensor<?x5x5xf32>, %[[B:[a-zA-Z0-9_]+]]: tensor<?x5x10xf32>, %[[INIT:[a-zA-Z0-9_]+]]: tensor<?x5x10xf32>
+//       CHECK:   %[[BATCH:.+]] = tensor.dim %[[B]], %{{.+}} : tensor<?x5x10xf32>
+//       CHECK:   scf.for %[[N:.+]] = %{{.+}} to %[[BATCH]] step %{{.+}} iter_args
+//       CHECK:     scf.for %[[R:.+]] = %{{.+}} to %{{.+}} step %{{.+}} iter_args(%[[DEST:.+]] =
+//       CHECK:       %[[NS:.+]] = affine.min #{{.+}}(%[[N]])[%[[BATCH]]]
+//       CHECK:       %[[RS:.+]] = affine.min
+//       CHECK:       %[[AT:.+]] = tensor.extract_slice %[[A]][%[[N]], 0, 0] [%[[NS]], 5, 5] [1, 1, 1]
+//       CHECK:       %[[BT:.+]] = tensor.extract_slice %[[B]][%[[N]], 0, %[[R]]] [%[[NS]], 5, %[[RS]]] [1, 1, 1]
+//       CHECK:       %[[XT:.+]] = tensor.extract_slice %[[DEST]][%[[N]], 0, %[[R]]] [%[[NS]], 5, %[[RS]]] [1, 1, 1]
+//       CHECK:       iree_linalg_ext.triangular_solve
+//  CHECK-SAME:         ins(%[[AT]], %[[BT]] : tensor<?x5x5xf32>, tensor<?x5x?xf32>) outs(%[[XT]] : tensor<?x5x?xf32>)
+
+// -----
+
+// A right solve tiles the rows of b; a stays whole.
+func.func @triangular_solve_tile_right(%a: tensor<3x5x5xf32>, %b: tensor<3x10x5xf32>) -> tensor<3x10x5xf32> {
+  %init = tensor.empty() : tensor<3x10x5xf32>
+  %0 = iree_linalg_ext.triangular_solve left_side(false) lower(true) unit_diagonal(false) transpose_a(no_transpose)
+         ins(%a, %b : tensor<3x5x5xf32>, tensor<3x10x5xf32>) outs(%init : tensor<3x10x5xf32>) -> tensor<3x10x5xf32>
+  return %0 : tensor<3x10x5xf32>
+}
+module attributes { transform.with_named_sequence } {
+  transform.named_sequence @__transform_main(%module_op: !transform.any_op {transform.readonly}) {
+    %0 = transform.structured.match ops{["iree_linalg_ext.triangular_solve"]} in %module_op : (!transform.any_op) -> !transform.any_op
+    %1, %loops:2 = transform.structured.tile_using_for %0 tile_sizes [2, 4, 0] : (!transform.any_op) -> (!transform.any_op, !transform.any_op, !transform.any_op)
+    transform.yield
+  }
+}
+// CHECK-LABEL: func.func @triangular_solve_tile_right(
+//  CHECK-SAME:   %[[A:[a-zA-Z0-9_]+]]: tensor<3x5x5xf32>, %[[B:[a-zA-Z0-9_]+]]: tensor<3x10x5xf32>
+//       CHECK:   scf.for %[[N:.+]] = %{{.+}} to %{{.+}} step %{{.+}} iter_args
+//       CHECK:     scf.for %[[R:.+]] = %{{.+}} to %{{.+}} step %{{.+}} iter_args(%[[DEST:.+]] =
+//       CHECK:       %[[NS:.+]] = affine.min
+//       CHECK:       %[[RS:.+]] = affine.min
+//       CHECK:       %[[AT:.+]] = tensor.extract_slice %[[A]][%[[N]], 0, 0] [%[[NS]], 5, 5] [1, 1, 1]
+//       CHECK:       %[[BT:.+]] = tensor.extract_slice %[[B]][%[[N]], %[[R]], 0] [%[[NS]], %[[RS]], 5] [1, 1, 1]
+//       CHECK:       %[[XT:.+]] = tensor.extract_slice %[[DEST]][%[[N]], %[[R]], 0] [%[[NS]], %[[RS]], 5] [1, 1, 1]
+//       CHECK:       iree_linalg_ext.triangular_solve left_side(false)
+//  CHECK-SAME:         ins(%[[AT]], %[[BT]] : tensor<?x5x5xf32>, tensor<?x?x5xf32>) outs(%[[XT]] : tensor<?x?x5xf32>)
+
+// -----
+
+// The substitution dimension is a recurrence and cannot be split.
+func.func @triangular_solve_tile_substitution(%a: tensor<3x5x5xf32>, %b: tensor<3x5x10xf32>) -> tensor<3x5x10xf32> {
+  %init = tensor.empty() : tensor<3x5x10xf32>
+  // expected-error @+2 {{failed to tile operation}}
+  // expected-error @+1 {{failed to generate tiling loops}}
+  %0 = iree_linalg_ext.triangular_solve left_side(true) lower(true) unit_diagonal(false) transpose_a(no_transpose)
+         ins(%a, %b : tensor<3x5x5xf32>, tensor<3x5x10xf32>) outs(%init : tensor<3x5x10xf32>) -> tensor<3x5x10xf32>
+  return %0 : tensor<3x5x10xf32>
+}
+module attributes { transform.with_named_sequence } {
+  transform.named_sequence @__transform_main(%module_op: !transform.any_op {transform.readonly}) {
+    %0 = transform.structured.match ops{["iree_linalg_ext.triangular_solve"]} in %module_op : (!transform.any_op) -> !transform.any_op
+    %1, %loops = transform.structured.tile_using_for %0 tile_sizes [0, 0, 2] : (!transform.any_op) -> (!transform.any_op, !transform.any_op)
+    transform.yield
+  }
+}
+
+// -----
+
+// Only batch dimensions tile; each tile keeps whole matrices.
+func.func @cholesky_tile(%a: tensor<6x5x5xf32>) -> tensor<6x5x5xf32> {
+  %init = tensor.empty() : tensor<6x5x5xf32>
+  %0 = iree_linalg_ext.cholesky lower(true) ins(%a : tensor<6x5x5xf32>) outs(%init : tensor<6x5x5xf32>) -> tensor<6x5x5xf32>
+  return %0 : tensor<6x5x5xf32>
+}
+module attributes { transform.with_named_sequence } {
+  transform.named_sequence @__transform_main(%module_op: !transform.any_op {transform.readonly}) {
+    %0 = transform.structured.match ops{["iree_linalg_ext.cholesky"]} in %module_op : (!transform.any_op) -> !transform.any_op
+    %1, %loops = transform.structured.tile_using_for %0 tile_sizes [4, 0] : (!transform.any_op) -> (!transform.any_op, !transform.any_op)
+    transform.yield
+  }
+}
+// CHECK-LABEL: func.func @cholesky_tile(
+//  CHECK-SAME:   %[[A:[a-zA-Z0-9_]+]]: tensor<6x5x5xf32>
+//       CHECK:   scf.for %[[N:.+]] = %{{.+}} to %{{.+}} step %{{.+}} iter_args(%[[DEST:.+]] =
+//       CHECK:     %[[NS:.+]] = affine.min
+//       CHECK:     %[[AT:.+]] = tensor.extract_slice %[[A]][%[[N]], 0, 0] [%[[NS]], 5, 5]
+//       CHECK:     %[[LT:.+]] = tensor.extract_slice %[[DEST]][%[[N]], 0, 0] [%[[NS]], 5, 5]
+//       CHECK:     iree_linalg_ext.cholesky lower(true) ins(%[[AT]] : tensor<?x5x5xf32>) outs(%[[LT]] : tensor<?x5x5xf32>)
+
+// -----
+
+// The column dimension is a recurrence and cannot be split.
+func.func @cholesky_tile_columns(%a: tensor<6x5x5xf32>) -> tensor<6x5x5xf32> {
+  %init = tensor.empty() : tensor<6x5x5xf32>
+  // expected-error @+2 {{failed to tile operation}}
+  // expected-error @+1 {{failed to generate tiling loops}}
+  %0 = iree_linalg_ext.cholesky lower(true) ins(%a : tensor<6x5x5xf32>) outs(%init : tensor<6x5x5xf32>) -> tensor<6x5x5xf32>
+  return %0 : tensor<6x5x5xf32>
+}
+module attributes { transform.with_named_sequence } {
+  transform.named_sequence @__transform_main(%module_op: !transform.any_op {transform.readonly}) {
+    %0 = transform.structured.match ops{["iree_linalg_ext.cholesky"]} in %module_op : (!transform.any_op) -> !transform.any_op
+    %1, %loops = transform.structured.tile_using_for %0 tile_sizes [0, 2] : (!transform.any_op) -> (!transform.any_op, !transform.any_op)
+    transform.yield
+  }
+}

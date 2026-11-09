@@ -1743,3 +1743,76 @@ func.func @general_scatter_window(%updates0: memref<2x2xi32>, %updates1: memref<
 // CHECK:               %[[NEW:.+]] = arith.addi %[[CUR0]], %[[UPDATE]] : i32
 // CHECK:               memref.store %[[NEW]], %[[ORIGINAL0]][%[[DEST]]]
 // CHECK:               memref.store %[[CUR1]], %[[ORIGINAL1]][%[[DEST]]]
+
+// -----
+
+// Forward substitution: row i reads solved rows j < i of the lower triangle.
+func.func @triangular_solve_left_lower(%a: memref<3x4x4xf32>, %b: memref<3x4x6xf32>, %x: memref<3x4x6xf32>) {
+  iree_linalg_ext.triangular_solve left_side(true) lower(true) unit_diagonal(false) transpose_a(no_transpose)
+    ins(%a, %b : memref<3x4x4xf32>, memref<3x4x6xf32>) outs(%x : memref<3x4x6xf32>)
+  return
+}
+// CHECK-LABEL: func.func @triangular_solve_left_lower(
+//  CHECK-SAME:   %[[A:[a-zA-Z0-9_]+]]: memref<3x4x4xf32>, %[[B:[a-zA-Z0-9_]+]]: memref<3x4x6xf32>, %[[X:[a-zA-Z0-9_]+]]: memref<3x4x6xf32>
+//       CHECK:   scf.for %[[N:.+]] = %{{.+}} to %{{.+}} step
+//       CHECK:     scf.for %[[R:.+]] = %{{.+}} to %{{.+}} step
+//       CHECK:       scf.for %[[I:.+]] = %{{.+}} to %{{.+}} step
+//       CHECK:         %[[T0:.+]] = memref.load %[[B]][%[[N]], %[[I]], %[[R]]]
+//       CHECK:         %[[T:.+]] = scf.for %[[J:.+]] = %{{.+}} to %[[I]] step %{{.+}} iter_args(%[[ACC:.+]] = %[[T0]])
+//       CHECK:           %[[XJ:.+]] = memref.load %[[X]][%[[N]], %[[J]], %[[R]]]
+//       CHECK:           %[[AIJ:.+]] = memref.load %[[A]][%[[N]], %[[I]], %[[J]]]
+//       CHECK:           %[[P:.+]] = arith.mulf %[[AIJ]], %[[XJ]]
+//       CHECK:           arith.subf %[[ACC]], %[[P]]
+//       CHECK:         %[[AII:.+]] = memref.load %[[A]][%[[N]], %[[I]], %[[I]]]
+//       CHECK:         %[[XI:.+]] = arith.divf %[[T]], %[[AII]]
+//       CHECK:         memref.store %[[XI]], %[[X]][%[[N]], %[[I]], %[[R]]]
+
+// -----
+
+// Right side, upper, adjoint: the virtual matrix conj(a) is upper, so the
+// substitution runs backward and reads only the upper triangle.
+func.func @triangular_solve_right_upper_adjoint(%a: memref<2x5x5xcomplex<f32>>, %b: memref<2x3x5xcomplex<f32>>, %x: memref<2x3x5xcomplex<f32>>) {
+  iree_linalg_ext.triangular_solve left_side(false) lower(false) unit_diagonal(true) transpose_a(adjoint)
+    ins(%a, %b : memref<2x5x5xcomplex<f32>>, memref<2x3x5xcomplex<f32>>) outs(%x : memref<2x3x5xcomplex<f32>>)
+  return
+}
+// CHECK-LABEL: func.func @triangular_solve_right_upper_adjoint(
+//  CHECK-SAME:   %[[A:[a-zA-Z0-9_]+]]: memref<2x5x5xcomplex<f32>>, %[[B:[a-zA-Z0-9_]+]]: memref<2x3x5xcomplex<f32>>, %[[X:[a-zA-Z0-9_]+]]: memref<2x3x5xcomplex<f32>>
+//       CHECK:   scf.for %[[N:.+]] = %{{.+}} to %{{.+}} step
+//       CHECK:     scf.for %[[R:.+]] = %{{.+}} to %{{.+}} step
+//       CHECK:       scf.for %[[S:.+]] = %{{.+}} to %{{.+}} step
+//       CHECK:         %[[I:.+]] = arith.subi %{{.+}}, %[[S]]
+//       CHECK:         %[[LB:.+]] = arith.addi %[[I]], %{{.+}}
+//       CHECK:         %[[T0:.+]] = memref.load %[[B]][%[[N]], %[[R]], %[[I]]]
+//       CHECK:         %[[T:.+]] = scf.for %[[J:.+]] = %[[LB]] to %{{.+}} step %{{.+}} iter_args(%[[ACC:.+]] = %[[T0]])
+//       CHECK:           %[[XJ:.+]] = memref.load %[[X]][%[[N]], %[[R]], %[[J]]]
+//       CHECK:           %[[AIJ:.+]] = memref.load %[[A]][%[[N]], %[[I]], %[[J]]]
+//       CHECK:           %[[CONJ:.+]] = complex.conj %[[AIJ]]
+//       CHECK:           %[[P:.+]] = complex.mul %[[CONJ]], %[[XJ]]
+//       CHECK:           complex.sub %[[ACC]], %[[P]]
+//   CHECK-NOT:         complex.div
+//       CHECK:         memref.store %[[T]], %[[X]][%[[N]], %[[R]], %[[I]]]
+
+// -----
+
+// Column j: the real diagonal from the row's squares, then the entries below
+// it; the position above the diagonal is zeroed.
+func.func @cholesky_lower(%a: memref<3x4x4xf32>, %l: memref<3x4x4xf32>) {
+  iree_linalg_ext.cholesky lower(true) ins(%a : memref<3x4x4xf32>) outs(%l : memref<3x4x4xf32>)
+  return
+}
+// CHECK-LABEL: func.func @cholesky_lower(
+//  CHECK-SAME:   %[[A:[a-zA-Z0-9_]+]]: memref<3x4x4xf32>, %[[L:[a-zA-Z0-9_]+]]: memref<3x4x4xf32>
+//       CHECK:   %[[ZERO:.+]] = arith.constant 0.000000e+00 : f32
+//       CHECK:   scf.for %[[N:.+]] = %{{.+}} to %{{.+}} step
+//       CHECK:     scf.for %[[J:.+]] = %{{.+}} to %{{.+}} step
+//       CHECK:       %[[AJJ:.+]] = memref.load %[[A]][%[[N]], %[[J]], %[[J]]]
+//       CHECK:       %[[D:.+]] = scf.for %[[K:.+]] = %{{.+}} to %[[J]] step %{{.+}} iter_args(%{{.+}} = %[[AJJ]])
+//       CHECK:       %[[ROOT:.+]] = math.sqrt %[[D]]
+//       CHECK:       memref.store %[[ROOT]], %[[L]][%[[N]], %[[J]], %[[J]]]
+//       CHECK:       scf.for %[[I:.+]] = %{{.+}} to %{{.+}} step %{{.+}} {
+//       CHECK:         %[[AIJ:.+]] = memref.load %[[A]][%[[N]], %[[I]], %[[J]]]
+//       CHECK:         %[[T:.+]] = scf.for {{.+}} iter_args(%{{.+}} = %[[AIJ]])
+//       CHECK:         %[[V:.+]] = arith.divf %[[T]], %[[ROOT]]
+//       CHECK:         memref.store %[[V]], %[[L]][%[[N]], %[[I]], %[[J]]]
+//       CHECK:         memref.store %[[ZERO]], %[[L]][%[[N]], %[[J]], %[[I]]]

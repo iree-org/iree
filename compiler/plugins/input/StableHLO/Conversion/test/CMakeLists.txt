@@ -197,7 +197,9 @@ iree_cc_test(
     iree::compiler::Pipelines
     iree::compiler::Pipelines::Options
     iree::compiler::PluginAPI
+    iree::compiler::PluginAPI::PluginManager
     iree::compiler::plugins::input::StableHLO::Conversion
+    iree::compiler::plugins::input::StableHLO::Conversion::CompositePlacement
     iree::compiler::plugins::input::StableHLO::Conversion::CustomCallAndCompositePreprocessing
     iree::compiler::plugins::input::StableHLO::Conversion::CustomCallMetadata
     iree::compiler::plugins::input::StableHLO::Conversion::PrivateTuples

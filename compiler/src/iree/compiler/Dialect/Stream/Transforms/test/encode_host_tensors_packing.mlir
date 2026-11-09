@@ -53,11 +53,14 @@ util.func public @denseTensorConstantI4() -> !stream.resource<constant> {
 
 // -----
 
-// Checks that non-byte-aligned total size is not supported for constant.
+// Static sub-byte constants round their byte size up.
 
-util.func public @denseTensorConstantI4() -> !stream.resource<constant> {
-  // expected-error @+1 {{failed to calculate total byte count: 'tensor<5xi4>' does not have integral number of total bytes}}
+// CHECK-LABEL: @denseTensorConstantI4Tail
+util.func public @denseTensorConstantI4Tail() -> !stream.resource<constant> {
+  // CHECK: %[[STATIC_SIZE:.+]] = arith.constant 3 : index
+  // CHECK: stream.async.constant : !stream.resource<constant>{%[[STATIC_SIZE]]} = dense<[5, -1, 0, 3, 1]> : tensor<5xi4>
   %0 = stream.tensor.constant : tensor<5xi4> in !stream.resource<constant> = dense<[5, 15, 0, 3, 1]> : tensor<5xi4>
+  // CHECK: util.return
   util.return %0 : !stream.resource<constant>
 }
 
@@ -84,11 +87,13 @@ util.func public @denseTensorSizeOfStatic() -> index {
 
 // -----
 
-// Checks that non-byte-aligned total size is not supported for sizeof.
+// Static sub-byte sizes round the total byte count up.
 
-util.func public @denseTensorSizeOfStatic() -> index {
-  // expected-error @+1 {{failed to calculate total byte count: 'tensor<11xi4>' does not have integral number of total bytes}}
+// CHECK-LABEL: @denseTensorSizeOfI4Tail
+util.func public @denseTensorSizeOfI4Tail() -> index {
+  // CHECK: %[[C6:.+]] = arith.constant 6 : index
   %0 = stream.tensor.sizeof tensor<11xi4> : index
+  // CHECK: util.return %[[C6]]
   util.return %0 : index
 }
 
@@ -330,4 +335,57 @@ util.func public @denseTensorUpdateI4(%arg0: !stream.resource<*>, %arg1: index, 
   %0 = stream.tensor.update %arg0, %arg2[%arg5, %arg6] : tensor<8x4xi4> in !stream.resource<*>{%arg1} -> tensor<?x4xi4>{%arg3} in %arg2 as !stream.resource<*>{%arg4}
   // CHECK: util.return %[[UPDATE]] : !stream.resource<*>
   util.return %0 : !stream.resource<*>
+}
+
+// -----
+
+// CHECK-LABEL: @denseTensorSizeOfI2
+util.func public @denseTensorSizeOfI2() -> index {
+  // CHECK: %[[C1:.+]] = arith.constant 1 : index
+  %0 = stream.tensor.sizeof tensor<2xi2> : index
+  // CHECK: util.return %[[C1]]
+  util.return %0 : index
+}
+
+// -----
+
+// CHECK-LABEL: @denseTensorSizeOfI4Rank0
+util.func public @denseTensorSizeOfI4Rank0() -> index {
+  // CHECK: %[[C1:.+]] = arith.constant 1 : index
+  %0 = stream.tensor.sizeof tensor<i4> : index
+  // CHECK: util.return %[[C1]]
+  util.return %0 : index
+}
+
+// -----
+
+// CHECK-LABEL: @denseTensorSizeOfI2Zero
+util.func public @denseTensorSizeOfI2Zero() -> index {
+  // CHECK: %[[C0:.+]] = arith.constant 0 : index
+  %0 = stream.tensor.sizeof tensor<0xi2> : index
+  // CHECK: util.return %[[C0]]
+  util.return %0 : index
+}
+
+// -----
+
+// Rows that end inside a byte share it with the next row; only the total
+// rounds up.
+
+// CHECK-LABEL: @denseTensorSizeOfI4Rank2Tail
+util.func public @denseTensorSizeOfI4Rank2Tail() -> index {
+  // CHECK: %[[C8:.+]] = arith.constant 8 : index
+  %0 = stream.tensor.sizeof tensor<3x5xi4> : index
+  // CHECK: util.return %[[C8]]
+  util.return %0 : index
+}
+
+// -----
+
+// CHECK-LABEL: @denseTensorSizeOfI2Rank2Tail
+util.func public @denseTensorSizeOfI2Rank2Tail() -> index {
+  // CHECK: %[[C6:.+]] = arith.constant 6 : index
+  %0 = stream.tensor.sizeof tensor<3x7xi2> : index
+  // CHECK: util.return %[[C6]]
+  util.return %0 : index
 }

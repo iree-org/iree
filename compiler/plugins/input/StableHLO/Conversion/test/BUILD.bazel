@@ -181,6 +181,7 @@ iree_compiler_cc_test(
     deps = [
         ":TestCustomCallHandlers",
         "//compiler/plugins/input/StableHLO/Conversion",
+        "//compiler/plugins/input/StableHLO/Conversion:CompositePlacement",
         "//compiler/plugins/input/StableHLO/Conversion:CustomCallAndCompositePreprocessing",
         "//compiler/plugins/input/StableHLO/Conversion:CustomCallMetadata",
         "//compiler/plugins/input/StableHLO/Conversion:PrivateTuples",
@@ -194,6 +195,7 @@ iree_compiler_cc_test(
         "//compiler/src/iree/compiler/Pipelines",
         "//compiler/src/iree/compiler/Pipelines:Options",
         "//compiler/src/iree/compiler/PluginAPI",
+        "//compiler/src/iree/compiler/PluginAPI:PluginManager",
         "//compiler/src/iree/testing:gtest_main",
         "@com_google_googletest//:gtest",
         "@llvm-project//llvm:Support",

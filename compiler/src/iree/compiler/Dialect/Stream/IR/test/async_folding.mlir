@@ -1,3 +1,4 @@
+// RUN: iree-opt --split-input-file --iree-stream-elide-async-copies --canonicalize %s | FileCheck %s --check-prefix=PREPARE
 // RUN: iree-opt --split-input-file --canonicalize=test-convergence=true %s | FileCheck %s
 
 // Ensures that the splat moves to the first common dominator of bb2/bb3.
@@ -1053,4 +1054,39 @@ util.func private @PropagateNonzeroResultCloneableOps()
   // CHECK-NOT: !stream.resource<variable>{%c4}
   // CHECK: util.return %[[ORIGINAL]]#0, %[[CLONED]]#1 : !stream.resource<external>, !stream.resource<variable>
   util.return %multi#0, %clone : !stream.resource<external>, !stream.resource<variable>
+}
+
+// -----
+
+// CHECK-LABEL: @prepareWritePreservesPrivateStorage
+// PREPARE-LABEL: @prepareWritePreservesPrivateStorage
+util.func public @prepareWritePreservesPrivateStorage(%source: !stream.resource<external>, %size: index) -> !stream.resource<external> {
+  // CHECK: stream.async.prepare_write
+  // PREPARE: stream.async.prepare_write
+  %prepared = stream.async.prepare_write %source : !stream.resource<external>{%size} -> !stream.resource<external>{%size}
+  util.return %prepared : !stream.resource<external>
+}
+
+// -----
+
+// CHECK-LABEL: @FoldAsyncTransferOp
+util.func private @FoldAsyncTransferOp(%arg0: !stream.resource<transient>, %arg1: index) -> !stream.resource<transient> {
+  // CHECK-NOT: stream.async.transfer
+  // CHECK-NOT: stream.async.clone
+  %0 = stream.async.transfer %arg0 : !stream.resource<transient>{%arg1} -> !stream.resource<staging>{%arg1}
+  %1 = stream.async.transfer %0 : !stream.resource<staging>{%arg1} -> !stream.resource<transient>{%arg1}
+  util.return %1 : !stream.resource<transient>
+}
+
+// -----
+
+// CHECK-LABEL: @IntermediateTransferElision
+// CHECK-SAME: (%[[SOURCE:.+]]: !stream.resource<constant>, %[[SIZE:.+]]: index)
+util.func private @IntermediateTransferElision(%source: !stream.resource<constant>, %size: index) -> !stream.resource<external> {
+  // CHECK: %[[CLONE:.+]] = stream.async.clone %[[SOURCE]] : !stream.resource<constant>{%[[SIZE]]} -> !stream.resource<external>{%[[SIZE]]}
+  %transfer0 = stream.async.transfer %source : !stream.resource<constant>{%size} -> !stream.resource<staging>{%size}
+  // CHECK-NOT: stream.async.transfer
+  %transfer1 = stream.async.transfer %transfer0 : !stream.resource<staging>{%size} -> !stream.resource<external>{%size}
+  // CHECK-NEXT: util.return %[[CLONE]]
+  util.return %transfer1 : !stream.resource<external>
 }

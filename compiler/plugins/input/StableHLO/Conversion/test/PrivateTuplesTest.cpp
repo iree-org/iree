@@ -564,5 +564,117 @@ TEST(PrivateTuplesTest, RejectsMalformedCallTieBeforeTupleMutation) {
             StringAttr::get(&context, "bad"));
 }
 
+TEST(PrivateTuplesTest, PrivateTupleNormalizationSkipsUnrelatedModules) {
+  DialectRegistry dialects;
+  MLIRContext context(dialects);
+  context.loadDialect<func::FuncDialect, mlir::stablehlo::StablehloDialect>();
+  auto module = parseSourceString<ModuleOp>(R"mlir(
+    module {
+      func.func @tuple_api(%arg: tuple<tensor<2xi32>>) -> tuple<tensor<2xi32>> {
+        return %arg : tuple<tensor<2xi32>>
+      }
+    }
+  )mlir",
+                                            &context);
+  ASSERT_TRUE(module);
+  FunctionType before =
+      module->lookupSymbol<func::FuncOp>("tuple_api").getFunctionType();
+
+  TargetRegistry registry;
+  ASSERT_TRUE(succeeded(registry.addPureStreamableCustomCall(
+      "test.alias", "native_alias.write")));
+  PassManager manager(&context);
+  manager.addPass(
+      createRewriteRegisteredCustomCallsAndCompositesPass(registry));
+  ASSERT_TRUE(succeeded(manager.run(*module)));
+  EXPECT_EQ(module->lookupSymbol<func::FuncOp>("tuple_api").getFunctionType(),
+            before);
+}
+
+TEST(PrivateTuplesTest, PrivateTupleNormalizationRejectsExpandedAttributes) {
+  DialectRegistry dialects;
+  MLIRContext context(dialects);
+  context.loadDialect<func::FuncDialect, mlir::stablehlo::StablehloDialect>();
+  auto module = parseSourceString<ModuleOp>(R"mlir(
+    module {
+      func.func private @helper(
+          %input: tuple<tensor<4xi32>, tensor<4xi32>> {test.tag = "input"})
+          -> tuple<tensor<4xi32>, tensor<4xi32>> {
+        %updated = stablehlo.custom_call @test.alias(%input) {
+          api_version = 4 : i32, backend_config = {}, has_side_effect = false,
+          output_operand_aliases = [#stablehlo.output_operand_alias<
+            output_tuple_indices = [0], operand_index = 0,
+            operand_tuple_indices = [0]>]
+        } : (tuple<tensor<4xi32>, tensor<4xi32>>) ->
+            tuple<tensor<4xi32>, tensor<4xi32>>
+        return %updated : tuple<tensor<4xi32>, tensor<4xi32>>
+      }
+    }
+  )mlir",
+                                            &context);
+  ASSERT_TRUE(module);
+  TargetRegistry registry;
+  ASSERT_TRUE(succeeded(registry.addPureStreamableCustomCall(
+      "test.alias", "native_alias.write")));
+
+  PassManager manager(&context);
+  manager.addPass(
+      createRewriteRegisteredCustomCallsAndCompositesPass(registry));
+  EXPECT_TRUE(failed(manager.run(*module)));
+  auto helper = module->lookupSymbol<func::FuncOp>("helper");
+  ASSERT_TRUE(helper);
+  EXPECT_TRUE(isa<TupleType>(helper.getFunctionType().getInput(0)));
+  EXPECT_FALSE(module->lookupSymbol<func::FuncOp>("native_alias.write"));
+}
+
+TEST(PrivateTuplesTest, PrivateTupleNormalizationResolvesNestedSymbols) {
+  DialectRegistry dialects;
+  MLIRContext context(dialects);
+  context.loadDialect<func::FuncDialect, mlir::stablehlo::StablehloDialect>();
+  auto module = parseSourceString<ModuleOp>(R"mlir(
+    module {
+      func.func private @helper(%input: tuple<tensor<4xi32>>)
+          -> tuple<tensor<4xi32>> attributes {no_inline} {
+        return %input : tuple<tensor<4xi32>>
+      }
+      module @inner {
+        func.func private @helper(%input: tuple<tensor<4xi32>>)
+            -> tuple<tensor<4xi32>> {
+          %updated = stablehlo.custom_call @test.alias(%input) {
+            api_version = 4 : i32, backend_config = {},
+            has_side_effect = false,
+            output_operand_aliases = [#stablehlo.output_operand_alias<
+              output_tuple_indices = [0], operand_index = 0,
+              operand_tuple_indices = [0]>]
+          } : (tuple<tensor<4xi32>>) -> tuple<tensor<4xi32>>
+          return %updated : tuple<tensor<4xi32>>
+        }
+      }
+    }
+  )mlir",
+                                            &context);
+  ASSERT_TRUE(module);
+  TargetRegistry registry;
+  ASSERT_TRUE(succeeded(registry.addPureStreamableCustomCall(
+      "test.alias", "native_alias.write")));
+
+  PassManager manager(&context);
+  manager.addPass(
+      createRewriteRegisteredCustomCallsAndCompositesPass(registry));
+  ASSERT_TRUE(succeeded(manager.run(*module)));
+  auto outerHelper = module->lookupSymbol<func::FuncOp>("helper");
+  ASSERT_TRUE(outerHelper);
+  EXPECT_EQ(outerHelper.getFunctionType().getNumInputs(), 1);
+  EXPECT_TRUE(isa<TupleType>(outerHelper.getFunctionType().getInput(0)));
+  EXPECT_TRUE(outerHelper->hasAttr("no_inline"));
+  auto innerModule = module->lookupSymbol<ModuleOp>("inner");
+  ASSERT_TRUE(innerModule);
+  auto innerHelper = innerModule.lookupSymbol<func::FuncOp>("helper");
+  ASSERT_TRUE(innerHelper);
+  EXPECT_EQ(innerHelper.getFunctionType().getNumInputs(), 1);
+  EXPECT_EQ(innerHelper.getFunctionType().getInput(0),
+            RankedTensorType::get({4}, IntegerType::get(&context, 32)));
+}
+
 } // namespace
 } // namespace mlir::iree_compiler::stablehlo

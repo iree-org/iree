@@ -4,6 +4,7 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+#include "compiler/plugins/input/StableHLO/Conversion/CompositePlacement.h"
 #include "compiler/plugins/input/StableHLO/Conversion/CustomCallAndCompositePreprocessing.h"
 #include "compiler/plugins/input/StableHLO/Conversion/Passes.h"
 #include "compiler/plugins/input/StableHLO/Conversion/StableHLOCustomCallMetadata.h"
@@ -15,16 +16,21 @@
 #include "iree/compiler/Dialect/HAL/IR/HALDialect.h"
 #include "iree/compiler/Dialect/HAL/IR/HALOps.h"
 #include "iree/compiler/Dialect/HAL/IR/HALTypes.h"
+#include "iree/compiler/Dialect/HAL/Target/TargetDevice.h"
 #include "iree/compiler/Dialect/HAL/Target/TargetRegistry.h"
 #include "iree/compiler/Dialect/Util/IR/UtilOps.h"
 #include "iree/compiler/Dialect/Util/IR/UtilTypes.h"
 #include "iree/compiler/InputConversion/Common/Passes.h"
 #include "iree/compiler/Pipelines/Pipelines.h"
 #include "iree/compiler/PluginAPI/Client.h"
+#include "iree/compiler/PluginAPI/PluginManager.h"
 
 #include <gtest/gtest.h>
 #include <atomic>
+#include <memory>
+#include <string>
 #include <tuple>
+#include <vector>
 
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/Support/raw_ostream.h"
@@ -1977,6 +1983,282 @@ TEST_F(TargetPipelineTest, HostTransferTokenPassedToClosureCallIsDiagnosed) {
                         "host transfers cannot share a function with a call "
                         "that passes tokens within a synchronous token "
                         "closure");
+}
+
+TEST_F(TargetPipelineTest, AssignsTargetDevicesBeforeInputConversion) {
+  DialectRegistry dialects;
+  func::registerInlinerExtension(dialects);
+  MLIRContext context(dialects);
+  context.loadDialect<func::FuncDialect, mlir::stablehlo::StablehloDialect>();
+  auto module = parseSourceString<ModuleOp>(R"mlir(
+    func.func @main(%a: tensor<2x3xf32>) -> tensor<2x3xf32> {
+      return %a : tensor<2x3xf32>
+    }
+  )mlir",
+                                            &context);
+  ASSERT_TRUE(module);
+  TargetExtension extension;
+  IREE::HAL::TargetOptions halOptions;
+  halOptions.targetDevices = {"cpu=local[0]", "npu=local[1]"};
+  ASSERT_TRUE(
+      succeeded(runInputPipeline(*module, extension, "stablehlo", halOptions)));
+  auto targetsAttr =
+      (*module)->getAttrOfType<DictionaryAttr>("hal.device.targets");
+  ASSERT_TRUE(targetsAttr);
+  EXPECT_TRUE(targetsAttr.get("cpu"));
+  EXPECT_TRUE(targetsAttr.get("npu"));
+}
+
+// Keep observations on each test module so compiler sessions share no test
+// state.
+struct PluginRecords {
+  int64_t preprocessingCalls = 0;
+  // The device names the module's effective configuration declares.
+  std::vector<std::string> targetNames;
+  // The placement the preprocessing pass resolved for each placed composite.
+  std::vector<std::string> placements;
+};
+
+static PluginRecords getPluginRecords(ModuleOp module) {
+  PluginRecords records;
+  if (auto count =
+          module->getAttrOfType<IntegerAttr>("test.preprocessing_calls")) {
+    records.preprocessingCalls = count.getInt();
+  }
+  if (auto names = module->getAttrOfType<ArrayAttr>("test.target_names")) {
+    for (Attribute name : names) {
+      records.targetNames.push_back(cast<StringAttr>(name).getValue().str());
+    }
+  }
+  if (auto placements = module->getAttrOfType<ArrayAttr>("test.placements")) {
+    for (Attribute placement : placements) {
+      records.placements.push_back(
+          cast<StringAttr>(placement).getValue().str());
+    }
+  }
+  return records;
+}
+
+static void setPluginRecords(ModuleOp module, const PluginRecords &records) {
+  Builder builder(module.getContext());
+  module->setAttr("test.preprocessing_calls",
+                  builder.getI64IntegerAttr(records.preprocessingCalls));
+  SmallVector<Attribute> names;
+  for (const std::string &name : records.targetNames) {
+    names.push_back(builder.getStringAttr(name));
+  }
+  module->setAttr("test.target_names", builder.getArrayAttr(names));
+  SmallVector<Attribute> placements;
+  for (const std::string &placement : records.placements) {
+    placements.push_back(builder.getStringAttr(placement));
+  }
+  module->setAttr("test.placements", builder.getArrayAttr(placements));
+}
+
+class TestDevice final : public IREE::HAL::TargetDevice {
+public:
+  IREE::HAL::DeviceTargetAttr
+  getDefaultDeviceTarget(MLIRContext *context,
+                         const IREE::HAL::TargetRegistry &) const override {
+    return IREE::HAL::DeviceTargetAttr::get(
+        context, StringAttr::get(context, "test-npu"),
+        DictionaryAttr::get(context), {});
+  }
+};
+
+// Contributes a HAL device and nothing else.
+struct DevicePluginSession
+    : PluginSession<DevicePluginSession, EmptyPluginOptions,
+                    PluginActivationPolicy::Explicit> {
+  void populateHALTargetDevices(IREE::HAL::TargetDeviceList &list) override {
+    list.add("test-npu", [] { return std::make_shared<TestDevice>(); });
+  }
+};
+
+// Lowers placed composites to calls on the device the module's effective
+// configuration resolves, as a vendor's target-aware preprocessing does.
+struct ResolvePlacementsPass final
+    : PassWrapper<ResolvePlacementsPass, OperationPass<ModuleOp>> {
+  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(ResolvePlacementsPass)
+  void getDependentDialects(DialectRegistry &registry) const override {
+    registry.insert<func::FuncDialect>();
+  }
+
+  void runOnOperation() override {
+    ModuleOp module = getOperation();
+    PluginRecords records;
+    records.preprocessingCalls =
+        getPluginRecords(module).preprocessingCalls + 1;
+    FailureOr<llvm::StringSet<>> names =
+        collectAndVerifyCompositeTargetNames(module);
+    if (failed(names)) {
+      return signalPassFailure();
+    }
+    for (const auto &name : *names) {
+      records.targetNames.push_back(name.getKey().str());
+    }
+    llvm::sort(records.targetNames);
+    SmallVector<mlir::stablehlo::CompositeOp> composites;
+    module.walk(
+        [&](mlir::stablehlo::CompositeOp op) { composites.push_back(op); });
+    SymbolTableCollection symbols;
+    for (mlir::stablehlo::CompositeOp op : composites) {
+      FailureOr<IREE::Stream::AffinityAttr> affinity =
+          parseAndVerifyCompositeAffinity(op);
+      if (failed(affinity)) {
+        return signalPassFailure();
+      }
+      if (!*affinity) {
+        continue;
+      }
+      FailureOr<CompositePlacementResolution> resolution =
+          resolveCompositePlacement(module, *affinity, *names, symbols);
+      if (failed(resolution)) {
+        return signalPassFailure();
+      }
+      std::string placement;
+      llvm::raw_string_ostream os(placement);
+      if (resolution->affinity) {
+        os << resolution->affinity;
+      }
+      records.placements.push_back(placement);
+      OpBuilder builder(op);
+      auto call =
+          func::CallOp::create(builder, op.getLoc(), op.getDecompositionAttr(),
+                               op.getResultTypes(), op.getInputs());
+      if (resolution->affinity) {
+        call->setAttr("stream.affinity", resolution->affinity);
+      }
+      op.replaceAllUsesWith(call.getResults());
+      op.erase();
+    }
+    setPluginRecords(module, records);
+  }
+};
+
+// Configures target-aware input preprocessing for devices another plugin
+// contributes.
+struct PreprocessingPluginSession
+    : PluginSession<PreprocessingPluginSession, EmptyPluginOptions,
+                    PluginActivationPolicy::Explicit> {
+  void extendInputConversionPreprocessingPassPipeline(
+      OpPassManager &manager, InputDialectOptions::Type) override {
+    manager.addPass(std::make_unique<ResolvePlacementsPass>());
+  }
+};
+
+class PluginCompositionTest : public ::testing::Test {
+protected:
+  void SetUp() override {
+    plugins.registerPlugin<DevicePluginSession>("test_device_plugin");
+    plugins.registerPlugin<PreprocessingPluginSession>(
+        "test_preprocessing_plugin");
+    options.plugins = {"test_device_plugin", "test_preprocessing_plugin"};
+    session = std::make_unique<PluginManagerSession>(plugins, binder, options);
+    ASSERT_TRUE(succeeded(session->initializePlugins()));
+    context.loadDialect<func::FuncDialect, mlir::stablehlo::StablehloDialect,
+                        IREE::HAL::HALDialect>();
+    ASSERT_TRUE(succeeded(session->activatePlugins(&context)));
+    IREE::HAL::TargetDeviceList devices;
+    session->populateHALTargetDevices(devices);
+    targets.mergeFrom(devices);
+  }
+
+  LogicalResult compile(StringRef source,
+                        const IREE::HAL::TargetOptions &halOptions) {
+    module = parseSourceString<ModuleOp>(source, &context);
+    if (!module) {
+      return failure();
+    }
+    IREEVMPipelineHooks hooks;
+    hooks.pipelineExtensions = session.get();
+    // Preprocessing runs whatever the input type.
+    InputDialectOptions inputOptions;
+    inputOptions.inputTypeMnemonic = "none";
+    PassManager manager(&context);
+    buildIREEPrecompileTransformPassPipeline(
+        targets, {}, {}, inputOptions, {}, {}, {}, {}, {}, halOptions, hooks,
+        manager, IREEVMPipelinePhase::Start, IREEVMPipelinePhase::Input);
+    return manager.run(*module);
+  }
+
+  PluginManager plugins;
+  OptionsBinder binder = OptionsBinder::local();
+  PluginManagerOptions options;
+  std::unique_ptr<PluginManagerSession> session;
+  MLIRContext context;
+  IREE::HAL::TargetRegistry targets;
+  OwningOpRef<ModuleOp> module;
+};
+
+// A composite the frontend placed on the vendor device `npu`.
+constexpr const char *kPlacedBody = R"mlir(
+    func.func @main(%a: tensor<2x3xf32>) -> tensor<2x3xf32> {
+      %r = stablehlo.composite "vendor.op" %a {
+        composite_attributes = {iree.affinity = "#hal.device.affinity<@npu>"},
+        decomposition = @vendor_op
+      } : (tensor<2x3xf32>) -> tensor<2x3xf32>
+      return %r : tensor<2x3xf32>
+    }
+    func.func private @vendor_op(%a: tensor<2x3xf32>) -> tensor<2x3xf32> {
+      return %a : tensor<2x3xf32>
+    }
+)mlir";
+
+static std::string unconfiguredModule() {
+  return (Twine("module {") + kPlacedBody + "}").str();
+}
+
+static std::string configuredModule() {
+  return (Twine("module attributes {hal.device.targets = "
+                "{npu = #hal.device.alias<\"test-npu\"> : !hal.device}} {") +
+          kPlacedBody + "}")
+      .str();
+}
+
+TEST_F(PluginCompositionTest, DevicePluginContributesItsDevice) {
+  EXPECT_TRUE(targets.getTargetDevice("test-npu"));
+}
+
+TEST_F(PluginCompositionTest, CommandLineTargetReachesPreprocessing) {
+  IREE::HAL::TargetOptions halOptions;
+  halOptions.targetDevices = {"npu=test-npu"};
+  ASSERT_TRUE(succeeded(compile(unconfiguredModule(), halOptions)));
+  EXPECT_EQ(getPluginRecords(*module).preprocessingCalls, 1u);
+  EXPECT_EQ(getPluginRecords(*module).targetNames,
+            std::vector<std::string>{"npu"});
+  EXPECT_EQ(getPluginRecords(*module).placements,
+            std::vector<std::string>{"#hal.device.affinity<@npu>"});
+}
+
+TEST_F(PluginCompositionTest, ModuleTargetNeedsNoCommandLineDevice) {
+  ASSERT_TRUE(succeeded(compile(configuredModule(), {})));
+  EXPECT_EQ(getPluginRecords(*module).preprocessingCalls, 1u);
+  EXPECT_EQ(getPluginRecords(*module).targetNames,
+            std::vector<std::string>{"npu"});
+  EXPECT_EQ(getPluginRecords(*module).placements,
+            std::vector<std::string>{"#hal.device.affinity<@npu>"});
+}
+
+TEST_F(PluginCompositionTest, ModuleTargetTakesPrecedenceOverCommandLine) {
+  IREE::HAL::TargetOptions halOptions;
+  halOptions.targetDevices = {"cpu=local"};
+  halOptions.defaultDevice = "cpu";
+  ASSERT_TRUE(succeeded(compile(configuredModule(), halOptions)));
+  EXPECT_EQ(getPluginRecords(*module).targetNames,
+            std::vector<std::string>{"npu"});
+  EXPECT_EQ(getPluginRecords(*module).placements,
+            std::vector<std::string>{"#hal.device.affinity<@npu>"});
+}
+
+TEST_F(PluginCompositionTest,
+       CommandLineTargetWithoutVendorDeviceLeavesItUnplaced) {
+  IREE::HAL::TargetOptions halOptions;
+  halOptions.targetDevices = {"cpu=local"};
+  ASSERT_TRUE(succeeded(compile(unconfiguredModule(), halOptions)));
+  EXPECT_EQ(getPluginRecords(*module).targetNames,
+            std::vector<std::string>{"cpu"});
+  EXPECT_EQ(getPluginRecords(*module).placements, std::vector<std::string>{""});
 }
 
 } // namespace
