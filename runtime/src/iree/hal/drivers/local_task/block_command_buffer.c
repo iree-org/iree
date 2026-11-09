@@ -436,7 +436,7 @@ static iree_status_t iree_hal_block_command_buffer_get_late_binding_slot(
           .buffer = buffer_ref.buffer,
           .offset = buffer_ref.offset,
           .length = buffer_ref.length,
-  };
+      };
   *out_slot = (uint16_t)slot;
   return iree_ok_status();
 }
