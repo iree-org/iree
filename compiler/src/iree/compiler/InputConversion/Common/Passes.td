@@ -84,6 +84,10 @@ def DemoteF64ToF32Pass : Pass<"iree-input-conversion-demote-f64-to-f32", "mlir::
     types and layout metadata. Logical values convert at those boundaries,
     with export conversion completing before the barrier signals its fence.
     Complex values convert their real and imaginary components separately.
+
+    Affine quantization operations and the producers of their scale and zero
+    point retain their specified precision. Other uses of these values receive
+    converted copies.
   }];
 }
 

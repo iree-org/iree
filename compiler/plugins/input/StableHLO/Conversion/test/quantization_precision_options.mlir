@@ -20,7 +20,7 @@ func.func private @reference(%data: tensor<2xi8>, %scale: tensor<f64>, %zp: tens
 
 // channel_f64: only recognised schemas impose precision requirements.
 func.func @channel_f64(%data: tensor<2xi8>, %scale: tensor<2xf64>, %zp: tensor<2xi64>) -> tensor<2xf32> {
-  // expected-error@+1 {{quantization profile requires f64 arithmetic}}
+  // expected-error@+1 {{quantization profile conflicts with f32 to f16 input demotion}}
   %0 = stablehlo.composite "torch.dequantize" %data, %scale, %zp {
     composite_attributes = {axis = 0 : i64, numerical_profile = "fbgemm_scalar_f32_v1", storage_kind = "qint8"},
     decomposition = @reference, version = 1 : i32
@@ -36,7 +36,7 @@ func.func private @reference(%data: tensor<2xi8>, %scale: tensor<2xf64>, %zp: te
 
 // placed_channel_f64: only recognised schemas impose precision requirements.
 func.func @placed_channel_f64(%data: tensor<2xi8>, %scale: tensor<2xf64>, %zp: tensor<2xi64>) -> tensor<2xf32> {
-  // expected-error@+1 {{quantization profile requires f64 arithmetic}}
+  // expected-error@+1 {{quantization profile conflicts with f32 to f16 input demotion}}
   %0 = stablehlo.composite "torch.dequantize" %data, %scale, %zp {
     composite_attributes = {axis = 0 : i64, iree.affinity = #hal.device.promise<@npu>, numerical_profile = "fbgemm_scalar_f32_v1", storage_kind = "qint8"},
     decomposition = @reference, version = 1 : i32

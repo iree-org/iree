@@ -1042,6 +1042,25 @@ iree_check_single_backend_test_suite(
 
 iree_check_single_backend_test_suite(
   NAME
+    check_llvm-cpu_local-task_torch_quantization
+  SRCS
+    "torch_pt2e_quantization_composites.mlir"
+    "torch_quantization_composites.mlir"
+    "torch_quantization_composites_f64_compute.mlir"
+  TARGET_BACKEND
+    "llvm-cpu"
+  DRIVER
+    "local-task"
+  COMPILER_FLAGS
+    "--iree-llvmcpu-target-cpu=generic"
+    "--iree-vm-target-extension-f64"
+    "--iree-vm-target-truncate-unsupported-floats=false"
+  LABELS
+    "nowasm"
+)
+
+iree_check_single_backend_test_suite(
+  NAME
     check_llvm-cpu_local-task_quantized_native_f64
   SRCS
     "dynamic_top_k_f64_precision.mlir"

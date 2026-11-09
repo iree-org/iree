@@ -127,8 +127,10 @@ void InputDialectOptions::bindOptions(OptionsBinder &binder) {
       llvm::cl::cat(category));
   binder.opt<bool>(
       "iree-input-demote-f64-to-f32", demoteF64ToF32,
-      llvm::cl::desc("Converts all f64 ops and values into f32 counterparts "
-                     "unconditionally before main global optimizations."),
+      llvm::cl::desc(
+          "Converts f64 ops and values into f32 counterparts before "
+          "main global optimizations, preserving affine quantization "
+          "operations and their parameter producers."),
       llvm::cl::cat(category));
   binder.opt<bool>(
       "iree-input-promote-f16-to-f32", promoteF16ToF32,

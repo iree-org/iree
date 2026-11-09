@@ -1,5 +1,7 @@
 // RUN: not iree-compile --split-input-file --iree-input-type=stablehlo --iree-input-demote-f64-to-f32=false --iree-vm-target-extension-f64 \
 // RUN:   --iree-hal-target-device=vulkan %s -o /dev/null 2>&1 | FileCheck %s
+// RUN: not iree-compile --split-input-file --iree-input-type=stablehlo --iree-input-demote-f64-to-f32=true --iree-vm-target-extension-f64 \
+// RUN:   --iree-hal-target-device=vulkan %s -o /dev/null 2>&1 | FileCheck %s
 
 // A runtime f64 scale keeps the pt2e quantize arithmetic in f64.
 

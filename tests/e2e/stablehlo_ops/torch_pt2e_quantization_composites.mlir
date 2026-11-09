@@ -385,4 +385,19 @@ module {
     %6 = stablehlo.multiply %3, %5 : tensor<2x5xf32>
     return %6 : tensor<2x5xf32>
   }
+
+  // This scale is nonzero in f64 but zero in f32. The f64 reciprocal becomes
+  // infinity when rounded to f32 and saturates the result.
+  func.func @pt2e_tiny_scale_nonzero() {
+    %input = util.unfoldable_constant dense<1.0> : tensor<2x3xf32>
+    %scale = util.unfoldable_constant dense<1.0e-300> : tensor<f64>
+    %zero_point = stablehlo.constant dense<0> : tensor<i64>
+    %result = stablehlo.composite "quantized_decomposed.quantize_per_tensor" %input, %scale, %zero_point {
+      composite_attributes = {numerical_profile = "pt2e_decomposed_v1", quant_max = 127 : i64, quant_min = -128 : i64, storage_kind = "int8"},
+      decomposition = @quantized_decomposed.quantize_per_tensor, version = 1 : i32
+    } : (tensor<2x3xf32>, tensor<f64>, tensor<i64>) -> tensor<2x3xi8>
+    check.expect_eq_const(%result, dense<127> : tensor<2x3xi8>) : tensor<2x3xi8>
+    return
+  }
+
 }

@@ -1005,7 +1005,9 @@ rewriteQuantizationAssertion(mlir::stablehlo::CustomCallOp op,
   return success();
 }
 
-enum class QuantizationPrecision { F32, F64 };
+// The common primitive conversion preserves affine quantization operations and
+// their parameter producers. Other f64 computations still need demotion off.
+enum class QuantizationPrecision { F32, F64Parameters, F64 };
 
 static std::optional<QuantizationPrecision>
 getTorchQuantizationPrecisionRequirement(mlir::stablehlo::CompositeOp op) {
@@ -1023,7 +1025,7 @@ getTorchQuantizationPrecisionRequirement(mlir::stablehlo::CompositeOp op) {
     auto spec = matchTorchQuantization(op, /*quantize=*/false,
                                        /*channelCapable=*/true);
     if (succeeded(spec)) {
-      return spec->axis ? QuantizationPrecision::F64
+      return spec->axis ? QuantizationPrecision::F64Parameters
                         : QuantizationPrecision::F32;
     }
     return std::nullopt;
@@ -1059,7 +1061,8 @@ getCompositeQuantizationPrecisionRequirement(mlir::stablehlo::CompositeOp op) {
     bool usesF64 = (quantize && !perChannel) ||
                    (perChannel &&
                     getElementTypeOrSelf(op.getInputs()[1].getType()).isF64());
-    return usesF64 ? QuantizationPrecision::F64 : QuantizationPrecision::F32;
+    return usesF64 ? QuantizationPrecision::F64Parameters
+                   : QuantizationPrecision::F32;
   }
   for (auto [suffix, overload] : kExporterOverloads) {
     if (name != suffix ||
@@ -1071,7 +1074,8 @@ getCompositeQuantizationPrecisionRequirement(mlir::stablehlo::CompositeOp op) {
     if (overload == ExporterOverload::PerChannel) {
       usesF64 = getElementTypeOrSelf(op.getInputs()[1].getType()).isF64();
     }
-    return usesF64 ? QuantizationPrecision::F64 : QuantizationPrecision::F32;
+    return usesF64 ? QuantizationPrecision::F64Parameters
+                   : QuantizationPrecision::F32;
   }
   return std::nullopt;
 }

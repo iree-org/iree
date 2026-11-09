@@ -39,6 +39,9 @@ def VerifyTorchQuantizationPrecisionPass :
   let description = [{
     Diagnoses type-demotion settings that conflict with the arithmetic required
     by recognized Torch and PT2E quantization schemas and their data assertions.
+    Affine quantization arithmetic and its parameter producers retain their
+    specified precision under f64 demotion. Other f64 computations, including
+    dynamic quantization and explicit f64 assertions, require demotion disabled.
     Unrecognized schemas retain their ordinary decomposition behaviour.
   }];
   let options = [
