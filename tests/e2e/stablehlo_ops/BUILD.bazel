@@ -184,6 +184,7 @@ iree_check_single_backend_test_suite(
             "divide.mlir",
             "dot.mlir",
             "dot_algorithm_cast_operands.mlir",
+            "dot_algorithm_f8.mlir",
             "dot_algorithm_split.mlir",
             "dot_algorithm_tf32.mlir",
             "dot_bf16.mlir",
@@ -226,6 +227,7 @@ iree_check_single_backend_test_suite(
             "rsqrt.mlir",
             "scatter.mlir",
             "scatter_dynamic.mlir",
+            "scatter_general_complex.mlir",
             "select.mlir",
             "select_and_scatter_general.mlir",
             "shape_assertion.mlir",
@@ -249,7 +251,6 @@ iree_check_single_backend_test_suite(
         include = ["*.mlir"],
         exclude = [
             # Native f64 precision is checked in the explicit profiles below.
-            "dot_algorithm_f8.mlir",
             "native_f64_conversions.mlir",
             "torch_dynamic_quantization_composites.mlir",
             "torch_pt2e_quantization_composites.mlir",
@@ -260,7 +261,6 @@ iree_check_single_backend_test_suite(
             "float_conversion_remainder.mlir",
             "exponential_fp16.mlir",
             "scatter_general.mlir",
-            "scatter_general_complex.mlir",
             "maximum_minimum_nan.mlir",
             "min_max_finite.mlir",
             "sort_stability.mlir",
@@ -708,6 +708,7 @@ iree_check_single_backend_test_suite(
 iree_check_single_backend_test_suite(
     name = "check_llvm-cpu_local-task_buffer_custom_calls",
     srcs = [
+        "buffer_custom_calls.mlir",
         "buffer_custom_calls_f64_precision.mlir",
     ],
     compiler_flags = [
@@ -722,6 +723,7 @@ iree_check_single_backend_test_suite(
 iree_check_single_backend_test_suite(
     name = "check_vmvx_local-task_buffer_custom_calls",
     srcs = [
+        "buffer_custom_calls.mlir",
         "buffer_custom_calls_f64_precision.mlir",
     ],
     compiler_flags = ["--iree-input-demote-f64-to-f32=false"],
@@ -767,6 +769,7 @@ iree_check_single_backend_test_suite(
         "dynamic_top_k_f64_precision.mlir",
         "native_f64_conversions.mlir",
         "quantized_reductions.mlir",
+        "select_and_scatter_general.mlir",
         "select_and_scatter_general_f64_precision.mlir",
         "torch_dynamic_quantization_composites.mlir",
         "torch_pt2e_quantization_composites.mlir",
@@ -831,7 +834,6 @@ iree_check_test_suite(
         "--iree-stream-emulate-memset",
     ],
     target_backends_and_drivers = [
-        ("vmvx", "local-task"),
         ("vulkan-spirv", "vulkan"),
         ("metal-spirv", "metal"),
         ("cuda", "cuda"),

@@ -243,6 +243,7 @@ iree_check_single_backend_test_suite(
     "divide.mlir"
     "dot.mlir"
     "dot_algorithm_cast_operands.mlir"
+    "dot_algorithm_f8.mlir"
     "dot_algorithm_split.mlir"
     "dot_algorithm_tf32.mlir"
     "dot_bf16.mlir"
@@ -285,6 +286,7 @@ iree_check_single_backend_test_suite(
     "rsqrt.mlir"
     "scatter.mlir"
     "scatter_dynamic.mlir"
+    "scatter_general_complex.mlir"
     "select.mlir"
     "select_and_scatter_general.mlir"
     "shape_assertion.mlir"
@@ -998,6 +1000,7 @@ iree_check_single_backend_test_suite(
   NAME
     check_llvm-cpu_local-task_buffer_custom_calls
   SRCS
+    "buffer_custom_calls.mlir"
     "buffer_custom_calls_f64_precision.mlir"
   TARGET_BACKEND
     "llvm-cpu"
@@ -1014,6 +1017,7 @@ iree_check_single_backend_test_suite(
   NAME
     check_vmvx_local-task_buffer_custom_calls
   SRCS
+    "buffer_custom_calls.mlir"
     "buffer_custom_calls_f64_precision.mlir"
   TARGET_BACKEND
     "vmvx"
@@ -1066,6 +1070,7 @@ iree_check_single_backend_test_suite(
     "dynamic_top_k_f64_precision.mlir"
     "native_f64_conversions.mlir"
     "quantized_reductions.mlir"
+    "select_and_scatter_general.mlir"
     "select_and_scatter_general_f64_precision.mlir"
     "torch_dynamic_quantization_composites.mlir"
     "torch_pt2e_quantization_composites.mlir"
@@ -1138,13 +1143,11 @@ iree_check_test_suite(
   SRCS
     "dot_algorithm_f8.mlir"
   TARGET_BACKENDS
-    "vmvx"
     "vulkan-spirv"
     "metal-spirv"
     "cuda"
     "rocm"
   DRIVERS
-    "local-task"
     "vulkan"
     "metal"
     "cuda"
