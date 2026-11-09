@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "iree/compiler/Dialect/HAL/IR/HALOps.h"
+#include "iree/compiler/Dialect/LinalgExt/IR/LinalgExtOps.h"
 #include "iree/compiler/Dialect/Util/IR/UtilOps.h"
 #include "iree/compiler/Dialect/Util/IR/UtilTypes.h"
 #include "iree/compiler/InputConversion/Common/DemotedF64Bitcasts.h"
@@ -16,6 +17,8 @@
 #include "llvm/ADT/APFloat.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/TypeSwitch.h"
+#include "mlir/Analysis/SliceAnalysis.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Complex/IR/Complex.h"
 #include "mlir/Dialect/ControlFlow/Transforms/StructuralTypeConversions.h"
@@ -295,6 +298,53 @@ struct ConvertTypeSensitiveArithCastOp : OpConversionPattern<OpTy> {
   }
 };
 
+// Keep the quantization operations and the producers of their scale and zero
+// point in the specified precision, including values captured by regions.
+static LogicalResult
+collectQuantizationParameterOps(ModuleOp moduleOp,
+                                const TypeConverter &typeConverter,
+                                DenseSet<Operation *> &keptOps) {
+  BackwardSliceOptions options;
+  options.inclusive = true;
+  options.omitUsesFromAbove = false;
+  options.filter = [&typeConverter](Operation *op) {
+    // Packing operations carry parameters computed in the converted type.
+    if (isa<tensor::FromElementsOp, tensor::ExtractOp, tensor::ExpandShapeOp,
+            tensor::CollapseShapeOp>(op)) {
+      return true;
+    }
+    return op
+        ->walk([&typeConverter](Operation *nestedOp) {
+          return typeConverter.isLegal(nestedOp) ? WalkResult::advance()
+                                                 : WalkResult::interrupt();
+        })
+        .wasInterrupted();
+  };
+  SetVector<Operation *> slice;
+  WalkResult result = moduleOp.walk([&](Operation *op) {
+    return llvm::TypeSwitch<Operation *, WalkResult>(op)
+        .Case<IREE::LinalgExt::QuantizeAffineOp,
+              IREE::LinalgExt::DequantizeAffineOp>([&](auto quantOp) {
+          keptOps.insert(quantOp);
+          for (Value parameter : {quantOp.getScale(), quantOp.getZeroPoint()}) {
+            if (parameter &&
+                failed(getBackwardSlice(parameter, &slice, options))) {
+              quantOp.emitError(
+                  "cannot preserve quantization parameter producers");
+              return WalkResult::interrupt();
+            }
+          }
+          return WalkResult::advance();
+        })
+        .Default(WalkResult::advance());
+  });
+  if (result.wasInterrupted()) {
+    return failure();
+  }
+  keptOps.insert_range(slice);
+  return success();
+}
+
 // Global storage and function signatures carry types beyond ordinary SSA
 // operands/results, so include them in primitive conversion legality.
 static bool hasLegalPrimitiveTypes(Operation *op,
@@ -312,7 +362,8 @@ static bool hasLegalPrimitiveTypes(Operation *op,
 }
 
 template <typename Base, typename Converter,
-          bool preserveStorageRepresentations = false>
+          bool preserveStorageRepresentations = false,
+          bool preserveQuantizationParameters = false>
 struct ConvertTypesPass : Base {
   using Base::Base;
   void getDependentDialects(DialectRegistry &registry) const override {
@@ -349,6 +400,14 @@ struct ConvertTypesPass : Base {
       }
     }
 
+    DenseSet<Operation *> keptOps;
+    if constexpr (preserveQuantizationParameters) {
+      if (failed(collectQuantizationParameterOps(moduleOp, typeConverter,
+                                                 keptOps))) {
+        return this->signalPassFailure();
+      }
+    }
+
     RewritePatternSet patterns(context);
     patterns.insert<GenericTypeConversionPattern>(context, typeConverter);
     patterns.insert<GlobalOpConversionPattern>(context, typeConverter);
@@ -382,8 +441,16 @@ struct ConvertTypesPass : Base {
     // after its conversion is complete. Materializations therefore join the
     // logical values to unchanged storage-facing types before the barrier.
     // Bitcasts likewise observe their original representation.
+    // Quantization parameters retain their specified arithmetic precision.
     // Other operations are legal if they contain no illegal type.
-    target.markUnknownOpDynamicallyLegal([this](Operation *op) {
+    target.markUnknownOpDynamicallyLegal([this, &keptOps](Operation *op) {
+      if constexpr (preserveQuantizationParameters) {
+        for (Operation *parent = op; parent; parent = parent->getParentOp()) {
+          if (keptOps.contains(parent)) {
+            return true;
+          }
+        }
+      }
       if constexpr (preserveStorageRepresentations) {
         if (isa<arith::BitcastOp, IREE::HAL::TensorImportOp,
                 IREE::HAL::TensorExportOp, IREE::HAL::TensorBarrierOp>(op)) {
@@ -497,7 +564,8 @@ struct DemoteF64ToF32Converter : FloatTypeConverter<Float64Type, Float32Type> {
 class DemoteF64ToF32Pass final
     : public ConvertTypesPass<impl::DemoteF64ToF32PassBase<DemoteF64ToF32Pass>,
                               DemoteF64ToF32Converter,
-                              /*preserveStorageRepresentations=*/true> {};
+                              /*preserveStorageRepresentations=*/true,
+                              /*preserveQuantizationParameters=*/true> {};
 } // namespace
 
 } // namespace mlir::iree_compiler::InputConversion

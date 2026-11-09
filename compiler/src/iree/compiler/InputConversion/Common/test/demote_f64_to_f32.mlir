@@ -308,3 +308,91 @@ util.func public @complex_special_values() -> tensor<2xcomplex<f64>> {
   %value = arith.constant dense<[(0x7FF0000000000000, 0x7FF8000000000000), (0.0, -0.0)]> : tensor<2xcomplex<f64>>
   util.return %value : tensor<2xcomplex<f64>>
 }
+
+// -----
+
+// Affine quantization arithmetic runs in the scale's element type, so f64
+// scales keep their type; other users see a demoted copy.
+
+// CHECK-LABEL: util.func public @keepsDequantizeScale
+//  CHECK-SAME:     %[[PAYLOAD:[A-Za-z0-9]+]]: tensor<4x5x3xi8>, %[[OTHER:[A-Za-z0-9]+]]: tensor<3xf32>
+//  CHECK-SAME:     -> (tensor<4x5x3xf32>, tensor<3xf32>)
+//       CHECK:   %[[SCALE:.+]] = arith.constant dense<[1.000000e-01, 2.000000e-01, 3.000000e-01]> : tensor<3xf64>
+//       CHECK:   %[[NARROW:.+]] = linalg.map ins(%[[SCALE]] : tensor<3xf64>)
+//  CHECK-SAME:     outs(%{{.+}} : tensor<3xf32>)
+//       CHECK:     arith.bitcast %{{.+}} : f64 to i64
+//       CHECK:     arith.minsi
+//       CHECK:     arith.maxsi
+//       CHECK:     linalg.yield %{{.+}} : f32
+//       CHECK:   iree_linalg_ext.dequantize_affine
+//  CHECK-SAME:     ins(%[[PAYLOAD]], %[[SCALE]], %{{.+}} : tensor<4x5x3xi8>, tensor<3xf64>, tensor<3xi64>)
+//       CHECK:   arith.addf %[[OTHER]], %[[NARROW]] : tensor<3xf32>
+util.func public @keepsDequantizeScale(%payload: tensor<4x5x3xi8>, %other: tensor<3xf64>) -> (tensor<4x5x3xf32>, tensor<3xf64>) {
+  %scale = arith.constant dense<[1.000000e-01, 2.000000e-01, 3.000000e-01]> : tensor<3xf64>
+  %zero_point = arith.constant dense<[0, 5, -9]> : tensor<3xi64>
+  %init = tensor.empty() : tensor<4x5x3xf32>
+  %result = iree_linalg_ext.dequantize_affine <indexing_maps = [affine_map<(d0, d1, d2) -> (d0, d1, d2)>, affine_map<(d0, d1, d2) -> (d2)>, affine_map<(d0, d1, d2) -> (d2)>, affine_map<(d0, d1, d2) -> (d0, d1, d2)>]> ins(%payload, %scale, %zero_point : tensor<4x5x3xi8>, tensor<3xf64>, tensor<3xi64>) outs(%init : tensor<4x5x3xf32>) -> tensor<4x5x3xf32>
+  %sum = arith.addf %scale, %other : tensor<3xf64>
+  util.return %result, %sum : tensor<4x5x3xf32>, tensor<3xf64>
+}
+
+// -----
+
+// The f64 computation of a narrowed scale and zero point keeps its type; an
+// unrelated f64 computation is demoted.
+
+// CHECK-LABEL: util.func public @keepsQuantizeParameterComputation
+//  CHECK-SAME:     %[[INPUT:[A-Za-z0-9]+]]: tensor<4x5x3xf32>, %[[LO:[A-Za-z0-9]+]]: f32, %[[HI:[A-Za-z0-9]+]]: f32, %[[DATA:[A-Za-z0-9]+]]: tensor<2x7xf32>
+//   CHECK-DAG:   %[[RANGE:.+]] = arith.constant 2.550000e+02 : f64
+//   CHECK-DAG:   %[[LO64:.+]] = arith.extf %[[LO]] : f32 to f64
+//   CHECK-DAG:   %[[HI64:.+]] = arith.extf %[[HI]] : f32 to f64
+//       CHECK:   %[[WIDTH:.+]] = arith.subf %[[HI64]], %[[LO64]] : f64
+//       CHECK:   %[[SCALE64:.+]] = arith.divf %[[WIDTH]], %[[RANGE]] : f64
+//       CHECK:   %[[SCALE32:.+]] = arith.truncf %[[SCALE64]] : f64 to f32
+//       CHECK:   %[[SCALE:.+]] = tensor.from_elements %[[SCALE32]] : tensor<f32>
+//       CHECK:   %[[SHIFT:.+]] = arith.divf %[[LO64]], %[[SCALE64]] : f64
+//       CHECK:   %[[ZP64:.+]] = arith.fptosi %[[SHIFT]] : f64 to i64
+//       CHECK:   %[[ZP:.+]] = tensor.from_elements %[[ZP64]] : tensor<i64>
+//       CHECK:   iree_linalg_ext.quantize_affine
+//  CHECK-SAME:     ins(%[[INPUT]], %[[SCALE]], %[[ZP]] : tensor<4x5x3xf32>, tensor<f32>, tensor<i64>)
+//       CHECK:   arith.addf %[[DATA]], %[[DATA]] : tensor<2x7xf32>
+util.func public @keepsQuantizeParameterComputation(%input: tensor<4x5x3xf32>, %lo: f32, %hi: f32, %data: tensor<2x7xf64>) -> (tensor<4x5x3xi8>, tensor<2x7xf64>) {
+  %range = arith.constant 2.550000e+02 : f64
+  %lo64 = arith.extf %lo : f32 to f64
+  %hi64 = arith.extf %hi : f32 to f64
+  %width = arith.subf %hi64, %lo64 : f64
+  %scale64 = arith.divf %width, %range : f64
+  %scale32 = arith.truncf %scale64 : f64 to f32
+  %scale = tensor.from_elements %scale32 : tensor<f32>
+  %shift = arith.divf %lo64, %scale64 : f64
+  %zero_point64 = arith.fptosi %shift : f64 to i64
+  %zero_point = tensor.from_elements %zero_point64 : tensor<i64>
+  %init = tensor.empty() : tensor<4x5x3xi8>
+  %result = iree_linalg_ext.quantize_affine <indexing_maps = [affine_map<(d0, d1, d2) -> (d0, d1, d2)>, affine_map<(d0, d1, d2) -> ()>, affine_map<(d0, d1, d2) -> ()>, affine_map<(d0, d1, d2) -> (d0, d1, d2)>], quant_max = 127, quant_min = -128, reciprocal_scale> ins(%input, %scale, %zero_point : tensor<4x5x3xf32>, tensor<f32>, tensor<i64>) outs(%init : tensor<4x5x3xi8>) -> tensor<4x5x3xi8>
+  %doubled = arith.addf %data, %data : tensor<2x7xf64>
+  util.return %result, %doubled : tensor<4x5x3xi8>, tensor<2x7xf64>
+}
+
+// -----
+
+// A scale narrowed inside a region keeps the f64 value it reads from above.
+
+// CHECK-LABEL: util.func public @keepsScaleNarrowedInRegion
+//       CHECK:   %[[SCALE64:.+]] = arith.constant 3.000000e-01 : f64
+//       CHECK:   %[[SCALE:.+]] = linalg.generic
+//       CHECK:     arith.truncf %[[SCALE64]] : f64 to f32
+//       CHECK:   iree_linalg_ext.dequantize_affine
+//  CHECK-SAME:     ins(%{{.+}}, %[[SCALE]], %{{.+}} : tensor<6x2xi8>, tensor<f32>, tensor<i64>)
+util.func public @keepsScaleNarrowedInRegion(%payload: tensor<6x2xi8>) -> tensor<6x2xf32> {
+  %scale64 = arith.constant 3.000000e-01 : f64
+  %zero_point = arith.constant dense<3> : tensor<i64>
+  %empty = tensor.empty() : tensor<f32>
+  %scale = linalg.generic {indexing_maps = [affine_map<() -> ()>], iterator_types = []} outs(%empty : tensor<f32>) {
+  ^bb0(%out: f32):
+    %narrow = arith.truncf %scale64 : f64 to f32
+    linalg.yield %narrow : f32
+  } -> tensor<f32>
+  %init = tensor.empty() : tensor<6x2xf32>
+  %result = iree_linalg_ext.dequantize_affine <indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> ()>, affine_map<(d0, d1) -> ()>, affine_map<(d0, d1) -> (d0, d1)>]> ins(%payload, %scale, %zero_point : tensor<6x2xi8>, tensor<f32>, tensor<i64>) outs(%init : tensor<6x2xf32>) -> tensor<6x2xf32>
+  util.return %result : tensor<6x2xf32>
+}
