@@ -1,9 +1,12 @@
+// RUN: iree-compile --iree-input-type=stablehlo --iree-input-demote-f64-to-f32=true --iree-vm-target-extension-f64 \
+// RUN:   --iree-hal-target-device=vulkan \
+// RUN:   --iree-vulkan-target=ampere --compile-to=executable-targets %s | FileCheck %s
 // RUN: iree-compile --iree-input-type=stablehlo --iree-input-demote-f64-to-f32=false --iree-vm-target-extension-f64 \
 // RUN:   --iree-hal-target-device=vulkan \
 // RUN:   --iree-vulkan-target=ampere --compile-to=executable-targets %s | FileCheck %s
 
-// The explicit native-f64 profile keeps the per-channel dequantize multiply
-// in f64 on a target with the Float64 capability.
+// Per-channel dequantization keeps f64 scale arithmetic on a Float64 target
+// with either input-demotion setting.
 
 // CHECK-LABEL: spirv.module
 // CHECK-SAME: Float64
