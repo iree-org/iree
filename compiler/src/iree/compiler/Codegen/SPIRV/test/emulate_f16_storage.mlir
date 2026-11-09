@@ -299,3 +299,23 @@ func.func @emulated_copysign(%magnitude: vector<2x3xf16>, %sign: vector<2x3xf16>
 // CHECK: %[[SIGN_BITS:.+]] = arith.andi %[[SIGN]], %[[SIGN_MASK]] : vector<2x3xi16>
 // CHECK: %[[RESULT:.+]] = arith.ori %[[MAG_BITS]], %[[SIGN_BITS]] : vector<2x3xi16>
 // CHECK-NEXT: return %[[RESULT]] : vector<2x3xi16>
+
+// -----
+
+#target = #hal.executable.target<"vulkan-spirv", "vulkan-spirv-fb", {iree_codegen.target_info = #iree_gpu.target<arch = "", features = "spirv:v1.3,cap:Shader", wgp = <compute = fp32|fp16|int32, storage = b32|b16, subgroup = none, subgroup_size_choices = [32], max_workgroup_sizes = [128, 128, 64], max_thread_count_per_workgroup = 128, max_workgroup_memory_bytes = 16384, max_workgroup_counts = [65535, 65535, 65535]>>}>
+
+// The original half/i16 bitcast scope also applies when f16 is native and
+// integer registers must be emulated. Keep payloads as raw bits in both ways.
+func.func @native_half_register_bitcasts(%half: vector<2x3xf16>, %bits: i16) -> (vector<2x3xi16>, vector<2x3xi16>, f16) attributes {hal.executable.target = #target} {
+  %0 = arith.bitcast %half : vector<2x3xf16> to vector<2x3xi16>
+  %1 = arith.bitcast %bits : i16 to f16
+  %2 = vector.bitcast %half : vector<2x3xf16> to vector<2x3xi16>
+  return %0, %2, %1 : vector<2x3xi16>, vector<2x3xi16>, f16
+}
+// CHECK-LABEL: func.func @native_half_register_bitcasts(
+// CHECK-SAME: %[[HALVES:[a-zA-Z0-9_]+]]: vector<2x3xf16>, %[[BITS:[a-zA-Z0-9_]+]]: i16
+// CHECK: vector.extract %[[HALVES]][0, 0] : f16 from vector<2x3xf16>
+// CHECK: vector.bitcast {{.+}} : vector<2xf16> to vector<1xi32>
+// CHECK: arith.extui %[[BITS]] : i16 to i32
+// CHECK: vector.bitcast {{.+}} : vector<1xi32> to vector<2xf16>
+// CHECK: return {{.+}} : vector<2x3xi16>, vector<2x3xi16>, f16

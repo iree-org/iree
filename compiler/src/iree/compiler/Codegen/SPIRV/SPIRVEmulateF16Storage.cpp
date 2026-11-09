@@ -4,6 +4,8 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+#include <utility>
+
 #include "iree/compiler/Codegen/Common/Passes.h"
 #include "iree/compiler/Codegen/Dialect/GPU/IR/IREEGPUAttrs.h"
 #include "iree/compiler/Codegen/SPIRV/Passes.h"
@@ -12,12 +14,14 @@
 #include "iree/compiler/Dialect/HAL/IR/HALOps.h"
 #include "iree/compiler/Dialect/HAL/IR/HALTypes.h"
 #include "llvm/ADT/STLExtras.h"
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/Vector/IR/VectorOps.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/TypeUtilities.h"
 #include "mlir/Pass/PassManager.h"
+#include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 
 namespace mlir::iree_compiler {
 
@@ -25,6 +29,84 @@ namespace mlir::iree_compiler {
 #include "iree/compiler/Codegen/SPIRV/Passes.h.inc"
 
 namespace {
+
+// Bitcast a scalar f16 to i16, or vice versa. Pack a native half with a zero
+// half before reinterpreting its bits as a word.
+// This avoids requiring an i16 register and retains every NaN payload bit.
+// The inverse selects the low half of the word without a floating conversion.
+static Value buildNativeHalfBitcast(OpBuilder &builder, Location loc,
+                                    Value value) {
+  Type halfType = builder.getF16Type();
+  Type integerType = builder.getI16Type();
+  auto pairType = VectorType::get({2}, halfType);
+  auto wordType = VectorType::get({1}, builder.getI32Type());
+  if (value.getType().isF16()) {
+    Value zero = arith::ConstantOp::create(builder, loc,
+                                           builder.getFloatAttr(halfType, 0.0));
+    Value pair = vector::FromElementsOp::create(builder, loc, pairType,
+                                                ValueRange{value, zero});
+    Value words = vector::BitCastOp::create(builder, loc, wordType, pair);
+    Value word = vector::ExtractOp::create(builder, loc, words, 0);
+    return arith::TruncIOp::create(builder, loc, integerType, word);
+  }
+  Value word =
+      arith::ExtUIOp::create(builder, loc, builder.getI32Type(), value);
+  Value words =
+      vector::FromElementsOp::create(builder, loc, wordType, ValueRange{word});
+  Value pair = vector::BitCastOp::create(builder, loc, pairType, words);
+  return vector::ExtractOp::create(builder, loc, pair, 0);
+}
+
+// For example, f16 -> i16 becomes f16 -> vector<2xf16> -> i32 -> i16.
+// The final narrow integer is subsequently emulated using a masked i32.
+template <typename OpTy>
+struct NativeHalfBitcastPattern final : OpRewritePattern<OpTy> {
+  using OpRewritePattern<OpTy>::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(OpTy op,
+                                PatternRewriter &rewriter) const override {
+    Value input = op.getOperand();
+    Type inputType = getElementTypeOrSelf(input.getType());
+    Type resultType = getElementTypeOrSelf(op.getType());
+    if (!((inputType.isF16() && resultType.isInteger(16)) ||
+          (inputType.isInteger(16) && resultType.isF16()))) {
+      return rewriter.notifyMatchFailure(op, "not a half/i16 bitcast");
+    }
+    auto inputVector = dyn_cast<VectorType>(input.getType());
+    if (!inputVector) {
+      if (!isa<FloatType, IntegerType>(input.getType())) {
+        return rewriter.notifyMatchFailure(op, "requires a scalar or vector");
+      }
+      rewriter.replaceOp(op,
+                         buildNativeHalfBitcast(rewriter, op.getLoc(), input));
+      return success();
+    }
+    auto resultVector = cast<VectorType>(op.getType());
+    if (inputVector.isScalable() || resultVector.isScalable()) {
+      return rewriter.notifyMatchFailure(op, "requires a fixed vector");
+    }
+    auto flatType = VectorType::get({inputVector.getNumElements()}, inputType);
+    if (input.getType() != flatType) {
+      input =
+          vector::ShapeCastOp::create(rewriter, op.getLoc(), flatType, input);
+    }
+    SmallVector<Value> elements;
+    for (int64_t index = 0; index < inputVector.getNumElements(); ++index) {
+      Value element =
+          vector::ExtractOp::create(rewriter, op.getLoc(), input, index);
+      elements.push_back(
+          buildNativeHalfBitcast(rewriter, op.getLoc(), element));
+    }
+    Value result = vector::FromElementsOp::create(
+        rewriter, op.getLoc(), flatType.clone(resultType), elements);
+    if (result.getType() != op.getType()) {
+      result = vector::ShapeCastOp::create(rewriter, op.getLoc(), op.getType(),
+                                           result);
+    }
+    rewriter.replaceOp(op, result);
+    return success();
+  }
+};
 
 static bool hasHalfElementType(Type type) {
   while (auto shaped = dyn_cast<ShapedType>(type)) {
@@ -223,6 +305,17 @@ struct SPIRVEmulateF16StoragePass final
       return;
     }
     bool nativeHalf = supportsNativeSPIRVF16(target);
+    auto compute = target.getWgp().getCompute().getValue();
+    bool nativeInteger = IREE::GPU::bitEnumContainsAll(
+        compute, IREE::GPU::ComputeBitwidths::Int16);
+    if (nativeHalf && !nativeInteger) {
+      RewritePatternSet patterns(&getContext());
+      patterns.add<NativeHalfBitcastPattern<arith::BitcastOp>,
+                   NativeHalfBitcastPattern<vector::BitCastOp>>(&getContext());
+      if (failed(applyPatternsGreedily(function, std::move(patterns)))) {
+        return signalPassFailure();
+      }
+    }
     bool needsWordAtomics = hasNarrowAtomicUpdates(function);
     if (nativeHalf && !needsWordAtomics) {
       return;
