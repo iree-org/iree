@@ -174,7 +174,12 @@ HAL targets:
 Input dialects:
 
 * `extendInputConversionPreprocessingPassPipeline()`: Adds preprocessing passes
-  for a built-in input type.
+  for the input. This applies to built-in, explicitly selected plugin and
+  automatically detected input types. The module's effective device
+  configuration, from `--iree-hal-target-device` or the module itself, is
+  assigned before these passes run, so a pass reads `hal.device.targets` and
+  operation affinities, including for devices another plugin contributes
+  through `populateHALTargetDevices()`.
 * `extendCustomInputConversionPassPipeline()`: Called to extend a pass pipeline
   with conversion passes for a given conversion type.
 * `populateCustomInputConversionTypes()`: Called to get a list of all
