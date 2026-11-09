@@ -354,8 +354,8 @@ iree_check_single_backend_test_suite(
     name = "check_vulkan-spirv-bda_vulkan",
     srcs = [
         "add.mlir",
-        "scatter_dynamic.mlir",
         "async_slice.mlir",
+        "scatter_dynamic.mlir",
     ],
     compiler_flags = [
         "--iree-input-demote-f64-to-f32",
