@@ -818,7 +818,7 @@ static inline double vm_cast_ui64f64(uint64_t operand) {
   return (double)(uint64_t)operand;
 }
 static inline int64_t vm_cast_f64si64(double operand) {
-  return (int64_t)lround(operand);
+  return (int64_t)llround(operand);
 }
 static inline int64_t vm_cast_f64ui64(double operand) {
   return (uint64_t)llround(operand);

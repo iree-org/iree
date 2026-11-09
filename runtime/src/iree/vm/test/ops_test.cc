@@ -61,4 +61,13 @@ TEST(VMOpsTest, Float64Comparisons) {
   CheckFloatComparisons(compare);
 }
 
+TEST(VMOpsTest, Float64ToSignedInt64) {
+  // A long result cannot represent these values on LLP64 and Wasm32 targets.
+  constexpr int64_t wideValue = INT64_C(1) << 40;
+  EXPECT_EQ(vm_cast_f64si64(static_cast<double>(wideValue)), wideValue);
+  EXPECT_EQ(vm_cast_f64si64(-static_cast<double>(wideValue)), -wideValue);
+  EXPECT_EQ(vm_cast_f64si64(1.5), INT64_C(2));
+  EXPECT_EQ(vm_cast_f64si64(-1.5), INT64_C(-2));
+}
+
 }  // namespace
