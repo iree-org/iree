@@ -563,9 +563,11 @@ def _check_tensor_bounds(value, bound, *, minimum):
         condition = ~(scalar < bound) if minimum else ~(scalar > bound)
     assert_condition(
         condition,
-        "quant_min out of bounds for dtype"
-        if minimum
-        else "quant_max out of bounds for dtype",
+        (
+            "quant_min out of bounds for dtype"
+            if minimum
+            else "quant_max out of bounds for dtype"
+        ),
         requires_f64=floating,
     )
 

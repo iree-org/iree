@@ -888,7 +888,8 @@ class QuantizationIntegrationTest(unittest.TestCase):
         np.testing.assert_array_equal(actual, np.array([0.0, 0.5], np.float32))
 
     def test_builtin_reservation_stays_lazy(self):
-        source = textwrap.dedent("""
+        source = textwrap.dedent(
+            """
             import sys
             import torch
             import iree_torchax
@@ -902,7 +903,8 @@ class QuantizationIntegrationTest(unittest.TestCase):
             else:
                 raise AssertionError("built-in quantization key was not reserved")
             assert "torchax" not in sys.modules and "jax" not in sys.modules
-        """)
+        """
+        )
         subprocess.run([sys.executable, "-c", source], check=True)
 
     def test_pt2e_static_configuration_guards(self):
@@ -1231,7 +1233,8 @@ class PT2ERuntimeValidationTest(unittest.TestCase):
             jax.jit(outer).lower(jax.numpy.ones(2))
 
     def test_native_jit_validation(self):
-        source = textwrap.dedent("""
+        source = textwrap.dedent(
+            """
             import jax
             import jax.numpy as jnp
             import torch, torchax
@@ -1249,7 +1252,8 @@ class PT2ERuntimeValidationTest(unittest.TestCase):
                 assert "scale must be nonzero" in str(error), str(error)
             else:
                 raise AssertionError("native JAX lost the runtime check")
-        """)
+        """
+        )
         subprocess.run(
             [sys.executable, "-c", source], check=True, capture_output=True, text=True
         )
