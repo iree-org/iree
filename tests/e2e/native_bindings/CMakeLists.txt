@@ -276,6 +276,8 @@ if(IREE_BUILD_TESTS AND IREE_EXPERIMENTAL_COMPILER_DYNAMIC_PLUGINS AND
   )
 endif()
 
+if(IREE_INPUT_STABLEHLO OR IREE_HOST_BIN_DIR)
+
 iree_bytecode_module(
   NAME
     host_streaming_module
@@ -352,5 +354,7 @@ iree_native_test(
   SRC
     ::effect_after_transfer_test
 )
+
+endif()
 
 ### BAZEL_TO_CMAKE_PRESERVES_ALL_CONTENT_BELOW_THIS_LINE ###

@@ -94,6 +94,7 @@ iree_cc_library(
     MLIRArithTransforms
     MLIRArithUtils
     MLIRBufferizationDialect
+    MLIRComplexDialect
     MLIRComplexToSPIRV
     MLIRComplexToStandard
     MLIRControlFlowToSPIRV
