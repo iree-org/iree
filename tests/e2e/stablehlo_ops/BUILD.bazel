@@ -786,6 +786,15 @@ iree_check_single_backend_test_suite(
 )
 
 iree_check_single_backend_test_suite(
+    name = "check_llvm-cpu_local-task_dot_algorithm_f8",
+    srcs = ["dot_algorithm_f8.mlir"],
+    compiler_flags = ["--iree-llvmcpu-target-cpu=generic"],
+    driver = "local-task",
+    tags = ["nowasm"],
+    target_backend = "llvm-cpu",
+)
+
+iree_check_single_backend_test_suite(
     name = "check_rocm_hip_stream_dot_algorithm_f8",
     srcs = ["dot_algorithm_f8.mlir"],
     compiler_flags = ["--iree-llvmgpu-enable-small-float-emulation"],
@@ -805,7 +814,6 @@ iree_check_test_suite(
         "--iree-stream-emulate-memset",
     ],
     target_backends_and_drivers = [
-        ("llvm-cpu", "local-task"),
         ("vmvx", "local-task"),
         ("vulkan-spirv", "vulkan"),
         ("metal-spirv", "metal"),

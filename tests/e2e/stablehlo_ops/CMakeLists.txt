@@ -1085,6 +1085,21 @@ iree_check_single_backend_test_suite(
 
 iree_check_single_backend_test_suite(
   NAME
+    check_llvm-cpu_local-task_dot_algorithm_f8
+  SRCS
+    "dot_algorithm_f8.mlir"
+  TARGET_BACKEND
+    "llvm-cpu"
+  DRIVER
+    "local-task"
+  COMPILER_FLAGS
+    "--iree-llvmcpu-target-cpu=generic"
+  LABELS
+    "nowasm"
+)
+
+iree_check_single_backend_test_suite(
+  NAME
     check_rocm_hip_stream_dot_algorithm_f8
   SRCS
     "dot_algorithm_f8.mlir"
@@ -1104,14 +1119,12 @@ iree_check_test_suite(
   SRCS
     "dot_algorithm_f8.mlir"
   TARGET_BACKENDS
-    "llvm-cpu"
     "vmvx"
     "vulkan-spirv"
     "metal-spirv"
     "cuda"
     "rocm"
   DRIVERS
-    "local-task"
     "local-task"
     "vulkan"
     "metal"
