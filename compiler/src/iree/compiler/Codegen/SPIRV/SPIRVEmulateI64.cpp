@@ -19,6 +19,7 @@
 #include "iree/compiler/Dialect/HAL/IR/HALDialect.h"
 #include "iree/compiler/Dialect/HAL/IR/HALOps.h"
 #include "iree/compiler/Dialect/Util/IR/UtilDialect.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/FormatVariadic.h"
@@ -162,22 +163,34 @@ struct ConvertConstantTensorExtract final
                                          "expected an emulated integer type");
     }
     Type wordType = resultType.getElementType();
-    unsigned wordWidth = wordType.getIntOrFloatBitWidth();
-    auto lowAttr =
-        constant.mapValues(wordType, [wordWidth](const APInt &value) {
-          return value.trunc(wordWidth);
+    unsigned wordWidthInBits = wordType.getIntOrFloatBitWidth();
+    bool fitsSignedWord = llvm::all_of(
+        constant.getValues<APInt>(), [wordWidthInBits](const APInt &value) {
+          return value.isSignedIntN(wordWidthInBits);
         });
-    auto highAttr =
-        constant.mapValues(wordType, [wordWidth](const APInt &value) {
-          return value.lshr(wordWidth).trunc(wordWidth);
+    auto lowAttr =
+        constant.mapValues(wordType, [wordWidthInBits](const APInt &value) {
+          return value.trunc(wordWidthInBits);
         });
     Location loc = op.getLoc();
     Value lowTensor = arith::ConstantOp::create(rewriter, loc, lowAttr);
-    Value highTensor = arith::ConstantOp::create(rewriter, loc, highAttr);
     Value low = tensor::ExtractOp::create(rewriter, loc, lowTensor,
                                           adaptor.getIndices());
-    Value high = tensor::ExtractOp::create(rewriter, loc, highTensor,
-                                           adaptor.getIndices());
+    Value high;
+    if (fitsSignedWord) {
+      // A signed word needs only one table read; its high word is the sign.
+      Value shift = arith::ConstantIntOp::create(
+          rewriter, loc, wordWidthInBits - 1, wordWidthInBits);
+      high = arith::ShRSIOp::create(rewriter, loc, low, shift);
+    } else {
+      auto highAttr =
+          constant.mapValues(wordType, [wordWidthInBits](const APInt &value) {
+            return value.lshr(wordWidthInBits).trunc(wordWidthInBits);
+          });
+      Value highTensor = arith::ConstantOp::create(rewriter, loc, highAttr);
+      high = tensor::ExtractOp::create(rewriter, loc, highTensor,
+                                       adaptor.getIndices());
+    }
     rewriter.replaceOpWithNewOp<vector::FromElementsOp>(op, resultType,
                                                         ValueRange{low, high});
     return success();

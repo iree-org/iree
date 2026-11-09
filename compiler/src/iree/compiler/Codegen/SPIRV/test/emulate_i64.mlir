@@ -468,3 +468,37 @@ func.func @shift_left_index() attributes {hal.executable.target = #executable_ta
 }
 // CHECK-LABEL: func.func @shift_left_index
 //       CHECK:   arith.shli %{{.+}}, %{{.+}} : index
+
+// -----
+
+#pipeline_layout = #hal.pipeline.layout<bindings = [#hal.pipeline.binding<storage_buffer>]>
+#executable_target_vulkan_spirv_fb = #hal.executable.target<"vulkan-spirv", "vulkan-spirv-fb", {
+  iree_codegen.target_info = #iree_gpu.target<arch = "", features = "spirv:v1.6,cap:Shader", wgp = <
+    compute = fp32|int32, storage = b32, subgroup = none,
+    subgroup_size_choices = [32], max_workgroup_sizes = [1024, 1024, 1024],
+    max_thread_count_per_workgroup = 1024, max_workgroup_memory_bytes = 65536,
+    max_workgroup_counts = [65535, 65535, 65535]>>
+}>
+
+func.func @signed_i32_constant_table(%row: index, %column: index) attributes {hal.executable.target = #executable_target_vulkan_spirv_fb} {
+  %zero = arith.constant 0 : index
+  %table = arith.constant dense<[[-2147483648, 2147483647], [-7, 9]]> : tensor<2x2xi64>
+  %value = tensor.extract %table[%row, %column] : tensor<2x2xi64>
+  %out = hal.interface.binding.subspan layout(#pipeline_layout) binding(0) : memref<1xi64, #spirv.storage_class<StorageBuffer>>
+  memref.store %value, %out[%zero] : memref<1xi64, #spirv.storage_class<StorageBuffer>>
+  return
+}
+
+// Keep the original single table read for signed-i32 values, including both
+// endpoints. The upper word must sign-extend the value selected by the indices.
+// CHECK-LABEL: func.func @signed_i32_constant_table(
+// CHECK-SAME: %[[ROW:[a-zA-Z0-9_]+]]: index, %[[COL:[a-zA-Z0-9_]+]]: index
+// CHECK-DAG: %[[SHIFT:.+]] = arith.constant 31 : i32
+// CHECK-DAG: %[[TABLE:.+]] = arith.constant dense<{{\[\[-2147483648, 2147483647\], \[-7, 9\]\]}}> : tensor<2x2xi32>
+// CHECK: %[[LOW:.+]] = tensor.extract %[[TABLE]][%[[ROW]], %[[COL]]] : tensor<2x2xi32>
+// CHECK: %[[HIGH:.+]] = arith.shrsi %[[LOW]], %[[SHIFT]] : i32
+// CHECK: %[[WORDS:.+]] = vector.from_elements %[[LOW]], %[[HIGH]] : vector<2xi32>
+// CHECK-NOT: tensor.extract
+// CHECK: memref.store %[[WORDS]], %{{.+}}[%{{.+}}] : memref<1xvector<2xi32>, #spirv.storage_class<StorageBuffer>>
+// CHECK-NOT: tensor.extract
+// CHECK: return
