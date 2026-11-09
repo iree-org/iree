@@ -314,6 +314,76 @@ iree_check_single_backend_test_suite(
 )
 
 iree_check_single_backend_test_suite(
+    name = "check_vmvx_local-task_index32_scatter_indices",
+    srcs = [
+        "gather.mlir",
+        "scatter.mlir",
+    ],
+    compiler_flags = [
+        "--iree-vm-target-index-bits=32",
+    ],
+    driver = "local-task",
+    target_backend = "vmvx",
+)
+
+iree_check_single_backend_test_suite(
+    name = "check_llvm-cpu_local-sync_select_and_scatter_general",
+    srcs = [
+        "select_and_scatter_general.mlir",
+        "select_and_scatter_general_f64_precision.mlir",
+    ],
+    compiler_flags = [
+        "--iree-llvmcpu-target-cpu=generic",
+        "--iree-input-demote-f64-to-f32=false",
+        "--iree-vm-target-extension-f64",
+        "--iree-vm-target-truncate-unsupported-floats=false",
+    ],
+    driver = "local-sync",
+    tags = ["nowasm"],
+    target_backend = "llvm-cpu",
+)
+
+iree_check_single_backend_test_suite(
+    name = "check_vmvx_local-task_select_and_scatter_general",
+    srcs = [
+        "select_and_scatter_general.mlir",
+        "select_and_scatter_general_f64_precision.mlir",
+    ],
+    compiler_flags = [
+        "--iree-vm-target-index-bits=32",
+        "--iree-input-demote-f64-to-f32=false",
+        "--iree-vm-target-extension-f64",
+        "--iree-vm-target-truncate-unsupported-floats=false",
+    ],
+    driver = "local-task",
+    target_backend = "vmvx",
+)
+
+iree_check_single_backend_test_suite(
+    name = "check_vmvx_local-sync_select_and_scatter_general",
+    srcs = [
+        "select_and_scatter_general.mlir",
+        "select_and_scatter_general_f64_precision.mlir",
+    ],
+    compiler_flags = [
+        "--iree-vm-target-index-bits=32",
+        "--iree-input-demote-f64-to-f32=false",
+        "--iree-vm-target-extension-f64",
+        "--iree-vm-target-truncate-unsupported-floats=false",
+    ],
+    driver = "local-sync",
+    target_backend = "vmvx",
+)
+
+iree_check_single_backend_test_suite(
+    name = "check_vmvx_local-task_index32_unsigned_start_indices",
+    srcs = ["unsigned_start_indices.mlir"],
+    compiler_flags = ["--iree-vm-target-index-bits=32"],
+    driver = "local-task",
+    target_backend = "vmvx",
+)
+
+iree_check_single_backend_test_suite(
     name = "check_vulkan-spirv_vulkan",
     srcs = enforce_glob(
         # keep sorted
@@ -645,6 +715,7 @@ iree_check_single_backend_test_suite(
         "--iree-input-demote-f64-to-f32=false",
     ],
     driver = "local-task",
+    tags = ["nowasm"],
     target_backend = "llvm-cpu",
 )
 

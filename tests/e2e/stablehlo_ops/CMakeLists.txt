@@ -370,6 +370,86 @@ iree_check_single_backend_test_suite(
 
 iree_check_single_backend_test_suite(
   NAME
+    check_vmvx_local-task_index32_scatter_indices
+  SRCS
+    "gather.mlir"
+    "scatter.mlir"
+  TARGET_BACKEND
+    "vmvx"
+  DRIVER
+    "local-task"
+  COMPILER_FLAGS
+    "--iree-vm-target-index-bits=32"
+)
+
+iree_check_single_backend_test_suite(
+  NAME
+    check_llvm-cpu_local-sync_select_and_scatter_general
+  SRCS
+    "select_and_scatter_general.mlir"
+    "select_and_scatter_general_f64_precision.mlir"
+  TARGET_BACKEND
+    "llvm-cpu"
+  DRIVER
+    "local-sync"
+  COMPILER_FLAGS
+    "--iree-llvmcpu-target-cpu=generic"
+    "--iree-input-demote-f64-to-f32=false"
+    "--iree-vm-target-extension-f64"
+    "--iree-vm-target-truncate-unsupported-floats=false"
+  LABELS
+    "nowasm"
+)
+
+iree_check_single_backend_test_suite(
+  NAME
+    check_vmvx_local-task_select_and_scatter_general
+  SRCS
+    "select_and_scatter_general.mlir"
+    "select_and_scatter_general_f64_precision.mlir"
+  TARGET_BACKEND
+    "vmvx"
+  DRIVER
+    "local-task"
+  COMPILER_FLAGS
+    "--iree-vm-target-index-bits=32"
+    "--iree-input-demote-f64-to-f32=false"
+    "--iree-vm-target-extension-f64"
+    "--iree-vm-target-truncate-unsupported-floats=false"
+)
+
+iree_check_single_backend_test_suite(
+  NAME
+    check_vmvx_local-sync_select_and_scatter_general
+  SRCS
+    "select_and_scatter_general.mlir"
+    "select_and_scatter_general_f64_precision.mlir"
+  TARGET_BACKEND
+    "vmvx"
+  DRIVER
+    "local-sync"
+  COMPILER_FLAGS
+    "--iree-vm-target-index-bits=32"
+    "--iree-input-demote-f64-to-f32=false"
+    "--iree-vm-target-extension-f64"
+    "--iree-vm-target-truncate-unsupported-floats=false"
+)
+
+iree_check_single_backend_test_suite(
+  NAME
+    check_vmvx_local-task_index32_unsigned_start_indices
+  SRCS
+    "unsigned_start_indices.mlir"
+  TARGET_BACKEND
+    "vmvx"
+  DRIVER
+    "local-task"
+  COMPILER_FLAGS
+    "--iree-vm-target-index-bits=32"
+)
+
+iree_check_single_backend_test_suite(
+  NAME
     check_vulkan-spirv_vulkan
   SRCS
     "abs.mlir"
@@ -926,6 +1006,8 @@ iree_check_single_backend_test_suite(
   COMPILER_FLAGS
     "--iree-llvmcpu-target-cpu=generic"
     "--iree-input-demote-f64-to-f32=false"
+  LABELS
+    "nowasm"
 )
 
 iree_check_single_backend_test_suite(
