@@ -21,6 +21,14 @@
 // RUN:   --expected_output="2x3xf32=2.25 0.0625 0.25 1 4 0.5625" | \
 // RUN: FileCheck %s --check-prefix=EXEC
 
+// RUN: iree-compile %s --iree-input-type=stablehlo --compile-to=input \
+// RUN:   --iree-hal-target-device=cpu=local[0] \
+// RUN:   --iree-hal-target-device=npu=local[1] \
+// RUN:   --iree-hal-target-backends=llvm-cpu | FileCheck %s --check-prefix=TARGETS
+
+// Explicit names retain their placements even when legacy backends are set.
+// TARGETS: module attributes {hal.device.targets = {cpu = #hal.device.alias<"local"[0]> : !hal.device, npu = #hal.device.alias<"local"[1]> : !hal.device}}
+
 // The three affinity forms over one decomposition whose retained helper is
 // shared with an unplaced call; a nested CPU child under an NPU parent.
 

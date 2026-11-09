@@ -97,7 +97,9 @@ void buildIREEPrecompileTransformPassPipeline(
     }
     // Placement in input conversion needs the effective device configuration;
     // the later assignment leaves an assigned module unchanged.
-    if (!halTargetOptions.legacyTargetBackends.empty()) {
+    // Explicit device specifications take precedence over legacy backends.
+    if (halTargetOptions.targetDevices.empty() &&
+        !halTargetOptions.legacyTargetBackends.empty()) {
       IREE::HAL::AssignLegacyTargetDevicesPassOptions assignOptions;
       assignOptions.targetRegistry = &targetRegistry;
       assignOptions.targetBackends.assign(
