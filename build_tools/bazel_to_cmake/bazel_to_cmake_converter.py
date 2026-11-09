@@ -672,6 +672,16 @@ class BuildFileFunctions(object):
             return
         self._convert_unimplemented_function("sh_binary", name)
 
+    def sh_test(self, name, **kwargs):
+        if self._should_skip_target(**kwargs):
+            return
+        self._convert_unimplemented_function("sh_test", name)
+
+    def iree_cc_test(self, name, **kwargs):
+        if self._should_skip_target(**kwargs):
+            return
+        self._convert_unimplemented_function("iree_cc_test", name)
+
     def wasm_cc_library(
         self,
         name,
@@ -981,6 +991,7 @@ class BuildFileFunctions(object):
         srcs=None,
         copts=None,
         defines=None,
+        linkopts=None,
         data=None,
         deps=None,
         timeout=None,
@@ -1006,6 +1017,7 @@ class BuildFileFunctions(object):
         srcs_block = self._convert_srcs_block(srcs)
         copts_block = self._convert_string_list_block("COPTS", copts, sort=False)
         defines_block = self._convert_string_list_block("DEFINES", defines)
+        linkopts_block = self._convert_string_list_block("LINKOPTS", linkopts)
         data_block = self._convert_target_list_block("DATA", data, omit_empty=True)
         deps_block, platform_deps_block = self._convert_platform_select_deps(name, deps)
         args_block = self._convert_string_list_block("ARGS", args)
@@ -1030,6 +1042,7 @@ class BuildFileFunctions(object):
             f"{srcs_block}"
             f"{copts_block}"
             f"{defines_block}"
+            f"{linkopts_block}"
             f"{data_block}"
             f"{deps_block}"
             f"{args_block}"
