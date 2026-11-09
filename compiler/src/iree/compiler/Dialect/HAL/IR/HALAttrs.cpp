@@ -1460,7 +1460,7 @@ DeviceOptimalAttr::joinAND(IREE::Stream::AffinityAttr other) const {
 bool DeviceOptimalAttr::isLegalToInline(Operation *inlineSite,
                                         Operation *inlinable) const {
   // Look up the affinity of the inlining target site and only allow inlining if
-  // the target affinity is compatible with all of the selected affinities.
+  // it matches exactly.
   auto targetAffinityAttr = IREE::Stream::AffinityAttr::lookup(inlineSite);
   return *this == targetAffinityAttr;
 }
