@@ -785,6 +785,17 @@ iree_check_single_backend_test_suite(
     target_backend = "vmvx",
 )
 
+iree_check_single_backend_test_suite(
+    name = "check_rocm_hip_stream_dot_algorithm_f8",
+    srcs = ["dot_algorithm_f8.mlir"],
+    compiler_flags = ["--iree-llvmgpu-enable-small-float-emulation"],
+    driver = "hip",
+    runner_args = [
+        "--hip_use_streams=true",
+    ],
+    target_backend = "rocm",
+)
+
 # FP8 algorithms retain their numerical contract on profiles without native FP8.
 iree_check_test_suite(
     name = "check_dot_algorithm_f8",

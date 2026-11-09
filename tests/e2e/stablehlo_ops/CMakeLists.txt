@@ -1083,6 +1083,21 @@ iree_check_single_backend_test_suite(
     "--iree-vm-target-truncate-unsupported-floats=false"
 )
 
+iree_check_single_backend_test_suite(
+  NAME
+    check_rocm_hip_stream_dot_algorithm_f8
+  SRCS
+    "dot_algorithm_f8.mlir"
+  TARGET_BACKEND
+    "rocm"
+  DRIVER
+    "hip"
+  COMPILER_FLAGS
+    "--iree-llvmgpu-enable-small-float-emulation"
+  RUNNER_ARGS
+    "--hip_use_streams=true"
+)
+
 iree_check_test_suite(
   NAME
     check_dot_algorithm_f8
