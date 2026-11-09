@@ -363,7 +363,8 @@ static bool hasLegalPrimitiveTypes(Operation *op,
 
 template <typename Base, typename Converter,
           bool preserveStorageRepresentations = false,
-          bool preserveQuantizationParameters = false>
+          bool preserveQuantizationParameters = false,
+          bool rewriteF64Materializations = false>
 struct ConvertTypesPass : Base {
   using Base::Base;
   void getDependentDialects(DialectRegistry &registry) const override {
@@ -466,7 +467,7 @@ struct ConvertTypesPass : Base {
       return this->signalPassFailure();
     }
 
-    if constexpr (preserveStorageRepresentations) {
+    if constexpr (rewriteF64Materializations) {
       RewritePatternSet bitcastPatterns(context);
       populateDemotedF64BitcastPatterns(bitcastPatterns);
       if (failed(applyPatternsGreedily(this->getOperation(),
@@ -552,7 +553,8 @@ struct PromoteBF16ToF32Converter
 class PromoteBF16ToF32Pass final
     : public ConvertTypesPass<
           impl::PromoteBF16ToF32PassBase<PromoteBF16ToF32Pass>,
-          PromoteBF16ToF32Converter> {};
+          PromoteBF16ToF32Converter,
+          /*preserveStorageRepresentations=*/true> {};
 } // namespace
 
 namespace {
@@ -565,7 +567,8 @@ class DemoteF64ToF32Pass final
     : public ConvertTypesPass<impl::DemoteF64ToF32PassBase<DemoteF64ToF32Pass>,
                               DemoteF64ToF32Converter,
                               /*preserveStorageRepresentations=*/true,
-                              /*preserveQuantizationParameters=*/true> {};
+                              /*preserveQuantizationParameters=*/true,
+                              /*rewriteF64Materializations=*/true> {};
 } // namespace
 
 } // namespace mlir::iree_compiler::InputConversion
