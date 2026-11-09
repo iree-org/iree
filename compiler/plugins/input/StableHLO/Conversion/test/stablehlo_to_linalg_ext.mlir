@@ -1895,3 +1895,24 @@ func.func @fft_two_axes_uses_operand_extents(%input: tensor<2x4x8xcomplex<f32>>)
   } : (tensor<2x4x8xcomplex<f32>>) -> tensor<2x4x8xcomplex<f32>>
   return %result : tensor<2x4x8xcomplex<f32>>
 }
+
+// -----
+
+
+// LinalgExt scatter writes whole windows, so a window narrower than the operand
+// takes the general lowering.
+// CHECK-LABEL: func.func @scatter_narrow_window
+// CHECK-NOT:     iree_linalg_ext.scatter
+// CHECK:         iree_linalg_ext.general_scatter
+// CHECK-SAME:      update_window_dims = [1]
+// CHECK-SAME:      ins(%{{.+}} : tensor<3x2xf32>)
+func.func @scatter_narrow_window(%input: tensor<5x4xf32>, %indices: tensor<3x1xi32>, %updates: tensor<3x2xf32>) -> tensor<5x4xf32> {
+  %0 = "stablehlo.scatter"(%input, %indices, %updates) ({
+    ^bb0(%arg0: tensor<f32>, %arg1: tensor<f32>):
+      stablehlo.return %arg1 : tensor<f32>
+  }) {
+    scatter_dimension_numbers = #stablehlo.scatter<update_window_dims = [1], inserted_window_dims = [0], scatter_dims_to_operand_dims = [0], index_vector_dim = 1>,
+    indices_are_sorted = true, unique_indices = true
+  } : (tensor<5x4xf32>, tensor<3x1xi32>, tensor<3x2xf32>) -> tensor<5x4xf32>
+  return %0 : tensor<5x4xf32>
+}

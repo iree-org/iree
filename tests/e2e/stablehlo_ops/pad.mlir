@@ -20,3 +20,12 @@ func.func @pad_no_op() {
   check.expect_eq(%res, %input) : tensor<2x3xi32>
   return
 }
+
+func.func @pad_dynamic_result() {
+  %input = util.unfoldable_constant dense<[1, 2, 3, 4]> : tensor<4xi32>
+  %value = arith.constant dense<9> : tensor<i32>
+  %padded = stablehlo.pad %input, %value, low = [1], high = [1], interior = [0] : (tensor<4xi32>, tensor<i32>) -> tensor<?xi32>
+  %result = tensor.cast %padded : tensor<?xi32> to tensor<6xi32>
+  check.expect_eq_const(%result, dense<[9, 1, 2, 3, 4, 9]> : tensor<6xi32>) : tensor<6xi32>
+  return
+}
