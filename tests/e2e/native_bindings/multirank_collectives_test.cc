@@ -521,6 +521,31 @@ bool OutsideEveryGroup(Harness& harness) {
   return ok;
 }
 
+bool QuantizedReductions(Harness& harness) {
+  const std::array<std::vector<int32_t>, kRankCount> inputs = {{
+      {1, -2, 3, -4, 5, -6},
+      {-10, 20, -30, 40, -50, 60},
+  }};
+  std::array<std::vector<std::vector<int32_t>>, kRankCount> outputs;
+  bool ok = RunBoth(harness, "multirank.run_quantized", inputs, 3, &outputs);
+  std::vector<int32_t> sum(6);
+  for (size_t i = 0; i < sum.size(); ++i) {
+    sum[i] = inputs[0][i] + inputs[1][i];
+  }
+  const std::vector<int32_t> zeros(6, 0);
+  for (int r = 0; ok && r < kRankCount; ++r) {
+    const std::vector<std::vector<int32_t>> expected = {
+        sum, r == 1 ? inputs[0] : zeros, r == 1 ? inputs[1] : zeros};
+    for (size_t i = 0; i < expected.size(); ++i) {
+      if (outputs[r][i] == expected[i]) continue;
+      ok = false;
+      Print(("output " + std::to_string(i)).c_str(), r, outputs[r][i]);
+    }
+  }
+  std::printf("QuantizedReductions %s\n", ok ? "PASS" : "FAIL");
+  return ok;
+}
+
 bool CheckedReducers(Harness& harness) {
   const std::array<std::vector<int32_t>, kRankCount> inputs = {{
       {1, 2, 3, 4, 5, 6},
@@ -1412,10 +1437,10 @@ int main() {
     ok = harness.Create() && TwoRankAllGatherAndSum(harness) &&
          DynamicSubtractAllReduce(harness) &&
          DynamicShapeCollectives(harness) && TypedCollectives(harness) &&
-         RootedCollectives(harness) && GlobalIdReduce(harness) &&
-         SharedWorkerAsyncProgress(harness) && DeviceSendRecvTokens(harness) &&
-         EmptyTransfer(harness) && CheckedReducers(harness) &&
-         CooperativeSplitOnOneLoop(harness) &&
+         RootedCollectives(harness) && QuantizedReductions(harness) &&
+         GlobalIdReduce(harness) && SharedWorkerAsyncProgress(harness) &&
+         DeviceSendRecvTokens(harness) && EmptyTransfer(harness) &&
+         CheckedReducers(harness) && CooperativeSplitOnOneLoop(harness) &&
          SynchronousModuleSplitsInline(harness);
     harness.Destroy();
   }

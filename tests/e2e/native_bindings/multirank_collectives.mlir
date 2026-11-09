@@ -141,6 +141,29 @@ module @multirank attributes {mhlo.num_replicas = 2 : i32, mhlo.num_partitions =
     return %b, %r, %d#0, %d1, %rd : tensor<2x3xi32>, tensor<2x3xi32>, tensor<2x3xi32>, tensor<2x3xi32>, tensor<2x3xi32>
   }
 
+  // Quantized reductions requantize each pairwise step. Rank 0 receives nothing
+  // from the permute or the broadcast, so it holds the zero point, which
+  // dequantizes to 0.
+  func.func @run_quantized(%x: tensor<2x3xi32>) -> (tensor<2x3xi32>, tensor<2x3xi32>, tensor<2x3xi32>) {
+    %f = stablehlo.convert %x : (tensor<2x3xi32>) -> tensor<2x3xf32>
+    %q = stablehlo.uniform_quantize %f : (tensor<2x3xf32>) -> tensor<2x3x!quant.uniform<i8:f32, 1.0:17>>
+    %sum = "stablehlo.all_reduce"(%q) ({
+    ^bb0(%a: tensor<!quant.uniform<i8:f32, 1.0:17>>, %b: tensor<!quant.uniform<i8:f32, 1.0:17>>):
+      %s = stablehlo.add %a, %b : tensor<!quant.uniform<i8:f32, 1.0:17>>
+      stablehlo.return %s : tensor<!quant.uniform<i8:f32, 1.0:17>>
+    }) {replica_groups = dense<[[0, 1]]> : tensor<1x2xi64>} : (tensor<2x3x!quant.uniform<i8:f32, 1.0:17>>) -> tensor<2x3x!quant.uniform<i8:f32, 1.0:17>>
+    %sum_f = stablehlo.uniform_dequantize %sum : (tensor<2x3x!quant.uniform<i8:f32, 1.0:17>>) -> tensor<2x3xf32>
+    %sum_i = stablehlo.convert %sum_f : (tensor<2x3xf32>) -> tensor<2x3xi32>
+    %u = stablehlo.uniform_quantize %f : (tensor<2x3xf32>) -> tensor<2x3x!quant.uniform<u8:f32, 1.0:100>>
+    %moved = "stablehlo.collective_permute"(%u) {source_target_pairs = dense<[[0, 1]]> : tensor<1x2xi64>} : (tensor<2x3x!quant.uniform<u8:f32, 1.0:100>>) -> tensor<2x3x!quant.uniform<u8:f32, 1.0:100>>
+    %b = stablehlo.uniform_quantize %f : (tensor<2x3xf32>) -> tensor<2x3x!quant.uniform<i8:f32, 1.0:-5>>
+    %sent = "stablehlo.collective_broadcast"(%b) {replica_groups = dense<[[1]]> : tensor<1x1xi64>} : (tensor<2x3x!quant.uniform<i8:f32, 1.0:-5>>) -> tensor<2x3x!quant.uniform<i8:f32, 1.0:-5>>
+    %moved_f = stablehlo.uniform_dequantize %moved : (tensor<2x3x!quant.uniform<u8:f32, 1.0:100>>) -> tensor<2x3xf32>
+    %sent_f = stablehlo.uniform_dequantize %sent : (tensor<2x3x!quant.uniform<i8:f32, 1.0:-5>>) -> tensor<2x3xf32>
+    %moved_i = stablehlo.convert %moved_f : (tensor<2x3xf32>) -> tensor<2x3xi32>
+    %sent_i = stablehlo.convert %sent_f : (tensor<2x3xf32>) -> tensor<2x3xi32>
+    return %sum_i, %moved_i, %sent_i : tensor<2x3xi32>, tensor<2x3xi32>, tensor<2x3xi32>
+  }
   func.func @run_global_reduce(%x: tensor<2x3xi32>) -> tensor<2x3xi32> {
     %r = "stablehlo.collective_reduce"(%x) ({
     ^bb0(%a: tensor<i32>, %b: tensor<i32>):
