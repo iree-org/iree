@@ -1012,6 +1012,97 @@ struct FPToIntegerOpConversion final : OpConversionPattern<SourceOp> {
 using FPToSIOpConversion = FPToIntegerOpConversion<arith::FPToSIOp, false>;
 using FPToUIOpConversion = FPToIntegerOpConversion<arith::FPToUIOp, true>;
 
+template <typename RemOp, typename AbsOp, typename NegOp, typename AddOp,
+          typename CmpLTOp, typename CmpNZOp, typename SelectOp,
+          typename ZeroOp>
+static Value buildTruncatingRemainder(Location loc, Value lhs, Value rhs,
+                                      ConversionPatternRewriter &rewriter) {
+  Type type = lhs.getType();
+  Type i32Type = rewriter.getI32Type();
+  auto remainder = RemOp::create(rewriter, loc, type, lhs, rhs);
+  auto zero = ZeroOp::create(rewriter, loc);
+  auto lhsNegative = CmpLTOp::create(rewriter, loc, i32Type, lhs, zero);
+  auto remainderNegative =
+      CmpLTOp::create(rewriter, loc, i32Type, remainder, zero);
+  auto differentSigns = IREE::VM::XorI32Op::create(
+      rewriter, loc, i32Type, lhsNegative, remainderNegative);
+  auto nonzero = CmpNZOp::create(rewriter, loc, i32Type, remainder);
+  auto adjust = IREE::VM::AndI32Op::create(rewriter, loc, i32Type,
+                                           differentSigns, nonzero);
+  auto magnitude = AbsOp::create(rewriter, loc, type, rhs);
+  auto negativeMagnitude = NegOp::create(rewriter, loc, type, magnitude);
+  auto signedDivisor = SelectOp::create(rewriter, loc, type, lhsNegative,
+                                        negativeMagnitude, magnitude);
+  auto adjusted = AddOp::create(rewriter, loc, type, remainder, signedDivisor);
+  return SelectOp::create(rewriter, loc, type, adjust, adjusted, remainder);
+}
+
+struct RemFOpConversion final : OpConversionPattern<arith::RemFOp> {
+  using Base::Base;
+  LogicalResult
+  matchAndRewrite(arith::RemFOp srcOp, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    Type type = adaptor.getLhs().getType();
+    if (!type.isF32() && !type.isF64()) {
+      return rewriter.notifyMatchFailure(srcOp, "unsupported type");
+    }
+    // Correct the sign of IEEE remainder to obtain truncating remainder.
+    Value result;
+    if (type.isF32()) {
+      result = buildTruncatingRemainder<
+          IREE::VM::RemF32Op, IREE::VM::AbsF32Op, IREE::VM::NegF32Op,
+          IREE::VM::AddF32Op, IREE::VM::CmpLTF32OOp, IREE::VM::CmpNZF32OOp,
+          IREE::VM::SelectF32Op, IREE::VM::ConstF32ZeroOp>(
+          srcOp.getLoc(), adaptor.getLhs(), adaptor.getRhs(), rewriter);
+    } else {
+      result = buildTruncatingRemainder<
+          IREE::VM::RemF64Op, IREE::VM::AbsF64Op, IREE::VM::NegF64Op,
+          IREE::VM::AddF64Op, IREE::VM::CmpLTF64OOp, IREE::VM::CmpNZF64OOp,
+          IREE::VM::SelectF64Op, IREE::VM::ConstF64ZeroOp>(
+          srcOp.getLoc(), adaptor.getLhs(), adaptor.getRhs(), rewriter);
+    }
+    rewriter.replaceOp(srcOp, result);
+    return success();
+  }
+};
+
+// vm.max/vm.min return the left operand on NaN; maxnumf/minnumf want the other.
+template <typename MinMaxOp, typename CmpNaNOp, typename SelectOp>
+static Value buildNumericMinMax(Location loc, Value lhs, Value rhs,
+                                ConversionPatternRewriter &rewriter) {
+  Type type = lhs.getType();
+  Type i32Type = rewriter.getI32Type();
+  Value result = MinMaxOp::create(rewriter, loc, type, lhs, rhs);
+  Value rhsNaN = CmpNaNOp::create(rewriter, loc, i32Type, rhs);
+  result = SelectOp::create(rewriter, loc, type, rhsNaN, lhs, result);
+  Value lhsNaN = CmpNaNOp::create(rewriter, loc, i32Type, lhs);
+  return SelectOp::create(rewriter, loc, type, lhsNaN, rhs, result);
+}
+
+template <typename SrcOpTy, typename Dst32OpTy, typename Dst64OpTy>
+struct NumericMinMaxOpConversion final : OpConversionPattern<SrcOpTy> {
+  using OpConversionPattern<SrcOpTy>::OpConversionPattern;
+  LogicalResult
+  matchAndRewrite(SrcOpTy srcOp, typename SrcOpTy::Adaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    Type type = adaptor.getLhs().getType();
+    Value result;
+    if (type.isF32()) {
+      result = buildNumericMinMax<Dst32OpTy, IREE::VM::CmpNaNF32Op,
+                                  IREE::VM::SelectF32Op>(
+          srcOp.getLoc(), adaptor.getLhs(), adaptor.getRhs(), rewriter);
+    } else if (type.isF64()) {
+      result = buildNumericMinMax<Dst64OpTy, IREE::VM::CmpNaNF64Op,
+                                  IREE::VM::SelectF64Op>(
+          srcOp.getLoc(), adaptor.getLhs(), adaptor.getRhs(), rewriter);
+    } else {
+      return rewriter.notifyMatchFailure(srcOp, "unsupported type");
+    }
+    rewriter.replaceOp(srcOp, result);
+    return success();
+  }
+};
+
 struct BitcastOpConversion : OpConversionPattern<arith::BitcastOp> {
   using Base::Base;
   LogicalResult
@@ -1150,14 +1241,17 @@ void populateArithToVMPatterns(MLIRContext *context,
                                    IREE::VM::MulF64Op>,
       UnaryArithmeticOpConversion<arith::NegFOp, IREE::VM::NegF32Op,
                                   IREE::VM::NegF64Op>,
-      BinaryArithmeticOpConversion<arith::RemFOp, IREE::VM::RemF32Op,
-                                   IREE::VM::RemF64Op>,
+      RemFOpConversion,
       BinaryArithmeticOpConversion<arith::SubFOp, IREE::VM::SubF32Op,
                                    IREE::VM::SubF64Op>,
       BinaryArithmeticOpConversion<arith::MinimumFOp, IREE::VM::MinF32Op,
                                    IREE::VM::MinF64Op>,
       BinaryArithmeticOpConversion<arith::MaximumFOp, IREE::VM::MaxF32Op,
-                                   IREE::VM::MaxF64Op>>(typeConverter, context);
+                                   IREE::VM::MaxF64Op>,
+      NumericMinMaxOpConversion<arith::MinNumFOp, IREE::VM::MinF32Op,
+                                IREE::VM::MinF64Op>,
+      NumericMinMaxOpConversion<arith::MaxNumFOp, IREE::VM::MaxF32Op,
+                                IREE::VM::MaxF64Op>>(typeConverter, context);
 
   // Floating-point conversion ops.
   patterns.insert<SIToFPOpConversion, UIToFPOpConversion, FPToSIOpConversion,

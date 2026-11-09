@@ -215,3 +215,40 @@ func.func @mixed_f8(%lhs: tensor<2x3xf8E4M3FN>, %rhs: tensor<3x4xf8E5M2>) -> ten
       : (tensor<2x3xf8E4M3FN>, tensor<3x4xf8E5M2>) -> tensor<2x4xf32>
   return %result : tensor<2x4xf32>
 }
+
+// -----
+
+// BF16_X3 splits each f32 operand into two BF16-rounded components and sums
+// c0*c1, c1*c0 and c0*c0 in that order. Cross products take the leading
+// component with non-finite elements zeroed.
+// LOWER-LABEL: func.func @dot_general_bf16_x3_algorithm
+// LOWER-COUNT-3: linalg.matmul
+// LOWER-NOT: stablehlo.
+// LOWER: return
+// PREP-LABEL: @dot_general_bf16_x3_algorithm
+// PREP-SAME: (%[[LHS:.+]]: tensor<2x3xf32>, %[[RHS:.+]]: tensor<3x4xf32>)
+// PREP-DAG: %[[LHS_HI:.+]] = stablehlo.reduce_precision %[[LHS]], format = e8m7 : tensor<2x3xf32>
+// PREP-DAG: %[[LHS_BITS:.+]] = stablehlo.bitcast_convert %[[LHS_HI]]
+// PREP-DAG: %[[LHS_EXP:.+]] = stablehlo.and %[[LHS_BITS]], %{{.+}}
+// PREP-DAG: %[[LHS_FINITE:.+]] = stablehlo.compare NE, %[[LHS_EXP]], %{{.+}}
+// PREP-DAG: %[[LHS_HI_FINITE:.+]] = stablehlo.select %[[LHS_FINITE]], %[[LHS_HI]], %{{.+}}
+// PREP-DAG: %[[LHS_REST:.+]] = stablehlo.subtract %[[LHS]], %[[LHS_HI]]
+// PREP-DAG: %[[LHS_LO_IN:.+]] = stablehlo.select %[[LHS_FINITE]], %[[LHS_REST]], %{{.+}}
+// PREP-DAG: %[[LHS_LO:.+]] = stablehlo.reduce_precision %[[LHS_LO_IN]], format = e8m7 : tensor<2x3xf32>
+// PREP-DAG: %[[RHS_HI:.+]] = stablehlo.reduce_precision %[[RHS]], format = e8m7 : tensor<3x4xf32>
+// PREP-DAG: %[[RHS_BITS:.+]] = stablehlo.bitcast_convert %[[RHS_HI]]
+// PREP-DAG: %[[RHS_EXP:.+]] = stablehlo.and %[[RHS_BITS]], %{{.+}}
+// PREP-DAG: %[[RHS_FINITE:.+]] = stablehlo.compare NE, %[[RHS_EXP]], %{{.+}}
+// PREP-DAG: %[[RHS_HI_FINITE:.+]] = stablehlo.select %[[RHS_FINITE]], %[[RHS_HI]], %{{.+}}
+// PREP-DAG: %[[RHS_LO:.+]] = stablehlo.reduce_precision %{{.+}}, format = e8m7 : tensor<3x4xf32>
+// PREP: %[[HI_LO:.+]] = stablehlo.dot %[[LHS_HI_FINITE]], %[[RHS_LO]]
+// PREP: %[[LO_HI:.+]] = stablehlo.dot %[[LHS_LO]], %[[RHS_HI_FINITE]]
+// PREP: %[[SMALL:.+]] = stablehlo.add %[[HI_LO]], %[[LO_HI]]
+// PREP: %[[HI_HI:.+]] = stablehlo.dot %[[LHS_HI]], %[[RHS_HI]]
+// PREP: %[[SUM:.+]] = stablehlo.add %[[SMALL]], %[[HI_HI]]
+// PREP: return %[[SUM]]
+// PREP-NOT: algorithm
+func.func @dot_general_bf16_x3_algorithm(%arg0: tensor<2x3xf32>, %arg1: tensor<3x4xf32>) -> tensor<2x4xf32> {
+  %0 = stablehlo.dot_general %arg0, %arg1, contracting_dims = [1] x [0], precision = [DEFAULT, DEFAULT], algorithm = <lhs_precision_type = bf16, rhs_precision_type = bf16, accumulation_type = f32, lhs_component_count = 1, rhs_component_count = 1, num_primitive_operations = 3, allow_imprecise_accumulation = false> : (tensor<2x3xf32>, tensor<3x4xf32>) -> tensor<2x4xf32>
+  return %0 : tensor<2x4xf32>
+}

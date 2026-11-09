@@ -429,3 +429,28 @@ func.func private @narrow_tie_caller(%f: !stablehlo.future<tensor<2xf32>>, %x: t
   %r = "func.call"(%f, %x) <{callee = @narrow_tie_callee}> {iree.abi.tied_operands = [1 : i2]} : (!stablehlo.future<tensor<2xf32>>, tensor<3xf32>) -> tensor<3xf32>
   return %r : tensor<3xf32>
 }
+
+// -----
+
+// Completion threading appends a token to a call before future expansion.
+// Existing slot metadata and ties must survive both signature changes.
+// CHECK-LABEL: func.func private @effectful_future_callee
+// CHECK-SAME: tensor<3x5xf32> {iree.abi.output = 2 : index}
+// CHECK-SAME: tensor<3x5xf32> {iree.abi.tied = 2 : i64}, !hal.fence)
+func.func private @effectful_future_callee(%f: !stablehlo.future<tensor<2x4xf32>>, %x: tensor<3x5xf32> {iree.abi.output = 1 : index}) -> (!stablehlo.future<tensor<2x4xf32>>, tensor<3x5xf32> {iree.abi.tied = 1 : i64}) {
+  %t = stablehlo.create_token : !stablehlo.token
+  %done = "stablehlo.outfeed"(%x, %t) {outfeed_config = ""} : (tensor<3x5xf32>, !stablehlo.token) -> !stablehlo.token
+  return %f, %x : !stablehlo.future<tensor<2x4xf32>>, tensor<3x5xf32>
+}
+// CHECK-LABEL: func.func private @effectful_future_caller
+// CHECK: call @effectful_future_callee
+// CHECK-SAME: <arg_attrs = [{}, {}, {iree.abi.output = 2 : index, test.keep = 1 : i32}, {}], res_attrs = [{}, {}, {iree.abi.tied = 2 : i64}, {}], no_inline>
+// CHECK-SAME: {iree.abi.tied_operands = [-1 : index, -1 : index, 2 : index, -1 : index], test.marker = "kept"}
+// UTIL-LABEL: util.func private @effectful_future_caller
+// UTIL-SAME: %[[EFFECT_X:[^:]+]]: tensor<3x5xf32>
+// UTIL: util.call @effectful_future_callee
+// UTIL-SAME: -> (tensor<2x4xf32>, !hal.fence, %[[EFFECT_X]], !hal.fence)
+func.func private @effectful_future_caller(%f: !stablehlo.future<tensor<2x4xf32>>, %x: tensor<3x5xf32>) -> tensor<3x5xf32> {
+  %r:2 = "func.call"(%f, %x) <{callee = @effectful_future_callee, no_inline, arg_attrs = [{}, {iree.abi.output = 1 : index, test.keep = 1 : i32}], res_attrs = [{}, {iree.abi.tied = 1 : i64}]}> {iree.abi.tied_operands = [-1 : index, 1 : index], test.marker = "kept"} : (!stablehlo.future<tensor<2x4xf32>>, tensor<3x5xf32>) -> (!stablehlo.future<tensor<2x4xf32>>, tensor<3x5xf32>)
+  return %r#1 : tensor<3x5xf32>
+}

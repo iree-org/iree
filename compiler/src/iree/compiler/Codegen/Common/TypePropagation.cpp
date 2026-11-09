@@ -365,6 +365,32 @@ struct TensorExtractTypePropagation
   }
 };
 
+/// Pattern to legalize `tensor.from_elements` operations.
+struct TensorFromElementsTypePropagation final
+    : TypePropagationPattern<tensor::FromElementsOp> {
+  using TypePropagationPattern<tensor::FromElementsOp>::TypePropagationPattern;
+
+  LogicalResult
+  matchAndRewrite(tensor::FromElementsOp fromElementsOp, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const final {
+    auto legalizedType = dyn_cast_if_present<RankedTensorType>(
+        getTypeConverter()->convertType(fromElementsOp.getType()));
+    if (!legalizedType) {
+      return rewriter.notifyMatchFailure(fromElementsOp,
+                                         "unable to legalize result type");
+    }
+    Location loc = fromElementsOp.getLoc();
+    SmallVector<Value> elements;
+    for (Value element : adaptor.getElements()) {
+      elements.push_back(convertElementType(
+          rewriter, loc, legalizedType.getElementType(), element));
+    }
+    rewriter.replaceOpWithNewOp<tensor::FromElementsOp>(
+        fromElementsOp, legalizedType, elements);
+    return success();
+  }
+};
+
 /// Pattern to legalize `iree_linalg_ext.scatter` operations.
 struct IREELinalgExtScatterTypePropagation
     : TypePropagationPattern<IREE::LinalgExt::ScatterOp> {
@@ -667,7 +693,7 @@ struct TypePropagationPass final
         NamedOpTypePropagation<linalg::MatmulOp>,
         NamedOpTypePropagation<linalg::MatvecOp>,
         NamedOpTypePropagation<linalg::DotOp>, TensorExtractTypePropagation,
-        IREELinalgExtScatterTypePropagation,
+        TensorFromElementsTypePropagation, IREELinalgExtScatterTypePropagation,
         IREELinalgExtSelectAndScatterTypePropagation,
         IREELinalgExtSortTypePropagation>(typeConverter, context);
 

@@ -71,3 +71,14 @@ func.func private @already_util_callee(%arg: tensor<4xi32>)
     -> (tensor<4xi32> {iree.abi.tied = 0 : i64}) {
   return %arg : tensor<4xi32>
 }
+
+// -----
+
+// Streamable declaration metadata must survive the func-to-util import, and a
+// tie to operand 1 must remain distinct from an untied result.
+// CHECK-LABEL: util.func private @streamable_tied_result
+// CHECK-SAME: -> (%arg1 {iree.abi.tied = 1 : i64}, i32)
+// CHECK-SAME: attributes {iree.abi.result_dims = @calculateDims, iree.abi.streamable}
+func.func private @streamable_tied_result(%arg0: i32, %arg1: tensor<?xf32>)
+    -> (tensor<?xf32> {iree.abi.tied = 1 : i64}, i32)
+    attributes {iree.abi.streamable, iree.abi.result_dims = @calculateDims}

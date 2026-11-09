@@ -1138,3 +1138,46 @@ func.func @general_select_and_scatter_bool_2d() -> tensor<5x4xi8> {
   %bytes = arith.extui %result : tensor<5x4xi1> to tensor<5x4xi8>
   return %bytes : tensor<5x4xi8>
 }
+
+// -----
+
+// The i1 elements widen with the tensor they build.
+#pipeline_layout = #hal.pipeline.layout<constants = 2, bindings = [
+  #hal.pipeline.binding<storage_buffer>
+]>
+func.func @tensor_from_elements_i1() {
+  %c0 = arith.constant 0 : index
+  %c0_i32 = arith.constant 0 : i32
+  %c3_i8 = arith.constant 3 : i8
+  %c-5_i8 = arith.constant -5 : i8
+  %a = hal.interface.constant.load layout(#pipeline_layout) ordinal(0) : i32
+  %b = hal.interface.constant.load layout(#pipeline_layout) ordinal(1) : i32
+  %p = arith.cmpi ne, %a, %c0_i32 : i32
+  %q = arith.cmpi ne, %b, %c0_i32 : i32
+  %out = hal.interface.binding.subspan layout(#pipeline_layout) binding(0) alignment(64) offset(%c0)
+      : !iree_tensor_ext.dispatch.tensor<writeonly:tensor<1x2xi8>>
+  %pred = tensor.from_elements %p, %q : tensor<1x2xi1>
+  %init = tensor.empty() : tensor<1x2xi8>
+  %selected = linalg.generic {
+      indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d0, d1)>],
+      iterator_types = ["parallel", "parallel"]}
+      ins(%pred : tensor<1x2xi1>) outs(%init : tensor<1x2xi8>) {
+  ^bb0(%in: i1, %o: i8):
+    %s = arith.select %in, %c3_i8, %c-5_i8 : i8
+    linalg.yield %s : i8
+  } -> tensor<1x2xi8>
+  iree_tensor_ext.dispatch.tensor.store %selected, %out, offsets = [0, 0], sizes = [1, 2], strides = [1, 1]
+      : tensor<1x2xi8> -> !iree_tensor_ext.dispatch.tensor<writeonly:tensor<1x2xi8>>
+  return
+}
+// CHECK-LABEL: func.func @tensor_from_elements_i1()
+// CHECK-DAG:   %[[P:.+]] = arith.cmpi ne
+// CHECK-DAG:   %[[Q:.+]] = arith.cmpi ne
+// CHECK-DAG:   %[[P8:.+]] = arith.extui %[[P]] : i1 to i8
+// CHECK-DAG:   %[[Q8:.+]] = arith.extui %[[Q]] : i1 to i8
+// CHECK:       %[[PRED:.+]] = tensor.from_elements %[[P8]], %[[Q8]] : tensor<1x2xi8>
+// CHECK:       linalg.generic
+// CHECK-SAME:    ins(%[[PRED]] : tensor<1x2xi8>)
+// CHECK:       ^bb0(%[[IN:.+]]: i8, %{{.+}}: i8):
+// CHECK:         %[[TRUNC:.+]] = arith.trunci %[[IN]] : i8 to i1
+// CHECK:         arith.select %[[TRUNC]]

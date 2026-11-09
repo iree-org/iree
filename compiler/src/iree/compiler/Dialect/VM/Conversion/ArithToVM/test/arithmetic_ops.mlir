@@ -280,3 +280,67 @@ module {
 }
 
 }
+
+// -----
+
+// CHECK-LABEL: @truncating_remainder_f32
+module @truncating_remainder_f32 {
+  func.func @fn(%lhs: f32, %rhs: f32) -> f32 {
+    // CHECK: vm.rem.f32
+    // CHECK: vm.abs.f32
+    // CHECK: vm.neg.f32
+    // CHECK: vm.select.f32
+    // CHECK: vm.add.f32
+    // CHECK: vm.select.f32
+    %result = arith.remf %lhs, %rhs : f32
+    return %result : f32
+  }
+}
+
+// -----
+
+// CHECK-LABEL: @truncating_remainder_f64
+module @truncating_remainder_f64 {
+  func.func @fn(%lhs: f64, %rhs: f64) -> f64 {
+    // CHECK: vm.rem.f64
+    // CHECK: vm.abs.f64
+    // CHECK: vm.neg.f64
+    // CHECK: vm.select.f64
+    // CHECK: vm.add.f64
+    // CHECK: vm.select.f64
+    %result = arith.remf %lhs, %rhs : f64
+    return %result : f64
+  }
+}
+
+// -----
+
+// CHECK-LABEL: @numeric_max_f32
+module @numeric_max_f32 {
+  // CHECK: vm.func private @fn(%[[LHS:.+]]: f32, %[[RHS:.+]]: f32)
+  func.func @fn(%lhs: f32, %rhs: f32) -> f32 {
+    // CHECK: %[[MAX:.+]] = vm.max.f32 %[[LHS]], %[[RHS]]
+    // CHECK: %[[RHS_NAN:.+]] = vm.cmp.nan.f32 %[[RHS]]
+    // CHECK: %[[KEEP_LHS:.+]] = vm.select.f32 %[[RHS_NAN]], %[[LHS]], %[[MAX]]
+    // CHECK: %[[LHS_NAN:.+]] = vm.cmp.nan.f32 %[[LHS]]
+    // CHECK: vm.select.f32 %[[LHS_NAN]], %[[RHS]], %[[KEEP_LHS]]
+    %result = arith.maxnumf %lhs, %rhs : f32
+    return %result : f32
+  }
+}
+
+// -----
+
+// CHECK-LABEL: @numeric_min_f64
+module @numeric_min_f64 {
+  // CHECK: vm.func private @fn(%[[LHS:.+]]: f64, %[[RHS:.+]]: f64)
+  func.func @fn(%lhs: f64, %rhs: f64) -> f64 {
+    // CHECK: %[[MIN:.+]] = vm.min.f64 %[[LHS]], %[[RHS]]
+    // CHECK: %[[RHS_NAN:.+]] = vm.cmp.nan.f64 %[[RHS]]
+    // CHECK: %[[KEEP_LHS:.+]] = vm.select.f64 %[[RHS_NAN]], %[[LHS]], %[[MIN]]
+    // CHECK: %[[LHS_NAN:.+]] = vm.cmp.nan.f64 %[[LHS]]
+    // CHECK: vm.select.f64 %[[LHS_NAN]], %[[RHS]], %[[KEEP_LHS]]
+    %result = arith.minnumf %lhs, %rhs : f64
+    return %result : f64
+  }
+}

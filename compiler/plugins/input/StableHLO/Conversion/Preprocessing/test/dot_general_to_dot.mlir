@@ -291,3 +291,33 @@ func.func @dot_general_matrix_with_algorithm(%lhs: tensor<2x4xf32>, %rhs: tensor
   %0 = stablehlo.dot_general %lhs, %rhs, contracting_dims = [1] x [0], precision = [DEFAULT, DEFAULT], algorithm = <lhs_precision_type = f8E4M3FN, rhs_precision_type = f8E4M3FN, accumulation_type = f32, lhs_component_count = 1, rhs_component_count = 1, num_primitive_operations = 3, allow_imprecise_accumulation = false> : (tensor<2x4xf32>, tensor<4x3xf32>) -> tensor<2x3xf32>
   return %0 : tensor<2x3xf32>
 }
+
+// -----
+
+// CHECK-LABEL: @dynamicMatVec
+func.func @dynamicMatVec(%arg0: tensor<?x?xf32>, %arg1: tensor<?x1xf32>) -> tensor<?x1xf32> {
+  // CHECK: stablehlo.dot %arg0, %arg1
+  // CHECK-SAME: (tensor<?x?xf32>, tensor<?x1xf32>) -> tensor<?x1xf32>
+  %0 = stablehlo.dot %arg0, %arg1 : (tensor<?x?xf32>, tensor<?x1xf32>) -> tensor<?x1xf32>
+  return %0 : tensor<?x1xf32>
+}
+
+// -----
+
+// CHECK-LABEL: @dynamicVecDot
+func.func @dynamicVecDot(%arg0: tensor<1x?xf32>, %arg1: tensor<?x1xf32>) -> tensor<1x1xf32> {
+  // CHECK: stablehlo.dot %arg0, %arg1
+  // CHECK-SAME: (tensor<1x?xf32>, tensor<?x1xf32>) -> tensor<1x1xf32>
+  %0 = stablehlo.dot %arg0, %arg1 : (tensor<1x?xf32>, tensor<?x1xf32>) -> tensor<1x1xf32>
+  return %0 : tensor<1x1xf32>
+}
+
+// -----
+
+// CHECK-LABEL: @dynamicDeclaredResult
+func.func @dynamicDeclaredResult(%arg0: tensor<1x4xf32>, %arg1: tensor<4x1xf32>) -> tensor<1x?xf32> {
+  // CHECK: stablehlo.dot %arg0, %arg1
+  // CHECK-SAME: (tensor<1x4xf32>, tensor<4x1xf32>) -> tensor<1x?xf32>
+  %0 = stablehlo.dot %arg0, %arg1 : (tensor<1x4xf32>, tensor<4x1xf32>) -> tensor<1x?xf32>
+  return %0 : tensor<1x?xf32>
+}
