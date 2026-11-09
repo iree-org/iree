@@ -369,3 +369,102 @@ func.func @scf_if_i64(%cond: i1) attributes {hal.executable.target = #executable
 //       CHECK:   } else {
 //       CHECK:     scf.yield {{%.+}} : vector<2xi32>
 //       CHECK:   memref.store [[RES]], {{%.+}}[{{%.+}}] : memref<8xvector<2xi32>, #spirv.storage_class<StorageBuffer>>
+
+// -----
+
+#executable_target_vulkan_spirv_fb = #hal.executable.target<"vulkan-spirv", "vulkan-spirv-fb", {
+  iree_codegen.target_info = #iree_gpu.target<arch = "", features = "spirv:v1.6,cap:Shader", wgp = <
+    compute = fp32|int32, storage = b32, subgroup = none,
+    subgroup_size_choices = [32], max_workgroup_sizes = [1024, 1024, 1024],
+    max_thread_count_per_workgroup = 1024, max_workgroup_memory_bytes = 65536,
+    max_workgroup_counts = [65535, 65535, 65535]>>
+}>
+func.func @division_and_popcount(%a: i32, %b: i32) -> (i32, i32, i32, i32, i32) attributes {hal.executable.target = #executable_target_vulkan_spirv_fb} {
+  %wide_a = arith.extsi %a : i32 to i64
+  %wide_b = arith.extsi %b : i32 to i64
+  %0 = arith.remsi %wide_a, %wide_b : i64
+  %1 = arith.divui %wide_a, %wide_b : i64
+  %unsigned_remainder = arith.remui %wide_a, %wide_b : i64
+  %signed_quotient = arith.divsi %wide_a, %wide_b : i64
+  %2 = math.ctpop %wide_a : i64
+  %3 = arith.trunci %0 : i64 to i32
+  %4 = arith.trunci %1 : i64 to i32
+  %5 = arith.trunci %2 : i64 to i32
+  %unsigned_remainder_word = arith.trunci %unsigned_remainder : i64 to i32
+  %signed_quotient_word = arith.trunci %signed_quotient : i64 to i32
+  return %3, %4, %5, %unsigned_remainder_word, %signed_quotient_word : i32, i32, i32, i32, i32
+}
+
+// 64-bit division runs as shift-subtract steps on the emulated words, and a
+// 64-bit population count adds the counts of both words.
+//
+// CHECK-LABEL: func.func @division_and_popcount
+//   CHECK-NOT:   arith.remsi
+//   CHECK-NOT:   arith.divui
+// CHECK-COUNT-4:   scf.for
+//       CHECK:   math.ctpop %{{.+}} : i32
+//       CHECK:   math.ctpop %{{.+}} : i32
+//   CHECK-NOT:   i64
+//       CHECK:   return
+
+// -----
+
+// A shift by a run-time amount of 0 must not reach the emulation's cross-term
+// shift by the word width: it shifts by 1 and selects the operand instead.
+#pipeline_layout = #hal.pipeline.layout<bindings = [
+  #hal.pipeline.binding<storage_buffer>,
+  #hal.pipeline.binding<storage_buffer>,
+  #hal.pipeline.binding<storage_buffer>
+]>
+#executable_target_vulkan_spirv_fb = #hal.executable.target<"vulkan-spirv", "vulkan-spirv-fb", {
+  iree_codegen.target_info = #iree_gpu.target<arch = "", features = "spirv:v1.6,cap:Shader", wgp = <
+    compute = fp32|int32, storage = b32, subgroup = none,
+    subgroup_size_choices = [32], max_workgroup_sizes = [1024, 1024, 1024],
+    max_thread_count_per_workgroup = 1024, max_workgroup_memory_bytes = 65536,
+    max_workgroup_counts = [65535, 65535, 65535]>>
+}>
+func.func @shift_left_i64_dynamic_amount() attributes {hal.executable.target = #executable_target_vulkan_spirv_fb} {
+  %c0 = arith.constant 0 : index
+  %0 = hal.interface.binding.subspan layout(#pipeline_layout) binding(0) : memref<8xi64, #spirv.storage_class<StorageBuffer>>
+  %1 = hal.interface.binding.subspan layout(#pipeline_layout) binding(1) : memref<8xi64, #spirv.storage_class<StorageBuffer>>
+  %2 = hal.interface.binding.subspan layout(#pipeline_layout) binding(2) : memref<8xi64, #spirv.storage_class<StorageBuffer>>
+  %lhs = memref.load %0[%c0] : memref<8xi64, #spirv.storage_class<StorageBuffer>>
+  %amount = memref.load %1[%c0] : memref<8xi64, #spirv.storage_class<StorageBuffer>>
+  %shifted = arith.shli %lhs, %amount : i64
+  memref.store %shifted, %2[%c0] : memref<8xi64, #spirv.storage_class<StorageBuffer>>
+  return
+}
+// CHECK-LABEL: func.func @shift_left_i64_dynamic_amount
+//       CHECK:   arith.cmpi eq, %{{.+}}, %c0_i32 : i32
+//       CHECK:   arith.select %[[IS_ZERO:.+]], %c1_i32, %{{.+}} : i32
+//       CHECK:   arith.shrui
+//       CHECK:   arith.select %[[IS_ZERO]], %{{.+}}, %{{.+}} : i32
+//       CHECK:   arith.select %[[IS_ZERO]], %{{.+}}, %{{.+}} : i32
+
+// -----
+
+// Index shifts are not 64-bit integer shifts and pass through.
+#pipeline_layout = #hal.pipeline.layout<bindings = [
+  #hal.pipeline.binding<storage_buffer>,
+  #hal.pipeline.binding<storage_buffer>,
+  #hal.pipeline.binding<storage_buffer>
+]>
+#executable_target_vulkan_spirv_fb = #hal.executable.target<"vulkan-spirv", "vulkan-spirv-fb", {
+  iree_codegen.target_info = #iree_gpu.target<arch = "", features = "spirv:v1.6,cap:Shader", wgp = <
+    compute = fp32|int32, storage = b32, subgroup = none,
+    subgroup_size_choices = [32], max_workgroup_sizes = [1024, 1024, 1024],
+    max_thread_count_per_workgroup = 1024, max_workgroup_memory_bytes = 65536,
+    max_workgroup_counts = [65535, 65535, 65535]>>
+}>
+func.func @shift_left_index() attributes {hal.executable.target = #executable_target_vulkan_spirv_fb} {
+  %c0 = arith.constant 0 : index
+  %0 = hal.interface.binding.subspan layout(#pipeline_layout) binding(0) : memref<8xi32, #spirv.storage_class<StorageBuffer>>
+  %1 = memref.load %0[%c0] : memref<8xi32, #spirv.storage_class<StorageBuffer>>
+  %amount = arith.index_cast %1 : i32 to index
+  %shifted = arith.shli %amount, %amount : index
+  %2 = arith.index_cast %shifted : index to i32
+  memref.store %2, %0[%c0] : memref<8xi32, #spirv.storage_class<StorageBuffer>>
+  return
+}
+// CHECK-LABEL: func.func @shift_left_index
+//       CHECK:   arith.shli %{{.+}}, %{{.+}} : index

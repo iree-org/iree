@@ -11,6 +11,8 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include <utility>
+
 #include "iree/compiler/Codegen/Dialect/GPU/IR/IREEGPUAttrs.h"
 #include "iree/compiler/Codegen/SPIRV/Passes.h"
 #include "iree/compiler/Codegen/Utils/GPUUtils.h"
@@ -27,6 +29,7 @@
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Dialect/MemRef/Transforms/Transforms.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/SCF/Transforms/Patterns.h"
 #include "mlir/Dialect/SPIRV/IR/TargetAndABI.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
@@ -272,8 +275,8 @@ populateIreeI64EmulationPatterns(arith::WideIntEmulationConverter &converter,
 
 // Integer power tests exponent parity with a signed remainder. For this
 // comparison only the low bit matters, including for negative exponents.
-// Replace `(x % 2) == 0` with `(x & 1) == 0` before wide-int conversion,
-// which has no signed-remainder expansion.
+// Replace `(x % 2) == 0` with `(x & 1) == 0` before general division
+// expansion to avoid its 64-step loop for this parity query.
 struct ExpandI64ParityComparison final : OpRewritePattern<arith::CmpIOp> {
   using Base::Base;
   LogicalResult matchAndRewrite(arith::CmpIOp op,
@@ -331,6 +334,105 @@ struct ExpandI64PopulationCount final : OpRewritePattern<math::CtPopOp> {
     return success();
   }
 };
+
+/// Returns (quotient, remainder) of i64 |numerator| / |denominator| as
+/// unsigned values, one bit per step, in ops wide integer emulation supports.
+static std::pair<Value, Value> buildUnsignedDivRem(OpBuilder &builder,
+                                                   Location loc,
+                                                   Value numerator,
+                                                   Value denominator) {
+  Type i64Type = builder.getI64Type();
+  Type i32Type = builder.getI32Type();
+  auto buildI64Constant = [&builder, loc, i64Type](int64_t value) -> Value {
+    return arith::ConstantIntOp::create(builder, loc, i64Type, value);
+  };
+  Value zero = buildI64Constant(0);
+  Value one = buildI64Constant(1);
+  Value lb = arith::ConstantIntOp::create(builder, loc, i32Type, 0);
+  Value ub = arith::ConstantIntOp::create(builder, loc, i32Type, 64);
+  Value step = arith::ConstantIntOp::create(builder, loc, i32Type, 1);
+  auto loop = scf::ForOp::create(
+      builder, loc, lb, ub, step, ValueRange{zero, zero},
+      [i64Type, i32Type, numerator, denominator,
+       one](OpBuilder &b, Location l, Value iv, ValueRange iterArgs) {
+        Value quotient = iterArgs[0];
+        Value remainder = iterArgs[1];
+        Value bit = arith::ExtUIOp::create(
+            b, l, i64Type,
+            arith::SubIOp::create(
+                b, l, arith::ConstantIntOp::create(b, l, i32Type, 63), iv));
+        Value numeratorBit = arith::AndIOp::create(
+            b, l, arith::ShRUIOp::create(b, l, numerator, bit), one);
+        Value shifted = arith::OrIOp::create(
+            b, l, arith::ShLIOp::create(b, l, remainder, one), numeratorBit);
+        Value fits = arith::CmpIOp::create(b, l, arith::CmpIPredicate::uge,
+                                           shifted, denominator);
+        Value nextRemainder = arith::SelectOp::create(
+            b, l, fits, arith::SubIOp::create(b, l, shifted, denominator),
+            shifted);
+        Value nextQuotient = arith::SelectOp::create(
+            b, l, fits,
+            arith::OrIOp::create(b, l, quotient,
+                                 arith::ShLIOp::create(b, l, one, bit)),
+            quotient);
+        scf::YieldOp::create(b, l, ValueRange{nextQuotient, nextRemainder});
+      });
+  return {loop.getResult(0), loop.getResult(1)};
+}
+
+// Divide unsigned magnitudes, then apply quotient and remainder signs.
+// Division by zero and signed division overflow retain the source operations'
+// undefined behaviour.
+static std::pair<Value, Value> buildSignedDivRem(OpBuilder &builder,
+                                                 Location loc, Value numerator,
+                                                 Value denominator) {
+  Type i64Type = builder.getI64Type();
+  Value zero = arith::ConstantIntOp::create(builder, loc, i64Type, 0);
+  Value numeratorNegative = arith::CmpIOp::create(
+      builder, loc, arith::CmpIPredicate::slt, numerator, zero);
+  Value denominatorNegative = arith::CmpIOp::create(
+      builder, loc, arith::CmpIPredicate::slt, denominator, zero);
+  auto buildConditionalNegation = [&builder, loc,
+                                   zero](Value value, Value negative) -> Value {
+    return arith::SelectOp::create(
+        builder, loc, negative,
+        arith::SubIOp::create(builder, loc, zero, value), value);
+  };
+  auto [quotient, remainder] = buildUnsignedDivRem(
+      builder, loc, buildConditionalNegation(numerator, numeratorNegative),
+      buildConditionalNegation(denominator, denominatorNegative));
+  Value quotientNegative = arith::XOrIOp::create(
+      builder, loc, numeratorNegative, denominatorNegative);
+  return {buildConditionalNegation(quotient, quotientNegative),
+          buildConditionalNegation(remainder, numeratorNegative)};
+}
+
+// Expand scalar division before wide-integer conversion. The emitted loop
+// contains only arithmetic and region operations supported by that conversion.
+static void expandUnsupportedI64Division(FunctionOpInterface function) {
+  SmallVector<Operation *> divisions;
+  function.walk([&divisions](Operation *op) {
+    if (isa<arith::DivUIOp, arith::RemUIOp, arith::DivSIOp, arith::RemSIOp>(
+            op) &&
+        op->getResult(0).getType().isInteger(64)) {
+      divisions.push_back(op);
+    }
+  });
+  IRRewriter rewriter(function.getContext());
+  for (Operation *op : divisions) {
+    rewriter.setInsertionPoint(op);
+    Value numerator = op->getOperand(0);
+    Value denominator = op->getOperand(1);
+    bool isUnsigned = isa<arith::DivUIOp, arith::RemUIOp>(op);
+    auto [quotient, remainder] =
+        isUnsigned
+            ? buildUnsignedDivRem(rewriter, op->getLoc(), numerator,
+                                  denominator)
+            : buildSignedDivRem(rewriter, op->getLoc(), numerator, denominator);
+    bool isDivision = isa<arith::DivUIOp, arith::DivSIOp>(op);
+    rewriter.replaceOp(op, isDivision ? quotient : remainder);
+  }
+}
 
 // Wide-integer shift expansion forms a cross-word shift by 32 when the
 // original amount is zero. Handle that identity explicitly before conversion.
@@ -408,6 +510,7 @@ struct SPIRVEmulateI64Pass final
     if (failed(applyPatternsGreedily(op, std::move(expansionPatterns)))) {
       return signalPassFailure();
     }
+    expandUnsupportedI64Division(op);
     guardZeroWideShifts(op);
 
     arith::WideIntEmulationConverter typeConverter(32);
