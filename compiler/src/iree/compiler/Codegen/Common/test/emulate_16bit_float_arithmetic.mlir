@@ -137,3 +137,24 @@ func.func @sitofp_i32_half(%input: i32) -> f16 {
   %result = arith.sitofp %input : i32 to f16
   return %result : f16
 }
+
+// Return both conversions so widening and narrowing are independently observed.
+// EMULATED-LABEL: func.func @f16_conversions(
+// EMULATED-SAME: %[[HALF:[^:]+]]: f16, %[[SINGLE:[^:]+]]: f32
+// EMULATED: arith.bitcast %[[HALF]] : f16 to i16
+// EMULATED: arith.extui %{{.+}} : i16 to i32
+// EMULATED: %[[UP:.+]] = arith.bitcast %{{.+}} : i32 to f32
+// EMULATED: arith.bitcast %[[SINGLE]] : f32 to i32
+// EMULATED: arith.trunci %{{.+}} : i32 to i16
+// EMULATED: %[[DOWN:.+]] = arith.bitcast %{{.+}} : i16 to f16
+// EMULATED: return %[[UP]], %[[DOWN]] : f32, f16
+// NATIVE-LABEL: func.func @f16_conversions(
+// NATIVE-SAME: %[[HALF:[^:]+]]: f16, %[[SINGLE:[^:]+]]: f32
+// NATIVE-NEXT: %[[UP:.+]] = arith.extf %[[HALF]] : f16 to f32
+// NATIVE-NEXT: %[[DOWN:.+]] = arith.truncf %[[SINGLE]] : f32 to f16
+// NATIVE-NEXT: return %[[UP]], %[[DOWN]] : f32, f16
+func.func @f16_conversions(%half: f16, %single: f32) -> (f32, f16) {
+  %up = arith.extf %half : f16 to f32
+  %down = arith.truncf %single : f32 to f16
+  return %up, %down : f32, f16
+}
