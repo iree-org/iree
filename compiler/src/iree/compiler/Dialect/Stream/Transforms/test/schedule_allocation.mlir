@@ -1001,3 +1001,23 @@ util.func public @prepareWritableAllocation(%source: !stream.resource<external>,
   util.optimization_barrier %timepoint : !stream.timepoint
   util.return %prepared : !stream.resource<external>
 }
+
+// -----
+
+// An execution region on a device set joins its own affinity with its
+// resources' and keeps a flat set.
+
+util.global private @npu : !hal.device
+
+// CHECK-LABEL: @cloneOnOptimalAffinity
+util.func private @cloneOnOptimalAffinity(%arg0: !stream.resource<transient>, %arg1: !stream.timepoint) -> (!stream.resource<external>, !stream.timepoint) {
+  %c48 = arith.constant 48 : index
+  // CHECK: stream.resource.alloca uninitialized on(#hal.device.optimal<[#hal.device.affinity<@npu>]>)
+  // CHECK: stream.cmd.execute on(#hal.device.optimal<[#hal.device.affinity<@npu>]>)
+  // CHECK:   stream.cmd.copy
+  %results, %result_timepoint = stream.async.execute on(#hal.device.optimal<[#hal.device.affinity<@npu>]>) await(%arg1) => with(%arg0 as %arg2: !stream.resource<transient>{%c48}) -> !stream.resource<external>{%c48} {
+    %0 = stream.async.clone %arg2 : !stream.resource<transient>{%c48} -> !stream.resource<external>{%c48}
+    stream.yield %0 : !stream.resource<external>{%c48}
+  } => !stream.timepoint
+  util.return %results, %result_timepoint : !stream.resource<external>, !stream.timepoint
+}

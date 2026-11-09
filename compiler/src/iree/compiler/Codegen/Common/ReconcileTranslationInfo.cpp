@@ -21,6 +21,7 @@
 #include "iree/compiler/Codegen/Dialect/Codegen/IR/IREECodegenOps.h"
 #include "iree/compiler/Codegen/Transforms/Transforms.h"
 #include "iree/compiler/Codegen/Utils/GPUUtils.h"
+#include "iree/compiler/Dialect/HAL/IR/HALDialect.h"
 #include "iree/compiler/Dialect/LinalgExt/Utils/Utils.h"
 #include "iree/compiler/Dialect/TensorExt/IR/TensorExtOps.h"
 #include "llvm/ADT/Repeated.h"
@@ -161,7 +162,7 @@ static LogicalResult resolveForAll(RewriterBase &rewriter,
 /// "greater" than `delinearizeFrom` into a single dimension. This dimension
 /// is placed at the same place as the position of `delinearizeFrom` in the
 /// original loop.
-scf::ForallOp
+static scf::ForallOp
 collapseForAllOpDimensions(RewriterBase &rewriter, scf::ForallOp forallOp,
                            IREE::Codegen::WorkgroupId delinearizeFrom) {
   SmallVector<OpFoldResult> mixedLbs = forallOp.getMixedLowerBound();
@@ -376,6 +377,78 @@ resolveWorkgroupForAll(RewriterBase &rewriter, scf::ForallOp forallOp,
   return numWorkgroupsList;
 }
 
+static bool hasWorkgroupMapping(scf::ForallOp loop) {
+  std::optional<ArrayAttr> mapping = loop.getMapping();
+  return mapping &&
+         llvm::all_of(*mapping,
+                      llvm::IsaPred<IREE::Codegen::WorkgroupMappingAttr>);
+}
+
+static SmallVector<scf::ForallOp>
+collectWorkgroupForalls(FunctionOpInterface function) {
+  SmallVector<scf::ForallOp> loops;
+  function.walk([&loops](scf::ForallOp loop) {
+    if (hasWorkgroupMapping(loop)) {
+      loops.push_back(loop);
+    }
+  });
+  return loops;
+}
+
+// Test the bound difference without constructing IR. Composing affine.apply
+// producers also recognises bounds computed by distinct but equivalent ops.
+static bool hasEmptyLoopBounds(OpFoldResult lower, OpFoldResult upper,
+                               MLIRContext *context) {
+  if (lower == upper) {
+    return true;
+  }
+  std::optional<int64_t> lowerConstant = getConstantIntValue(lower);
+  std::optional<int64_t> upperConstant = getConstantIntValue(upper);
+  if (lowerConstant && upperConstant) {
+    return *lowerConstant >= *upperConstant;
+  }
+  SmallVector<Value> operands;
+  auto addBound = [&operands, context](OpFoldResult bound) -> AffineExpr {
+    if (auto constant = getConstantIntValue(bound)) {
+      return getAffineConstantExpr(*constant, context);
+    }
+    operands.push_back(cast<Value>(bound));
+    return getAffineSymbolExpr(operands.size() - 1, context);
+  };
+  AffineExpr lowerExpr = addBound(lower);
+  AffineExpr upperExpr = addBound(upper);
+  AffineMap difference =
+      AffineMap::get(0, operands.size(), upperExpr - lowerExpr);
+  affine::fullyComposeAffineMapAndOperands(&difference, &operands);
+  affine::canonicalizeMapAndOperands(&difference, &operands);
+  difference = simplifyAffineMap(difference);
+  auto constant = dyn_cast<AffineConstantExpr>(difference.getResult(0));
+  return constant && constant.getValue() <= 0;
+}
+
+// Remove empty workgroup loops before collecting descendant loops or their
+// counts. Erasing them later could invalidate a count computed inside the
+// removed body. An empty loop must never supply a zero delinearization basis.
+static bool eraseEmptyWorkgroupForalls(RewriterBase &rewriter,
+                                       FunctionOpInterface function) {
+  bool erasedLoop = false;
+  function.walk<WalkOrder::PreOrder>([&](scf::ForallOp loop) {
+    if (loop.getNumResults() != 0 || !hasWorkgroupMapping(loop)) {
+      return WalkResult::advance();
+    }
+    for (auto [lower, upper] : llvm::zip_equal(loop.getMixedLowerBound(),
+                                               loop.getMixedUpperBound())) {
+      if (hasEmptyLoopBounds(lower, upper, loop.getContext())) {
+        rewriter.eraseOp(loop);
+        erasedLoop = true;
+        return WalkResult::skip();
+      }
+    }
+    return WalkResult::advance();
+  });
+  return erasedLoop;
+}
+
 /// Resolve all `scf.forall`s within a given `funcOp`. If there are multiple
 /// `scf.forall`s they all are resolved to use the same number of workgroups.
 static LogicalResult
@@ -387,23 +460,21 @@ resolveWorkgroupForAll(RewriterBase &rewriter, FunctionOpInterface funcOp,
     return success();
   }
 
-  SmallVector<scf::ForallOp> workgroupForAllOps;
-  funcOp.walk([&workgroupForAllOps](scf::ForallOp forAllOp) {
-    std::optional<ArrayAttr> mapping = forAllOp.getMapping();
-    if (!mapping) {
-      return;
-    }
-    if (!llvm::all_of(mapping.value(),
-                      llvm::IsaPred<IREE::Codegen::WorkgroupMappingAttr>)) {
-      return;
-    }
-    workgroupForAllOps.push_back(forAllOp);
-  });
+  bool hadEmptyLoop = false;
+  if (llvm::hasSingleElement(body)) {
+    hadEmptyLoop = eraseEmptyWorkgroupForalls(rewriter, funcOp);
+  }
+  SmallVector<scf::ForallOp> workgroupForAllOps =
+      collectWorkgroupForalls(funcOp);
 
   if (workgroupForAllOps.empty()) {
-    // If there are no workgroup distribution loops, nothing to do.
-    // if the export op region has `workgroup_count_from_slice` it will be
-    // resolved to {1, 1, 1} when resolving hints.
+    if (hadEmptyLoop) {
+      rewriter.setInsertionPoint(body.front().getTerminator());
+      return createWorkgroupCountHint(rewriter, funcOp.getLoc(),
+                                      {rewriter.getIndexAttr(0)}, 1,
+                                      /*reverse=*/true);
+    }
+    // Without any workgroup loops, the default workgroup count is {1, 1, 1}.
     return success();
   }
 
@@ -411,9 +482,9 @@ resolveWorkgroupForAll(RewriterBase &rewriter, FunctionOpInterface funcOp,
     return funcOp.emitOpError("unhandled function with multiple blocks");
   }
 
-  // If there are multiple forall ops, then the workgroup counts will be
-  // flattened into the workgroup X dim.
-  bool multiForall = workgroupForAllOps.size() > 1;
+  // Multiple forall ops share workgroup X, including when some of those
+  // loops were removed as empty.
+  bool multiForall = hadEmptyLoop || workgroupForAllOps.size() > 1;
   if (multiForall) {
     deLinearizeFrom = IREE::Codegen::WorkgroupId::IdX;
   }

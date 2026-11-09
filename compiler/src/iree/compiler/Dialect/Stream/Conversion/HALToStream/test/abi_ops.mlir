@@ -339,3 +339,15 @@ util.func public @importConsumedBufferView(%view: !hal.buffer_view) -> tensor<4x
   // CHECK: util.return %[[RESULT]], %[[SIZE]]
   util.return %0 : tensor<4xf32>
 }
+
+// -----
+
+// CHECK-LABEL: @prepareWritableTensor
+// CHECK-SAME: %[[SOURCE:.+]]: !stream.resource<*>, %[[SIZE:.+]]: index
+util.func public @prepareWritableTensor(%source: tensor<4xi32>) -> tensor<4xi32> {
+  // CHECK: %[[PREPARED:.+]] = stream.async.prepare_write %[[SOURCE]]
+  // CHECK-SAME: !stream.resource<*>{%[[SIZE]]} -> !stream.resource<*>{%[[SIZE]]}
+  %prepared = hal.tensor.prepare_write %source : tensor<4xi32> to tensor<4xi32>
+  // CHECK: util.return %[[PREPARED]], %[[SIZE]] : !stream.resource<*>, index
+  util.return %prepared : tensor<4xi32>
+}

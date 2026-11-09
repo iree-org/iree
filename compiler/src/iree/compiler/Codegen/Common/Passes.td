@@ -398,6 +398,10 @@ def ReconcileTranslationInfoPass
   let dependentDialects = [
     "IREE::Codegen::IREECodegenDialect",
     "IREE::TensorExt::IREETensorExtDialect",
+    "IREE::HAL::HALDialect",
+    "affine::AffineDialect",
+    "arith::ArithDialect",
+    "scf::SCFDialect",
   ];
   let options = [
     Option<"distributeAlong", "distribute-along",

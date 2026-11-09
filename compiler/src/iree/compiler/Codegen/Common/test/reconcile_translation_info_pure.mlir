@@ -1,5 +1,5 @@
-// RUN: iree-opt --split-input-file --pass-pipeline="builtin.module(iree-codegen-reconcile-translation-info)" %s | FileCheck %s
-// RUN: iree-opt --split-input-file --pass-pipeline="builtin.module(iree-codegen-reconcile-translation-info{distribute-along=x})" %s | FileCheck %s --check-prefixes=CHECK,EMPTY
+// RUN: iree-opt --split-input-file --mlir-print-local-scope --pass-pipeline="builtin.module(iree-codegen-reconcile-translation-info)" %s | FileCheck %s
+// RUN: iree-opt --split-input-file --mlir-print-local-scope --pass-pipeline="builtin.module(iree-codegen-reconcile-translation-info{distribute-along=x})" %s | FileCheck %s --check-prefixes=CHECK,EMPTY
 
 // Different from other files, this file is purely testing the
 // `ReconcileTranslationInfoPass`. Ideally, each test file should test each pass
@@ -70,8 +70,8 @@ func.func @helper_without_translation_info() {
 
 // -----
 
-// A zero trip dimension makes the collapsed loop empty. The index calculation
-// must still have valid bases, and the dispatch must retain a zero work count.
+// A statically empty workgroup loop is removed, and the dispatch retains a
+// zero workgroup count.
 #layout = #hal.pipeline.layout<bindings = [#hal.pipeline.binding<storage_buffer>]>
 // CHECK-LABEL: func.func @empty_inner_tile
 // EMPTY: iree_codegen.workgroup_count_hint(0)
@@ -89,8 +89,8 @@ func.func @empty_inner_tile() attributes {
 
 // -----
 
-// A zero trip dimension makes the collapsed loop empty. The index calculation
-// must still have valid bases, and the dispatch must retain a zero work count.
+// A statically empty workgroup loop is removed, and the dispatch retains a
+// zero workgroup count.
 #layout = #hal.pipeline.layout<bindings = [#hal.pipeline.binding<storage_buffer>]>
 // CHECK-LABEL: func.func @empty_outer_tile
 // EMPTY: iree_codegen.workgroup_count_hint(0)
@@ -102,6 +102,134 @@ func.func @empty_outer_tile() attributes {
   %buffer = hal.interface.binding.subspan layout(#layout) binding(0) alignment(64) offset(%c0) : memref<1xi32>
   scf.forall (%i, %j) in (0, 4) {
     memref.store %value, %buffer[%c0] : memref<1xi32>
+  } {mapping = [#iree_codegen.workgroup_mapping<y>, #iree_codegen.workgroup_mapping<x>]}
+  return
+}
+
+// -----
+
+// A padding dimension can have identical dynamic bounds. The collapsed loop
+// has no iterations, so it must not create a zero delinearization basis or
+// retain the store. The dispatch still reports zero workgroups.
+// CHECK-LABEL: func.func @empty_padding_inner
+//   CHECK-NOT: scf.for
+//   CHECK-NOT: affine.delinearize_index
+//   CHECK-NOT: memref.store
+//       CHECK: iree_codegen.workgroup_count_hint(0)
+//       CHECK: return
+func.func @empty_padding_inner(%m: index, %n: index, %out: memref<?x?xi32>) attributes {
+  translation_info = #iree_codegen.translation_info<pipeline = #iree_codegen.no_pipeline>
+} {
+  %one = arith.constant 1 : i32
+  scf.forall (%i, %j) = (0, %n) to (%m, %n) step (1, 64) {
+    memref.store %one, %out[%i, %j] : memref<?x?xi32>
+  } {mapping = [#iree_codegen.workgroup_mapping<y>, #iree_codegen.workgroup_mapping<x>]}
+  return
+}
+
+// -----
+
+// A zero outer extent also makes the whole iteration space empty, even when
+// the inner extent remains dynamic.
+// CHECK-LABEL: func.func @empty_padding_outer
+//   CHECK-NOT: scf.for
+//   CHECK-NOT: affine.delinearize_index
+//   CHECK-NOT: memref.store
+//       CHECK: iree_codegen.workgroup_count_hint(0)
+//       CHECK: return
+func.func @empty_padding_outer(%n: index, %out: memref<?x?xi32>) attributes {
+  translation_info = #iree_codegen.translation_info<pipeline = #iree_codegen.no_pipeline>
+} {
+  %one = arith.constant 1 : i32
+  scf.forall (%i, %j) in (0, %n) {
+    memref.store %one, %out[%i, %j] : memref<?x?xi32>
+  } {mapping = [#iree_codegen.workgroup_mapping<y>, #iree_codegen.workgroup_mapping<x>]}
+  return
+}
+
+// -----
+
+// Empty padding must not suppress a live loop sharing the same dispatch.
+// CHECK-LABEL: func.func @live_loop_with_empty_padding
+//       CHECK: %[[COUNT:.+]] = affine.apply affine_map<()[s0] -> (s0 ceildiv 8)>()
+//       CHECK: scf.for
+//       CHECK: memref.store
+//   CHECK-NOT: affine.delinearize_index
+//   CHECK-NOT: memref.store
+//       CHECK: iree_codegen.workgroup_count_hint(%[[COUNT]])
+//       CHECK: return
+func.func @live_loop_with_empty_padding(%n: index, %out: memref<?xi32>) attributes {
+  translation_info = #iree_codegen.translation_info<pipeline = #iree_codegen.no_pipeline>
+} {
+  %one = arith.constant 1 : i32
+  scf.forall (%i) = (0) to (%n) step (8) {
+    memref.store %one, %out[%i] : memref<?xi32>
+  } {mapping = [#iree_codegen.workgroup_mapping<x>]}
+  scf.forall (%i, %j) = (0, %n) to (%n, %n) step (1, 64) {
+    memref.store %one, %out[%i] : memref<?xi32>
+  } {mapping = [#iree_codegen.workgroup_mapping<y>, #iree_codegen.workgroup_mapping<x>]}
+  return
+}
+
+// -----
+
+// A reversed bound interval is empty too. Its signed trip-count expression
+// must not become a negative affine basis.
+// CHECK-LABEL: func.func @empty_padding_reversed_bounds
+//   CHECK-NOT: scf.for
+//   CHECK-NOT: affine.delinearize_index
+//   CHECK-NOT: memref.store
+//       CHECK: iree_codegen.workgroup_count_hint(0)
+//       CHECK: return
+func.func @empty_padding_reversed_bounds(%n: index, %out: memref<?x?xi32>) attributes {
+  translation_info = #iree_codegen.translation_info<pipeline = #iree_codegen.no_pipeline>
+} {
+  %one = arith.constant 1 : i32
+  scf.forall (%i, %j) = (1, 0) to (0, %n) step (1, 64) {
+    memref.store %one, %out[%i, %j] : memref<?x?xi32>
+  } {mapping = [#iree_codegen.workgroup_mapping<y>, #iree_codegen.workgroup_mapping<x>]}
+  return
+}
+
+// -----
+
+// Prune the empty outer loop before collecting counts from its descendants.
+// Otherwise, its erasure invalidates a previously collected inner count.
+// CHECK-LABEL: func.func @empty_padding_with_nested_workgroup_loop
+//   CHECK-NOT: scf.for
+//   CHECK-NOT: affine.delinearize_index
+//   CHECK-NOT: affine.apply
+//   CHECK-NOT: memref.store
+//       CHECK: iree_codegen.workgroup_count_hint(0)
+//       CHECK: return
+func.func @empty_padding_with_nested_workgroup_loop(%m: index, %n: index, %out: memref<?xi32>) attributes {translation_info = #iree_codegen.translation_info<pipeline = #iree_codegen.no_pipeline>} {
+  %one = arith.constant 1 : i32
+  scf.forall (%i, %j) = (0, %n) to (%m, %n) step (1, 64) {
+    scf.forall (%k) = (0) to (%m) step (8) {
+      memref.store %one, %out[%k] : memref<?xi32>
+    } {mapping = [#iree_codegen.workgroup_mapping<x>]}
+  } {mapping = [#iree_codegen.workgroup_mapping<y>, #iree_codegen.workgroup_mapping<x>]}
+  return
+}
+
+// -----
+
+// Distinct affine producers can describe the same dynamic bound. Detect this
+// before collecting the nested loop, without adding proof operations to IR.
+// CHECK-LABEL: func.func @equivalent_empty_bounds
+//   CHECK-NOT: scf.for
+//   CHECK-NOT: affine.delinearize_index
+//   CHECK-NOT: memref.store
+//       CHECK: iree_codegen.workgroup_count_hint(0)
+//       CHECK: return
+func.func @equivalent_empty_bounds(%n: index, %out: memref<?xi32>) attributes {
+  translation_info = #iree_codegen.translation_info<pipeline = #iree_codegen.no_pipeline>
+} {
+  %one = arith.constant 1 : i32
+  %lower = affine.apply affine_map<()[s0] -> (s0 + 8)>()[%n]
+  %upper = affine.apply affine_map<()[s0] -> (s0 + 8)>()[%n]
+  scf.forall (%i, %j) = (0, %lower) to (%n, %upper) step (1, 64) {
+    memref.store %one, %out[%i] : memref<?xi32>
   } {mapping = [#iree_codegen.workgroup_mapping<y>, #iree_codegen.workgroup_mapping<x>]}
   return
 }
