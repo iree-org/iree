@@ -630,10 +630,25 @@ module @bitcast_i8_f8 {
 
 // CHECK-LABEL: @sitofp_i32_f64
 module @sitofp_i32_f64 {
-  func.func @fn(%arg: i32) -> f64 {
-    // CHECK: vm.cast.si64.f64
-    %result = arith.sitofp %arg : i32 to f64
-    return %result : f64
+  // CHECK: vm.func private @fn(%[[ARG0:.+]]: i32)
+  func.func @fn(%arg0: i32) -> f64 {
+    // CHECK: %[[EXT:.*]] = vm.ext.i32.i64.s %[[ARG0]] : i32 -> i64
+    // CHECK: vm.cast.si64.f64 %[[EXT]] : i64 -> f64
+    %0 = arith.sitofp %arg0 : i32 to f64
+    return %0 : f64
+  }
+}
+
+// -----
+
+// CHECK-LABEL: @sitofp_i8_f64
+module @sitofp_i8_f64 {
+  // CHECK: vm.func private @fn(%[[ARG0:.+]]: i32)
+  func.func @fn(%arg0: i8) -> f64 {
+    // CHECK: %[[EXT:.*]] = vm.ext.i8.i64.s %[[ARG0]] : i32 -> i64
+    // CHECK: vm.cast.si64.f64 %[[EXT]] : i64 -> f64
+    %0 = arith.sitofp %arg0 : i8 to f64
+    return %0 : f64
   }
 }
 
@@ -641,31 +656,118 @@ module @sitofp_i32_f64 {
 
 // CHECK-LABEL: @uitofp_i32_f64
 module @uitofp_i32_f64 {
-  func.func @fn(%arg: i32) -> f64 {
-    // CHECK: vm.cast.ui64.f64
-    %result = arith.uitofp %arg : i32 to f64
-    return %result : f64
+  // CHECK: vm.func private @fn(%[[ARG0:.+]]: i32)
+  func.func @fn(%arg0: i32) -> f64 {
+    // CHECK: %[[EXT:.*]] = vm.ext.i32.i64.u %[[ARG0]] : i32 -> i64
+    // CHECK: vm.cast.ui64.f64 %[[EXT]] : i64 -> f64
+    %0 = arith.uitofp %arg0 : i32 to f64
+    return %0 : f64
   }
 }
 
 // -----
 
-// CHECK-LABEL: @fptosi_f64_i64
-module @fptosi_f64_i64 {
-  func.func @fn(%arg: f64) -> i64 {
-    // CHECK: vm.cast.f64.si64
-    %result = arith.fptosi %arg : f64 to i64
+// CHECK-LABEL: @uitofp_i8_f64
+module @uitofp_i8_f64 {
+  // CHECK: vm.func private @fn(%[[ARG0:.+]]: i32)
+  func.func @fn(%arg0: i8) -> f64 {
+    // CHECK: %[[EXT:.*]] = vm.ext.i8.i64.u %[[ARG0]] : i32 -> i64
+    // CHECK: vm.cast.ui64.f64 %[[EXT]] : i64 -> f64
+    %0 = arith.uitofp %arg0 : i8 to f64
+    return %0 : f64
+  }
+}
+
+// -----
+
+// CHECK-LABEL: @truncf_f64_f32
+module @truncf_f64_f32 {
+  // CHECK: vm.func private @fn(%[[ARG0:.+]]: f64)
+  // CHECK: vm.trunc.f64.f32 %[[ARG0]] : f64 -> f32
+  func.func @fn(%arg0: f64) -> f32 {
+    %0 = arith.truncf %arg0 : f64 to f32
+    return %0 : f32
+  }
+}
+
+// -----
+
+// CHECK-LABEL: @truncf_f64_f32_rne
+module @truncf_f64_f32_rne {
+  // CHECK: vm.func private @fn(%[[ARG0:.+]]: f64)
+  // CHECK: vm.trunc.f64.f32 %[[ARG0]] : f64 -> f32
+  func.func @fn(%arg0: f64) -> f32 {
+    %0 = arith.truncf %arg0 to_nearest_even : f64 to f32
+    return %0 : f32
+  }
+}
+
+// -----
+
+// CHECK-LABEL: @fptosi_fp64_i32
+module @fptosi_fp64_i32 {
+  // CHECK: vm.func private @fn(%[[ARG0:.+]]: f64)
+  func.func @fn(%arg0: f64) -> i32 {
+    // CHECK: vm.ceil.f64 %[[ARG0]]
+    // CHECK: vm.floor.f64 %[[ARG0]]
+    // CHECK: %[[TRUNC:.+]] = vm.select.f64
+    // CHECK: %[[INTEGER:.+]] = vm.cast.f64.si64 %[[TRUNC]] : f64 -> i64
+    // CHECK: vm.trunc.i64.i32 %[[INTEGER]]
+    %result = arith.fptosi %arg0 : f64 to i32
+    return %result : i32
+  }
+}
+
+// -----
+
+// CHECK-LABEL: @fptosi_fp64_i64
+module @fptosi_fp64_i64 {
+  // CHECK: vm.func private @fn(%[[ARG0:.+]]: f64)
+  func.func @fn(%arg0: f64) -> i64 {
+    // CHECK: vm.ceil.f64 %[[ARG0]]
+    // CHECK: vm.floor.f64 %[[ARG0]]
+    // CHECK: %[[TRUNC:.+]] = vm.select.f64
+    // CHECK: %[[INTEGER:.+]] = vm.cast.f64.si64 %[[TRUNC]] : f64 -> i64
+    %result = arith.fptosi %arg0 : f64 to i64
     return %result : i64
   }
 }
 
 // -----
 
-// CHECK-LABEL: @fptoui_f64_i64
-module @fptoui_f64_i64 {
-  func.func @fn(%arg: f64) -> i64 {
-    // CHECK: vm.xor.i64
-    %result = arith.fptoui %arg : f64 to i64
+// CHECK-LABEL: @fptoui_fp64_i32
+module @fptoui_fp64_i32 {
+  // CHECK: vm.func private @fn(%[[ARG0:.+]]: f64)
+  func.func @fn(%arg0: f64) -> i32 {
+    // CHECK: vm.ceil.f64 %[[ARG0]]
+    // CHECK: vm.floor.f64 %[[ARG0]]
+    // CHECK: %[[TRUNC:.+]] = vm.select.f64
+    // CHECK: %[[INTEGER:.+]] = vm.cast.f64.ui64 %[[TRUNC]] : f64 -> i64
+    // CHECK: vm.trunc.i64.i32 %[[INTEGER]]
+    %result = arith.fptoui %arg0 : f64 to i32
+    return %result : i32
+  }
+}
+
+// -----
+
+// The signed cast behind vm.cast.f64.ui64 converts values from 2^63 up
+// after they drop 2^63.
+// CHECK-LABEL: @fptoui_fp64_i64
+module @fptoui_fp64_i64 {
+  // CHECK: vm.func private @fn(%[[ARG0:.+]]: f64)
+  func.func @fn(%arg0: f64) -> i64 {
+    // CHECK: vm.ceil.f64 %[[ARG0]]
+    // CHECK: vm.floor.f64 %[[ARG0]]
+    // CHECK: %[[TRUNC:.+]] = vm.select.f64
+    // CHECK: %[[LIMIT:.+]] = vm.const.f64 9.2233720368547758E+18
+    // CHECK: %[[UPPER:.+]] = vm.cmp.lte.f64.o %[[LIMIT]], %[[TRUNC]]
+    // CHECK: %[[DROPPED:.+]] = vm.sub.f64 %[[TRUNC]], %[[LIMIT]]
+    // CHECK: %[[LOW:.+]] = vm.select.f64 %[[UPPER]], %[[DROPPED]], %[[TRUNC]]
+    // CHECK: %[[INTEGER:.+]] = vm.cast.f64.ui64 %[[LOW]] : f64 -> i64
+    // CHECK: %[[RESTORED:.+]] = vm.xor.i64 %[[INTEGER]]
+    // CHECK: vm.select.i64 %[[UPPER]], %[[RESTORED]], %[[INTEGER]]
+    %result = arith.fptoui %arg0 : f64 to i64
     return %result : i64
   }
 }
