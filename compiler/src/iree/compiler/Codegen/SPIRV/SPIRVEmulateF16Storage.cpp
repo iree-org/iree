@@ -9,9 +9,14 @@
 #include "iree/compiler/Codegen/SPIRV/Passes.h"
 #include "iree/compiler/Codegen/SPIRV/Utils.h"
 #include "iree/compiler/Codegen/Utils/GPUUtils.h"
+#include "iree/compiler/Dialect/HAL/IR/HALOps.h"
+#include "iree/compiler/Dialect/HAL/IR/HALTypes.h"
 #include "llvm/ADT/STLExtras.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
+#include "mlir/Dialect/Vector/IR/VectorOps.h"
 #include "mlir/IR/BuiltinTypes.h"
+#include "mlir/IR/PatternMatch.h"
+#include "mlir/IR/TypeUtilities.h"
 #include "mlir/Pass/PassManager.h"
 
 namespace mlir::iree_compiler {
@@ -47,15 +52,19 @@ static bool hasHalfValues(Operation *function) {
       .wasInterrupted();
 }
 
-static bool has16BitStorage(Operation *function) {
-  auto is16BitMemref = [](Type type) {
+static bool hasNarrowStorage(Operation *function) {
+  auto isNarrowMemref = [](Type type) {
     auto memref = dyn_cast<MemRefType>(type);
-    return memref && memref.getElementType().isSignlessInteger(16);
+    if (!memref) {
+      return false;
+    }
+    Type element = getElementTypeOrSelf(memref.getElementType());
+    return element.isSignlessInteger() && element.getIntOrFloatBitWidth() < 32;
   };
   return function
-      ->walk([is16BitMemref](Operation *op) {
-        if (llvm::any_of(op->getOperandTypes(), is16BitMemref) ||
-            llvm::any_of(op->getResultTypes(), is16BitMemref)) {
+      ->walk([isNarrowMemref](Operation *op) {
+        if (llvm::any_of(op->getOperandTypes(), isNarrowMemref) ||
+            llvm::any_of(op->getResultTypes(), isNarrowMemref)) {
           return WalkResult::interrupt();
         }
         return WalkResult::advance();
@@ -73,6 +82,84 @@ static bool hasNarrowAtomicUpdates(Operation *function) {
                                                   : WalkResult::advance();
       })
       .wasInterrupted();
+}
+
+// Vector elements retain their total storage size when two half bit patterns
+// become one word. Their memref shape, strides and dynamic dimensions therefore
+// stay unchanged, unlike scalar half storage, which needs linearisation.
+static LogicalResult
+packHalfVectorBinding(IRRewriter &rewriter,
+                      IREE::HAL::InterfaceBindingSubspanOp binding) {
+  auto type = cast<MemRefType>(binding.getType());
+  auto elementType = cast<VectorType>(type.getElementType());
+  if (elementType.getRank() != 1 || elementType.isScalable() ||
+      elementType.getNumElements() % 2 != 0) {
+    return binding.emitOpError(
+        "requires a fixed one-dimensional vector of an even number of half "
+        "elements for 32-bit storage emulation");
+  }
+  if (Value offset = binding.getByteOffset()) {
+    auto alignment = IREE::HAL::lookupOffsetOrAlignment(offset);
+    if (!alignment || *alignment % 4 != 0) {
+      return binding.emitOpError(
+          "requires word-aligned binding offsets for 32-bit storage emulation");
+    }
+  }
+  // Check every user before changing the binding or any access. Views and other
+  // accesses need prior lowering; the word representation must not leak to
+  // them.
+  for (Operation *user : binding.getResult().getUsers()) {
+    if (!isa<memref::LoadOp, memref::StoreOp>(user)) {
+      return user->emitOpError(
+          "accesses a half-vector buffer that cannot be emulated in 32-bit "
+          "words");
+    }
+  }
+
+  auto words = VectorType::get({elementType.getNumElements() / 2},
+                               rewriter.getI32Type());
+  rewriter.modifyOpInPlace(
+      binding, [&] { binding.getResult().setType(type.clone(words)); });
+  for (Operation *user :
+       llvm::make_early_inc_range(binding.getResult().getUsers())) {
+    rewriter.setInsertionPoint(user);
+    if (auto load = dyn_cast<memref::LoadOp>(user)) {
+      // Cloning preserves the access properties and any advisory attributes.
+      auto wordLoad = cast<memref::LoadOp>(rewriter.clone(*load));
+      rewriter.modifyOpInPlace(wordLoad,
+                               [&] { wordLoad.getResult().setType(words); });
+      rewriter.replaceOpWithNewOp<vector::BitCastOp>(load, elementType,
+                                                     wordLoad.getResult());
+      continue;
+    }
+    auto store = cast<memref::StoreOp>(user);
+    Value packed = vector::BitCastOp::create(rewriter, store.getLoc(), words,
+                                             store.getValueToStore());
+    rewriter.modifyOpInPlace(store,
+                             [&] { store.getValueMutable().assign(packed); });
+  }
+  return success();
+}
+
+// The shared narrow-integer conversion handles scalar memref elements. Pack
+// vector bindings afterwards, using raw bits so that NaN payloads and each
+// software arithmetic rounding boundary remain intact.
+static LogicalResult packHalfVectorBindings(Operation *function) {
+  SmallVector<IREE::HAL::InterfaceBindingSubspanOp> bindings;
+  function->walk([&bindings](IREE::HAL::InterfaceBindingSubspanOp binding) {
+    auto type = dyn_cast<MemRefType>(binding.getType());
+    auto vector = type ? dyn_cast<VectorType>(type.getElementType()) : nullptr;
+    if (vector && vector.getElementType().isInteger(16)) {
+      bindings.push_back(binding);
+    }
+  });
+  IRRewriter rewriter(function->getContext());
+  for (IREE::HAL::InterfaceBindingSubspanOp binding : bindings) {
+    if (failed(packHalfVectorBinding(rewriter, binding))) {
+      return failure();
+    }
+  }
+  return success();
 }
 
 // The common arithmetic pass preserves each f16 rounding boundary with exact
@@ -115,8 +202,9 @@ struct SPIRVEmulateF16StoragePass final
   }
 
   // Returns whether `function`, which holds no f16 values, still needs its
-  // 16-bit storage emulated in 32-bit words: it uses 16-bit storage and the
-  // target lacks native 16-bit storage or 16-bit integer arithmetic.
+  // narrow integer storage emulated in 32-bit words: it uses storage narrower
+  // than 32 bits and the target lacks native 16-bit storage or 16-bit integer
+  // arithmetic.
   static bool needsWordStorageEmulation(IREE::GPU::TargetAttr target,
                                         FunctionOpInterface function) {
     bool nativeStorage =
@@ -125,7 +213,7 @@ struct SPIRVEmulateF16StoragePass final
     bool nativeInteger =
         IREE::GPU::bitEnumContainsAll(target.getWgp().getCompute().getValue(),
                                       IREE::GPU::ComputeBitwidths::Int16);
-    return !(nativeInteger && nativeStorage) && has16BitStorage(function);
+    return !(nativeInteger && nativeStorage) && hasNarrowStorage(function);
   }
 
   void runOnOperation() override {
@@ -148,7 +236,8 @@ struct SPIRVEmulateF16StoragePass final
     }
     OpPassManager pipeline = buildHalfEmulationPipeline(
         function->getName().getStringRef(), emulateHalf);
-    if (failed(runPipeline(pipeline, function))) {
+    if (failed(runPipeline(pipeline, function)) ||
+        failed(packHalfVectorBindings(function))) {
       signalPassFailure();
     }
   }
