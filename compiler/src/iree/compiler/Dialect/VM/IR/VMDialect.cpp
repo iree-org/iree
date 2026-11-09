@@ -278,13 +278,13 @@ Operation *VMDialect::materializeConstant(OpBuilder &builder, Attribute value,
     return VM::ConstI64Op::create(builder, loc, convertedValue);
   } else if (ConstF32Op::isBuildableWith(typedValue, type)) {
     auto convertedValue = ConstF32Op::convertConstValue(typedValue);
-    if (cast<FloatAttr>(convertedValue).getValue().isZero()) {
+    if (cast<FloatAttr>(convertedValue).getValue().isPosZero()) {
       return VM::ConstF32ZeroOp::create(builder, loc);
     }
     return VM::ConstF32Op::create(builder, loc, convertedValue);
   } else if (ConstF64Op::isBuildableWith(typedValue, type)) {
     auto convertedValue = ConstF64Op::convertConstValue(typedValue);
-    if (cast<FloatAttr>(convertedValue).getValue().isZero()) {
+    if (cast<FloatAttr>(convertedValue).getValue().isPosZero()) {
       return VM::ConstF64ZeroOp::create(builder, loc);
     }
     return VM::ConstF64Op::create(builder, loc, convertedValue);

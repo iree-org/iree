@@ -747,3 +747,141 @@ vm.module @const_f64_zero_signs {
     vm.return %negative, %positive : f64, f64
   }
 }
+
+// -----
+
+// CHECK-LABEL: @remainder_f32_folds
+vm.module @remainder_f32_folds {
+  // A fractional dividend modulo one need not be zero.
+  // CHECK-LABEL: @remainder_f32_by_one
+  vm.func @remainder_f32_by_one(%arg0: f32) -> f32 {
+    %one = vm.const.f32 1.0
+    // CHECK: %[[R:.+]] = vm.rem.f32 %arg0, %{{.+}}
+    // CHECK: vm.return %[[R]] : f32
+    %r = vm.rem.f32 %arg0, %one : f32
+    vm.return %r : f32
+  }
+
+  // The unknown divisor may be zero or NaN.
+  // CHECK-LABEL: @remainder_f32_zero_numerator
+  vm.func @remainder_f32_zero_numerator(%arg0: f32) -> f32 {
+    %zero = vm.const.f32.zero
+    // CHECK: %[[R:.+]] = vm.rem.f32 %{{.+}}, %arg0
+    // CHECK: vm.return %[[R]] : f32
+    %r = vm.rem.f32 %zero, %arg0 : f32
+    vm.return %r : f32
+  }
+
+  // Zero division produces NaN at runtime rather than a compile error.
+  // CHECK-LABEL: @remainder_f32_zero_divisor
+  vm.func @remainder_f32_zero_divisor(%arg0: f32) -> f32 {
+    %zero = vm.const.f32.zero
+    // CHECK: %[[R:.+]] = vm.rem.f32 %arg0, %{{.+}}
+    // CHECK: vm.return %[[R]] : f32
+    %r = vm.rem.f32 %arg0, %zero : f32
+    vm.return %r : f32
+  }
+
+  // The VM operation uses IEEE remainder, whose quotient rounds to nearest.
+  // CHECK-LABEL: @remainder_f32_constant
+  vm.func @remainder_f32_constant() -> f32 {
+    %lhs = vm.const.f32 7.0
+    %rhs = vm.const.f32 4.0
+    // CHECK: %[[R:.+]] = vm.const.f32 -1.000000e+00
+    // CHECK-NEXT: vm.return %[[R]] : f32
+    %r = vm.rem.f32 %lhs, %rhs : f32
+    vm.return %r : f32
+  }
+
+  // Constant zero division folds to NaN.
+  // CHECK-LABEL: @remainder_f32_constant_zero_divisor
+  vm.func @remainder_f32_constant_zero_divisor() -> i32 {
+    %one = vm.const.f32 1.0
+    %zero = vm.const.f32.zero
+    %r = vm.rem.f32 %one, %zero : f32
+    %nan = vm.cmp.nan.f32 %r : f32
+    // CHECK: %[[ONE:.+]] = vm.const.i32 1
+    // CHECK-NEXT: vm.return %[[ONE]] : i32
+    vm.return %nan : i32
+  }
+
+  // Materialising a folded negative zero must retain its sign.
+  // CHECK-LABEL: @remainder_f32_negative_zero
+  vm.func @remainder_f32_negative_zero() -> f32 {
+    %zero = vm.const.f32 -0.0
+    %one = vm.const.f32 1.0
+    // CHECK: %[[ZERO:.+]] = vm.const.f32 -0.000000e+00
+    // CHECK-NEXT: vm.return %[[ZERO]] : f32
+    %r = vm.rem.f32 %zero, %one : f32
+    vm.return %r : f32
+  }
+}
+
+// -----
+
+// CHECK-LABEL: @remainder_f64_folds
+vm.module @remainder_f64_folds {
+  // A fractional dividend modulo one need not be zero.
+  // CHECK-LABEL: @remainder_f64_by_one
+  vm.func @remainder_f64_by_one(%arg0: f64) -> f64 {
+    %one = vm.const.f64 1.0
+    // CHECK: %[[R:.+]] = vm.rem.f64 %arg0, %{{.+}}
+    // CHECK: vm.return %[[R]] : f64
+    %r = vm.rem.f64 %arg0, %one : f64
+    vm.return %r : f64
+  }
+
+  // The unknown divisor may be zero or NaN.
+  // CHECK-LABEL: @remainder_f64_zero_numerator
+  vm.func @remainder_f64_zero_numerator(%arg0: f64) -> f64 {
+    %zero = vm.const.f64.zero
+    // CHECK: %[[R:.+]] = vm.rem.f64 %{{.+}}, %arg0
+    // CHECK: vm.return %[[R]] : f64
+    %r = vm.rem.f64 %zero, %arg0 : f64
+    vm.return %r : f64
+  }
+
+  // Zero division produces NaN at runtime rather than a compile error.
+  // CHECK-LABEL: @remainder_f64_zero_divisor
+  vm.func @remainder_f64_zero_divisor(%arg0: f64) -> f64 {
+    %zero = vm.const.f64.zero
+    // CHECK: %[[R:.+]] = vm.rem.f64 %arg0, %{{.+}}
+    // CHECK: vm.return %[[R]] : f64
+    %r = vm.rem.f64 %arg0, %zero : f64
+    vm.return %r : f64
+  }
+
+  // The VM operation uses IEEE remainder, whose quotient rounds to nearest.
+  // CHECK-LABEL: @remainder_f64_constant
+  vm.func @remainder_f64_constant() -> f64 {
+    %lhs = vm.const.f64 7.0
+    %rhs = vm.const.f64 4.0
+    // CHECK: %[[R:.+]] = vm.const.f64 -1.000000e+00
+    // CHECK-NEXT: vm.return %[[R]] : f64
+    %r = vm.rem.f64 %lhs, %rhs : f64
+    vm.return %r : f64
+  }
+
+  // Constant zero division folds to NaN.
+  // CHECK-LABEL: @remainder_f64_constant_zero_divisor
+  vm.func @remainder_f64_constant_zero_divisor() -> i32 {
+    %one = vm.const.f64 1.0
+    %zero = vm.const.f64.zero
+    %r = vm.rem.f64 %one, %zero : f64
+    %nan = vm.cmp.nan.f64 %r : f64
+    // CHECK: %[[ONE:.+]] = vm.const.i32 1
+    // CHECK-NEXT: vm.return %[[ONE]] : i32
+    vm.return %nan : i32
+  }
+
+  // Materialising a folded negative zero must retain its sign.
+  // CHECK-LABEL: @remainder_f64_negative_zero
+  vm.func @remainder_f64_negative_zero() -> f64 {
+    %zero = vm.const.f64 -0.0
+    %one = vm.const.f64 1.0
+    // CHECK: %[[ZERO:.+]] = vm.const.f64 -0.000000e+00
+    // CHECK-NEXT: vm.return %[[ZERO]] : f64
+    %r = vm.rem.f64 %zero, %one : f64
+    vm.return %r : f64
+  }
+}

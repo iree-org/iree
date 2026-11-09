@@ -1174,18 +1174,9 @@ OpFoldResult DivF64Op::fold(FoldAdaptor operands) {
   return foldDivFOp(*this, operands.getLhs(), operands.getRhs());
 }
 
-template <typename T>
-static OpFoldResult foldRemFOp(T op, Attribute lhs, Attribute rhs) {
-  if (matchPattern(op.getRhs(), m_AnyZeroFloat())) {
-    // x % 0 = death
-    op.emitOpError() << "is a remainder by constant zero";
-    return {};
-  } else if (matchPattern(op.getLhs(), m_AnyZeroFloat()) ||
-             matchPattern(op.getRhs(), m_OneFloat())) {
-    // x % 1 = 0
-    // 0 % y = 0
-    return zeroOfType(op.getType());
-  }
+// IEEE remainder depends on both operands, including for a zero numerator or
+// unit divisor. Folding only constants also preserves NaNs and signed zero.
+static OpFoldResult foldRemFOp(Attribute lhs, Attribute rhs) {
   return constFoldBinaryOp<FloatAttr>(lhs, rhs,
                                       [](const APFloat &a, const APFloat &b) {
                                         APFloat c = a;
@@ -1195,11 +1186,11 @@ static OpFoldResult foldRemFOp(T op, Attribute lhs, Attribute rhs) {
 }
 
 OpFoldResult RemF32Op::fold(FoldAdaptor operands) {
-  return foldRemFOp(*this, operands.getLhs(), operands.getRhs());
+  return foldRemFOp(operands.getLhs(), operands.getRhs());
 }
 
 OpFoldResult RemF64Op::fold(FoldAdaptor operands) {
-  return foldRemFOp(*this, operands.getLhs(), operands.getRhs());
+  return foldRemFOp(operands.getLhs(), operands.getRhs());
 }
 
 template <typename T>
