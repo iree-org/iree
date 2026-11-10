@@ -234,8 +234,8 @@ def PackSubByteQuantizedConstantsPass :
 
     An input is packed only when constant evaluation folds the packing and no
     `i8` reader remains. The input must be computed from inline constants or
-    immutable globals with an inline initial value, at the top level of a
-    function, where hoisting reaches. Every read of the input value must be the
+    immutable globals with an inline initial value that only loads use, at the
+    top level of a function, where hoisting reaches. Every read of the input value must be the
     input of a packed dequantize, in the same shape. This includes reads
     through reshapes and through other loads of the same global, which must be
     private, since code outside the module can read a public one.
