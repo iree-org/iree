@@ -8,7 +8,7 @@
 
 #include "iree/compiler/Dialect/LinalgExt/Utils/Utils.h"
 #include "iree/compiler/Dialect/Util/IR/UtilTypes.h"
-#include "llvm/ADT/SmallVectorExtras.h"
+#include "llvm/ADT/APSInt.h"
 #include "llvm/ADT/TypeSwitch.h"
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
 #include "mlir/Dialect/Linalg/Utils/Utils.h"
@@ -239,48 +239,72 @@ static Attribute getConstantAttr(Value value, const SymbolUserMap &symbolUsers,
   return globalOp.getGlobalInitialValue();
 }
 
-/// Returns the integers in `attr`, read as unsigned if `isUnsigned`, or nullopt
-/// when `attr` holds no readable integers. A splat gives a single value.
-static std::optional<SmallVector<APSInt>> getIntegerValues(Attribute attr,
-                                                           bool isUnsigned) {
-  using Values = std::optional<SmallVector<APSInt>>;
-  auto toAPSInt = [&](const APInt &value) { return APSInt(value, isUnsigned); };
-  return llvm::TypeSwitch<Attribute, Values>(attr)
-      .Case([&](IntegerAttr intAttr) -> Values {
-        return SmallVector<APSInt>{toAPSInt(intAttr.getValue())};
+/// Calls `fn` on each integer in `attr` and returns false when `attr` holds no
+/// readable integers. A splat gives a single value.
+static bool forEachIntegerValue(Attribute attr,
+                                function_ref<void(const APInt &)> fn) {
+  return llvm::TypeSwitch<Attribute, bool>(attr)
+      .Case([&](IntegerAttr intAttr) {
+        fn(intAttr.getValue());
+        return true;
       })
-      .Case([&](DenseIntElementsAttr denseAttr) -> Values {
+      .Case([&](DenseIntElementsAttr denseAttr) {
         if (denseAttr.isSplat()) {
-          return SmallVector<APSInt>{
-              toAPSInt(denseAttr.getSplatValue<APInt>())};
+          fn(denseAttr.getSplatValue<APInt>());
+        } else {
+          llvm::for_each(denseAttr.getValues<APInt>(), fn);
         }
-        return llvm::map_to_vector(denseAttr.getValues<APInt>(), toAPSInt);
+        return true;
       })
       .Case<DenseI8ResourceElementsAttr, DenseI16ResourceElementsAttr,
             DenseI32ResourceElementsAttr, DenseI64ResourceElementsAttr>(
-          [&](auto resourceAttr) -> Values {
+          [&](auto resourceAttr) {
             unsigned bitWidth = resourceAttr.getType().getElementTypeBitWidth();
             auto values = resourceAttr.tryGetAsArrayRef();
             if (!values) {
-              return std::nullopt;
+              return false;
             }
-            return llvm::map_to_vector(*values, [&](auto value) {
-              return toAPSInt(APInt(bitWidth, value, /*isSigned=*/true));
-            });
+            for (auto value : *values) {
+              fn(APInt(bitWidth, value, /*isSigned=*/true));
+            }
+            return true;
           })
-      .Default(std::nullopt);
+      .Default(false);
 }
 
-std::optional<SmallVector<APSInt>>
-getConstantIntegerValues(Value value, bool isUnsigned,
-                         const SymbolUserMap &symbolUsers,
+std::optional<SmallVector<APInt>>
+getConstantIntegerValues(Value value, const SymbolUserMap &symbolUsers,
                          SymbolTableCollection &symbolTables) {
   Attribute attr =
       getConstantAttr(getReshapeSource(value), symbolUsers, symbolTables);
-  if (!attr) {
+  SmallVector<APInt> values;
+  if (!attr || !forEachIntegerValue(
+                   attr, [&](const APInt &v) { values.push_back(v); })) {
     return std::nullopt;
   }
-  return getIntegerValues(attr, isUnsigned);
+  return values;
+}
+
+std::optional<QuantMinMax>
+getConstantIntegerRange(Value value, bool isUnsigned,
+                        const SymbolUserMap &symbolUsers,
+                        SymbolTableCollection &symbolTables) {
+  Attribute attr =
+      getConstantAttr(getReshapeSource(value), symbolUsers, symbolTables);
+  std::optional<QuantMinMax> range;
+  bool fitsInt64 = true;
+  if (!attr || !forEachIntegerValue(attr, [&](const APInt &v) {
+        std::optional<int64_t> value = APSInt(v, isUnsigned).tryExtValue();
+        if (!value) {
+          fitsInt64 = false;
+          return;
+        }
+        QuantMinMax point{*value, *value};
+        range = range ? unionRanges(*range, point) : point;
+      })) {
+    return std::nullopt;
+  }
+  return fitsInt64 ? range : std::nullopt;
 }
 
 bool isComputedFromInlineData(
