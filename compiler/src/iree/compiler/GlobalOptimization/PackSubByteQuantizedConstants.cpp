@@ -58,7 +58,8 @@ static bool allValuesInRange(ArrayRef<APSInt> values, QuantMinMax range) {
 /// Returns the narrowest bit width the input of `op` can be packed into, or
 /// nullopt if its type, shape, range or zero point rules out packing.
 static std::optional<unsigned>
-getPackedBitWidth(DequantizeAffineOp op, SymbolTableCollection &symbolTables) {
+getPackedBitWidth(DequantizeAffineOp op, const SymbolUserMap &symbolUsers,
+                  SymbolTableCollection &symbolTables) {
   // Quantized values arrive in i8; wider storage would need a truncation
   // before packing.
   auto inputType = dyn_cast<RankedTensorType>(op.getInput().getType());
@@ -76,8 +77,8 @@ getPackedBitWidth(DequantizeAffineOp op, SymbolTableCollection &symbolTables) {
   QuantMinMax range{*quantMin, *op.getQuantMax()};
   SmallVector<APSInt> zeroPointValues;
   if (Value zeroPoint = op.getZeroPoint()) {
-    std::optional<SmallVector<APSInt>> values =
-        getConstantIntegerValues(zeroPoint, op.getZpUnsigned(), symbolTables);
+    std::optional<SmallVector<APSInt>> values = getConstantIntegerValues(
+        zeroPoint, op.getZpUnsigned(), symbolUsers, symbolTables);
     if (!values) {
       LDBG() << "zero point is not an integer constant: " << op;
       return std::nullopt;
@@ -257,18 +258,18 @@ struct PackingCandidate {
 
 /// Returns the dequantizes in `moduleOp` whose input fits a packed bit width
 /// and is computed from inline data at the top level of a function.
-static SmallVector<PackingCandidate>
-collectCandidates(ModuleOp moduleOp,
-                  const IREE::Util::ConstExprAnalysis &constExprs,
-                  SymbolTableCollection &symbolTables) {
+static SmallVector<PackingCandidate> collectCandidates(
+    ModuleOp moduleOp, const IREE::Util::ConstExprAnalysis &constExprs,
+    const SymbolUserMap &symbolUsers, SymbolTableCollection &symbolTables) {
   SmallVector<PackingCandidate> candidates;
   moduleOp.walk([&](DequantizeAffineOp op) {
-    std::optional<unsigned> bitWidth = getPackedBitWidth(op, symbolTables);
+    std::optional<unsigned> bitWidth =
+        getPackedBitWidth(op, symbolUsers, symbolTables);
     if (!bitWidth) {
       return;
     }
     const ConstValueInfo *info = constExprs.lookup(op.getInput());
-    if (!info || !isComputedFromInlineData(*info, symbolTables)) {
+    if (!info || !isComputedFromInlineData(*info, symbolUsers, symbolTables)) {
       LDBG() << "input is not computed from inline data: " << op;
       return;
     }
@@ -293,12 +294,8 @@ collectCandidates(ModuleOp moduleOp,
 /// freed, so this repeats until none is dropped.
 static void
 dropCandidatesThatGrowStorage(SmallVectorImpl<PackingCandidate> &candidates,
-                              ModuleOp moduleOp,
+                              const SymbolUserMap &symbolUsers,
                               SymbolTableCollection &symbolTables) {
-  if (candidates.empty()) {
-    return;
-  }
-  SymbolUserMap symbolUsers(symbolTables, moduleOp);
   BackwardSliceOptions sliceOptions;
   sliceOptions.inclusive = true;
   sliceOptions.omitBlockArguments = true;
@@ -397,10 +394,11 @@ struct PackSubByteQuantizedConstantsPass final
     // ConstExprAnalysis is not updated by the rewrites, so collect every
     // candidate first.
     SymbolTableCollection symbolTables;
+    SymbolUserMap symbolUsers(symbolTables, getOperation());
     SmallVector<PackingCandidate> candidates = collectCandidates(
         getOperation(), getAnalysis<IREE::Util::ConstExprAnalysis>(),
-        symbolTables);
-    dropCandidatesThatGrowStorage(candidates, getOperation(), symbolTables);
+        symbolUsers, symbolTables);
+    dropCandidatesThatGrowStorage(candidates, symbolUsers, symbolTables);
     packCandidates(candidates, symbolTables);
   }
 };
