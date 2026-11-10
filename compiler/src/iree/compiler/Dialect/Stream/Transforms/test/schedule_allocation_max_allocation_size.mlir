@@ -1,4 +1,4 @@
-// RUN: iree-opt --split-input-file --pass-pipeline='builtin.module(iree-stream-schedule-allocation, iree-stream-layout-slices, util.func(canonicalize))' %s | FileCheck %s
+// RUN: iree-opt --split-input-file --pass-pipeline='builtin.module(iree-stream-schedule-allocation, util.func(iree-stream-layout-slices, canonicalize))' %s | FileCheck %s
 
 // End-to-end tests checking that the allocation sizes predicted by
 // --iree-stream-schedule-allocation match the layout produced by
