@@ -8,6 +8,7 @@
 
 #include "iree/compiler/Dialect/LinalgExt/Utils/Utils.h"
 #include "iree/compiler/Dialect/Util/IR/UtilTypes.h"
+#include "llvm/ADT/APSInt.h"
 #include "llvm/ADT/SmallVectorExtras.h"
 #include "llvm/ADT/TypeSwitch.h"
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
@@ -239,22 +240,19 @@ static Attribute getConstantAttr(Value value, const SymbolUserMap &symbolUsers,
   return globalOp.getGlobalInitialValue();
 }
 
-/// Returns the integers in `attr`, read as unsigned if `isUnsigned`, or nullopt
-/// when `attr` holds no readable integers. A splat gives a single value.
-static std::optional<SmallVector<APSInt>> getIntegerValues(Attribute attr,
-                                                           bool isUnsigned) {
-  using Values = std::optional<SmallVector<APSInt>>;
-  auto toAPSInt = [&](const APInt &value) { return APSInt(value, isUnsigned); };
+/// Returns the integers in `attr`, or nullopt when it holds no readable
+/// integers. A splat gives a single value.
+static std::optional<SmallVector<APInt>> getIntegerValues(Attribute attr) {
+  using Values = std::optional<SmallVector<APInt>>;
   return llvm::TypeSwitch<Attribute, Values>(attr)
       .Case([&](IntegerAttr intAttr) -> Values {
-        return SmallVector<APSInt>{toAPSInt(intAttr.getValue())};
+        return SmallVector<APInt>{intAttr.getValue()};
       })
       .Case([&](DenseIntElementsAttr denseAttr) -> Values {
         if (denseAttr.isSplat()) {
-          return SmallVector<APSInt>{
-              toAPSInt(denseAttr.getSplatValue<APInt>())};
+          return SmallVector<APInt>{denseAttr.getSplatValue<APInt>()};
         }
-        return llvm::map_to_vector(denseAttr.getValues<APInt>(), toAPSInt);
+        return llvm::to_vector(denseAttr.getValues<APInt>());
       })
       .Case<DenseI8ResourceElementsAttr, DenseI16ResourceElementsAttr,
             DenseI32ResourceElementsAttr, DenseI64ResourceElementsAttr>(
@@ -265,22 +263,42 @@ static std::optional<SmallVector<APSInt>> getIntegerValues(Attribute attr,
               return std::nullopt;
             }
             return llvm::map_to_vector(*values, [&](auto value) {
-              return toAPSInt(APInt(bitWidth, value, /*isSigned=*/true));
+              return APInt(bitWidth, value, /*isSigned=*/true);
             });
           })
       .Default(std::nullopt);
 }
 
-std::optional<SmallVector<APSInt>>
-getConstantIntegerValues(Value value, bool isUnsigned,
-                         const SymbolUserMap &symbolUsers,
+std::optional<SmallVector<APInt>>
+getConstantIntegerValues(Value value, const SymbolUserMap &symbolUsers,
                          SymbolTableCollection &symbolTables) {
   Attribute attr =
       getConstantAttr(getReshapeSource(value), symbolUsers, symbolTables);
   if (!attr) {
     return std::nullopt;
   }
-  return getIntegerValues(attr, isUnsigned);
+  return getIntegerValues(attr);
+}
+
+std::optional<QuantMinMax>
+getConstantIntegerRange(Value value, bool isUnsigned,
+                        const SymbolUserMap &symbolUsers,
+                        SymbolTableCollection &symbolTables) {
+  std::optional<SmallVector<APInt>> values =
+      getConstantIntegerValues(value, symbolUsers, symbolTables);
+  if (!values) {
+    return std::nullopt;
+  }
+  std::optional<QuantMinMax> range;
+  for (const APInt &v : *values) {
+    std::optional<int64_t> element = APSInt(v, isUnsigned).tryExtValue();
+    if (!element) {
+      return std::nullopt;
+    }
+    QuantMinMax point{*element, *element};
+    range = range ? unionRanges(*range, point) : point;
+  }
+  return range;
 }
 
 bool isComputedFromInlineData(

@@ -15,7 +15,7 @@
 
 namespace mlir::iree_compiler::GlobalOptimization::detail {
 
-static std::optional<QuantizedOperandRanges>
+std::optional<QuantizedOperandRanges>
 getOperandRanges(DequantizeAffineOp dequantize) {
   unsigned bitWidth =
       cast<IntegerType>(dequantize.getInputType().getElementType()).getWidth();
@@ -147,7 +147,6 @@ FailureOr<QuantizedContraction> getQuantizedContraction(linalg::LinalgOp op) {
   if (!lhsRanges || !rhsRanges) {
     return failure();
   }
-  int64_t maxReductionExtent = getMaxReductionExtent(*lhsRanges, *rhsRanges);
 
   SmallVector<utils::IteratorType> iteratorTypes = op.getIteratorTypesArray();
   SmallVector<int64_t> loopRanges = op.getStaticLoopRanges();
@@ -203,14 +202,21 @@ FailureOr<QuantizedContraction> getQuantizedContraction(linalg::LinalgOp op) {
     detail.integerOutput = getIntegerOutput(op->getResult(0));
   }
 
+  if (!fitsAccumulator(detail, *lhsRanges, *rhsRanges)) {
+    return failure();
+  }
+  return detail;
+}
+
+bool fitsAccumulator(const QuantizedContraction &contraction,
+                     const QuantizedOperandRanges &lhs,
+                     const QuantizedOperandRanges &rhs) {
   // Beyond the bound, the i32 intermediates may wrap. The integer result is
   // still exact modulo 2^32, so it is the exact result whenever that fits in
   // the i32 output. A floating-point epilogue would scale the wrapped value, so
   // it needs the bound.
-  if (*reductionExtent > maxReductionExtent && !detail.integerOutput) {
-    return failure();
-  }
-  return detail;
+  return contraction.integerOutput ||
+         contraction.reductionExtent <= getMaxReductionExtent(lhs, rhs);
 }
 
 IntegerContractionMaps

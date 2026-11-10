@@ -10,10 +10,12 @@
 #include <optional>
 
 #include "iree/compiler/Dialect/LinalgExt/IR/LinalgExtOps.h"
+#include "iree/compiler/GlobalOptimization/QuantizationUtils.h"
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
 #include "mlir/IR/AffineMap.h"
 
-// Internal analysis support for ConvertQDQToIntegerMath.
+// Internal analysis support for ConvertQDQToIntegerMath and the passes that
+// prepare its input.
 namespace mlir::iree_compiler::GlobalOptimization::detail {
 
 using IREE::LinalgExt::DequantizeAffineOp;
@@ -73,6 +75,18 @@ struct QuantizedContraction {
     return !quant.isSymmetric();
   }
 };
+
+/// Returns the ranges of the values `dequantize` reads and of its zero point,
+/// which bound the integer intermediates of the contraction it feeds.
+std::optional<QuantizedOperandRanges>
+getOperandRanges(DequantizeAffineOp dequantize);
+
+/// Returns true when the integer rewrite of `contraction` is exact for operands
+/// with the ranges `lhs` and `rhs`: its i32 intermediates cannot overflow, or
+/// its result is only converted to i32, which wrapping keeps exact.
+bool fitsAccumulator(const QuantizedContraction &contraction,
+                     const QuantizedOperandRanges &lhs,
+                     const QuantizedOperandRanges &rhs);
 
 /// Analyzes a verified contraction, and the uses of its result for an integer
 /// output, without modifying IR. Fails when the contraction cannot be rewritten

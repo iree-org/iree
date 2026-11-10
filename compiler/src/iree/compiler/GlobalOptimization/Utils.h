@@ -10,7 +10,8 @@
 
 #include "iree/compiler/Dialect/Encoding/IR/EncodingOps.h"
 #include "iree/compiler/Dialect/Util/Analysis/Constant/ConstExpr.h"
-#include "llvm/ADT/APSInt.h"
+#include "iree/compiler/GlobalOptimization/QuantizationUtils.h"
+#include "llvm/ADT/APInt.h"
 
 namespace mlir {
 class Type;
@@ -73,14 +74,21 @@ std::optional<SmallVector<OpOperand *>>
 getUsesOfSameData(Value value, const SymbolUserMap &symbolUsers,
                   SymbolTableCollection &symbolTables);
 
-/// Returns the integers `value` holds, read as unsigned if `isUnsigned`, when
-/// it is a constant or a load of an immutable global that only loads use,
-/// possibly through reshapes, or nullopt otherwise. A splat gives a single
-/// value.
-std::optional<SmallVector<APSInt>>
-getConstantIntegerValues(Value value, bool isUnsigned,
-                         const SymbolUserMap &symbolUsers,
+/// Returns the integers `value` holds when it is a constant or a load of an
+/// immutable global that only loads use, possibly through reshapes, or nullopt
+/// otherwise. A splat gives a single value.
+std::optional<SmallVector<APInt>>
+getConstantIntegerValues(Value value, const SymbolUserMap &symbolUsers,
                          SymbolTableCollection &symbolTables);
+
+/// Returns the smallest range holding the integers `value` holds, read as
+/// unsigned if `isUnsigned`, when it is a constant or a load of an immutable
+/// global that only loads use, possibly through reshapes, and every integer
+/// fits int64. Returns nullopt otherwise.
+std::optional<QuantMinMax>
+getConstantIntegerRange(Value value, bool isUnsigned,
+                        const SymbolUserMap &symbolUsers,
+                        SymbolTableCollection &symbolTables);
 
 /// Returns true when `info` is a constant expression whose roots are inline
 /// constants or loads of immutable globals that only loads use and that have

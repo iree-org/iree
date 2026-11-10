@@ -326,6 +326,31 @@ util.func public @decline_computed_zero_point(%scale: tensor<4xf32>) -> tensor<4
 #id2 = affine_map<(d0, d1) -> (d0, d1)>
 #row2 = affine_map<(d0, d1) -> (d0)>
 
+// An unsigned i64 zero point of 2^64 - 1 does not fit int64, so its range is
+// unknown.
+util.global private @weight = dense<1> : tensor<4x8xi8>
+util.func public @decline_zero_point_beyond_int64(%scale: tensor<4xf32>) -> tensor<4x8xf32> {
+  %weight = util.global.load @weight : tensor<4x8xi8>
+  %zero_point = arith.constant dense<-1> : tensor<4xi64>
+  %init = tensor.empty() : tensor<4x8xf32>
+  %dequantized = iree_linalg_ext.dequantize_affine
+      <indexing_maps = [#id2, #row2, #row2, #id2], quant_min = 0, quant_max = 15,
+       input_unsigned, zp_unsigned>
+      ins(%weight, %scale, %zero_point : tensor<4x8xi8>, tensor<4xf32>, tensor<4xi64>)
+      outs(%init : tensor<4x8xf32>) -> tensor<4x8xf32>
+  util.return %dequantized : tensor<4x8xf32>
+}
+// CHECK-LABEL: util.func public @decline_zero_point_beyond_int64(
+//       CHECK:   %[[WEIGHT:.+]] = util.global.load @weight : tensor<4x8xi8>
+//   CHECK-NOT:   iree_tensor_ext.bitcast
+//       CHECK:   iree_linalg_ext.dequantize_affine
+//  CHECK-SAME:     ins(%[[WEIGHT]],
+
+// -----
+
+#id2 = affine_map<(d0, d1) -> (d0, d1)>
+#row2 = affine_map<(d0, d1) -> (d0)>
+
 // The initial value of the zero point fits i4, but a function the initializer
 // calls stores 20, which does not.
 util.global private @weight = dense<1> : tensor<4x8xi8>
