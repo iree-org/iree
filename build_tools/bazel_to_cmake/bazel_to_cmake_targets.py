@@ -55,6 +55,7 @@ class TargetConverter:
                 "@llvm-project//llvm:IPO": ["LLVMipo"],
                 "@llvm-project//llvm:llvm-readobj": ["llvm-readobj"],
                 "@llvm-project//llvm:FileCheck": ["FileCheck"],
+                "@llvm-project//llvm:split-file": ["split-file"],
                 "@llvm-project//llvm:not": ["not"],
                 "@llvm-project//llvm:llvm-link": ["${IREE_LLVM_LINK_TARGET}"],
                 "@llvm-project//llvm:NVPTXUtilsAndDesc": [
