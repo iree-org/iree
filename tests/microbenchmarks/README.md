@@ -220,6 +220,16 @@ ninja -C build iree-compile iree-benchmark-module iree-run-module
 `iree-compile` is a thin launcher around `lib/libIREECompiler.*`; the recorded
 `sha256` of a compiler is the library's when it is found.
 
+A base compiler can also be a copy of an existing build: `tools/iree-compile`,
+`tools/iree-lld` and `lib/libIREECompiler.*`, with the launchers' rpath pointed
+at the copied library. Copy `iree-lld` too. Without it the compiler links
+executables differently, and programs with several similar dispatches then
+compile to different modules although the generated code is the same.
+
+Module comparison assumes the compiler is deterministic. If an entry differs
+unexpectedly, compile it twice with the same compiler before drawing
+conclusions.
+
 ## Output
 
 The output directory contains:
