@@ -732,3 +732,43 @@ func.func @extract_vector_transfer_read_mask_bits(%arg: vector<3xf32>, %index: i
 //     CHECK: scf.if %[[MB2]] -> (f32) {
 //     CHECK:   memref.load %{{.*}}[%[[C5]]] : memref<20xf32>
 //     CHECK: vector.from_elements {{.+}} : vector<3xf32>
+
+// -----
+
+#layout = #hal.pipeline.layout<bindings = [#hal.pipeline.binding<storage_buffer>]>
+// CHECK-LABEL: func.func @packed_i8_mixed_transfers
+// CHECK: %[[MEM:.+]] = hal.interface.binding.subspan {{.*}} : memref<16xvector<1xi32>>
+// CHECK-COUNT-3: memref.load %[[MEM]]
+// CHECK: vector.shuffle {{.*}} [0, 1, 2, 3, 4, 5, 6, 7] : vector<4xi8>, vector<4xi8>
+// CHECK: vector.extract_strided_slice {{.*}}offsets = [0], sizes = [4], strides = [1]
+// CHECK: vector.reduction <or>
+// CHECK: memref.store {{.*}}, %[[MEM]]
+// CHECK: vector.extract_strided_slice {{.*}}offsets = [4], sizes = [4], strides = [1]
+// CHECK: vector.reduction <or>
+// CHECK: memref.store {{.*}}, %[[MEM]]
+func.func @packed_i8_mixed_transfers(%value: vector<8xi8>) -> (vector<4xi8>, vector<8xi8>) {
+  %c0 = arith.constant 0 : index
+  %c4 = arith.constant 4 : index
+  %pad = arith.constant 0 : i8
+  %mem = hal.interface.binding.subspan layout(#layout) binding(0) : memref<64xi8>
+  %a = vector.transfer_read %mem[%c0], %pad {in_bounds = [true]} : memref<64xi8>, vector<4xi8>
+  %b = vector.transfer_read %mem[%c4], %pad {in_bounds = [true]} : memref<64xi8>, vector<8xi8>
+  vector.transfer_write %value, %mem[%c0] {in_bounds = [true]} : vector<8xi8>, memref<64xi8>
+  return %a, %b : vector<4xi8>, vector<8xi8>
+}
+
+// -----
+
+#layout = #hal.pipeline.layout<bindings = [#hal.pipeline.binding<storage_buffer>]>
+// CHECK-LABEL: func.func @packed_i16
+// CHECK: %[[MEM:.+]] = hal.interface.binding.subspan {{.*}} : memref<16xvector<2xi32>>
+// CHECK: %[[WORDS:.+]] = memref.load %[[MEM]]
+// CHECK: %[[LANES:.+]] = vector.shuffle %[[WORDS]], {{.*}} [0, 0, 1, 1]
+// CHECK: %[[SHIFTED:.+]] = arith.shrui %[[LANES]], {{.*}} : vector<4xi32>
+// CHECK: arith.trunci %[[SHIFTED]] : vector<4xi32> to vector<4xi16>
+func.func @packed_i16(%index: index) -> vector<4xi16> {
+  %pad = arith.constant 0 : i16
+  %mem = hal.interface.binding.subspan layout(#layout) binding(0) : memref<64xi16>
+  %a = vector.transfer_read %mem[%index], %pad {in_bounds = [true]} : memref<64xi16>, vector<4xi16>
+  return %a : vector<4xi16>
+}
