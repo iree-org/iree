@@ -104,7 +104,7 @@ void buildLLVMCPUVectorLoweringPipeline(
   funcPassManager.addPass(createLLVMCPUVirtualVectorLoweringPass(
       LLVMCPUVirtualVectorLoweringPassOptions{
           options.splitVectorTransfersTo, options.enableArmI8mm,
-          options.skipIntermediateRoundings}));
+          options.enableArmBf16, options.skipIntermediateRoundings}));
 
   // Make sure we remove redundant vector ops (e.g., vector transposes) before
   // we lower them and can't be optimized away anymore.
@@ -164,6 +164,7 @@ void addCPUBufferOpsTileAndVectorizePipeline(
     options.lowerVectorTransposeToAVX2 = pipelineOpt.lowerToAVX2;
     options.splitVectorTransfersTo = "linalg-copy";
     options.enableArmI8mm = pipelineOpt.enableAArch64I8mm;
+    options.enableArmBf16 = pipelineOpt.enableAArch64Bf16;
     options.enableArmSME = pipelineOpt.enableAArch64SME;
     options.skipIntermediateRoundings =
         pipelineOpt.cpuOpts.skipIntermediateRoundings;
@@ -266,6 +267,7 @@ void addMultiTilingExpertPassPipeline(
     options.lowerVectorTransposeToAVX2 = pipelineOpt.lowerToAVX2;
     options.splitVectorTransfersTo = "linalg-copy";
     options.enableArmI8mm = pipelineOpt.enableAArch64I8mm;
+    options.enableArmBf16 = pipelineOpt.enableAArch64Bf16;
     options.enableArmSME = pipelineOpt.enableAArch64SME;
     options.skipIntermediateRoundings =
         pipelineOpt.cpuOpts.skipIntermediateRoundings;
@@ -326,6 +328,7 @@ void addConvTileAndDecomposeExpertPassPipeline(
     options.lowerVectorTransposeToAVX2 = pipelineOpt.lowerToAVX2;
     options.splitVectorTransfersTo = "shuffle";
     options.enableArmI8mm = pipelineOpt.enableAArch64I8mm;
+    options.enableArmBf16 = pipelineOpt.enableAArch64Bf16;
     options.enableArmSME = pipelineOpt.enableAArch64SME;
     options.skipIntermediateRoundings =
         pipelineOpt.cpuOpts.skipIntermediateRoundings;
@@ -394,6 +397,7 @@ void addMmt4dTilingExpertPassPipeline(
   options.lowerVectorTransposeToAVX2 = pipelineOpt.lowerToAVX2;
   options.splitVectorTransfersTo = "linalg-copy";
   options.enableArmI8mm = pipelineOpt.enableAArch64I8mm;
+  options.enableArmBf16 = pipelineOpt.enableAArch64Bf16;
   options.enableArmSME = pipelineOpt.enableAArch64SME;
   options.skipIntermediateRoundings =
       pipelineOpt.cpuOpts.skipIntermediateRoundings;
@@ -438,6 +442,7 @@ void addCPUDataTilingPipeline(OpPassManager &funcPassManager,
     options.lowerVectorTransposeToAVX2 = pipelineOpt.lowerToAVX2;
     options.splitVectorTransfersTo = "linalg-copy";
     options.enableArmI8mm = pipelineOpt.enableAArch64I8mm;
+    options.enableArmBf16 = pipelineOpt.enableAArch64Bf16;
     options.enableArmSME = pipelineOpt.enableAArch64SME;
     options.skipIntermediateRoundings =
         pipelineOpt.cpuOpts.skipIntermediateRoundings;
@@ -481,6 +486,7 @@ void addCPULinalgExtTileAndVectorizePipeline(
     options.lowerVectorTransposeToAVX2 = pipelineOpt.lowerToAVX2;
     options.splitVectorTransfersTo = "linalg-copy";
     options.enableArmI8mm = pipelineOpt.enableAArch64I8mm;
+    options.enableArmBf16 = pipelineOpt.enableAArch64Bf16;
     options.enableArmSME = pipelineOpt.enableAArch64SME;
     options.skipIntermediateRoundings =
         pipelineOpt.cpuOpts.skipIntermediateRoundings;
