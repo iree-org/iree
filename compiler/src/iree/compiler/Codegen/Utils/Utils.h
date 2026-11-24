@@ -416,7 +416,13 @@ getVectorInputSizesFromUnpackedDomain(linalg::PackOp op,
 /// Returns the inferred input-vector-sizes for the `op` (for read + write
 /// operations), given the provided vector sizes for the write operation.
 /// Returns std::nullopt, if it fails to compute the sizes.
-/// For now, it only supports non-scalable vectors.
+/// Scalable write sizes are supported only in this form: exactly one scalable
+/// size `[s]`, on the innermost dest dim, which must be dynamic and tiled by
+/// the last inner tile. That inner tile must be dynamic and known to equal
+/// `s * vscale` (from an `Equal` inner-tile alignment hint or proven with value
+/// bounds), and the source must hold at most one outer tile along that dim. A
+/// scalable size on a dest dim that is not in `inner_dims_pos` is not
+/// supported, since it would not be trailing in the read vector.
 std::optional<SizesAndScalableFlags>
 getVectorInputSizesFromDestTiles(linalg::UnPackOp op,
                                  ArrayRef<int64_t> writeVectorSizes,
