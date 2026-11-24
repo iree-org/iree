@@ -171,6 +171,9 @@ func.func @mmtd4_with_fill(%arg0 : tensor<32x128x8x1xf32>, %arg1 : tensor<?x128x
 
 // -----
 
+// A root unpack keeps the unpacked-domain meaning of the `distribution` hint:
+// its distribution tile 128 on the last dim is a multiple of the inner tile
+// 8 * vscale at the maximum vscale, so it gets `Multiple`.
 #executable_target_system_elf_arm_64_ = #hal.executable.target<"llvm-cpu", "system-elf-arm_64", {cpu = "", cpu_features = "+v9a,+sve", data_layout = "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128", link_embedded = false, native_vector_size = 16 : index, target_triple = "aarch64-none-linux-android34", vscale_range = [1, 16]}>
 #map = affine_map<()[s0] -> (320 ceildiv s0)>
 func.func @unpack(%arg0 : tensor<128x10x?x8x?xf32>) -> tensor<128x80x320xf32> attributes {hal.executable.target = #executable_target_system_elf_arm_64_} {
@@ -506,12 +509,15 @@ func.func @mmt4d_generic_unpack_pack(%arg0: tensor<5x4096x16x1xf16>, %arg1: tens
 
 // -----
 
-// Same as the above, but the pack operations scalable inner tile does not match it's unpack producer's.
-// The alignment hint is not set.
+// Same as the above, but the pack's inner dims are transposed, so its inner
+// tiles do not match its unpack producer's: on N, the pack's static inner tile
+// 16 divides the scalable loop tile 16 * vscale (`Multiple`), and on M, the
+// static loop tile 16 is not a multiple of the scalable inner tile (`Unknown`).
 
 #executable_target_system_elf_arm_64_ = #hal.executable.target<"llvm-cpu", "system-elf-arm_64", {cpu = "", cpu_features = "+v9a,+sve", data_layout = "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128", link_embedded = false, native_vector_size = 16 : index, target_triple = "aarch64-none-linux-android34", vscale_range = [1, 16]}>
 #map = affine_map<(d0, d1, d2, d3) -> (d0, d1, d2, d3)>
-#map2 = affine_map<()[s0] -> (77 ceildiv s0)>
+#map2 = affine_map<()[s0] -> (10240 ceildiv s0)>
+#map3 = affine_map<()[s0] -> (77 ceildiv s0)>
 func.func @mmt4d_generic_unpack_pack_mixed_static_scalable_inner_tiles(%arg0: tensor<5x4096x16x1xf16>, %arg1: tensor<?x4096x?x1xf16>) -> tensor<?x640x16x?xf16> attributes {hal.executable.target = #executable_target_system_elf_arm_64_} {
   %cst = arith.constant 0.000000e+00 : f16
   %cst_0 = arith.constant 0.000000e+00 : f32
@@ -520,6 +526,7 @@ func.func @mmt4d_generic_unpack_pack_mixed_static_scalable_inner_tiles(%arg0: te
   %vscale = vector.vscale
   %c16_vscale = arith.muli %vscale, %c16 : index
   %n0 = affine.apply #map2()[%c16_vscale]
+  %m0 = affine.apply #map3()[%c16_vscale]
 
   %0 = tensor.empty(%n0, %c16_vscale) : tensor<5x?x16x?xf16>
   %1 = tensor.empty(%n0, %c16_vscale) : tensor<5x?x16x?xf32>
@@ -532,7 +539,7 @@ func.func @mmt4d_generic_unpack_pack_mixed_static_scalable_inner_tiles(%arg0: te
   } -> tensor<5x?x16x?xf16>
   %5 = tensor.empty() : tensor<77x10240xf16>
   %unpack = linalg.unpack %4 outer_dims_perm = [0, 1] inner_dims_pos = [0, 1] inner_tiles = [16, %c16_vscale] into %5 : tensor<5x?x16x?xf16> -> tensor<77x10240xf16>
-  %6 = tensor.empty(%n0, %c16_vscale) : tensor<?x640x16x?xf16>
+  %6 = tensor.empty(%m0, %c16_vscale) : tensor<?x640x16x?xf16>
   %pack = linalg.pack %unpack padding_value(%cst : f16) outer_dims_perm = [0, 1] inner_dims_pos = [1, 0] inner_tiles = [16, %c16_vscale] into %6 : tensor<77x10240xf16> -> tensor<?x640x16x?xf16>
   return %pack : tensor<?x640x16x?xf16>
 }
@@ -563,7 +570,8 @@ func.func @mmt4d_generic_unpack_pack_mixed_static_scalable_inner_tiles(%arg0: te
 
 #executable_target_system_elf_arm_64_ = #hal.executable.target<"llvm-cpu", "system-elf-arm_64", {cpu = "", cpu_features = "+v9a,+sve", data_layout = "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128", link_embedded = false, native_vector_size = 16 : index, target_triple = "aarch64-none-linux-android34", vscale_range = [2, 16]}>
 #map = affine_map<(d0, d1, d2, d3) -> (d0, d1, d2, d3)>
-#map2 = affine_map<()[s0] -> (77 ceildiv s0)>
+#map2 = affine_map<()[s0] -> (10240 ceildiv s0)>
+#map3 = affine_map<()[s0] -> (77 ceildiv s0)>
 func.func @mmt4d_generic_unpack_pack_vscale_min(%arg0: tensor<5x4096x16x1xf16>, %arg1: tensor<?x4096x?x1xf16>) -> tensor<?x320x32x?xf16> attributes {hal.executable.target = #executable_target_system_elf_arm_64_} {
   %cst = arith.constant 0.000000e+00 : f16
   %cst_0 = arith.constant 0.000000e+00 : f32
@@ -572,6 +580,7 @@ func.func @mmt4d_generic_unpack_pack_vscale_min(%arg0: tensor<5x4096x16x1xf16>, 
   %vscale = vector.vscale
   %c16_vscale = arith.muli %vscale, %c16 : index
   %n0 = affine.apply #map2()[%c16_vscale]
+  %m0 = affine.apply #map3()[%c16_vscale]
 
   %0 = tensor.empty(%n0, %c16_vscale) : tensor<5x?x16x?xf16>
   %1 = tensor.empty(%n0, %c16_vscale) : tensor<5x?x16x?xf32>
@@ -584,7 +593,7 @@ func.func @mmt4d_generic_unpack_pack_vscale_min(%arg0: tensor<5x4096x16x1xf16>, 
   } -> tensor<5x?x16x?xf16>
   %5 = tensor.empty() : tensor<77x10240xf16>
   %unpack = linalg.unpack %4 outer_dims_perm = [0, 1] inner_dims_pos = [0, 1] inner_tiles = [16, %c16_vscale] into %5 : tensor<5x?x16x?xf16> -> tensor<77x10240xf16>
-  %6 = tensor.empty(%n0, %c16_vscale) : tensor<?x320x32x?xf16>
+  %6 = tensor.empty(%m0, %c16_vscale) : tensor<?x320x32x?xf16>
   %pack = linalg.pack %unpack padding_value(%cst : f16) outer_dims_perm = [0, 1] inner_dims_pos = [1, 0] inner_tiles = [32, %c16_vscale] into %6 : tensor<77x10240xf16> -> tensor<?x320x32x?xf16>
   return %pack : tensor<?x320x32x?xf16>
 }
@@ -598,6 +607,290 @@ func.func @mmt4d_generic_unpack_pack_vscale_min(%arg0: tensor<5x4096x16x1xf16>, 
 // CHECK:         linalg.pack
 // CHECK-SAME:      inner_tile_alignments = #iree_cpu.inner_tile_alignments<distribution = [Unknown, Multiple], vector_common_parallel = [Unknown, Multiple]>
 // CHECK-NOT:       lowering_config
+// CHECK:         return
+
+// -----
+
+// Same as the above with the default `vscaleMin` of 1. The scalable loop tile
+// 16 * vscale on N is not a multiple of the pack's static inner tile 32 at
+// vscale 1, so the pack gets no `Multiple` hint.
+
+#executable_target_system_elf_arm_64_ = #hal.executable.target<"llvm-cpu", "system-elf-arm_64", {cpu = "", cpu_features = "+v9a,+sve", data_layout = "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128", link_embedded = false, native_vector_size = 16 : index, target_triple = "aarch64-none-linux-android34", vscale_range = [1, 16]}>
+#map = affine_map<(d0, d1, d2, d3) -> (d0, d1, d2, d3)>
+#map2 = affine_map<()[s0] -> (10240 ceildiv s0)>
+#map3 = affine_map<()[s0] -> (77 ceildiv s0)>
+func.func @mmt4d_generic_unpack_pack_vscale_min_one(%arg0: tensor<5x4096x16x1xf16>, %arg1: tensor<?x4096x?x1xf16>) -> tensor<?x320x32x?xf16> attributes {hal.executable.target = #executable_target_system_elf_arm_64_} {
+  %cst = arith.constant 0.000000e+00 : f16
+  %cst_0 = arith.constant 0.000000e+00 : f32
+
+  %c16 = arith.constant 16 : index
+  %vscale = vector.vscale
+  %c16_vscale = arith.muli %vscale, %c16 : index
+  %n0 = affine.apply #map2()[%c16_vscale]
+  %m0 = affine.apply #map3()[%c16_vscale]
+
+  %0 = tensor.empty(%n0, %c16_vscale) : tensor<5x?x16x?xf16>
+  %1 = tensor.empty(%n0, %c16_vscale) : tensor<5x?x16x?xf32>
+  %2 = linalg.fill ins(%cst_0 : f32) outs(%1 : tensor<5x?x16x?xf32>) -> tensor<5x?x16x?xf32>
+  %3 = linalg.mmt4d ins(%arg0, %arg1 : tensor<5x4096x16x1xf16>, tensor<?x4096x?x1xf16>) outs(%2 : tensor<5x?x16x?xf32>) -> tensor<5x?x16x?xf32>
+  %4 = linalg.generic {indexing_maps = [#map, #map], iterator_types = ["parallel", "parallel", "parallel", "parallel"]} ins(%3 : tensor<5x?x16x?xf32>) outs(%0 : tensor<5x?x16x?xf16>) {
+  ^bb0(%in: f32, %out: f16):
+    %7 = arith.truncf %in : f32 to f16
+    linalg.yield %7 : f16
+  } -> tensor<5x?x16x?xf16>
+  %5 = tensor.empty() : tensor<77x10240xf16>
+  %unpack = linalg.unpack %4 outer_dims_perm = [0, 1] inner_dims_pos = [0, 1] inner_tiles = [16, %c16_vscale] into %5 : tensor<5x?x16x?xf16> -> tensor<77x10240xf16>
+  %6 = tensor.empty(%m0, %c16_vscale) : tensor<?x320x32x?xf16>
+  %pack = linalg.pack %unpack padding_value(%cst : f16) outer_dims_perm = [0, 1] inner_dims_pos = [1, 0] inner_tiles = [32, %c16_vscale] into %6 : tensor<77x10240xf16> -> tensor<?x320x32x?xf16>
+  return %pack : tensor<?x320x32x?xf16>
+}
+// CHECK-LABEL: func.func @mmt4d_generic_unpack_pack_vscale_min_one(
+// CHECK:         linalg.unpack
+// CHECK-SAME:      inner_tile_alignments = #iree_cpu.inner_tile_alignments<distribution = [Unknown, Equal], vector_common_parallel = [Unknown, Equal]>
+// CHECK:         linalg.pack
+// CHECK-NOT:       inner_tile_alignments
+// CHECK:         return
+
+// -----
+
+// A consumer unpack with several outer N tiles per workgroup. Consumer fusion
+// receives a tile of the unpack's packed source, so its `distribution` hint
+// states whether the packed inner dims are untiled: `Equal` on N, although the
+// unpacked-domain tile is 16 inner tiles.
+
+#executable_target_system_elf_arm_64_ = #hal.executable.target<"llvm-cpu", "system-elf-arm_64", {cpu = "", cpu_features = "+v9a,+sve", data_layout = "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128", link_embedded = false, native_vector_size = 16 : index, target_triple = "aarch64-none-linux-android34", vscale_range = [1, 16]}>
+#map = affine_map<(d0, d1, d2, d3) -> (d0, d1, d2, d3)>
+#map1 = affine_map<()[s0] -> (1024 ceildiv s0)>
+func.func @mmt4d_generic_unpack_multi_tile(%arg0: tensor<32x128x8x1xf32>, %arg1: tensor<?x128x?x1xf32>) -> tensor<256x1024xf32> attributes {hal.executable.target = #executable_target_system_elf_arm_64_} {
+  %cst = arith.constant 0.000000e+00 : f32
+  %c8 = arith.constant 8 : index
+  %vscale = vector.vscale
+  %c8_vscale = arith.muli %vscale, %c8 : index
+  %n0 = affine.apply #map1()[%c8_vscale]
+  %0 = tensor.empty(%n0, %c8_vscale) : tensor<32x?x8x?xf32>
+  %1 = linalg.fill ins(%cst : f32) outs(%0 : tensor<32x?x8x?xf32>) -> tensor<32x?x8x?xf32>
+  %2 = linalg.mmt4d ins(%arg0, %arg1 : tensor<32x128x8x1xf32>, tensor<?x128x?x1xf32>) outs(%1 : tensor<32x?x8x?xf32>) -> tensor<32x?x8x?xf32>
+  %3 = linalg.generic {indexing_maps = [#map, #map], iterator_types = ["parallel", "parallel", "parallel", "parallel"]} ins(%2 : tensor<32x?x8x?xf32>) outs(%0 : tensor<32x?x8x?xf32>) {
+  ^bb0(%in: f32, %out: f32):
+    %5 = arith.maximumf %in, %cst : f32
+    linalg.yield %5 : f32
+  } -> tensor<32x?x8x?xf32>
+  %4 = tensor.empty() : tensor<256x1024xf32>
+  %unpack = linalg.unpack %3 outer_dims_perm = [0, 1] inner_dims_pos = [0, 1] inner_tiles = [8, %c8_vscale] into %4 : tensor<32x?x8x?xf32> -> tensor<256x1024xf32>
+  return %unpack : tensor<256x1024xf32>
+}
+// CHECK-DAG:   #[[$CONFIG1:.+]] = #iree_cpu.lowering_config<distribution = [32, 16, 0, 0, 0, 0], vector_common_parallel = [1, 1, 0, 8, [8], 0], vector_reduction = [0, 0, 1, 0, 0, 1]>
+// CHECK-LABEL: func.func @mmt4d_generic_unpack_multi_tile(
+// CHECK:         linalg.mmt4d
+// CHECK-SAME:      {lowering_config = #[[$CONFIG1]]}
+// CHECK:         linalg.unpack
+// CHECK-SAME:      inner_tile_alignments = #iree_cpu.inner_tile_alignments<distribution = [Unknown, Equal], vector_common_parallel = [Unknown, Equal]>
+
+// -----
+
+// Same as the above with a downstream pack. The pack does not inherit the
+// unpack's `Equal`: its hint compares the unpacked-domain distribution tile
+// (outer tile count x unpack inner tile) with its own inner tile. On M, 32 x 8
+// is a multiple of 8 * vscale at the maximum vscale; on N, 16 x 8 * vscale is a
+// multiple of 8 * vscale. `Equal` would make pack consumer fusion fold the
+// outer sizes to 1.
+
+#executable_target_system_elf_arm_64_ = #hal.executable.target<"llvm-cpu", "system-elf-arm_64", {cpu = "", cpu_features = "+v9a,+sve", data_layout = "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128", link_embedded = false, native_vector_size = 16 : index, target_triple = "aarch64-none-linux-android34", vscale_range = [1, 16]}>
+#map = affine_map<(d0, d1, d2, d3) -> (d0, d1, d2, d3)>
+#map1 = affine_map<()[s0] -> (1024 ceildiv s0)>
+#map2 = affine_map<()[s0] -> (256 ceildiv s0)>
+func.func @mmt4d_generic_unpack_pack_multi_tile(%arg0: tensor<32x128x8x1xf32>, %arg1: tensor<?x128x?x1xf32>) -> tensor<?x?x?x?xf32> attributes {hal.executable.target = #executable_target_system_elf_arm_64_} {
+  %cst = arith.constant 0.000000e+00 : f32
+  %c8 = arith.constant 8 : index
+  %vscale = vector.vscale
+  %c8_vscale = arith.muli %vscale, %c8 : index
+  %n0 = affine.apply #map1()[%c8_vscale]
+  %0 = tensor.empty(%n0, %c8_vscale) : tensor<32x?x8x?xf32>
+  %1 = linalg.fill ins(%cst : f32) outs(%0 : tensor<32x?x8x?xf32>) -> tensor<32x?x8x?xf32>
+  %2 = linalg.mmt4d ins(%arg0, %arg1 : tensor<32x128x8x1xf32>, tensor<?x128x?x1xf32>) outs(%1 : tensor<32x?x8x?xf32>) -> tensor<32x?x8x?xf32>
+  %3 = linalg.generic {indexing_maps = [#map, #map], iterator_types = ["parallel", "parallel", "parallel", "parallel"]} ins(%2 : tensor<32x?x8x?xf32>) outs(%0 : tensor<32x?x8x?xf32>) {
+  ^bb0(%in: f32, %out: f32):
+    %5 = arith.maximumf %in, %cst : f32
+    linalg.yield %5 : f32
+  } -> tensor<32x?x8x?xf32>
+  %4 = tensor.empty() : tensor<256x1024xf32>
+  %unpack = linalg.unpack %3 outer_dims_perm = [0, 1] inner_dims_pos = [0, 1] inner_tiles = [8, %c8_vscale] into %4 : tensor<32x?x8x?xf32> -> tensor<256x1024xf32>
+  %m0 = affine.apply #map2()[%c8_vscale]
+  %5 = tensor.empty(%m0, %n0, %c8_vscale, %c8_vscale) : tensor<?x?x?x?xf32>
+  %pack = linalg.pack %unpack padding_value(%cst : f32) outer_dims_perm = [0, 1] inner_dims_pos = [0, 1] inner_tiles = [%c8_vscale, %c8_vscale] into %5 : tensor<256x1024xf32> -> tensor<?x?x?x?xf32>
+  return %pack : tensor<?x?x?x?xf32>
+}
+// CHECK-DAG:   #[[$CONFIG1:.+]] = #iree_cpu.lowering_config<distribution = [32, 16, 0, 0, 0, 0], vector_common_parallel = [1, 1, 0, 8, [8], 0], vector_reduction = [0, 0, 1, 0, 0, 1]>
+// CHECK-LABEL: func.func @mmt4d_generic_unpack_pack_multi_tile(
+// CHECK:         linalg.mmt4d
+// CHECK-SAME:      {lowering_config = #[[$CONFIG1]]}
+// CHECK:         linalg.unpack
+// CHECK-SAME:      inner_tile_alignments = #iree_cpu.inner_tile_alignments<distribution = [Unknown, Equal], vector_common_parallel = [Unknown, Equal]>
+// CHECK:         linalg.pack
+// CHECK-SAME:      inner_tile_alignments = #iree_cpu.inner_tile_alignments<distribution = [Multiple, Multiple], vector_common_parallel = [Unknown, Equal]>
+// CHECK-NOT:       lowering_config
+// CHECK:         return
+
+// -----
+
+// A consumer unpack with inner tile 8 * vscale on N, followed by a pack with
+// inner tile 16 * vscale on N, and two outer N tiles per workgroup. The
+// unpacked-domain distribution tile 2 x 8 * vscale is exactly one inner tile of
+// the pack, so the pack gets `Equal` on N.
+
+#executable_target_system_elf_arm_64_ = #hal.executable.target<"llvm-cpu", "system-elf-arm_64", {cpu = "", cpu_features = "+v9a,+sve", data_layout = "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128", link_embedded = false, native_vector_size = 16 : index, target_triple = "aarch64-none-linux-android34", vscale_range = [1, 16]}>
+#map = affine_map<(d0, d1, d2, d3) -> (d0, d1, d2, d3)>
+func.func @mmt4d_generic_unpack_pack_two_tiles(%arg0: tensor<32x128x8x1xf32>, %arg1: tensor<2x128x?x1xf32>) -> tensor<32x1x8x?xf32> attributes {hal.executable.target = #executable_target_system_elf_arm_64_} {
+  %cst = arith.constant 0.000000e+00 : f32
+  %c8 = arith.constant 8 : index
+  %c16 = arith.constant 16 : index
+  %vscale = vector.vscale
+  %c8_vscale = arith.muli %vscale, %c8 : index
+  %c16_vscale = arith.muli %vscale, %c16 : index
+  %0 = tensor.empty(%c8_vscale) : tensor<32x2x8x?xf32>
+  %1 = linalg.fill ins(%cst : f32) outs(%0 : tensor<32x2x8x?xf32>) -> tensor<32x2x8x?xf32>
+  %2 = linalg.mmt4d ins(%arg0, %arg1 : tensor<32x128x8x1xf32>, tensor<2x128x?x1xf32>) outs(%1 : tensor<32x2x8x?xf32>) -> tensor<32x2x8x?xf32>
+  %3 = linalg.generic {indexing_maps = [#map, #map], iterator_types = ["parallel", "parallel", "parallel", "parallel"]} ins(%2 : tensor<32x2x8x?xf32>) outs(%0 : tensor<32x2x8x?xf32>) {
+  ^bb0(%in: f32, %out: f32):
+    %5 = arith.maximumf %in, %cst : f32
+    linalg.yield %5 : f32
+  } -> tensor<32x2x8x?xf32>
+  %4 = tensor.empty(%c16_vscale) : tensor<256x?xf32>
+  %unpack = linalg.unpack %3 outer_dims_perm = [0, 1] inner_dims_pos = [0, 1] inner_tiles = [8, %c8_vscale] into %4 : tensor<32x2x8x?xf32> -> tensor<256x?xf32>
+  %5 = tensor.empty(%c16_vscale) : tensor<32x1x8x?xf32>
+  %pack = linalg.pack %unpack outer_dims_perm = [0, 1] inner_dims_pos = [0, 1] inner_tiles = [8, %c16_vscale] into %5 : tensor<256x?xf32> -> tensor<32x1x8x?xf32>
+  return %pack : tensor<32x1x8x?xf32>
+}
+// CHECK-DAG:   #[[$CONFIG1:.+]] = #iree_cpu.lowering_config<distribution = [4, 2, 0, 0, 0, 0], vector_common_parallel = [1, 1, 0, 8, [8], 0], vector_reduction = [0, 0, 1, 0, 0, 1]>
+// CHECK-LABEL: func.func @mmt4d_generic_unpack_pack_two_tiles(
+// CHECK:         linalg.mmt4d
+// CHECK-SAME:      {lowering_config = #[[$CONFIG1]]}
+// CHECK:         linalg.unpack
+// CHECK-SAME:      inner_tile_alignments = #iree_cpu.inner_tile_alignments<distribution = [Unknown, Equal], vector_common_parallel = [Unknown, Equal]>
+// CHECK:         linalg.pack
+// CHECK-SAME:      inner_tile_alignments = #iree_cpu.inner_tile_alignments<distribution = [Unknown, Equal]>
+// CHECK-NOT:       lowering_config
+
+// -----
+
+// A producer unpack whose source comes from a linalg op: packed generic ->
+// unpack -> root generic. The unpack is not a consumer of the root, so its
+// `distribution` hint keeps the unpacked-domain meaning: the root tile 128 is a
+// multiple of the inner tile 8 * vscale, not one inner tile, so `Multiple`, not
+// `Equal`.
+
+#executable_target_system_elf_arm_64_ = #hal.executable.target<"llvm-cpu", "system-elf-arm_64", {cpu = "", cpu_features = "+v9a,+sve", data_layout = "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128", link_embedded = false, native_vector_size = 16 : index, target_triple = "aarch64-none-linux-android34", vscale_range = [1, 16]}>
+#map = affine_map<(d0, d1, d2, d3) -> (d0, d1, d2, d3)>
+#map1 = affine_map<(d0, d1) -> (d0, d1)>
+#map2 = affine_map<()[s0] -> (1024 ceildiv s0)>
+func.func @packed_generic_unpack_producer(%arg0: tensor<32x?x8x?xf32>, %arg1: tensor<256x1024xf32>) -> tensor<256x1024xf32> attributes {hal.executable.target = #executable_target_system_elf_arm_64_} {
+  %cst = arith.constant 0.000000e+00 : f32
+  %c8 = arith.constant 8 : index
+  %vscale = vector.vscale
+  %c8_vscale = arith.muli %vscale, %c8 : index
+  %n0 = affine.apply #map2()[%c8_vscale]
+  %0 = tensor.empty(%n0, %c8_vscale) : tensor<32x?x8x?xf32>
+  %1 = linalg.generic {indexing_maps = [#map, #map], iterator_types = ["parallel", "parallel", "parallel", "parallel"]} ins(%arg0 : tensor<32x?x8x?xf32>) outs(%0 : tensor<32x?x8x?xf32>) {
+  ^bb0(%in: f32, %out: f32):
+    %5 = arith.maximumf %in, %cst : f32
+    linalg.yield %5 : f32
+  } -> tensor<32x?x8x?xf32>
+  %2 = tensor.empty() : tensor<256x1024xf32>
+  %unpack = linalg.unpack %1 outer_dims_perm = [0, 1] inner_dims_pos = [0, 1] inner_tiles = [8, %c8_vscale] into %2 : tensor<32x?x8x?xf32> -> tensor<256x1024xf32>
+  %3 = linalg.generic {indexing_maps = [#map1, #map1, #map1], iterator_types = ["parallel", "parallel"]} ins(%unpack, %arg1 : tensor<256x1024xf32>, tensor<256x1024xf32>) outs(%2 : tensor<256x1024xf32>) {
+  ^bb0(%in: f32, %in_0: f32, %out: f32):
+    %5 = arith.addf %in, %in_0 : f32
+    linalg.yield %5 : f32
+  } -> tensor<256x1024xf32>
+  return %3 : tensor<256x1024xf32>
+}
+// CHECK-DAG:   #[[$CONFIG0:.+]] = #iree_cpu.lowering_config<vector_common_parallel = [8, [8], 0, 0], vector_inner_parallel = [0, 0, 1, 4]>
+// CHECK-DAG:   #[[$ROOT_CONFIG:.+]] = #iree_cpu.lowering_config<distribution = [64, 128], vector_common_parallel = [8, [8]]>
+// CHECK-LABEL: func.func @packed_generic_unpack_producer(
+// CHECK:         linalg.unpack
+// CHECK-SAME:      inner_tile_alignments = #iree_cpu.inner_tile_alignments<distribution = [Unknown, Multiple], vector_common_parallel = [Unknown, Equal]>
+// CHECK:         linalg.generic
+// CHECK-SAME:      lowering_config = #[[$ROOT_CONFIG]]
+
+// -----
+
+// A consumer unpack whose packed inner dims are tiled by the root's
+// distribution (the root is the packed generic). Unpack consumer fusion would
+// not receive whole inner tiles, so the unpack gets no `distribution` hint.
+
+#executable_target_system_elf_arm_64_ = #hal.executable.target<"llvm-cpu", "system-elf-arm_64", {cpu = "", cpu_features = "+v9a,+sve", data_layout = "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128", link_embedded = false, native_vector_size = 16 : index, target_triple = "aarch64-none-linux-android34", vscale_range = [1, 16]}>
+#map = affine_map<(d0, d1, d2, d3) -> (d0, d1, d2, d3)>
+#map2 = affine_map<()[s0] -> (1024 ceildiv s0)>
+func.func @packed_generic_root_unpack(%arg0: tensor<32x?x8x?xf32>) -> tensor<256x1024xf32> attributes {hal.executable.target = #executable_target_system_elf_arm_64_} {
+  %cst = arith.constant 0.000000e+00 : f32
+  %c8 = arith.constant 8 : index
+  %vscale = vector.vscale
+  %c8_vscale = arith.muli %vscale, %c8 : index
+  %n0 = affine.apply #map2()[%c8_vscale]
+  %0 = tensor.empty(%n0, %c8_vscale) : tensor<32x?x8x?xf32>
+  %1 = linalg.generic {indexing_maps = [#map, #map], iterator_types = ["parallel", "parallel", "parallel", "parallel"]} ins(%arg0 : tensor<32x?x8x?xf32>) outs(%0 : tensor<32x?x8x?xf32>) {
+  ^bb0(%in: f32, %out: f32):
+    %5 = arith.maximumf %in, %cst : f32
+    linalg.yield %5 : f32
+  } -> tensor<32x?x8x?xf32>
+  %2 = tensor.empty() : tensor<256x1024xf32>
+  %unpack = linalg.unpack %1 outer_dims_perm = [0, 1] inner_dims_pos = [0, 1] inner_tiles = [8, %c8_vscale] into %2 : tensor<32x?x8x?xf32> -> tensor<256x1024xf32>
+  return %unpack : tensor<256x1024xf32>
+}
+// CHECK-DAG:   #[[$ROOT_CONFIG:.+]] = #iree_cpu.lowering_config<distribution = [4, 64, 8, 64], vector_common_parallel = [1, 1, 8, [8]]>
+// CHECK-LABEL: func.func @packed_generic_root_unpack(
+// CHECK:         linalg.generic
+// CHECK-SAME:      lowering_config = #[[$ROOT_CONFIG]]
+// CHECK:         linalg.unpack
+// CHECK-SAME:      inner_tile_alignments = #iree_cpu.inner_tile_alignments<vector_common_parallel = [Unknown, Equal]>
+
+// -----
+
+// A V-shaped epilogue: the root's consumer unpack and a side unpack of an
+// independent packed value both feed the epilogue. The side unpack comes after
+// the root and reads a linalg result, but does not depend on the root, so it is
+// not fused as a consumer of the root and gets no `distribution` hint. Its tile
+// sizes are still mapped to the unpacked domain like the consumer unpack's.
+
+#executable_target_system_elf_arm_64_ = #hal.executable.target<"llvm-cpu", "system-elf-arm_64", {cpu = "", cpu_features = "+v9a,+sve", data_layout = "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128", link_embedded = false, native_vector_size = 16 : index, target_triple = "aarch64-none-linux-android34", vscale_range = [1, 16]}>
+#map = affine_map<(d0, d1, d2, d3) -> (d0, d1, d2, d3)>
+#map1 = affine_map<()[s0] -> (1024 ceildiv s0)>
+#map2 = affine_map<(d0, d1) -> (d0, d1)>
+func.func @mmt4d_unpack_side_unpack_epilogue(%arg0: tensor<32x128x8x1xf32>, %arg1: tensor<?x128x?x1xf32>, %arg2: tensor<32x?x8x?xf32>) -> tensor<256x1024xf32> attributes {hal.executable.target = #executable_target_system_elf_arm_64_} {
+  %cst = arith.constant 0.000000e+00 : f32
+  %c8 = arith.constant 8 : index
+  %vscale = vector.vscale
+  %c8_vscale = arith.muli %vscale, %c8 : index
+  %n0 = affine.apply #map1()[%c8_vscale]
+  %0 = tensor.empty(%n0, %c8_vscale) : tensor<32x?x8x?xf32>
+  %1 = linalg.fill ins(%cst : f32) outs(%0 : tensor<32x?x8x?xf32>) -> tensor<32x?x8x?xf32>
+  %2 = linalg.mmt4d ins(%arg0, %arg1 : tensor<32x128x8x1xf32>, tensor<?x128x?x1xf32>) outs(%1 : tensor<32x?x8x?xf32>) -> tensor<32x?x8x?xf32>
+  %3 = linalg.generic {indexing_maps = [#map, #map], iterator_types = ["parallel", "parallel", "parallel", "parallel"]} ins(%arg2 : tensor<32x?x8x?xf32>) outs(%0 : tensor<32x?x8x?xf32>) {
+  ^bb0(%in: f32, %out: f32):
+    %5 = arith.maximumf %in, %cst : f32
+    linalg.yield %5 : f32
+  } -> tensor<32x?x8x?xf32>
+  %4 = tensor.empty() : tensor<256x1024xf32>
+  %unpack = linalg.unpack %2 outer_dims_perm = [0, 1] inner_dims_pos = [0, 1] inner_tiles = [8, %c8_vscale] into %4 : tensor<32x?x8x?xf32> -> tensor<256x1024xf32>
+  %unpack_side = linalg.unpack %3 outer_dims_perm = [0, 1] inner_dims_pos = [0, 1] inner_tiles = [8, %c8_vscale] into %4 : tensor<32x?x8x?xf32> -> tensor<256x1024xf32>
+  %6 = linalg.generic {indexing_maps = [#map2, #map2, #map2], iterator_types = ["parallel", "parallel"]} ins(%unpack, %unpack_side : tensor<256x1024xf32>, tensor<256x1024xf32>) outs(%4 : tensor<256x1024xf32>) {
+  ^bb0(%in: f32, %in_0: f32, %out: f32):
+    %7 = arith.addf %in, %in_0 : f32
+    linalg.yield %7 : f32
+  } -> tensor<256x1024xf32>
+  return %6 : tensor<256x1024xf32>
+}
+// CHECK-DAG:   #[[$ROOT_CONFIG:.+]] = #iree_cpu.lowering_config<distribution = [32, 16, 0, 0, 0, 0], vector_common_parallel = [1, 1, 0, 8, [8], 0], vector_reduction = [0, 0, 1, 0, 0, 1]>
+// CHECK-DAG:   #[[$UNPACK_CONFIG:.+]] = #iree_cpu.lowering_config<vector_common_parallel = [8, [8]]>
+// CHECK-LABEL: func.func @mmt4d_unpack_side_unpack_epilogue(
+// CHECK:         linalg.mmt4d
+// CHECK-SAME:      {lowering_config = #[[$ROOT_CONFIG]]}
+// CHECK:         linalg.unpack
+// CHECK-SAME:      inner_tile_alignments = #iree_cpu.inner_tile_alignments<distribution = [Unknown, Equal], vector_common_parallel = [Unknown, Equal]>
+// CHECK-SAME:      lowering_config = #[[$UNPACK_CONFIG]]
+// CHECK:         linalg.unpack
+// CHECK-SAME:      inner_tile_alignments = #iree_cpu.inner_tile_alignments<vector_common_parallel = [Unknown, Equal]>
+// CHECK-SAME:      lowering_config = #[[$UNPACK_CONFIG]]
 
 // -----
 
