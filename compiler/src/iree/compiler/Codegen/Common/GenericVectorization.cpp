@@ -166,6 +166,221 @@ static LogicalResult isWithinVectorSizeLimit(linalg::LinalgOp linalgOp,
   return success(maxFlatVecSize < maxVectorSize);
 }
 
+/// Returns `ofr` as an affine expression in vscale (symbol 0) if its value is
+/// exactly known in terms of vscale (or is a constant, without `vscaleRange`).
+/// The induction variable of a loop that runs at most once is its lower bound.
+static FailureOr<AffineExpr>
+getVscaleExpr(OpFoldResult ofr,
+              std::optional<vector::VscaleRange> vscaleRange) {
+  MLIRContext *ctx = ofr.getContext();
+  if (std::optional<int64_t> cst = getConstantIntValue(ofr)) {
+    return getAffineConstantExpr(*cst, ctx);
+  }
+  auto value = cast<Value>(ofr);
+  if (scf::ForOp forOp = scf::getForInductionVarOwner(value)) {
+    FailureOr<AffineExpr> lb =
+        getVscaleExpr(forOp.getLowerBound(), vscaleRange);
+    FailureOr<AffineExpr> ub =
+        getVscaleExpr(forOp.getUpperBound(), vscaleRange);
+    FailureOr<AffineExpr> step = getVscaleExpr(forOp.getStep(), vscaleRange);
+    if (failed(lb) || failed(ub) || failed(step)) {
+      return failure();
+    }
+    vector::VscaleRange range = vscaleRange.value_or(vector::VscaleRange{1, 1});
+    for (int64_t vscale = range.vscaleMin; vscale <= range.vscaleMax;
+         ++vscale) {
+      AffineExpr vscaleExpr = getAffineConstantExpr(vscale, ctx);
+      auto tripSpan = dyn_cast<AffineConstantExpr>(
+          (*ub - *lb - *step).replaceSymbols(vscaleExpr));
+      if (!tripSpan || tripSpan.getValue() > 0) {
+        return failure();
+      }
+    }
+    return *lb;
+  }
+  if (!vscaleRange) {
+    FailureOr<int64_t> cst = ValueBoundsConstraintSet::computeConstantBound(
+        presburger::BoundType::EQ, value);
+    if (failed(cst)) {
+      return failure();
+    }
+    return getAffineConstantExpr(*cst, ctx);
+  }
+  FailureOr<DimBound> bound =
+      vector::ScalableValueBoundsConstraintSet::computeScalableBound(
+          value, /*dim=*/std::nullopt, vscaleRange->vscaleMin,
+          vscaleRange->vscaleMax, presburger::BoundType::EQ);
+  if (failed(bound) || bound->map.getNumResults() != 1 ||
+      bound->map.getNumInputs() > 1) {
+    return failure();
+  }
+  // The bound has at most one input, vscale; make it symbol 0.
+  AffineExpr vscaleSym = getAffineSymbolExpr(0, ctx);
+  return bound->map.getResult(0).replaceDimsAndSymbols({vscaleSym},
+                                                       {vscaleSym});
+}
+
+/// Returns the size of `dim` of `operand` as an OpFoldResult if it is static or
+/// directly available from the producer of `operand`.
+static std::optional<OpFoldResult> getOperandDimSize(Value operand,
+                                                     unsigned dim) {
+  auto type = cast<ShapedType>(operand.getType());
+  Builder b(operand.getContext());
+  if (!type.isDynamicDim(dim)) {
+    return b.getIndexAttr(type.getDimSize(dim));
+  }
+  if (auto sliceOp = operand.getDefiningOp<tensor::ExtractSliceOp>()) {
+    if (sliceOp.getSourceType().getRank() == sliceOp.getType().getRank()) {
+      return sliceOp.getMixedSizes()[dim];
+    }
+    return std::nullopt;
+  }
+  if (auto emptyOp = operand.getDefiningOp<tensor::EmptyOp>()) {
+    return emptyOp.getMixedSizes()[dim];
+  }
+  return std::nullopt;
+}
+
+/// Returns true if `size` provably equals `vectorSize` (times vscale if
+/// `scalable`) for every vscale in `vscaleRange`. `size` may be the
+/// `affine.min` that tiling creates; then every result of the `affine.min`
+/// must be known in terms of vscale.
+static bool
+isSizeEqualToVectorSize(OpFoldResult size, int64_t vectorSize, bool scalable,
+                        std::optional<vector::VscaleRange> vscaleRange) {
+  SmallVector<AffineExpr> sizeExprs;
+  auto minOp = dyn_cast_if_present<affine::AffineMinOp>(
+      dyn_cast<Value>(size) ? cast<Value>(size).getDefiningOp() : nullptr);
+  if (minOp) {
+    SmallVector<AffineExpr> operandExprs;
+    for (Value operand : minOp.getMapOperands()) {
+      FailureOr<AffineExpr> expr = getVscaleExpr(operand, vscaleRange);
+      if (failed(expr)) {
+        return false;
+      }
+      operandExprs.push_back(*expr);
+    }
+    AffineMap map = minOp.getAffineMap();
+    ArrayRef<AffineExpr> dimExprs(operandExprs);
+    for (AffineExpr result : map.getResults()) {
+      sizeExprs.push_back(
+          result.replaceDimsAndSymbols(dimExprs.take_front(map.getNumDims()),
+                                       dimExprs.drop_front(map.getNumDims())));
+    }
+  } else {
+    FailureOr<AffineExpr> expr = getVscaleExpr(size, vscaleRange);
+    if (failed(expr)) {
+      return false;
+    }
+    sizeExprs.push_back(*expr);
+  }
+  MLIRContext *ctx = sizeExprs.front().getContext();
+  vector::VscaleRange range = vscaleRange.value_or(vector::VscaleRange{1, 1});
+  for (int64_t vscale = range.vscaleMin; vscale <= range.vscaleMax; ++vscale) {
+    AffineExpr vscaleExpr = getAffineConstantExpr(vscale, ctx);
+    std::optional<int64_t> minSize;
+    for (AffineExpr expr : sizeExprs) {
+      auto cst = dyn_cast<AffineConstantExpr>(expr.replaceSymbols(vscaleExpr));
+      if (!cst) {
+        return false;
+      }
+      minSize = std::min(minSize.value_or(cst.getValue()), cst.getValue());
+    }
+    if (*minSize != vectorSize * (scalable ? vscale : 1)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/// Returns true if the size of loop `dim` of `linalgOp` provably equals the
+/// vector size `vectorSize` (times vscale if `scalable`). Only an exact size
+/// counts: an upper bound (e.g. the `affine.min` of a partial tile) does not.
+static bool
+isLoopSizeEqualToVectorSize(linalg::LinalgOp linalgOp, unsigned dim,
+                            int64_t vectorSize, bool scalable,
+                            std::optional<vector::VscaleRange> vscaleRange) {
+  // Without a vscale range, only constant sizes can be proven.
+  if (!vscaleRange && scalable) {
+    return false;
+  }
+  // The sizes are checked for every vscale in the range; bound that work.
+  if (vscaleRange && vscaleRange->vscaleMax - vscaleRange->vscaleMin > 64) {
+    return false;
+  }
+  SmallVector<std::pair<Value, unsigned>> operandDimPairs;
+  linalgOp.mapIterationSpaceDimToAllOperandDims(dim, operandDimPairs);
+  for (auto [operand, operandDim] : operandDimPairs) {
+    std::optional<OpFoldResult> size = getOperandDimSize(operand, operandDim);
+    if (size &&
+        isSizeEqualToVectorSize(*size, vectorSize, scalable, vscaleRange)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// Returns true if every dynamic loop size of `linalgOp` provably equals the
+/// corresponding (possibly scalable) vector size, i.e. masking the op is not
+/// needed for its dynamic dims.
+static bool dynamicLoopSizesMatchVectorSizes(linalg::LinalgOp linalgOp,
+                                             ArrayRef<int64_t> vectorSizes,
+                                             ArrayRef<bool> scalableVecDims) {
+  SmallVector<int64_t> staticLoopRanges = linalgOp.getStaticLoopRanges();
+  if (vectorSizes.size() != staticLoopRanges.size() ||
+      scalableVecDims.size() != staticLoopRanges.size()) {
+    return false;
+  }
+  std::optional<vector::VscaleRange> vscaleRange =
+      getVscaleRange(IREE::HAL::ExecutableTargetAttr::lookup(linalgOp));
+  for (auto [dim, staticSize] : llvm::enumerate(staticLoopRanges)) {
+    if (ShapedType::isStatic(staticSize)) {
+      continue;
+    }
+    if (!isLoopSizeEqualToVectorSize(linalgOp, dim, vectorSizes[dim],
+                                     scalableVecDims[dim], vscaleRange)) {
+      LDBG() << "Dynamic loop " << dim
+             << " is not proven to match its vector size: " << *linalgOp;
+      return false;
+    }
+  }
+  return true;
+}
+
+/// Returns the options that the linalg vectorization model
+/// (`LinalgStructuredOpVectorizationModel` in VectorizableOpInterface.cpp)
+/// consumes for `op`: some it forwards to upstream `linalg::vectorize()`,
+/// `vectorizeToTransferGather` it handles itself. Some options come from pass
+/// options, the others depend on the op and the selected vector sizes.
+static DictionaryAttr
+getLinalgVectorizeOptions(Operation *op, ArrayRef<int64_t> vectorSizes,
+                          ArrayRef<bool> scalableVecDims,
+                          bool vectorizeToTransferGather) {
+  Builder b(op->getContext());
+  SmallVector<NamedAttribute> options;
+  options.push_back(b.getNamedAttr("vectorizeNDExtract", b.getBoolAttr(true)));
+  if (vectorizeToTransferGather) {
+    options.push_back(
+        b.getNamedAttr("vectorizeToTransferGather", b.getBoolAttr(true)));
+  }
+  // Data-tiled (batch_)mmt4d ops normally do not need masks: packing pads the
+  // inner dims to the inner tile sizes, the LLVMCPU lowering config sets the
+  // inner vector sizes equal to the inner tiles (see getMmt4dLoweringConfig
+  // and adjustVectorSizesForScalableVectorization in KernelDispatch.cpp), and
+  // the outer dims are tiled to 1 before vectorization. So the dynamic dims
+  // (e.g. scalable inner tiles) equal the vector sizes. The assumption is
+  // only made when this is proven for every dynamic dim: a tuned config can
+  // still leave a partial tile (e.g. an outer reduction tile of 4 with one
+  // remaining K tile), which needs masks.
+  if (isa<linalg::Mmt4DOp, linalg::BatchMmt4DOp>(op) &&
+      dynamicLoopSizesMatchVectorSizes(cast<linalg::LinalgOp>(op), vectorSizes,
+                                       scalableVecDims)) {
+    options.push_back(
+        b.getNamedAttr(kAssumeDynamicDimsMatchVecSizes, b.getBoolAttr(true)));
+  }
+  return b.getDictionaryAttr(options);
+}
+
 class GenericVectorizationPass final
     : public impl::GenericVectorizationPassBase<GenericVectorizationPass> {
 public:
@@ -184,17 +399,6 @@ void GenericVectorizationPass::runOnOperation() {
   mlir::FunctionOpInterface funcOp = getOperation();
 
   IRRewriter rewriter(context);
-
-  // Build DictionaryAttr options from pass options. These are forwarded to
-  // upstream linalg::vectorize().
-  SmallVector<NamedAttribute, 2> linalgOptionsList;
-  linalgOptionsList.push_back(
-      rewriter.getNamedAttr("vectorizeNDExtract", rewriter.getBoolAttr(true)));
-  if (vectorizeToTransferGather) {
-    linalgOptionsList.push_back(rewriter.getNamedAttr(
-        "vectorizeToTransferGather", rewriter.getBoolAttr(true)));
-  }
-  auto linalgOptions = DictionaryAttr::get(context, linalgOptionsList);
 
   SmallVector<VectorizableOpInterface> candidates;
   funcOp.walk([&](VectorizableOpInterface op) {
@@ -248,6 +452,8 @@ void GenericVectorizationPass::runOnOperation() {
     // Pad scalable dims with `false` to match the vector sizes.
     scalableVecDims.resize(vectorSizes.size());
 
+    DictionaryAttr linalgOptions = getLinalgVectorizeOptions(
+        op, vectorSizes, scalableVecDims, vectorizeToTransferGather);
     if (!vectorizableOp.isVectorizable(vectorSizes, scalableVecDims,
                                        linalgOptions)) {
       continue;
