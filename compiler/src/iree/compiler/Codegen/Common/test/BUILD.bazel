@@ -135,6 +135,7 @@ iree_lit_test_suite(
             "replace_slow_min_max_ops.mlir",
             "resolve_swizzle_hints.mlir",
             "resolve_workgroup_count_hints.mlir",
+            "resolve_workgroup_count_hints_vscale_errors.mlir",
             "specialize_exports.mlir",
             "strip_compilation_info.mlir",
             "test_partitionable_loops_interface.mlir",

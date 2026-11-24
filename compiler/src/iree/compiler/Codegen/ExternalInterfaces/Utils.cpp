@@ -206,6 +206,15 @@ Value calculatePackedStorageSizeInBytesImpl(Attribute attr, Location loc,
   SmallVector<Value> paddedDynamicDims(dynamicDims);
   auto scalableFlags = encodingInfo.scalableTiles.value_or(
       Codegen::ScalableTileFlags(encodingInfo.innerTileSizes.size(), false));
+  // Host-side code does not support vscale ops yet - so we cannot create the
+  // runtime SSA value properly as of now. #21317
+  // Check this before creating any op, so that a failure leaves the IR
+  // unchanged.
+  std::optional<unsigned> vscale = getUserVscaleValue();
+  if (llvm::is_contained(scalableFlags, true) && !vscale) {
+    mlir::emitError(loc) << kMissingUserVscaleValueMessage;
+    return Value();
+  }
   for (auto [dim, size, scalable] :
        llvm::zip_equal(encodingInfo.innerDimsPos, encodingInfo.innerTileSizes,
                        scalableFlags)) {
@@ -219,10 +228,8 @@ Value calculatePackedStorageSizeInBytesImpl(Attribute attr, Location loc,
       size = 16;
     }
 
-    // Host-side code does not support vscale ops yet - so we cannot create the
-    // runtime SSA value properly as of now. #21317
     if (scalable) {
-      size *= getUserVscaleValue();
+      size *= *vscale;
     }
     // Do not create additional operations in the first place if the padding is
     // not needed.

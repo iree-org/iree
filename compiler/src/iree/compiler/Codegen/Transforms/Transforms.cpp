@@ -415,8 +415,12 @@ LogicalResult materializeSliceFromOrdinals(
     // at host-side. Therefore, we map these values to the user-specified
     // constants here at compile-time.
     if (isa<vector::VectorScaleOp>(op)) {
-      Value constVal = arith::ConstantIndexOp::create(rewriter, op->getLoc(),
-                                                      getUserVscaleValue());
+      std::optional<unsigned> vscale = getUserVscaleValue();
+      if (!vscale) {
+        return op->emitOpError(kMissingUserVscaleValueMessage);
+      }
+      Value constVal =
+          arith::ConstantIndexOp::create(rewriter, op->getLoc(), *vscale);
       map.map(op->getResult(0), constVal);
       continue;
     }

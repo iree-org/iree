@@ -42,7 +42,29 @@ static llvm::cl::opt<bool> clForceArmStreaming(
         "than SVE). Requires the +sme feature flag."),
     llvm::cl::init(false), llvm::cl::Hidden);
 
-static llvm::cl::opt<int> clVscaleFromUser(
+namespace {
+// Parser for --iree-experimental-vscale-value. Leaving the flag unset means
+// std::nullopt (compilations that never need the host vscale); an explicit
+// value has to be a positive integer.
+struct VscaleValueParser : llvm::cl::parser<std::optional<unsigned>> {
+  VscaleValueParser(llvm::cl::Option &O)
+      : llvm::cl::parser<std::optional<unsigned>>(O) {}
+  bool parse(llvm::cl::Option &O, llvm::StringRef, llvm::StringRef arg,
+             std::optional<unsigned> &v) {
+    unsigned value = 0;
+    if (arg.getAsInteger(/*Radix=*/10, value) || value == 0) {
+      return O.error("'" + arg + "' is not a positive integer");
+    }
+    v = value;
+    return false;
+  }
+};
+using VscaleValueOption =
+    llvm::cl::opt<std::optional<unsigned>, /*ExternalStorage=*/false,
+                  VscaleValueParser>;
+} // namespace
+
+static VscaleValueOption clVscaleFromUser(
     "iree-experimental-vscale-value",
     llvm::cl::desc(
         "The runtime value of vscale. This will _only_ be used for host-side "
@@ -54,7 +76,7 @@ static llvm::cl::opt<int> clVscaleFromUser(
         "propagates vscale ops into the host-side code, this value has to be "
         "explicitly set by the user, e.g. for SVE data-tiling on the AArch64 "
         "backend."),
-    llvm::cl::Hidden, llvm::cl::init(-1));
+    llvm::cl::Hidden, llvm::cl::init(std::nullopt));
 
 FailureOr<Operation *> getRootOperation(ArrayRef<Operation *> computeOps) {
   Operation *rootOperation = nullptr;
@@ -129,11 +151,7 @@ bool isScalableVectorizationEnabled() { return clEnableScalableVectorization; }
 
 bool isArmStreamingForced() { return clForceArmStreaming; }
 
-unsigned getUserVscaleValue() {
-  assert(clVscaleFromUser >= 1 && "Currently, vscale needs to be specified by "
-                                  "the user for host-side code!");
-  return clVscaleFromUser;
-}
+std::optional<unsigned> getUserVscaleValue() { return clVscaleFromUser; }
 
 bool isProducerOfRootOp(Operation *op, Operation *rootOp) {
   if (!rootOp || op == rootOp) {
