@@ -240,6 +240,145 @@ private:
   bool enableBf16;
 };
 
+// Moves an integer extension of a vector below the vector.extract ops that
+// read single elements from it, when those extracts are its only users:
+//
+//   %e = arith.extsi %v : vector<7xi8> to vector<7xi32>
+//   %s = vector.extract %e[3] : i32 from vector<7xi32>
+// ->
+//   %x = vector.extract %v[3] : i8 from vector<7xi8>
+//   %s = arith.extsi %x : i8 to i32
+//
+// The outer-product lowering of an i8 x i8 -> i32 vector.contract extends the
+// whole LHS column to i32 and then broadcasts one element per row. On RVV,
+// LLVM keeps that LHS in a vector register and rebuilds each broadcast with
+// `vrgather.vi`, and it extends the RHS with `vsext.vf4` and accumulates with
+// `vmacc.vv` on i32. With the extension moved to the scalars, the LHS
+// transfer_read is scalarized into narrow scalar loads, and LLVM folds
+// `splat(sext(i8)) * sext(rhs) + acc` into `vsext.vf2` and `vwmacc.vx`
+// (i8 -> i16 extension, widening multiply-accumulate into i32).
+template <typename ExtOpTy>
+struct SinkIntExtBelowScalarExtracts : OpRewritePattern<ExtOpTy> {
+  using OpRewritePattern<ExtOpTy>::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(ExtOpTy extOp,
+                                PatternRewriter &rewriter) const override {
+    if (!isa<VectorType>(extOp.getIn().getType())) {
+      return rewriter.notifyMatchFailure(extOp, "not a vector extension");
+    }
+    if (extOp->use_empty()) {
+      return rewriter.notifyMatchFailure(extOp, "no users");
+    }
+    SmallVector<vector::ExtractOp> extracts;
+    for (Operation *user : extOp->getUsers()) {
+      // The extension has a vector result, which can only be the source of a
+      // vector.extract (its only vector operand).
+      auto extractOp = dyn_cast<vector::ExtractOp>(user);
+      if (!extractOp || extractOp.hasDynamicPosition() ||
+          isa<VectorType>(extractOp.getType())) {
+        return rewriter.notifyMatchFailure(
+            extOp, "a user is not a static scalar vector.extract");
+      }
+      extracts.push_back(extractOp);
+    }
+    for (vector::ExtractOp extractOp : extracts) {
+      rewriter.setInsertionPoint(extractOp);
+      Value element =
+          vector::ExtractOp::create(rewriter, extractOp.getLoc(), extOp.getIn(),
+                                    extractOp.getStaticPosition());
+      rewriter.replaceOpWithNewOp<ExtOpTy>(
+          extractOp, TypeRange{extractOp.getType()}, ValueRange{element},
+          extOp.getProperties(),
+          extOp->getDiscardableAttrDictionary().getValue());
+    }
+    rewriter.eraseOp(extOp);
+    return success();
+  }
+};
+
+// Rewrites a static scalar vector.extract of an unmasked, in-bounds,
+// minor-identity vector.transfer_read whose users are all vector.extract ops
+// into a scalar load (memref.load or
+// tensor.extract) placed at the transfer_read:
+//
+//   %v = vector.transfer_read %m[%i], %pad {in_bounds = [true]}
+//       : memref<?xi8>, vector<7xi8>
+//   memref.store %x, %m[%j] : memref<?xi8>
+//   %e = vector.extract %v[3] : i8 from vector<7xi8>
+// ->
+//   %e = memref.load %m[%i + 3] : memref<?xi8>
+//   memref.store %x, %m[%j] : memref<?xi8>
+//
+// This is the upstream RewriteScalarExtractOfTransferRead, except that the
+// upstream pattern creates the load at the extract, which observes writes
+// between the transfer_read and the extract. SinkIntExtBelowScalarExtracts
+// creates such extracts at the users of the extension, so a load must stay at
+// the transfer_read, as upstream already does for vector.load
+// (ExtractOpFromLoad). Registered with a higher benefit than the upstream
+// pattern, which still handles the cases declined here (dynamic positions,
+// and memrefs whose element type differs from the extracted scalar type).
+struct ScalarExtractOfTransferReadAtRead : OpRewritePattern<vector::ExtractOp> {
+  using Base::Base;
+
+  LogicalResult matchAndRewrite(vector::ExtractOp extractOp,
+                                PatternRewriter &rewriter) const override {
+    auto xferOp = extractOp.getSource().getDefiningOp<vector::TransferReadOp>();
+    if (!xferOp) {
+      return rewriter.notifyMatchFailure(extractOp, "not a transfer_read");
+    }
+    if (isa<VectorType>(extractOp.getType()) ||
+        extractOp.hasDynamicPosition()) {
+      return rewriter.notifyMatchFailure(extractOp,
+                                         "not a static scalar extract");
+    }
+    if (!llvm::all_of(xferOp->getUsers(), [](Operation *user) {
+          return isa<vector::ExtractOp>(user);
+        })) {
+      return rewriter.notifyMatchFailure(extractOp, "non-extract user");
+    }
+    if (xferOp.getMask() || !xferOp.getPermutationMap().isMinorIdentity() ||
+        xferOp.hasOutOfBoundsDim()) {
+      return rewriter.notifyMatchFailure(
+          extractOp, "masked, permuted or out-of-bounds transfer");
+    }
+    auto baseType = cast<ShapedType>(xferOp.getBase().getType());
+    if (baseType.getElementType() != extractOp.getType()) {
+      return rewriter.notifyMatchFailure(
+          extractOp, "base element type differs from the extracted type");
+    }
+
+    OpBuilder::InsertionGuard guard(rewriter);
+    rewriter.setInsertionPoint(xferOp);
+    Location loc = xferOp.getLoc();
+    SmallVector<Value> indices(xferOp.getIndices());
+    ArrayRef<int64_t> position = extractOp.getStaticPosition();
+    int64_t rankOffset = indices.size() - position.size();
+    for (auto [i, offset] : llvm::enumerate(position)) {
+      if (offset == 0) {
+        continue;
+      }
+      Value &index = indices[rankOffset + i];
+      OpFoldResult newIndex = affine::makeComposedFoldedAffineApply(
+          rewriter, loc, rewriter.getAffineSymbolExpr(0) + offset, {index});
+      if (auto value = dyn_cast<Value>(newIndex)) {
+        index = value;
+      } else {
+        index = arith::ConstantIndexOp::create(rewriter, loc,
+                                               *getConstantIntValue(newIndex));
+      }
+    }
+    Value scalar;
+    if (isa<MemRefType>(baseType)) {
+      scalar = memref::LoadOp::create(rewriter, loc, xferOp.getBase(), indices);
+    } else {
+      scalar =
+          tensor::ExtractOp::create(rewriter, loc, xferOp.getBase(), indices);
+    }
+    rewriter.replaceOp(extractOp, scalar);
+    return success();
+  }
+};
+
 class LLVMCPUVirtualVectorLoweringPass
     : public impl::LLVMCPUVirtualVectorLoweringPassBase<
           LLVMCPUVirtualVectorLoweringPass> {
@@ -281,7 +420,7 @@ void LLVMCPUVirtualVectorLoweringPass::runOnOperation() {
     targetConfig = targetAttr.getConfiguration();
   }
 
-  // Target-dependenet patterns.
+  // Target-dependent patterns that run before the vector lowering.
   if (enableArmI8mm || enableArmBf16) {
     // Classic SVE instructions such as smmla and bfmmla are illegal in
     // streaming mode unless the target has FEAT_SME_FA64. With
@@ -352,7 +491,8 @@ void LLVMCPUVirtualVectorLoweringPass::runOnOperation() {
     }
   }
 
-  // Target-independent patterns.
+  // Vector lowering: mostly target-independent patterns, plus target-specific
+  // patterns that have to interleave with them.
   {
     RewritePatternSet patterns(ctx);
     vector::populateVectorToVectorCanonicalizationPatterns(patterns);
@@ -369,10 +509,25 @@ void LLVMCPUVirtualVectorLoweringPass::runOnOperation() {
     IREE::VectorExt::populateLowerTransferGatherScatterToVectorPatterns(
         patterns);
 
+    bool hasRVVVectorExt =
+        targetConfig && isRISCV(targetConfig) && hasAnyVFeature(targetConfig);
+    // i8 x i8 -> i32 contractions on RVV: the outer-product lowering
+    // (populateVectorContractLoweringPatterns below) extends the LHS column and
+    // extracts one element per row; SinkIntExtBelowScalarExtracts moves the
+    // extension to those elements, and the transfer scalarization
+    // (populateScalarVectorTransferLoweringPatterns below, with
+    // ScalarExtractOfTransferReadAtRead taking precedence) turns them into
+    // scalar loads. The rewrites feed each other, so they share this greedy
+    // set; in the target-dependent set above, the extracts would not exist yet.
+    if (hasRVVVectorExt) {
+      patterns.add<SinkIntExtBelowScalarExtracts<arith::ExtSIOp>,
+                   SinkIntExtBelowScalarExtracts<arith::ExtUIOp>>(ctx);
+      patterns.add<ScalarExtractOfTransferReadAtRead>(ctx, /*benefit=*/2);
+    }
+
     // RVV should be able to lower most of the gather / scatter with indexed
     // load / store.
-    if (!targetConfig || !isRISCV(targetConfig) ||
-        !hasAnyVFeature(targetConfig)) {
+    if (!hasRVVVectorExt) {
       vector::populateVectorGatherToConditionalLoadPatterns(patterns);
       // Higher benefit so this takes precedence over the upstream
       // `Gather1DToConditionalLoads` on the contiguous-memref case it targets;
