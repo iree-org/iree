@@ -46,6 +46,7 @@ iree_lit_test_suite(
             "pipeline_disable_distribution_tests.mlir",
             "pipeline_full_smoketests.mlir",
             "pipeline_gather_tests.mlir",
+            "pipeline_map_store_vectorization_tests.mlir",
             "pipeline_pack_unpack_tests.mlir",
             "pipeline_pad_conv_tests.mlir",
             "pipeline_pad_tests.mlir",
