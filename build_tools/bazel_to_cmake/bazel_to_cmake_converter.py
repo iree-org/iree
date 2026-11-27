@@ -632,6 +632,9 @@ class BuildFileFunctions(object):
     def py_test(self, *args, **kwargs):
         pass
 
+    def iree_py_test(self, *args, **kwargs):
+        pass
+
     def filegroup(self, name, srcs, **kwargs):
         if not srcs:
             return
