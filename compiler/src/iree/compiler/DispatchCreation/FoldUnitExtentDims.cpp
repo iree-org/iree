@@ -295,6 +295,78 @@ getAllowedAttentionUnitDims(AttentionOpTy attentionOp) {
   return allowedUnitDims.takeVector();
 }
 
+/// Removes from `unitDims`, the loops the default control allows to drop, the
+/// unit loops that a window expression such as the `d2 * 2 + d4` read of a
+/// strided pooling cannot lose. Dropping them leaves `d4` alone, and the loop
+/// range of `d4` is then taken from the operand dimension. A floor-mode window
+/// that skips trailing input elements spans less than that, so the loops stay
+/// unless the window provably spans the whole static dimension.
+static SmallVector<unsigned>
+keepWindowUnitDims(linalg::LinalgOp linalgOp, SmallVector<unsigned> unitDims) {
+  if (llvm::all_of(linalgOp.getIndexingMapsArray(), [](AffineMap map) {
+        return map.isProjectedPermutation();
+      })) {
+    return unitDims;
+  }
+  SmallVector<int64_t> loopRanges = linalgOp.getStaticLoopRanges();
+  MLIRContext *context = linalgOp.getContext();
+  // Dynamic loops never occur in an expression whose extent is evaluated.
+  SmallVector<AffineExpr> lastIndices =
+      llvm::map_to_vector(loopRanges, [&](int64_t range) {
+        return getAffineConstantExpr(
+            ShapedType::isDynamic(range) ? 0 : range - 1, context);
+      });
+  auto spansWholeDim = [&](AffineExpr expr, int64_t size) {
+    if (ShapedType::isDynamic(size) ||
+        llvm::any_of(llvm::seq<unsigned>(loopRanges.size()), [&](unsigned d) {
+          return expr.isFunctionOfDim(d) &&
+                 ShapedType::isDynamic(loopRanges[d]);
+        })) {
+      return false;
+    }
+    auto last = dyn_cast<AffineConstantExpr>(
+        expr.replaceDimsAndSymbols(lastIndices, {}));
+    return last && last.getValue() + 1 == size;
+  };
+  // Keeping a loop can turn another window read into that loop alone.
+  while (true) {
+    SmallVector<AffineExpr> withoutUnitDims = llvm::map_to_vector(
+        llvm::seq<unsigned>(loopRanges.size()),
+        [&](unsigned dim) { return getAffineDimExpr(dim, context); });
+    for (unsigned dim : unitDims) {
+      if (loopRanges[dim] == 1) {
+        withoutUnitDims[dim] = getAffineConstantExpr(0, context);
+      }
+    }
+    llvm::SmallDenseSet<unsigned> keep;
+    for (OpOperand &operand : linalgOp->getOpOperands()) {
+      auto type = dyn_cast<ShapedType>(operand.get().getType());
+      if (!type) {
+        continue;
+      }
+      AffineMap map = linalgOp.getMatchingIndexingMap(&operand);
+      for (auto [size, expr] :
+           llvm::zip_equal(type.getShape(), map.getResults())) {
+        if (isa<AffineDimExpr, AffineConstantExpr>(expr) ||
+            !isa<AffineDimExpr>(
+                expr.replaceDimsAndSymbols(withoutUnitDims, {})) ||
+            spansWholeDim(expr, size)) {
+          continue;
+        }
+        for (unsigned dim : unitDims) {
+          if (loopRanges[dim] == 1 && expr.isFunctionOfDim(dim)) {
+            keep.insert(dim);
+          }
+        }
+      }
+    }
+    if (keep.empty()) {
+      return unitDims;
+    }
+    llvm::erase_if(unitDims, [&](unsigned dim) { return keep.contains(dim); });
+  }
+}
+
 static linalg::ControlDropUnitDims getControlDropUnitDimsOptions() {
   linalg::ControlDropUnitDims options;
   auto defaultFn = options.controlFn;
@@ -312,6 +384,9 @@ static linalg::ControlDropUnitDims getControlDropUnitDimsOptions() {
     }
     if (isa<IREE::LinalgExt::LinalgExtOp>(op)) {
       return IREE::LinalgExt::defaultControlDropUnitDims(op);
+    }
+    if (auto linalgOp = dyn_cast<linalg::LinalgOp>(op)) {
+      return keepWindowUnitDims(linalgOp, defaultFn(op));
     }
     return defaultFn(op);
   };
