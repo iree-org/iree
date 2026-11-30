@@ -19,8 +19,8 @@
 //==============================================================================
 // When using pthreads for notifications (macOS, BSD, Linux+TSan, etc.),
 // pthread_cond_timedwait() expects an absolute time in a specific clock domain.
-// Since iree_time_now() returns CLOCK_MONOTONIC time, we need to handle the
-// clock domain mismatch.
+// Since iree_time_now() returns monotonic time, waits must use the same clock
+// domain or convert deadlines to relative timeouts.
 
 #if !defined(IREE_RUNTIME_USE_FUTEX) && !IREE_SYNCHRONIZATION_DISABLE_UNSAFE
 

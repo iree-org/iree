@@ -18,7 +18,8 @@ extern "C" {
 // relative to other timestamps from the same process.
 //
 // Implementations:
-//   POSIX (Linux/Android/Apple/Wasm): CLOCK_MONOTONIC
+//   Apple: CLOCK_MONOTONIC_RAW
+//   POSIX (Linux/Android/Wasm): CLOCK_MONOTONIC
 //   Windows: QueryPerformanceCounter
 //
 // Also available to other libraries under base/ to avoid circular dependencies.

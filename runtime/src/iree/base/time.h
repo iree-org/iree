@@ -55,7 +55,8 @@ typedef int64_t iree_duration_t;
 // very coarse granularity (on the order of microseconds to milliseconds).
 //
 // Implementations:
-//   POSIX (Linux/Android/Apple/Wasm): CLOCK_MONOTONIC
+//   Apple: CLOCK_MONOTONIC_RAW
+//   POSIX (Linux/Android/Wasm): CLOCK_MONOTONIC
 //   Windows: QueryPerformanceCounter
 //
 // This clock is immune to manual clock changes and leap seconds. NTP rate

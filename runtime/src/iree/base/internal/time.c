@@ -4,6 +4,11 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+// Enable Darwin clock extensions even when a POSIX feature level is requested.
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#define _DARWIN_C_SOURCE 1
+#endif
+
 #include "iree/base/internal/time.h"
 
 #include "iree/base/config.h"
@@ -45,10 +50,15 @@ int64_t iree_platform_time_now(void) {
   int64_t remainder = counter.QuadPart % frequency.QuadPart;
   return seconds * 1000000000ll +
          (remainder * 1000000000ll) / frequency.QuadPart;
-#elif defined(IREE_PLATFORM_ANDROID) || defined(IREE_PLATFORM_APPLE) || \
-    defined(IREE_PLATFORM_LINUX) || defined(IREE_PLATFORM_WASI) ||      \
-    defined(IREE_COMPILER_EMSCRIPTEN)
-  // CLOCK_MONOTONIC is used across all POSIX-like platforms for consistency.
+#elif defined(IREE_PLATFORM_APPLE)
+  // CLOCK_MONOTONIC ticks in whole microseconds on Apple platforms. Use the
+  // higher-resolution raw clock for profiling short intervals. Like
+  // CLOCK_MONOTONIC, it advances during system sleep. IREE waits on Apple use
+  // relative timeouts, so they do not require the CLOCK_MONOTONIC clock domain.
+  return clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+#elif defined(IREE_PLATFORM_ANDROID) || defined(IREE_PLATFORM_LINUX) || \
+    defined(IREE_PLATFORM_WASI) || defined(IREE_COMPILER_EMSCRIPTEN)
+  // CLOCK_MONOTONIC is used on the remaining POSIX-like platforms.
   // WASI libc provides clock_gettime backed by __wasi_clock_time_get.
   // CLOCK_MONOTONIC_RAW exists on Linux but can't be used with
   // pthread_cond_timedwait (only CLOCK_MONOTONIC and CLOCK_REALTIME are
