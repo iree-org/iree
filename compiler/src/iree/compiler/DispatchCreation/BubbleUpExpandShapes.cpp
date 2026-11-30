@@ -665,24 +665,25 @@ void BubbleUpExpandShapesPass::runOnOperation() {
           return false;
         }
 
-        // A unit-dim collapse_shape that blocks fusion is sunk through its
-        // consumer (see above). If an expand_shape on that consumer's result
-        // were bubbled up first, it would leave collapse_shape -> expand_shape
-        // on the producer's result. Neither this pass nor SinkReshapes moves
-        // that pair, so the producer would end up alone in its dispatch. Keep
-        // the expand_shape where it is and let the collapse_shape sink first.
-        auto isSinkableUnitDimCollapse = [&](OpOperand *input) {
+        // A collapse_shape on the result of an op it blocks fusion with is sunk
+        // through its elementwise consumer when this function allows it. If an
+        // expand_shape on that consumer's result were bubbled up first, it
+        // would leave collapse_shape -> expand_shape on the producer's result.
+        // Unless the two compose, neither this pass nor SinkReshapes moves that
+        // pair, and the producer would end up alone in its dispatch. Keep the
+        // expand_shape where it is and let the collapse_shape sink first.
+        auto isSinkableBlockingCollapse = [&](OpOperand *input) {
           auto collapseOp =
               input->get().getDefiningOp<tensor::CollapseShapeOp>();
           return collapseOp &&
-                 isExpandingUnitDims(collapseOp.getReassociationIndices(),
-                                     collapseOp.getSrcType().getShape()) &&
+                 isReshapeBlockingFusion(collapseOp.getSrc().getDefiningOp(),
+                                         producer) &&
                  bubbleUpExpansionControlFn(input);
         };
         auto producerGenericOp = dyn_cast<linalg::GenericOp>(producer);
         if (producerGenericOp && isa<tensor::ExpandShapeOp>(consumer) &&
             llvm::any_of(producerGenericOp.getDpsInputOperands(),
-                         isSinkableUnitDimCollapse)) {
+                         isSinkableBlockingCollapse)) {
           return false;
         }
 
