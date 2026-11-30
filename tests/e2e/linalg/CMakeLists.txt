@@ -90,6 +90,27 @@ iree_check_single_backend_test_suite(
     "nowasm"
 )
 
+if(IREE_ARCH STREQUAL "riscv_64")
+
+iree_check_single_backend_test_suite(
+  NAME
+    check_llvm-cpu_dt_scalable_riscv_local-task
+  SRCS
+    "scalable_dt_matmul_chain.mlir"
+  TARGET_BACKEND
+    "llvm-cpu"
+  DRIVER
+    "local-task"
+  COMPILER_FLAGS
+    "--iree-opt-data-tiling"
+    "--iree-llvmcpu-enable-ukernels=none"
+    "--iree-llvmcpu-enable-scalable-vectorization"
+    "--iree-experimental-vscale-value=8"
+    "--iree-llvmcpu-vscale-range=8,8"
+)
+
+endif()
+
 iree_check_single_backend_test_suite(
   NAME
     check_vmvx_local-task
