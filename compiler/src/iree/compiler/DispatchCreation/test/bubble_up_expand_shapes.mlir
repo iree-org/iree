@@ -249,6 +249,65 @@ util.func @dont_propagate_edge_unit_reshapes(%arg0: tensor<?x1xi32>) -> tensor<?
 
 // -----
 
+// The unit-dim collapse_shape on the matmul result blocks fusion, so it is
+// sunk through the elementwise op before the expand_shape is bubbled up
+// through it. Otherwise collapse_shape -> expand_shape would be left between
+// the matmul and the elementwise op, and nothing moves that pair later.
+util.func public @sink_unit_dim_collapse_before_bubbling_expand(
+    %lhs: tensor<1x256xf16>, %rhs: tensor<256x1024xf16>,
+    %residual: tensor<1024xf16>) -> tensor<4x256xf16> {
+  %zero = arith.constant 0.0 : f32
+  %empty = tensor.empty() : tensor<1x1024xf32>
+  %fill = linalg.fill ins(%zero : f32) outs(%empty : tensor<1x1024xf32>) -> tensor<1x1024xf32>
+  %matmul = linalg.matmul ins(%lhs, %rhs : tensor<1x256xf16>, tensor<256x1024xf16>)
+      outs(%fill : tensor<1x1024xf32>) -> tensor<1x1024xf32>
+  %collapsed = tensor.collapse_shape %matmul [[0, 1]] : tensor<1x1024xf32> into tensor<1024xf32>
+  %init = tensor.empty() : tensor<1024xf16>
+  %0 = linalg.generic {indexing_maps = [affine_map<(d0) -> (d0)>, affine_map<(d0) -> (d0)>, affine_map<(d0) -> (d0)>], iterator_types = ["parallel"]}
+      ins(%collapsed, %residual : tensor<1024xf32>, tensor<1024xf16>) outs(%init : tensor<1024xf16>) {
+  ^bb0(%in: f32, %in_0: f16, %out: f16):
+    %1 = arith.truncf %in : f32 to f16
+    %2 = arith.addf %1, %in_0 : f16
+    linalg.yield %2 : f16
+  } -> tensor<1024xf16>
+  %expanded = tensor.expand_shape %0 [[0, 1]] output_shape [4, 256] : tensor<1024xf16> into tensor<4x256xf16>
+  util.return %expanded : tensor<4x256xf16>
+}
+// CHECK-LABEL: util.func public @sink_unit_dim_collapse_before_bubbling_expand
+//  CHECK-SAME:   %[[RESIDUAL:[0-9a-zA-Z]+]]: tensor<1024xf16>
+//       CHECK:   %[[MATMUL:.+]] = linalg.matmul
+//   CHECK-DAG:   %[[RESIDUAL_EXPANDED:.+]] = tensor.expand_shape %[[RESIDUAL]] {{\[}}[0, 1]] output_shape [1, 1024]
+//       CHECK:   %[[GENERIC:.+]] = linalg.generic
+//  CHECK-SAME:       ins(%[[MATMUL]], %[[RESIDUAL_EXPANDED]] : tensor<1x1024xf32>, tensor<1x1024xf16>)
+//       CHECK:   %[[COLLAPSED:.+]] = tensor.collapse_shape %[[GENERIC]] {{\[}}[0, 1]] : tensor<1x1024xf16> into tensor<1024xf16>
+//       CHECK:   %[[EXPANDED:.+]] = tensor.expand_shape %[[COLLAPSED]] {{\[}}[0, 1]] output_shape [4, 256]
+//       CHECK:   util.return %[[EXPANDED]]
+
+// -----
+
+// The unit-dim collapse_shape does not block fusion, so it stays in place and
+// the expand_shape is still bubbled up through the elementwise op.
+util.func public @bubble_expand_past_non_blocking_unit_dim_collapse(
+    %arg0: tensor<1x1024xf32>) -> tensor<4x256xf16> {
+  %collapsed = tensor.collapse_shape %arg0 [[0, 1]] : tensor<1x1024xf32> into tensor<1024xf32>
+  %init = tensor.empty() : tensor<1024xf16>
+  %0 = linalg.generic {indexing_maps = [affine_map<(d0) -> (d0)>, affine_map<(d0) -> (d0)>], iterator_types = ["parallel"]}
+      ins(%collapsed : tensor<1024xf32>) outs(%init : tensor<1024xf16>) {
+  ^bb0(%in: f32, %out: f16):
+    %1 = arith.truncf %in : f32 to f16
+    linalg.yield %1 : f16
+  } -> tensor<1024xf16>
+  %expanded = tensor.expand_shape %0 [[0, 1]] output_shape [4, 256] : tensor<1024xf16> into tensor<4x256xf16>
+  util.return %expanded : tensor<4x256xf16>
+}
+// CHECK-LABEL: util.func public @bubble_expand_past_non_blocking_unit_dim_collapse
+//       CHECK:   %[[EXPANDED:.+]] = tensor.expand_shape {{.*}} : tensor<1024xf32> into tensor<4x256xf32>
+//       CHECK:   %[[GENERIC:.+]] = linalg.generic
+//  CHECK-SAME:       ins(%[[EXPANDED]] : tensor<4x256xf32>)
+//       CHECK:   util.return %[[GENERIC]]
+
+// -----
+
 // Basic check
 util.func public @test_basic_expand_bubble_through_concat(%arg0 : tensor<50xf32>, %arg1 : tensor<50xf32>) -> tensor<10x10xf32>{
   %0 = tensor.concat dim(0) %arg0, %arg1 : (tensor<50xf32>, tensor<50xf32>) -> tensor<100xf32>

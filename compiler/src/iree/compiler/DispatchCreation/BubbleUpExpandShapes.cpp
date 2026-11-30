@@ -665,9 +665,30 @@ void BubbleUpExpandShapesPass::runOnOperation() {
           return false;
         }
 
+        // A unit-dim collapse_shape that blocks fusion is sunk through its
+        // consumer (see above). If an expand_shape on that consumer's result
+        // were bubbled up first, it would leave collapse_shape -> expand_shape
+        // on the producer's result. Neither this pass nor SinkReshapes moves
+        // that pair, so the producer would end up alone in its dispatch. Keep
+        // the expand_shape where it is and let the collapse_shape sink first.
+        auto isSinkableUnitDimCollapse = [&](OpOperand *input) {
+          auto collapseOp =
+              input->get().getDefiningOp<tensor::CollapseShapeOp>();
+          return collapseOp &&
+                 isExpandingUnitDims(collapseOp.getReassociationIndices(),
+                                     collapseOp.getSrcType().getShape()) &&
+                 bubbleUpExpansionControlFn(input);
+        };
+        auto producerGenericOp = dyn_cast<linalg::GenericOp>(producer);
+        if (producerGenericOp && isa<tensor::ExpandShapeOp>(consumer) &&
+            llvm::any_of(producerGenericOp.getDpsInputOperands(),
+                         isSinkableUnitDimCollapse)) {
+          return false;
+        }
+
         // If producer generic op is elementwise op, bubble up the expand shape
         // past this operation.
-        if (auto producerGenericOp = dyn_cast<linalg::GenericOp>(producer)) {
+        if (producerGenericOp) {
           // If producer generic op is elementwise op, bubble up the expand
           // shape past this operation.
           // If bubbling across reduction ops is enabled, allow all generic ops.
