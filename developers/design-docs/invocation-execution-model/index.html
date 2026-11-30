@@ -6473,12 +6473,13 @@ on timelines of which the user may observe:</p>
 </code></pre></div>
 <p>To the user this would appear as:</p>
 <pre class="mermaid"><code>sequenceDiagram
-    User-&gt;&gt;@some_func: invoke
-    activate @some_func
-    @some_func-&gt;&gt;User: ;
-    @some_func--&gt;&gt;@some_func: wait t
-    @some_func--&gt;&gt;User: signal t+1
-    deactivate @some_func</code></pre>
+    participant F as @some_func
+    User-&gt;&gt;F: invoke
+    activate F
+    F-&gt;&gt;User: ;
+    F--&gt;&gt;F: wait t
+    F--&gt;&gt;User: signal t+1
+    deactivate F</code></pre>
 <p>This means from the user's perspective the <em>actual</em> operations performed by the
 invocation are not important: the only thing the user can observe in this
 situation is when the timeline reaches <code>t+1</code> as they specified. Whether
@@ -6486,23 +6487,24 @@ internally the invocation needs many steps to complete as there are timelines
 internal to the program is an implementation detail. Actual execution may look
 like this:</p>
 <pre class="mermaid"><code>sequenceDiagram
-    User-&gt;&gt;@some_func: invoke
-    activate @some_func
-    @some_func-&gt;&gt;User:  ;
-    @some_func-&gt;&gt;@some_func: ;
-    @some_func--&gt;&gt;Device A: ;
+    participant F as @some_func
+    User-&gt;&gt;F: invoke
+    activate F
+    F-&gt;&gt;User:  ;
+    F-&gt;&gt;F: ;
+    F--&gt;&gt;Device A: ;
     Device A--&gt;&gt;Device A: wait t
     activate Device A
-    @some_func-&gt;&gt;@some_func: ;
-    @some_func--&gt;&gt;Device B: ;
+    F-&gt;&gt;F: ;
+    F--&gt;&gt;Device B: ;
     activate Device B
-    @some_func-&gt;&gt;@some_func: ;
-    Device A--&gt;&gt;@some_func: ;
+    F-&gt;&gt;F: ;
+    Device A--&gt;&gt;F: ;
     deactivate Device A
-    @some_func-&gt;&gt;@some_func: ;
-    @some_func--&gt;&gt;Device B: ;
+    F-&gt;&gt;F: ;
+    F--&gt;&gt;Device B: ;
     activate Device B
-    deactivate @some_func
+    deactivate F
     Device B--&gt;&gt;User: signal t+1
     deactivate Device B
     deactivate Device B</code></pre>
