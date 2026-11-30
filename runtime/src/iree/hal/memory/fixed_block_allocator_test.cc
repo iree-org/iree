@@ -113,7 +113,7 @@ TEST(FixedBlockAllocator, InvalidOptionsExceedsMaxBlocks) {
 
 TEST(FixedBlockAllocator, InvalidOptionsOffsetRangeOverflow) {
   iree_hal_memory_fixed_block_allocator_options_t options = {};
-  options.block_size = UINT64_MAX;
+  options.block_size = IREE_DEVICE_SIZE_MAX;
   options.block_count = 2;
   options.frontier_capacity = 1;
   iree_hal_memory_fixed_block_allocator_t* pool = NULL;
