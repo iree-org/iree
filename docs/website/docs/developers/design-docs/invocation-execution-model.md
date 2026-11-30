@@ -178,12 +178,13 @@ To the user this would appear as:
 
 ```mermaid
 sequenceDiagram
-    User->>@some_func: invoke
-    activate @some_func
-    @some_func->>User: ;
-    @some_func-->>@some_func: wait t
-    @some_func-->>User: signal t+1
-    deactivate @some_func
+    participant F as @some_func
+    User->>F: invoke
+    activate F
+    F->>User: ;
+    F-->>F: wait t
+    F-->>User: signal t+1
+    deactivate F
 ```
 
 This means from the user's perspective the _actual_ operations performed by the
@@ -195,23 +196,24 @@ like this:
 
 ```mermaid
 sequenceDiagram
-    User->>@some_func: invoke
-    activate @some_func
-    @some_func->>User:  ;
-    @some_func->>@some_func: ;
-    @some_func-->>Device A: ;
+    participant F as @some_func
+    User->>F: invoke
+    activate F
+    F->>User:  ;
+    F->>F: ;
+    F-->>Device A: ;
     Device A-->>Device A: wait t
     activate Device A
-    @some_func->>@some_func: ;
-    @some_func-->>Device B: ;
+    F->>F: ;
+    F-->>Device B: ;
     activate Device B
-    @some_func->>@some_func: ;
-    Device A-->>@some_func: ;
+    F->>F: ;
+    Device A-->>F: ;
     deactivate Device A
-    @some_func->>@some_func: ;
-    @some_func-->>Device B: ;
+    F->>F: ;
+    F-->>Device B: ;
     activate Device B
-    deactivate @some_func
+    deactivate F
     Device B-->>User: signal t+1
     deactivate Device B
     deactivate Device B
