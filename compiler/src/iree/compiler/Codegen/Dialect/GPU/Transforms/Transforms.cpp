@@ -830,7 +830,7 @@ fuseCollapseShapeIntoProducerForall(RewriterBase &rewriter,
   SmallVector<Value> argReplacements(newForallOp.getInductionVars());
   argReplacements.append(newForallOp.getRegionIterArgs().begin(),
                          newForallOp.getRegionIterArgs().end());
-  newForallOp.getTerminator()->erase();
+  rewriter.eraseOp(newForallOp.getTerminator());
   rewriter.mergeBlocks(forallOp.getBody(), newForallOp.getBody(),
                        argReplacements);
 
@@ -1076,7 +1076,7 @@ fuseExtractSliceIntoProducerForall(RewriterBase &rewriter,
   SmallVector<Value> argReplacements(newForallOp.getInductionVars());
   argReplacements.append(newForallOp.getRegionIterArgs().begin(),
                          newForallOp.getRegionIterArgs().end());
-  newForallOp.getTerminator()->erase();
+  rewriter.eraseOp(newForallOp.getTerminator());
   rewriter.mergeBlocks(forallOp.getBody(), newForallOp.getBody(),
                        argReplacements);
 
