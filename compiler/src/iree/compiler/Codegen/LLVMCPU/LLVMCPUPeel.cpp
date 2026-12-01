@@ -6,6 +6,7 @@
 
 #include "iree/compiler/Codegen/LLVMCPU/Passes.h"
 #include "iree/compiler/Codegen/Utils/Utils.h"
+#include "iree/compiler/Dialect/LinalgExt/IR/LinalgExtOps.h"
 #include "llvm/Support/DebugLog.h"
 #include "mlir/Dialect/Affine/IR/AffineOps.h"
 #include "mlir/Dialect/Linalg/Transforms/Transforms.h"
@@ -39,6 +40,9 @@ void collectLoopsToPeel(Operation *op,
           .Case(
               [](linalg::LinalgOp linalgOp) { return linalgOp.getNumLoops(); })
           .Case([](linalg::PackOp packOp) { return packOp.getSourceRank(); })
+          .Case([](IREE::LinalgExt::OnlineAttentionOp attnOp) {
+            return attnOp.getIterationDomainRank();
+          })
           .Default([](auto) { return 0; });
   for (int i = 0; i < maxNumLoopsToPeel; ++i) {
     op = op->getParentOfType<scf::ForOp>();
@@ -67,7 +71,8 @@ void LLVMCPUPeelPass::runOnOperation() {
 
   llvm::SmallSetVector<scf::ForOp, 8> uniqueLoopsToPeel;
   funcOp.walk([&](Operation *op) {
-    if (isa<linalg::LinalgOp, linalg::PackOp>(op)) {
+    if (isa<linalg::LinalgOp, linalg::PackOp,
+            IREE::LinalgExt::OnlineAttentionOp>(op)) {
       LDBG() << "Gather loops to peel from candidate op\n  " << *op;
       collectLoopsToPeel(op, uniqueLoopsToPeel);
     }

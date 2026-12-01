@@ -1283,7 +1283,7 @@ func.func @attention(%4: tensor<20x4096x64xf16>, %5: tensor<20x4096x64xf16>, %6:
 //      CHECK: #[[ATTN_MAP3:.+]] = affine_map<(d0, d1, d2, d3, d4) -> ()>
 //      CHECK: #[[ATTN_MAP4:.+]] = affine_map<(d0, d1, d2, d3, d4) -> (d0, d1, d4)>
 //      CHECK: #[[ATTN_MAP5:.+]] = affine_map<(d0, d1, d2, d3, d4) -> (d0, d1)>
-//      CHECK: #[[ATTN_TRANSLATION:.+]] = #iree_codegen.translation_info<pipeline = #iree_cpu.pipeline<LinalgExtTileAndVectorize>>
+//      CHECK: #[[ATTN_TRANSLATION:.+]] = #iree_codegen.translation_info<pipeline = #iree_cpu.pipeline<LinalgExtTileAndVectorize>, {{\{}}enable_loop_peeling}>
 //      CHECK: func.func @attention(
 // CHECK-SAME:     translation_info = #[[ATTN_TRANSLATION]]
 //     CHECK:   iree_linalg_ext.online_attention
@@ -1447,7 +1447,7 @@ func.func @attention_transpose_distribute_4d(%29: index, %37: tensor<4x4x?x128xf
 //      CHECK: #[[ATTN4D_MAP4:.+]] = affine_map<(d0, d1, d2, d3, d4, d5, d6, d7) -> (d0, d1, d2, d5, d6, d7)>
 //      CHECK: #[[ATTN4D_MAP5:.+]] = affine_map<(d0, d1, d2, d3, d4, d5, d6, d7) -> (d0, d1, d2, d3)>
 //      CHECK: #[[ATTN4D_MAP6:.+]] = affine_map<(d0, d1, d2, d3, d4, d5, d6, d7) -> (d0, d1, d2)>
-//      CHECK: #[[ATTN4D_TRANSLATION:.+]] = #iree_codegen.translation_info<pipeline = #iree_cpu.pipeline<LinalgExtTileAndVectorize>>
+//      CHECK: #[[ATTN4D_TRANSLATION:.+]] = #iree_codegen.translation_info<pipeline = #iree_cpu.pipeline<LinalgExtTileAndVectorize>, {{\{}}enable_loop_peeling}>
 //      CHECK: func.func @attention_transpose_distribute_4d
 // CHECK-SAME:     translation_info = #[[ATTN4D_TRANSLATION]]
 //     CHECK:   iree_linalg_ext.online_attention
@@ -1773,7 +1773,7 @@ func.func @attention_reshape_pack(%arg0: index, %arg1: tensor<4x2x?x32xf16>, %ar
 //      CHECK: #[[RESHAPE_MAP4:.+]] = affine_map<(d0, d1, d2, d3, d4, d5) -> (d0, d1, d2, d5)>
 //      CHECK: #[[RESHAPE_MAP5:.+]] = affine_map<(d0, d1, d2, d3, d4, d5) -> (d0, d1, d2, d3)>
 //      CHECK: #[[RESHAPE_MAP6:.+]] = affine_map<(d0, d1, d2, d3, d4, d5) -> (d0, d1, d2)>
-//      CHECK: #[[RESHAPE_TRANSLATION:.+]] = #iree_codegen.translation_info<pipeline = #iree_cpu.pipeline<LinalgExtTileAndVectorize>>
+//      CHECK: #[[RESHAPE_TRANSLATION:.+]] = #iree_codegen.translation_info<pipeline = #iree_cpu.pipeline<LinalgExtTileAndVectorize>, {{\{}}enable_loop_peeling}>
 //      CHECK: func.func @attention_reshape_pack
 // CHECK-SAME:     translation_info = #[[RESHAPE_TRANSLATION]]
 //      CHECK:   iree_linalg_ext.online_attention
@@ -1830,7 +1830,7 @@ func.func @attention_dynamic_3d(%query: tensor<?x?x?xf32>, %key: tensor<?x?x?xf3
 //      CHECK: #[[DYN_MAP3:.+]] = affine_map<(d0, d1, d2, d3, d4) -> ()>
 //      CHECK: #[[DYN_MAP4:.+]] = affine_map<(d0, d1, d2, d3, d4) -> (d0, d1, d4)>
 //      CHECK: #[[DYN_MAP5:.+]] = affine_map<(d0, d1, d2, d3, d4) -> (d0, d1)>
-//      CHECK: #[[DYN_TRANSLATION:.+]] = #iree_codegen.translation_info<pipeline = #iree_cpu.pipeline<LinalgExtTileAndVectorize>>
+//      CHECK: #[[DYN_TRANSLATION:.+]] = #iree_codegen.translation_info<pipeline = #iree_cpu.pipeline<LinalgExtTileAndVectorize>, {{\{}}enable_loop_peeling}>
 //      CHECK: func.func @attention_dynamic_3d(
 // CHECK-SAME:     translation_info = #[[DYN_TRANSLATION]]
 //      CHECK:   iree_linalg_ext.online_attention

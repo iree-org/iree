@@ -2464,10 +2464,13 @@ static LogicalResult setRootConfig(mlir::FunctionOpInterface entryPointFn,
   IREE::CPU::LoweringConfigAttr loweringConfig =
       generator.generateCPULoweringConfig();
   LDBG() << "Set lowering_config for online attnOp: " << loweringConfig;
+  // Dynamic tiles are masked when vectorized. Peeling keeps the masks to the
+  // last, partial tile of each loop, so full tiles run unmasked.
   return setOpConfigAndEntryPointFnTranslation(
       entryPointFn, attnOp, loweringConfig,
-      getCPUTranslationInfo(attnOp.getContext(),
-                            CPUPipeline::LinalgExtTileAndVectorize));
+      getCPUTranslationInfo(
+          attnOp.getContext(), CPUPipeline::LinalgExtTileAndVectorize,
+          getPipelineConfWithPeelingAttr(attnOp.getContext())));
 }
 
 /// Sets the lowering configuration for dispatch region for linalg_ext.fft
