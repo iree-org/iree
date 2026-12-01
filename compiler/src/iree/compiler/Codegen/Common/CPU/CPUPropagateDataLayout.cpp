@@ -24,6 +24,34 @@ namespace mlir::iree_compiler {
 
 namespace {
 
+/// Returns true if moving `packOp` above `expandOp` keeps every element in
+/// place. A packed dimension that the expansion splits off from outer
+/// dimensions must be statically divisible by its tile: otherwise padding it
+/// after the expansion differs from padding the collapsed dimension, and the
+/// rows of the outer dimensions shift. The upstream rewrite only rejects this
+/// for static shapes.
+static bool canBubblePackThroughExpandShape(tensor::ExpandShapeOp expandOp,
+                                            linalg::PackOp packOp) {
+  ArrayRef<int64_t> expandedShape = expandOp.getResultType().getShape();
+  for (ReassociationIndices group : expandOp.getReassociationIndices()) {
+    if (group.size() == 1) {
+      continue;
+    }
+    for (auto [pos, tileSize] :
+         llvm::zip_equal(packOp.getInnerDimsPos(), packOp.getStaticTiles())) {
+      if (!llvm::is_contained(group, pos)) {
+        continue;
+      }
+      int64_t size = expandedShape[pos];
+      if (ShapedType::isDynamic(size) || ShapedType::isDynamic(tileSize) ||
+          size % tileSize != 0) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 /// Sinks down tensor.collapse_shape across linalg.unpack op, if the collapsing
 /// dims are two unit dims where one is outer dimension and the other is inner
 /// dimension. It implies that we swap two operations by adjusting the packing
@@ -179,8 +207,12 @@ void CPUPropagateDataLayoutPass::runOnOperation() {
   linalg::populateDataLayoutPropagationPatterns(
       patterns, [](OpOperand *operand) -> bool {
         Operation *producerOp = operand->get().getDefiningOp();
-        return isa_and_nonnull<tensor::CollapseShapeOp, tensor::ExpandShapeOp>(
-            producerOp);
+        if (auto expandOp =
+                dyn_cast_if_present<tensor::ExpandShapeOp>(producerOp)) {
+          auto packOp = dyn_cast<linalg::PackOp>(operand->getOwner());
+          return !packOp || canBubblePackThroughExpandShape(expandOp, packOp);
+        }
+        return isa_and_nonnull<tensor::CollapseShapeOp>(producerOp);
       });
   if (failed(applyPatternsGreedily(funcOp, std::move(patterns)))) {
     return signalPassFailure();
