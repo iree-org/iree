@@ -297,3 +297,46 @@ func.func @gather_attention(
 // CHECK-SAME:     lowering_config = #[[VALUE_GATHER_CONFIG]]
 //      CHECK:   iree_linalg_ext.online_attention
 // CHECK-SAME:     lowering_config = #[[ATTN_CONFIG]]
+
+// -----
+
+// A NEON attention step takes the 16 rows that its accumulator allows for a
+// 64-element value head, and 4 keys; the contractions are cut into 16-element
+// head chunks. A workgroup takes two steps of rows.
+
+#executable_target_embedded_elf_arm_64_ = #hal.executable.target<"llvm-cpu", "embedded-elf-arm_64", {
+      cpu_features = "+neon",
+      data_layout = "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128",
+      native_vector_size = 16 : index, target_triple = "aarch64-none-elf"}>
+#q = affine_map<(d0, d1, d2, d3, d4, d5) -> (d0, d1, d2, d4)>
+#k = affine_map<(d0, d1, d2, d3, d4, d5) -> (d0, d5, d4)>
+#v = affine_map<(d0, d1, d2, d3, d4, d5) -> (d0, d5, d3)>
+#s = affine_map<(d0, d1, d2, d3, d4, d5) -> ()>
+#o = affine_map<(d0, d1, d2, d3, d4, d5) -> (d0, d1, d2, d3)>
+#r = affine_map<(d0, d1, d2, d3, d4, d5) -> (d0, d1, d2)>
+func.func @attention_whole_heads_neon(%query: tensor<2x3x256x64xf32>, %key: tensor<2x128x64xf32>,
+    %value: tensor<2x128x64xf32>) -> tensor<2x3x256x64xf32>
+    attributes {hal.executable.target = #executable_target_embedded_elf_arm_64_} {
+  %scale = arith.constant 0.125 : f32
+  %zero = arith.constant 0.000000e+00 : f32
+  %neg_max = arith.constant -3.40282347E+38 : f32
+  %out = tensor.empty() : tensor<2x3x256x64xf32>
+  %stat = tensor.empty() : tensor<2x3x256xf32>
+  %filled_out = linalg.fill ins(%zero : f32) outs(%out : tensor<2x3x256x64xf32>) -> tensor<2x3x256x64xf32>
+  %filled_max = linalg.fill ins(%neg_max : f32) outs(%stat : tensor<2x3x256xf32>) -> tensor<2x3x256xf32>
+  %filled_sum = linalg.fill ins(%zero : f32) outs(%stat : tensor<2x3x256xf32>) -> tensor<2x3x256xf32>
+  %attention:3 = iree_linalg_ext.online_attention <indexing_maps = [#q, #k, #v, #s, #o, #r, #r]>
+    ins(%query, %key, %value, %scale : tensor<2x3x256x64xf32>, tensor<2x128x64xf32>, tensor<2x128x64xf32>, f32)
+    outs(%filled_out, %filled_max, %filled_sum : tensor<2x3x256x64xf32>, tensor<2x3x256xf32>, tensor<2x3x256xf32>) {
+  ^bb0(%score: f32):
+    iree_linalg_ext.yield %score : f32
+  } -> tensor<2x3x256x64xf32>, tensor<2x3x256xf32>, tensor<2x3x256xf32>
+  return %attention#0 : tensor<2x3x256x64xf32>
+}
+//      CHECK: #[[PV_CONFIG:.+]] = #iree_cpu.lowering_config<vector_inner_parallel = [0, 0, 0, 16, 0]>
+//      CHECK: #[[QK_CONFIG:.+]] = #iree_cpu.lowering_config<vector_reduction = [0, 0, 0, 16, 0]>
+//      CHECK: #[[CONFIG:.+]] = #iree_cpu.lowering_config<distribution = [1, 1, 32, 64, 0, 0], vector_common_parallel = [1, 1, 16, 64, 0, 0], vector_reduction = [0, 0, 0, 0, 64, 4]>
+//      CHECK: func.func @attention_whole_heads_neon
+//      CHECK:   iree_linalg_ext.online_attention
+// CHECK-SAME:     decomposition_config = {pv_attrs = {lowering_config = #[[PV_CONFIG]]}, qk_attrs = {lowering_config = #[[QK_CONFIG]]}}
+// CHECK-SAME:     lowering_config = #[[CONFIG]]

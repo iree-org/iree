@@ -2241,6 +2241,8 @@ static void boundAttentionTileForUnfusedPack(
 struct AttentionVectorTiles {
   SmallVector<int64_t> tiles;
   std::optional<int64_t> headChunk;
+  // The dimension that carries the query rows of a step.
+  int64_t rowDim;
 };
 
 /// The rows, keys and head chunk of one online attention step.
@@ -2402,7 +2404,7 @@ static std::optional<AttentionVectorTiles> getWholeHeadAttentionVectorTiles(
   if (step->headChunk < std::max(*keyHead, *valueHead)) {
     headChunk = step->headChunk;
   }
-  return AttentionVectorTiles{std::move(tiles), headChunk};
+  return AttentionVectorTiles{std::move(tiles), headChunk, rowDim};
 }
 
 /// Cuts the Q @ K and P @ V contractions that `attnOp` decomposes into along
@@ -2596,6 +2598,11 @@ static LogicalResult setRootConfig(mlir::FunctionOpInterface entryPointFn,
     if (headTiles->headChunk) {
       setAttentionHeadChunks(attnOp, opInfo, *headTiles->headChunk);
     }
+    // A workgroup takes two steps of rows. Each step already shares the key
+    // and value loads across its rows, and many small workgroups balance
+    // better across cores of different speeds than a few large ones.
+    int64_t &rowDistTile = distTileSizes[headTiles->rowDim];
+    rowDistTile = std::min(rowDistTile, 2 * vecTileSizes[headTiles->rowDim]);
   } else {
     limitGenericAttentionVectorTiles(attnOp, opInfo, targetAttr,
                                      vecTileSizeBounds, vecTileSizes);
