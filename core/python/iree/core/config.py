@@ -8,14 +8,13 @@
 
 import dataclasses
 import json
-import shutil
 from collections.abc import Callable
 from pathlib import Path
 from typing import Self, TypeVar
 
 from dacite import Config, DaciteError, from_dict
 
-from ._paths import collect_paths
+from ._paths import collect_paths, copy_path_into, iter_direct_path_fields
 
 __all__ = [
     "CompileConfig",
@@ -37,32 +36,6 @@ class ConditionalRule:
 
     when: dict[str, list[str]]
     add: list[str] = dataclasses.field(default_factory=list)
-
-
-def _copy_path_into(src: Path, dst_dir: Path) -> Path:
-    """Copy a file or directory into ``dst_dir`` and return the copied path."""
-    if src.name in ("", ".."):
-        # Copying "." or ".." would copy a whole directory tree under no name.
-        raise ValueError(f"cannot copy {src!r}: it does not name a file or directory")
-    dst = dst_dir / src.name
-    if src.resolve() == dst.resolve():
-        return dst
-    if src.is_dir():
-        shutil.copytree(src, dst, dirs_exist_ok=True)
-    else:
-        shutil.copy2(src, dst)
-    return dst
-
-
-def _iter_direct_path_fields(obj: object) -> tuple[tuple[str, Path], ...]:
-    """Return the ``(field_name, path)`` pairs for each direct ``Path`` field."""
-    assert dataclasses.is_dataclass(obj) and not isinstance(obj, type)
-    fields: list[tuple[str, Path]] = []
-    for field in dataclasses.fields(obj):
-        value = getattr(obj, field.name)
-        if isinstance(value, Path):
-            fields.append((field.name, value))
-    return tuple(fields)
 
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
@@ -87,7 +60,7 @@ class ImportConfig:
             ValueError: If two different files would get the same name in
                 ``dst_dir``, ignoring case.
         """
-        path_fields = _iter_direct_path_fields(self)
+        path_fields = iter_direct_path_fields(self)
         first_with_name: dict[str, tuple[str, Path]] = {}
         for field_name, path in path_fields:
             # Names that differ only in case are one file on the file systems
@@ -102,7 +75,7 @@ class ImportConfig:
                     "ignoring case"
                 )
         updates = {
-            field_name: _copy_path_into(path, dst_dir)
+            field_name: copy_path_into(path, dst_dir)
             for field_name, path in path_fields
         }
         if not updates:
