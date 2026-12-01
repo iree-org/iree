@@ -40,8 +40,12 @@ struct QuantizedContraction {
   SmallVector<unsigned> integerReductionDims;
   /// Reduction dims retained as parallel dims until the scaling epilogue.
   SmallVector<unsigned> floatingReductionDims;
-  /// Product of integer reduction extents, bounded for the i32 accumulator.
+  /// Product of integer reduction extents. It fits in i32, where it multiplies
+  /// the zero-point cross term.
   int64_t reductionExtent = 1;
+  /// Whether the quantization ranges prove that every integer intermediate
+  /// fits in i32. Otherwise the i32 arithmetic may wrap.
+  bool fitsAccumulator = true;
 
   // Each operand sum is multiplied by the opposite operand's zero point.
   bool needsLhsSum() const {

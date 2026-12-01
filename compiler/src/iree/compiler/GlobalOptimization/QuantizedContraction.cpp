@@ -8,6 +8,7 @@
 
 #include "iree/compiler/GlobalOptimization/QuantizationUtils.h"
 #include "llvm/ADT/SmallBitVector.h"
+#include "llvm/Support/MathExtras.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/IR/Matchers.h"
 
@@ -149,12 +150,13 @@ FailureOr<QuantizedContraction> getQuantizedContraction(linalg::LinalgOp op) {
     detail.integerReductionDims.push_back(dim);
     integerReductionExtents.push_back(loopRanges[dim]);
   }
-  auto reductionExtent =
-      getBoundedReductionExtent(integerReductionExtents, maxReductionExtent);
+  std::optional<int64_t> reductionExtent = getBoundedReductionExtent(
+      integerReductionExtents, llvm::maxIntN(kAccumulatorWidth));
   if (!reductionExtent) {
     return failure();
   }
   detail.reductionExtent = *reductionExtent;
+  detail.fitsAccumulator = *reductionExtent <= maxReductionExtent;
   return detail;
 }
 

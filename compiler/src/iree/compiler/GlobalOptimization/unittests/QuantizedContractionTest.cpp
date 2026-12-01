@@ -679,9 +679,10 @@ TEST_F(QuantizedContractionTest, AcceptsSafeProductOfReductionExtents) {
   auto detail = getQuantizedContraction(contraction());
   ASSERT_TRUE(succeeded(detail));
   EXPECT_EQ(detail->reductionExtent, 130816);
+  EXPECT_TRUE(detail->fitsAccumulator);
 }
 
-TEST_F(QuantizedContractionTest, RejectsUnsafeProductOfReductionExtents) {
+TEST_F(QuantizedContractionTest, FlagsUnsafeProductOfReductionExtents) {
   ASSERT_TRUE(parse(R"mlir(
     !a = tensor<2x256x512xf32>
     !b = tensor<256x512x3xf32>
@@ -721,7 +722,56 @@ TEST_F(QuantizedContractionTest, RejectsUnsafeProductOfReductionExtents) {
       return
     }
   )mlir"));
-  // Both extents are individually safe, but their product exceeds 131071.
+  // Both extents are individually safe, but their product exceeds 131071, so
+  // the i32 intermediates may wrap.
+  auto detail = getQuantizedContraction(contraction());
+  ASSERT_TRUE(succeeded(detail));
+  EXPECT_EQ(detail->reductionExtent, 131072);
+  EXPECT_FALSE(detail->fitsAccumulator);
+}
+
+TEST_F(QuantizedContractionTest, RejectsProductOfReductionExtentsBeyondI32) {
+  ASSERT_TRUE(parse(R"mlir(
+    !a = tensor<2x65536x32768xf32>
+    !b = tensor<65536x32768x3xf32>
+    !c = tensor<2x3xf32>
+    #identity = affine_map<(d0, d1, d2) -> (d0, d1, d2)>
+    #scalar = affine_map<(d0, d1, d2) -> ()>
+    #lhs = affine_map<(m, n, g, k) -> (m, g, k)>
+    #rhs = affine_map<(m, n, g, k) -> (g, k, n)>
+    #out = affine_map<(m, n, g, k) -> (m, n)>
+    func.func @test(
+        %aq: tensor<2x65536x32768xi8>,
+        %as: f32,
+        %ainit: !a,
+        %bq: tensor<65536x32768x3xi8>,
+        %bs: f32,
+        %binit: !b,
+        %cinit: !c) {
+      %a = iree_linalg_ext.dequantize_affine
+          <indexing_maps = [#identity, #scalar, #identity]>
+          ins(%aq, %as : tensor<2x65536x32768xi8>, f32)
+          outs(%ainit : !a) -> !a
+      %b = iree_linalg_ext.dequantize_affine
+          <indexing_maps = [#identity, #scalar, #identity]>
+          ins(%bq, %bs : tensor<65536x32768x3xi8>, f32)
+          outs(%binit : !b) -> !b
+      %zero = arith.constant 0.0 : f32
+      %init = linalg.fill ins(%zero : f32) outs(%cinit : !c) -> !c
+      %test = linalg.generic {
+        id = "test", indexing_maps = [#lhs, #rhs, #out],
+        iterator_types = ["parallel", "parallel", "reduction", "reduction"]
+      } ins(%a, %b : !a, !b) outs(%init : !c) {
+      ^bb0(%x: f32, %y: f32, %acc: f32):
+        %p = arith.mulf %x, %y : f32
+        %sum = arith.addf %p, %acc : f32
+        linalg.yield %sum : f32
+      } -> !c
+      return
+    }
+  )mlir"));
+  // reductionExtent has to fit in i32, since it multiplies the zero-point cross
+  // term, but the product here is 2^31.
   EXPECT_TRUE(failed(getQuantizedContraction(contraction())));
 }
 
