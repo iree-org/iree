@@ -4156,6 +4156,148 @@ static AffineMap getPartialResultMap(AffineMap map, AttentionOpDetail &opInfo) {
   return map;
 }
 
+/// Computes where the tile at `offsets` and `sizes` lives in a partial result
+/// laid out by `partialMap`. With `PartialReductionOuterReduction`, every tile
+/// accumulates into the same partial results, whose K2 extent is the tile size,
+/// so K2 starts at 0. With `PartialReductionOuterParallel`, each split owns one
+/// K2 slot of the partial results, selected by `splitReductionIvs`. Fails if a
+/// parallel split does not cover exactly the K2 dimensions.
+static LogicalResult getPartialResultPosition(
+    OpBuilder &b, AffineMap partialMap, const AttentionOpDetail &opInfo,
+    ReductionTilingStrategy strategy,
+    const llvm::SetVector<unsigned> &reductionDims,
+    ArrayRef<OpFoldResult> offsets, ArrayRef<OpFoldResult> sizes,
+    ArrayRef<OpFoldResult> splitReductionIvs,
+    SmallVectorImpl<OpFoldResult> &resultOffsets,
+    SmallVectorImpl<OpFoldResult> &resultSizes) {
+  bool isOuterParallel =
+      strategy == ReductionTilingStrategy::PartialReductionOuterParallel;
+  ArrayRef<int64_t> k2Dims = opInfo.getK2Dims();
+  if (isOuterParallel && (reductionDims.size() != k2Dims.size() ||
+                          !llvm::all_of(k2Dims, [&](int64_t dim) {
+                            return reductionDims.contains(dim);
+                          }))) {
+    return failure();
+  }
+  resultOffsets.clear();
+  resultSizes.clear();
+  for (AffineExpr dimExpr : partialMap.getResults()) {
+    unsigned dim = cast<AffineDimExpr>(dimExpr).getPosition();
+    if (!llvm::is_contained(k2Dims, dim)) {
+      resultOffsets.push_back(offsets[dim]);
+      resultSizes.push_back(sizes[dim]);
+      continue;
+    }
+    if (!isOuterParallel) {
+      resultOffsets.push_back(b.getIndexAttr(0));
+      resultSizes.push_back(sizes[dim]);
+      continue;
+    }
+    int64_t splitIndex =
+        std::distance(reductionDims.begin(), llvm::find(reductionDims, dim));
+    resultOffsets.push_back(splitReductionIvs[splitIndex]);
+    resultSizes.push_back(b.getIndexAttr(1));
+  }
+  return success();
+}
+
+/// Extracts the slot of the partial result `partialInit` that the parallel
+/// split at `splitReductionIvs` reduces into. The unit K2 dimensions are
+/// dropped, so the slot has the layout of the corresponding result of the
+/// original op, given by `resultMap`.
+static FailureOr<tensor::ExtractSliceOp> extractSplitReductionSlot(
+    OpBuilder &b, Location loc, Value partialInit, AffineMap resultMap,
+    AffineMap partialMap, const AttentionOpDetail &opInfo,
+    const llvm::SetVector<unsigned> &reductionDims,
+    ArrayRef<OpFoldResult> offsets, ArrayRef<OpFoldResult> sizes,
+    ArrayRef<OpFoldResult> splitReductionIvs) {
+  SmallVector<OpFoldResult> slotOffsets, slotSizes;
+  if (failed(getPartialResultPosition(
+          b, partialMap, opInfo,
+          ReductionTilingStrategy::PartialReductionOuterParallel, reductionDims,
+          offsets, sizes, splitReductionIvs, slotOffsets, slotSizes))) {
+    return failure();
+  }
+  SmallVector<int64_t> slotShape;
+  for (AffineExpr dimExpr : resultMap.getResults()) {
+    unsigned dim = cast<AffineDimExpr>(dimExpr).getPosition();
+    slotShape.push_back(
+        getConstantIntValue(sizes[dim]).value_or(ShapedType::kDynamic));
+  }
+  auto slotType = RankedTensorType::get(
+      slotShape, getElementTypeOrSelf(partialInit.getType()));
+  SmallVector<OpFoldResult> strides(slotOffsets.size(), b.getIndexAttr(1));
+  return tensor::ExtractSliceOp::create(b, loc, slotType, partialInit,
+                                        slotOffsets, slotSizes, strides);
+}
+
+/// Appends the tiles of the query, key, value, scale and optional mask of `op`
+/// at `offsets` and `sizes` to `operands`, and the slicing ops to `slices`.
+static LogicalResult sliceOnlineAttentionInputs(
+    OnlineAttentionOp op, OpBuilder &b, Location loc,
+    ArrayRef<OpFoldResult> offsets, ArrayRef<OpFoldResult> sizes,
+    SmallVectorImpl<Value> &operands, SmallVectorImpl<Operation *> &slices) {
+  SmallVector<std::pair<Value, AffineMap>> tiledInputs = {
+      {op.getQuery(), op.getQueryMap()},
+      {op.getKey(), op.getKeyMap()},
+      {op.getValue(), op.getValueMap()}};
+  for (auto [input, map] : tiledInputs) {
+    Operation *slice = getPermutedSlice(b, loc, input, map, offsets, sizes);
+    if (!slice) {
+      return op.emitOpError("failed to get slice");
+    }
+    operands.push_back(slice->getResult(0));
+    slices.push_back(slice);
+  }
+  operands.push_back(op.getScale());
+  if (Value mask = op.getMask()) {
+    Operation *slice =
+        getPermutedSlice(b, loc, mask, *op.getMaskMap(), offsets, sizes);
+    if (!slice) {
+      return op.emitOpError("failed to get slice");
+    }
+    operands.push_back(slice->getResult(0));
+    slices.push_back(slice);
+  }
+  return success();
+}
+
+/// Creates the op for one parallel split of `op`. Like `op`, it reduces its
+/// whole K2 chunk at `offsets` and `sizes`, but into its own slot of the
+/// partial results `init`. `inputs` are the sliced inputs of the split; the
+/// slices of the slots are appended to `slices`. Fails for buffer semantics and
+/// when the split does not cover exactly the K2 dimensions.
+static FailureOr<OnlineAttentionOp> createParallelSplitReduction(
+    OnlineAttentionOp op, OpBuilder &b, Location loc, ValueRange init,
+    ArrayRef<Value> inputs, AttentionOpDetail &opInfo,
+    const llvm::SetVector<unsigned> &reductionDims,
+    ArrayRef<OpFoldResult> offsets, ArrayRef<OpFoldResult> sizes,
+    ArrayRef<OpFoldResult> splitReductionIvs,
+    SmallVectorImpl<Operation *> &slices) {
+  if (!op.hasPureTensorSemantics()) {
+    return failure();
+  }
+  SmallVector<Value> operands(inputs);
+  SmallVector<Type> slotTypes;
+  SmallVector<AffineMap, 3> resultMaps = {op.getOutputMap(), op.getMaxMap(),
+                                          op.getSumMap()};
+  for (auto [partialInit, resultMap] : llvm::zip_equal(init, resultMaps)) {
+    FailureOr<tensor::ExtractSliceOp> slot = extractSplitReductionSlot(
+        b, loc, partialInit, resultMap, getPartialResultMap(resultMap, opInfo),
+        opInfo, reductionDims, offsets, sizes, splitReductionIvs);
+    if (failed(slot)) {
+      return failure();
+    }
+    operands.push_back(slot->getResult());
+    slotTypes.push_back(slot->getType());
+    slices.push_back(*slot);
+  }
+  auto splitOp = cast<OnlineAttentionOp>(
+      mlir::clone(b, op.getOperation(), slotTypes, operands));
+  offsetAttentionIndices(b, splitOp.getBody(), opInfo, offsets);
+  return splitOp;
+}
+
 FailureOr<SmallVector<Value>>
 OnlineAttentionOp::generateInitialTensorForPartialReduction(
     OpBuilder &b, Location loc, ArrayRef<OpFoldResult> sizes,
@@ -4252,22 +4394,20 @@ FailureOr<TilingResult> OnlineAttentionOp::tileToPartialReduction(
     return success();
   };
 
-  if (failed(appendSlice(getQuery(), getQueryMap(), offsets))) {
-    return failure();
-  }
-  if (failed(appendSlice(getKey(), getKeyMap(), offsets))) {
-    return failure();
-  }
-  if (failed(appendSlice(getValue(), getValueMap(), offsets))) {
+  if (failed(sliceOnlineAttentionInputs(*this, b, loc, offsets, sizes,
+                                        tiledOperands, slices))) {
     return failure();
   }
 
-  tiledOperands.emplace_back(getScale());
-
-  if (Value mask = getMask()) {
-    if (failed(appendSlice(mask, *getMaskMap(), offsets))) {
+  if (strategy == ReductionTilingStrategy::PartialReductionOuterParallel) {
+    FailureOr<OnlineAttentionOp> splitOp = createParallelSplitReduction(
+        *this, b, loc, init, tiledOperands, opInfo, reductionDims, offsets,
+        sizes, splitReductionIvs, slices);
+    if (failed(splitOp)) {
       return failure();
     }
+    return TilingResult{
+        {*splitOp}, SmallVector<Value>(splitOp->getResults()), slices};
   }
 
   // For results, we set offset of the iterated reduction dims to 0.
@@ -4394,9 +4534,6 @@ LogicalResult OnlineAttentionOp::getPartialResultTilePosition(
   }
   AttentionOpDetail &opInfo = maybeOpInfo.value();
 
-  resultOffsets.clear();
-  resultSizes.clear();
-
   AffineMap resultIndexingMap;
   switch (resultNumber) {
   case 0:
@@ -4413,20 +4550,9 @@ LogicalResult OnlineAttentionOp::getPartialResultTilePosition(
   }
 
   AffineMap partialMap = getPartialResultMap(resultIndexingMap, opInfo);
-
-  for (AffineExpr dimExpr : partialMap.getResults()) {
-    int dim = cast<AffineDimExpr>(dimExpr).getPosition();
-    resultSizes.push_back(sizes[dim]);
-
-    if (llvm::find(opInfo.getK2Dims(), dim) != opInfo.getK2Dims().end()) {
-      // Reduction dims are reduced, and are always outputted in the same
-      // place. So use offset 0 for them.
-      resultOffsets.push_back(b.getIndexAttr(0));
-    } else {
-      resultOffsets.push_back(offsets[dim]);
-    }
-  }
-  return success();
+  return getPartialResultPosition(
+      b, partialMap, opInfo, tilingStrategy, reductionDims, offsets, sizes,
+      splitReductionIvs, resultOffsets, resultSizes);
 }
 
 //===---------------------------------------------------------------------===//
