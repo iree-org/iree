@@ -3039,6 +3039,65 @@ module attributes { transform.with_named_sequence } {
 
 // -----
 
+// Each parallel split reduces its whole K2 chunk into its own slot of the
+// partial results, which the merge then combines.
+
+#mapQ = affine_map<(batch, m, k1, k2, n) -> (batch, m, k1)>
+#mapK = affine_map<(batch, m, k1, k2, n) -> (batch, k2, k1)>
+#mapV = affine_map<(batch, m, k1, k2, n) -> (batch, k2, n)>
+#mapS = affine_map<(batch, m, k1, k2, n) -> ()>
+#mapO = affine_map<(batch, m, k1, k2, n) -> (batch, m, n)>
+#mapR = affine_map<(batch, m, k1, k2, n) -> (batch, m)>
+
+func.func @online_attention_split_reduction(%query: tensor<192x?x64xf32>, %key: tensor<192x?x64xf32>, %value: tensor<192x?x64xf32>, %output: tensor<192x?x64xf32>, %max: tensor<192x?xf32>, %sum: tensor<192x?xf32>) -> (tensor<192x?x64xf32>, tensor<192x?xf32>, tensor<192x?xf32>) {
+  %scale = arith.constant 1.0 : f32
+  %out:3 = iree_linalg_ext.online_attention
+        < indexing_maps = [#mapQ, #mapK, #mapV, #mapS, #mapO, #mapR, #mapR] >
+        ins(%query, %key, %value, %scale : tensor<192x?x64xf32>, tensor<192x?x64xf32>, tensor<192x?x64xf32>, f32)
+        outs(%output, %max, %sum : tensor<192x?x64xf32>, tensor<192x?xf32>, tensor<192x?xf32>) {
+                      ^bb0(%score: f32):
+                        iree_linalg_ext.yield %score: f32
+                     }
+        -> tensor<192x?x64xf32>, tensor<192x?xf32>, tensor<192x?xf32>
+  return %out#0, %out#1, %out#2 : tensor<192x?x64xf32>, tensor<192x?xf32>, tensor<192x?xf32>
+}
+
+//   CHECK-DAG: #[[$SPLITS:.+]] = affine_map<()[s0] -> (s0 ceildiv 32)>
+//   CHECK-DAG: #[[$SLOT:.+]] = affine_map<()[s0] -> (s0 floordiv 32)>
+// CHECK-LABEL: func.func @online_attention_split_reduction
+//  CHECK-SAME:   (%[[Q:[a-zA-Z0-9_]+]]: tensor<192x?x64xf32>, %[[K:[a-zA-Z0-9_]+]]: tensor<192x?x64xf32>, %[[V:[a-zA-Z0-9_]+]]: tensor<192x?x64xf32>
+//  CHECK-SAME:   %[[OUTPUT:[a-zA-Z0-9_]+]]: tensor<192x?x64xf32>, %[[MAX:[a-zA-Z0-9_]+]]: tensor<192x?xf32>, %[[SUM:[a-zA-Z0-9_]+]]: tensor<192x?xf32>)
+//   CHECK-DAG:   %[[K2:.+]] = tensor.dim %[[K]], %c1
+//   CHECK-DAG:   %[[NUM_SPLITS:.+]] = affine.apply #[[$SPLITS]]()[%[[K2]]]
+//   CHECK-DAG:   %[[ACC_PART_E:.+]] = tensor.empty(%[[NUM_SPLITS]], %{{.+}}) : tensor<?x192x?x64xf32>
+//       CHECK:   %[[PART:.+]]:3 = scf.forall (%[[IV:.+]]) = (0) to (%[[K2]]) step (32)
+//  CHECK-SAME:       shared_outs(%[[ACC_ITER:.+]] = %{{.+}}, %[[MAX_ITER:.+]] = %{{.+}}, %[[SUM_ITER:.+]] = %{{.+}})
+//       CHECK:     %[[CHUNK:.+]] = affine.min
+//       CHECK:     %[[SLOT:.+]] = affine.apply #[[$SLOT]]()[%[[IV]]]
+//       CHECK:     %[[K_SLICE:.+]] = tensor.extract_slice %[[K]][0, %[[IV]], 0] [192, %[[CHUNK]], 64]
+//       CHECK:     %[[V_SLICE:.+]] = tensor.extract_slice %[[V]][0, %[[IV]], 0] [192, %[[CHUNK]], 64]
+//       CHECK:     %[[ACC_SLOT:.+]] = tensor.extract_slice %[[ACC_ITER]][%[[SLOT]], 0, 0, 0] [1, 192, %{{.+}}, 64] [1, 1, 1, 1] : tensor<?x192x?x64xf32> to tensor<192x?x64xf32>
+//       CHECK:     %[[MAX_SLOT:.+]] = tensor.extract_slice %[[MAX_ITER]][%[[SLOT]], 0, 0] [1, 192, %{{.+}}] [1, 1, 1] : tensor<?x192x?xf32> to tensor<192x?xf32>
+//       CHECK:     %[[SUM_SLOT:.+]] = tensor.extract_slice %[[SUM_ITER]][%[[SLOT]], 0, 0] [1, 192, %{{.+}}] [1, 1, 1] : tensor<?x192x?xf32> to tensor<192x?xf32>
+//       CHECK:     %[[SPLIT:.+]]:3 = iree_linalg_ext.online_attention
+//  CHECK-SAME:       ins(%{{.+}}, %[[K_SLICE]], %[[V_SLICE]]
+//  CHECK-SAME:       outs(%[[ACC_SLOT]], %[[MAX_SLOT]], %[[SUM_SLOT]] : tensor<192x?x64xf32>, tensor<192x?xf32>, tensor<192x?xf32>)
+//       CHECK:     scf.forall.in_parallel
+//       CHECK:       tensor.parallel_insert_slice %[[SPLIT]]#0 into %[[ACC_ITER]][%[[SLOT]], 0, 0, 0] [1, 192, %{{.+}}, 64]
+//       CHECK:       tensor.parallel_insert_slice %[[SPLIT]]#1 into %[[MAX_ITER]][%[[SLOT]], 0, 0] [1, 192, %{{.+}}]
+//       CHECK:       tensor.parallel_insert_slice %[[SPLIT]]#2 into %[[SUM_ITER]][%[[SLOT]], 0, 0] [1, 192, %{{.+}}]
+//       CHECK:   linalg.reduce ins(%[[PART]]#1 : tensor<?x192x?xf32>) outs(%[[MAX]] : tensor<192x?xf32>) dimensions = [0]
+
+module attributes { transform.with_named_sequence } {
+  transform.named_sequence @__transform_main(%module_op: !transform.any_op {transform.readonly}) {
+    %0 = transform.structured.match ops{["iree_linalg_ext.online_attention"]} in %module_op : (!transform.any_op) -> !transform.any_op
+    %fill_op:3, %split, %merge:3, %forall = transform.structured.tile_reduction_using_forall %0 by tile_sizes = [0, 0, 0, 32, 0] : (!transform.any_op) -> (!transform.any_op, !transform.any_op, !transform.any_op, !transform.any_op, !transform.any_op, !transform.any_op, !transform.any_op, !transform.any_op)
+    transform.yield
+  }
+}
+
+// -----
+
 func.func public @arg_compare_split_reduction_dynamic(%arg0: tensor<?x?xf32>) -> (tensor<?xf32>, tensor<?xi32>) {
   %c0 = arith.constant 0 : index
   %cst = arith.constant 0.000000e+00 : f32
