@@ -103,7 +103,8 @@ llvm::SetVector<Operation *> computeSliceToMoveIntoDispatch(
   options.filter = [&](Operation *currentOp) {
     assert(currentOp && "current op is null");
     if (opToRootMap.count(currentOp)) {
-      return false;
+      // The backward walk visits its starting op before visiting its operands.
+      return currentOp == rootOp;
     }
     // Operations needs to be in the same block as `rootOp`.
     if (currentOp->getBlock() != rootOp->getBlock()) {
