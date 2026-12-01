@@ -2236,97 +2236,158 @@ static void boundAttentionTileForUnfusedPack(
   }
 }
 
+/// Vector tiles of online attention, and the size of the head chunks that the
+/// Q @ K and P @ V contractions of one tile are cut into, if they are cut.
+struct AttentionVectorTiles {
+  SmallVector<int64_t> tiles;
+  std::optional<int64_t> headChunk;
+};
+
+/// The rows, keys and head chunk of one online attention step.
+struct AttentionStep {
+  int64_t rows;
+  int64_t keys;
+  int64_t headChunk;
+};
+
+/// Limits on one online attention step, all in elements.
+struct AttentionStepLimits {
+  int64_t maxRows;
+  int64_t maxKeys;
+  int64_t scoresPerStep;
+  // f32 elements strictly under the large-vector check.
+  int64_t maxContractionElements;
+  int64_t vectorSize;
+  int64_t keyHead;
+  int64_t valueHead;
+  bool canChunkHead;
+};
+
+static int64_t floorPowerOf2(int64_t value) {
+  return value < 1 ? 0 : llvm::bit_floor(static_cast<uint64_t>(value));
+}
+
+/// Returns the number of elements of the static head dimensions `dims`, or
+/// nullopt if one is dynamic or the count is not a multiple of `vectorSize`.
+static std::optional<int64_t> getAttentionHeadSize(ArrayRef<int64_t> dims,
+                                                   ArrayRef<int64_t> bounds,
+                                                   int64_t vectorSize) {
+  int64_t elements = 1;
+  for (int64_t dim : dims) {
+    if (ShapedType::isDynamic(bounds[dim])) {
+      return std::nullopt;
+    }
+    elements *= bounds[dim];
+  }
+  if (elements % vectorSize != 0) {
+    return std::nullopt;
+  }
+  return elements;
+}
+
+/// Returns the innermost of `dims` that is not a unit dimension, or the last
+/// one if all are.
+static int64_t getInnermostNonUnitDim(ArrayRef<int64_t> dims,
+                                      ArrayRef<int64_t> bounds) {
+  auto it = llvm::find_if(llvm::reverse(dims),
+                          [&](int64_t dim) { return bounds[dim] != 1; });
+  return it == llvm::reverse(dims).end() ? dims.back() : *it;
+}
+
+/// Returns the largest chunk of whole native vectors that divides both heads
+/// and keeps a contraction of `rows` and `keys` under the large-vector check,
+/// or 0 if none does. A head of several dimensions is never cut.
+static int64_t getAttentionHeadChunk(const AttentionStepLimits &limits,
+                                     int64_t rows, int64_t keys) {
+  int64_t head = std::max(limits.keyHead, limits.valueHead);
+  if (!limits.canChunkHead) {
+    return rows * keys * head <= limits.maxContractionElements ? head : 0;
+  }
+  for (int64_t chunk = floorPowerOf2(head); chunk >= limits.vectorSize;
+       chunk /= 2) {
+    if (limits.keyHead % chunk == 0 && limits.valueHead % chunk == 0 &&
+        rows * keys * chunk <= limits.maxContractionElements) {
+      return chunk;
+    }
+  }
+  return 0;
+}
+
+/// Returns the step with the most rows, and then the most keys, whose
+/// contractions fit under the large-vector check, or nullopt if none does.
+static std::optional<AttentionStep>
+findAttentionStep(const AttentionStepLimits &limits) {
+  for (int64_t rows = limits.maxRows; rows >= 1; rows /= 2) {
+    int64_t keys =
+        std::min(limits.maxKeys, floorPowerOf2(limits.scoresPerStep / rows));
+    for (; keys >= 1; keys /= 2) {
+      if (int64_t headChunk = getAttentionHeadChunk(limits, rows, keys)) {
+        return AttentionStep{rows, keys, headChunk};
+      }
+    }
+  }
+  return std::nullopt;
+}
+
 /// Vector tiles that keep static head dimensions whole: a tile of the value
-/// head dimension recomputes Q @ K, and the generic limits shrink the query
-/// rows first, down to one row per Q @ K. Rows and keys maximise the work of a
-/// step, rows x keys, preferring them balanced, while the f32 accumulator of
-/// the rows fills at most twice the register file, the K and V tiles of the
-/// keys fit in half of a conservative L1 data cache, and both contractions
-/// stay under the large-vector check. Returns nullopt when the register file is
+/// head dimension recomputes Q @ K. A step takes as many query rows as its f32
+/// accumulator allows, under the large-vector check and in a quarter of a
+/// conservative L1 data cache, since the rows share each key and value load.
+/// It scores one native vector of keys for each row that limit allows, so
+/// fewer rows take more keys, while the K and V tiles of the keys fit in half
+/// of the L1 data cache. Each contraction of a step must also stay under the
+/// large-vector check: when the head is a single dimension, the contractions
+/// are cut into head chunks of whole native vectors, and the keys and then the
+/// rows shrink only if no chunk fits. Returns nullopt when the register file is
 /// unknown, or a head dimension is dynamic or not a multiple of `vectorSize`.
-static std::optional<SmallVector<int64_t>> getWholeHeadAttentionVectorTiles(
+static std::optional<AttentionVectorTiles> getWholeHeadAttentionVectorTiles(
     IREE::LinalgExt::OnlineAttentionOp attnOp,
     const IREE::LinalgExt::AttentionOpDetail &opInfo,
     IREE::HAL::ExecutableTargetAttr targetAttr, ArrayRef<int64_t> bounds,
     int64_t vectorSize) {
   // Most CPU cores this backend targets have at least 32 KiB of L1 data cache.
   constexpr int64_t kConservativeL1Bytes = 32 * 1024;
-  int64_t registerBits = getRegisterSpaceBitsIfKnown(targetAttr);
-  if (!registerBits || opInfo.getMDims().empty() ||
+  constexpr int64_t kF32Bytes = 4;
+  if (!getRegisterSpaceBitsIfKnown(targetAttr) || opInfo.getMDims().empty() ||
       opInfo.getK2Dims().empty()) {
     return std::nullopt;
   }
-  auto headSize = [&](ArrayRef<int64_t> dims) -> std::optional<int64_t> {
-    int64_t elements = 1;
-    for (int64_t dim : dims) {
-      if (ShapedType::isDynamic(bounds[dim])) {
-        return std::nullopt;
-      }
-      elements *= bounds[dim];
-    }
-    if (elements % vectorSize != 0) {
-      return std::nullopt;
-    }
-    return elements;
-  };
-  std::optional<int64_t> keyHead = headSize(opInfo.getK1Dims());
-  std::optional<int64_t> valueHead = headSize(opInfo.getNDims());
-  if (!keyHead || !valueHead) {
+  std::optional<int64_t> keyHead =
+      getAttentionHeadSize(opInfo.getK1Dims(), bounds, vectorSize);
+  std::optional<int64_t> valueHead =
+      getAttentionHeadSize(opInfo.getNDims(), bounds, vectorSize);
+  int64_t rowDim = getInnermostNonUnitDim(opInfo.getMDims(), bounds);
+  int64_t keyDim = getInnermostNonUnitDim(opInfo.getK2Dims(), bounds);
+  if (!keyHead || !valueHead || ShapedType::isDynamic(bounds[rowDim])) {
     return std::nullopt;
   }
-  // The innermost dimension that is not a unit one carries the rows or keys.
-  auto pick = [&](ArrayRef<int64_t> dims) {
-    auto it = llvm::find_if(llvm::reverse(dims),
-                            [&](int64_t dim) { return bounds[dim] != 1; });
-    return it == llvm::reverse(dims).end() ? dims.back() : *it;
-  };
-  int64_t rowDim = pick(opInfo.getMDims());
-  int64_t keyDim = pick(opInfo.getK2Dims());
-  if (ShapedType::isDynamic(bounds[rowDim])) {
-    return std::nullopt;
-  }
-  auto floorPow2 = [](int64_t value) -> int64_t {
-    return value < 1 ? 0 : llvm::bit_floor(static_cast<uint64_t>(value));
-  };
   int64_t kvBytesPerKey =
-      *keyHead *
-          IREE::Util::getTypeBitWidth(
-              getElementTypeOrSelf(attnOp.getKey().getType())) /
-          8 +
-      *valueHead *
-          IREE::Util::getTypeBitWidth(
-              getElementTypeOrSelf(attnOp.getValue().getType())) /
-          8;
-  int64_t maxKeys = floorPow2(kConservativeL1Bytes / 2 / kvBytesPerKey);
+      (*keyHead * IREE::Util::getTypeBitWidth(
+                      getElementTypeOrSelf(attnOp.getKey().getType())) +
+       *valueHead * IREE::Util::getTypeBitWidth(
+                        getElementTypeOrSelf(attnOp.getValue().getType()))) /
+      8;
+  int64_t maxKeys = floorPowerOf2(kConservativeL1Bytes / 2 / kvBytesPerKey);
   if (ShapedType::isStatic(bounds[keyDim])) {
-    maxKeys = std::min(maxKeys, floorPow2(bounds[keyDim]));
+    maxKeys = std::min(maxKeys, floorPowerOf2(bounds[keyDim]));
   }
-  // The accumulator is f32; an accumulator past the register file stays in L1
-  // at little cost, measured up to twice its size.
-  int64_t maxRows = std::min(floorPow2(bounds[rowDim]),
-                             floorPow2(2 * registerBits / 32 / *valueHead));
-  int64_t contractionElements =
-      getMaxVectorSizeForLargeVectorCheck(targetAttr) * 8 / 32;
-  int64_t head = std::max(*keyHead, *valueHead);
-  int64_t rows = 0, keys = 0;
-  for (int64_t r = 1; r <= maxRows; r *= 2) {
-    // Strictly under the check.
-    int64_t k =
-        std::min(maxKeys, floorPow2((contractionElements - 1) / r / head));
-    if (k < 1) {
-      break;
-    }
-    auto imbalance = [](int64_t a, int64_t b) {
-      return std::abs(static_cast<int64_t>(llvm::Log2_64(a)) -
-                      static_cast<int64_t>(llvm::Log2_64(b)));
-    };
-    if (r * k > rows * keys ||
-        (r * k == rows * keys && imbalance(r, k) <= imbalance(rows, keys))) {
-      rows = r;
-      keys = k;
-    }
-  }
-  if (rows < 1) {
+  int64_t maxContractionElements =
+      (getMaxVectorSizeForLargeVectorCheck(targetAttr) - 1) / kF32Bytes;
+  int64_t accumulatorRows = std::min(
+      floorPowerOf2(maxContractionElements / *valueHead),
+      floorPowerOf2(kConservativeL1Bytes / 4 / kF32Bytes / *valueHead));
+  AttentionStepLimits limits = {
+      /*maxRows=*/std::min(floorPowerOf2(bounds[rowDim]), accumulatorRows),
+      maxKeys,
+      /*scoresPerStep=*/accumulatorRows * floorPowerOf2(vectorSize),
+      maxContractionElements,
+      vectorSize,
+      *keyHead,
+      *valueHead,
+      /*canChunkHead=*/opInfo.getK1Dims().size() == 1 &&
+          opInfo.getNDims().size() == 1};
+  std::optional<AttentionStep> step = findAttentionStep(limits);
+  if (!step) {
     return std::nullopt;
   }
   SmallVector<int64_t> tiles(bounds.size(), 1);
@@ -2335,9 +2396,162 @@ static std::optional<SmallVector<int64_t>> getWholeHeadAttentionVectorTiles(
       tiles[dim] = bounds[dim];
     }
   }
-  tiles[rowDim] = rows;
-  tiles[keyDim] = keys;
-  return tiles;
+  tiles[rowDim] = step->rows;
+  tiles[keyDim] = step->keys;
+  std::optional<int64_t> headChunk;
+  if (step->headChunk < std::max(*keyHead, *valueHead)) {
+    headChunk = step->headChunk;
+  }
+  return AttentionVectorTiles{std::move(tiles), headChunk};
+}
+
+/// Cuts the Q @ K and P @ V contractions that `attnOp` decomposes into along
+/// its single key and value head dimensions into chunks of `headChunk`
+/// elements: Q @ K reduces over the key head, and P @ V produces the value
+/// head. Their iteration domains are that of `attnOp` without the value or key
+/// head.
+static void
+setAttentionHeadChunks(IREE::LinalgExt::OnlineAttentionOp attnOp,
+                       const IREE::LinalgExt::AttentionOpDetail &opInfo,
+                       int64_t headChunk) {
+  MLIRContext *ctx = attnOp.getContext();
+  int64_t rank = opInfo.getDomainRank();
+  int64_t keyHeadDim = opInfo.getK1Dims().front();
+  int64_t valueHeadDim = opInfo.getNDims().front();
+  // A contraction domain drops one dimension and keeps the others in order.
+  auto getContractionTiles = [&](int64_t droppedDim, int64_t chunkedDim) {
+    SmallVector<int64_t> tiles(rank - 1, 0);
+    tiles[chunkedDim < droppedDim ? chunkedDim : chunkedDim - 1] = headChunk;
+    return tiles;
+  };
+  auto getLoweringConfig = [&](IREE::CPU::TilingLevel level,
+                               ArrayRef<int64_t> tiles) {
+    SmallVector<NamedAttribute> items = {
+        {IREE::CPU::getTilingLevelName(level),
+         IREE::CPU::LoweringConfigAttr::getTilingLevelAttr(ctx, tiles)}};
+    return DictionaryAttr::get(
+        ctx, {NamedAttribute("lowering_config",
+                             IREE::CPU::LoweringConfigAttr::get(ctx, items))});
+  };
+  DictionaryAttr qkAttrs = getLoweringConfig(
+      IREE::CPU::TilingLevel::VectorReductionTiles,
+      getContractionTiles(/*droppedDim=*/valueHeadDim, keyHeadDim));
+  DictionaryAttr pvAttrs = getLoweringConfig(
+      IREE::CPU::TilingLevel::VectorInnerParallelTiles,
+      getContractionTiles(/*droppedDim=*/keyHeadDim, valueHeadDim));
+  attnOp.setDecompositionConfigAttr(DictionaryAttr::get(
+      ctx, {NamedAttribute(IREE::LinalgExt::OnlineAttentionOp::getQKAttrStr(),
+                           qkAttrs),
+            NamedAttribute(IREE::LinalgExt::OnlineAttentionOp::getPVAttrStr(),
+                           pvAttrs)}));
+}
+
+/// Limits the vector tiles `vecTileSizes` of online attention by the register
+/// space and the large-vector check, when the whole-head tiles do not apply.
+static void limitGenericAttentionVectorTiles(
+    IREE::LinalgExt::OnlineAttentionOp attnOp,
+    const IREE::LinalgExt::AttentionOpDetail &opInfo,
+    IREE::HAL::ExecutableTargetAttr targetAttr,
+    ArrayRef<int64_t> vecTileSizeBounds,
+    SmallVectorImpl<int64_t> &vecTileSizes) {
+  // Limit large vector sizes.
+  // TODO: These aren't the best heuristics and we can do much much better if
+  // we reuse the matmul heuristics here. limitVectorTileSizes doesn't try to
+  // convert the matmul into a square matmul, which is bad.
+
+  // Limit vector sizes based on register space.
+  if (int64_t registerSpaceBits = getRegisterSpaceBitsIfKnown(targetAttr)) {
+    SmallVector<Type> pvOperandTypes({Float32Type::get(attnOp.getContext()),
+                                      attnOp.getValue().getType(),
+                                      Float32Type::get(attnOp.getContext())});
+    SmallVector<AffineMap> pvMaps(
+        {opInfo.getSMap(), attnOp.getValueMap(), attnOp.getOutputMap()});
+
+    // Limit vector sizes based on register space available.
+    limitVectorTileSizes(vecTileSizes, registerSpaceBits * 2,
+                         registerSpaceBits * 2, pvOperandTypes, pvMaps,
+                         vecTileSizeBounds);
+
+    SmallVector<Type> qkOperandTypes({attnOp.getQuery().getType(),
+                                      attnOp.getKey().getType(),
+                                      Float32Type::get(attnOp.getContext())});
+    SmallVector<AffineMap> qkMaps(
+        {attnOp.getQueryMap(), attnOp.getKeyMap(), opInfo.getSMap()});
+
+    // Limit vector sizes based on register space available.
+    limitVectorTileSizes(vecTileSizes, registerSpaceBits * 2,
+                         registerSpaceBits * 2, qkOperandTypes, qkMaps,
+                         vecTileSizeBounds);
+  }
+
+  // Limit vector sizes based on large vector sizes check.
+  if (targetAttr) {
+    int64_t maxVectorSizeBits =
+        getMaxVectorSizeForLargeVectorCheck(targetAttr) * 8;
+    SmallVector<Type> operandTypes;
+    SmallVector<AffineMap> maps;
+    // The large vector size check also has a restriction that the entire
+    // iteration space of a contraction cannot exceed the maxVectorSizeBits,
+    // so add that restriction here.
+    //
+    // Add restriction on QK matmul.
+    auto identity = AffineMap::getMultiDimIdentityMap(opInfo.getDomainRank(),
+                                                      attnOp.getContext());
+    operandTypes.push_back(Float32Type::get(attnOp.getContext()));
+    maps.push_back(identity.dropResults(opInfo.getNDims()));
+    // Add restriction on PV matmul.
+    operandTypes.push_back(Float32Type::get(attnOp.getContext()));
+    maps.push_back(identity.dropResults(opInfo.getK1Dims()));
+    // Limit vector sizes based on constraints.
+    limitVectorTileSizes(vecTileSizes, maxVectorSizeBits, maxVectorSizeBits,
+                         operandTypes, maps, vecTileSizeBounds);
+  }
+}
+
+/// Returns the workgroup tiles of online attention: batch, M and N, its
+/// parallel dimensions, are distributed, each batch dimension one at a time.
+static SmallVector<int64_t> getAttentionDistributionTileSizes(
+    mlir::FunctionOpInterface entryPointFn,
+    IREE::LinalgExt::OnlineAttentionOp attnOp,
+    const IREE::LinalgExt::AttentionOpDetail &opInfo, ArrayRef<int64_t> ubs,
+    int64_t vectorSize) {
+  DistributionHeuristicConfig config;
+  config.maxTileSizes.resize(opInfo.getDomainRank(), clDefaultDistTileSize);
+  config.vectorSizeHints.resize(opInfo.getDomainRank(), vectorSize);
+  // Distribute batch dimensions completely on workgroups (tile_size = 1).
+  for (int batch : opInfo.getBatchDims()) {
+    config.maxTileSizes[batch] = 1;
+    config.vectorSizeHints[batch] = 1;
+  }
+  SmallVector<int64_t> distTileSizes =
+      getDefaultDistributedLevelTileSizes(attnOp, config);
+  boundAttentionTileForUnfusedPack(entryPointFn, attnOp, opInfo, ubs,
+                                   distTileSizes);
+  return distTileSizes;
+}
+
+/// Returns vector tiles of online attention that leave the key head whole and
+/// take the largest vector tile of every other dimension within its bound.
+static SmallVector<int64_t>
+getDefaultAttentionVectorTiles(const IREE::LinalgExt::AttentionOpDetail &opInfo,
+                               ArrayRef<int64_t> vecTileSizeBounds,
+                               int64_t vectorSize) {
+  // K1 dimensions (head_dim) are typically small. Per AttentionOpDetail docs
+  // (IndexingUtils.h), K1 is generally 64 or 128. We leave it untiled: a K1
+  // tile would hand the softmax partial scores.
+  SmallVector<int64_t> vecTileSizes(vecTileSizeBounds.size(), 1);
+  for (int i : opInfo.getK1Dims()) {
+    vecTileSizes[i] = 0;
+  }
+  for (auto i : llvm::seq<int64_t>(0, vecTileSizeBounds.size())) {
+    if (vecTileSizes[i] == 0) {
+      continue;
+    }
+    // TODO: Use native tile size here once bufferization is fixed for scf.
+    vecTileSizes[i] = getMaxVectorTileSize(
+        /*numElem=*/vecTileSizeBounds[i], vectorSize, vectorSize);
+  }
+  return vecTileSizes;
 }
 
 static LogicalResult setRootConfig(mlir::FunctionOpInterface entryPointFn,
@@ -2359,21 +2573,10 @@ static LogicalResult setRootConfig(mlir::FunctionOpInterface entryPointFn,
   LDBG() << "K2: " << llvm::interleaved_array(opInfo.getK2Dims());
   LDBG() << "N: " << llvm::interleaved_array(opInfo.getNDims());
 
-  // Batch, M and N (parallel dimensions) are distributed on workgroups.
-  DistributionHeuristicConfig config;
   int64_t vectorSize =
       getVectorSize(entryPointFn, attnOp.getOutput().getType());
-  config.maxTileSizes.resize(opInfo.getDomainRank(), clDefaultDistTileSize);
-  config.vectorSizeHints.resize(opInfo.getDomainRank(), vectorSize);
-  // Distribute batch dimensions completely on workgroups (tile_size = 1).
-  for (int batch : opInfo.getBatchDims()) {
-    config.maxTileSizes[batch] = 1;
-    config.vectorSizeHints[batch] = 1;
-  }
-  SmallVector<int64_t> distTileSizes =
-      getDefaultDistributedLevelTileSizes(attnOp, config);
-  boundAttentionTileForUnfusedPack(entryPointFn, attnOp, opInfo, ubs,
-                                   distTileSizes);
+  SmallVector<int64_t> distTileSizes = getAttentionDistributionTileSizes(
+      entryPointFn, attnOp, opInfo, ubs, vectorSize);
 
   // Batch, M and N (parallel dimensions) are distributed on workgroups.
   SmallVector<int64_t> vecTileSizeBounds(attnOp.getIterationDomainRank());
@@ -2381,81 +2584,21 @@ static LogicalResult setRootConfig(mlir::FunctionOpInterface entryPointFn,
     vecTileSizeBounds[i] = distTileSizes[i] ? distTileSizes[i] : ubs[i];
   }
 
-  // K1 dimensions (head_dim) are typically small. Per AttentionOpDetail docs
-  // (IndexingUtils.h), K1 is generally 64 or 128. We leave it untiled: a K1
-  // tile would hand the softmax partial scores.
-  SmallVector<int64_t> vecTileSizes(vecTileSizeBounds.size(), 1);
-  for (int i : opInfo.getK1Dims()) {
-    vecTileSizes[i] = 0;
-  }
-  for (auto i : llvm::seq<int64_t>(0, vecTileSizeBounds.size())) {
-    if (vecTileSizes[i] == 0) {
-      continue;
-    }
-    // TODO: Use native tile size here once bufferization is fixed for scf.
-    vecTileSizes[i] = getMaxVectorTileSize(
-        /*numElem=*/vecTileSizeBounds[i], vectorSize, vectorSize);
-  }
+  SmallVector<int64_t> vecTileSizes =
+      getDefaultAttentionVectorTiles(opInfo, vecTileSizeBounds, vectorSize);
 
   auto targetAttr = IREE::HAL::ExecutableTargetAttr::lookup(attnOp);
 
-  if (std::optional<SmallVector<int64_t>> headTiles =
+  if (std::optional<AttentionVectorTiles> headTiles =
           getWholeHeadAttentionVectorTiles(attnOp, opInfo, targetAttr,
                                            vecTileSizeBounds, vectorSize)) {
-    vecTileSizes = std::move(*headTiles);
+    vecTileSizes = std::move(headTiles->tiles);
+    if (headTiles->headChunk) {
+      setAttentionHeadChunks(attnOp, opInfo, *headTiles->headChunk);
+    }
   } else {
-    // Limit large vector sizes.
-    // TODO: These aren't the best heuristics and we can do much much better if
-    // we reuse the matmul heuristics here. limitVectorTileSizes doesn't try to
-    // convert the matmul into a square matmul, which is bad.
-
-    // Limit vector sizes based on register space.
-    if (int64_t registerSpaceBits = getRegisterSpaceBitsIfKnown(targetAttr)) {
-      SmallVector<Type> pvOperandTypes({Float32Type::get(attnOp.getContext()),
-                                        attnOp.getValue().getType(),
-                                        Float32Type::get(attnOp.getContext())});
-      SmallVector<AffineMap> pvMaps(
-          {opInfo.getSMap(), attnOp.getValueMap(), attnOp.getOutputMap()});
-
-      // Limit vector sizes based on register space available.
-      limitVectorTileSizes(vecTileSizes, registerSpaceBits * 2,
-                           registerSpaceBits * 2, pvOperandTypes, pvMaps,
-                           vecTileSizeBounds);
-
-      SmallVector<Type> qkOperandTypes({attnOp.getQuery().getType(),
-                                        attnOp.getKey().getType(),
-                                        Float32Type::get(attnOp.getContext())});
-      SmallVector<AffineMap> qkMaps(
-          {attnOp.getQueryMap(), attnOp.getKeyMap(), opInfo.getSMap()});
-
-      // Limit vector sizes based on register space available.
-      limitVectorTileSizes(vecTileSizes, registerSpaceBits * 2,
-                           registerSpaceBits * 2, qkOperandTypes, qkMaps,
-                           vecTileSizeBounds);
-    }
-
-    // Limit vector sizes based on large vector sizes check.
-    if (targetAttr) {
-      int64_t maxVectorSizeBits =
-          getMaxVectorSizeForLargeVectorCheck(targetAttr) * 8;
-      SmallVector<Type> operandTypes;
-      SmallVector<AffineMap> maps;
-      // The large vector size check also has a restriction that the entire
-      // iteration space of a contraction cannot exceed the maxVectorSizeBits,
-      // so add that restriction here.
-      //
-      // Add restriction on QK matmul.
-      auto identity = AffineMap::getMultiDimIdentityMap(opInfo.getDomainRank(),
-                                                        attnOp.getContext());
-      operandTypes.push_back(Float32Type::get(attnOp.getContext()));
-      maps.push_back(identity.dropResults(opInfo.getNDims()));
-      // Add restriction on PV matmul.
-      operandTypes.push_back(Float32Type::get(attnOp.getContext()));
-      maps.push_back(identity.dropResults(opInfo.getK1Dims()));
-      // Limit vector sizes based on constraints.
-      limitVectorTileSizes(vecTileSizes, maxVectorSizeBits, maxVectorSizeBits,
-                           operandTypes, maps, vecTileSizeBounds);
-    }
+    limitGenericAttentionVectorTiles(attnOp, opInfo, targetAttr,
+                                     vecTileSizeBounds, vecTileSizes);
   }
 
   LoweringConfigGenerator generator(attnOp);
