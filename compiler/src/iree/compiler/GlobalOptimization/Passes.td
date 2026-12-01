@@ -210,7 +210,13 @@ def PropagateAffineQuantizationPass :
     `(m, n, g, l)`. When a contraction consumes the result, the dequantize
     becomes its direct producer so the integer contraction rewrite can match
     it. A pad is not moved onto storage that is not byte-aligned, such as `i4`,
-    where it could shift values off byte boundaries.
+    where it could shift values off byte boundaries. A max pooling of a
+    dequantized value, optionally padded, with -inf or the lowest finite value
+    as its init and pad, runs on the quantized value and dequantizes its
+    result. A dequantize with constant scales that are neither negative nor
+    -0.0 commutes with max, so this is exact when the scales and zero points
+    do not vary within a window, no window is empty or only padding, and no
+    dequantized value overflows.
   }];
 }
 
