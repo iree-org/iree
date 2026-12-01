@@ -1274,9 +1274,11 @@ func.func @attention(%4: tensor<20x4096x64xf16>, %5: tensor<20x4096x64xf16>, %6:
     } -> tensor<20x4096x64xf32>, tensor<20x4096xf32>, tensor<20x4096xf32>
   return %13#0 : tensor<20x4096x64xf32>
 }
-//      CHECK: #[[ATTN_CONFIG0:.+]] = #iree_cpu.lowering_config<vector_common_parallel = [1, 2, 64]>
-//      CHECK: #[[ATTN_CONFIG1:.+]] = #iree_cpu.lowering_config<vector_common_parallel = [1, 2]>
-//      CHECK: #[[ATTN_CONFIG2:.+]] = #iree_cpu.lowering_config<distribution = [1, 64, 0, 0, 64], vector_common_parallel = [1, 2, 0, 0, 64], vector_reduction = [0, 0, 64, 32, 0]>
+//      CHECK: #[[ATTN_CONFIG0:.+]] = #iree_cpu.lowering_config<vector_common_parallel = [1, 32, 64]>
+//      CHECK: #[[ATTN_CONFIG1:.+]] = #iree_cpu.lowering_config<vector_common_parallel = [1, 32]>
+//      CHECK: #[[ATTN_PV_CONFIG:.+]] = #iree_cpu.lowering_config<vector_inner_parallel = [0, 0, 0, 16]>
+//      CHECK: #[[ATTN_QK_CONFIG:.+]] = #iree_cpu.lowering_config<vector_reduction = [0, 0, 16, 0]>
+//      CHECK: #[[ATTN_CONFIG2:.+]] = #iree_cpu.lowering_config<distribution = [1, 64, 0, 0, 64], vector_common_parallel = [1, 32, 0, 0, 64], vector_reduction = [0, 0, 64, 8, 0]>
 //      CHECK: #[[ATTN_MAP0:.+]] = affine_map<(d0, d1, d2, d3, d4) -> (d0, d1, d2)>
 //      CHECK: #[[ATTN_MAP1:.+]] = affine_map<(d0, d1, d2, d3, d4) -> (d0, d3, d2)>
 //      CHECK: #[[ATTN_MAP2:.+]] = affine_map<(d0, d1, d2, d3, d4) -> (d0, d3, d4)>
@@ -1288,6 +1290,7 @@ func.func @attention(%4: tensor<20x4096x64xf16>, %5: tensor<20x4096x64xf16>, %6:
 // CHECK-SAME:     translation_info = #[[ATTN_TRANSLATION]]
 //     CHECK:   iree_linalg_ext.online_attention
 // CHECK-SAME:    indexing_maps = [#[[ATTN_MAP0]], #[[ATTN_MAP1]], #[[ATTN_MAP2]], #[[ATTN_MAP3]], #[[ATTN_MAP4]], #[[ATTN_MAP5]], #[[ATTN_MAP5]]]
+// CHECK-SAME:    decomposition_config = {pv_attrs = {lowering_config = #[[ATTN_PV_CONFIG]]}, qk_attrs = {lowering_config = #[[ATTN_QK_CONFIG]]}}
 // CHECK-SAME:    lowering_config = #[[ATTN_CONFIG2]]
 
 // -----
@@ -1337,7 +1340,7 @@ func.func @attention_with_downstream_propagated_pack(
       : tensor<2x4096x10x64xf16> -> tensor<2x256x10x64x16x1xf16>
   return %pack : tensor<2x256x10x64x16x1xf16>
 }
-//      CHECK: #[[ATTN_PACK_CONFIG:.+]] = #iree_cpu.lowering_config<distribution = [1, 64, 0, 0, 64], vector_common_parallel = [1, 2, 0, 0, 64], vector_reduction = [0, 0, 64, 32, 0]>
+//      CHECK: #[[ATTN_PACK_CONFIG:.+]] = #iree_cpu.lowering_config<distribution = [1, 64, 0, 0, 64], vector_common_parallel = [1, 32, 0, 0, 64], vector_reduction = [0, 0, 64, 8, 0]>
 //      CHECK: func.func @attention_with_downstream_propagated_pack
 //      CHECK: iree_linalg_ext.online_attention
 // CHECK-SAME:   lowering_config = #[[ATTN_PACK_CONFIG]]
@@ -1437,9 +1440,9 @@ func.func @attention_transpose_distribute_4d(%29: index, %37: tensor<4x4x?x128xf
   } -> tensor<4x?x4x128xf32>
   return %49 : tensor<4x?x4x128xf32>
 }
-//      CHECK: #[[ATTN4D_CONFIG0:.+]] = #iree_cpu.lowering_config<vector_common_parallel = [1, 1, 2, 64]>
-//      CHECK: #[[ATTN4D_CONFIG1:.+]] = #iree_cpu.lowering_config<vector_common_parallel = [1, 1, 2]>
-//      CHECK: #[[ATTN4D_CONFIG2:.+]] = #iree_cpu.lowering_config<distribution = [1, 1, 64, 64, 0, 0, 0, 0], vector_common_parallel = [1, 1, 2, 64, 0, 0, 0, 0], vector_reduction = [0, 0, 0, 0, 128, 16, 1, 1]>
+//      CHECK: #[[ATTN4D_CONFIG0:.+]] = #iree_cpu.lowering_config<vector_common_parallel = [1, 1, 32, 64]>
+//      CHECK: #[[ATTN4D_CONFIG1:.+]] = #iree_cpu.lowering_config<vector_common_parallel = [1, 1, 32]>
+//      CHECK: #[[ATTN4D_CONFIG2:.+]] = #iree_cpu.lowering_config<distribution = [1, 1, 64, 64, 0, 0, 0, 0], vector_common_parallel = [1, 1, 32, 64, 0, 0, 0, 0], vector_reduction = [0, 0, 0, 0, 128, 8, 1, 1]>
 //      CHECK: #[[ATTN4D_MAP0:.+]] = affine_map<(d0, d1, d2, d3, d4, d5, d6, d7) -> (d0, d1, d2, d4)>
 //      CHECK: #[[ATTN4D_MAP1:.+]] = affine_map<(d0, d1, d2, d3, d4, d5, d6, d7) -> (d0, d1, d5, d6, d7, d4)>
 //      CHECK: #[[ATTN4D_MAP2:.+]] = affine_map<(d0, d1, d2, d3, d4, d5, d6, d7) -> (d0, d1, d5, d6, d7, d3)>
@@ -1763,9 +1766,9 @@ func.func @attention_reshape_pack(%arg0: index, %arg1: tensor<4x2x?x32xf16>, %ar
   %pack = linalg.pack %collapsed padding_value(%cst : f32) outer_dims_perm = [0, 1] inner_dims_pos = [0, 1] inner_tiles = [1, 1] into %13 : tensor<?x256xf32> -> tensor<?x256x1x1xf32>
   return %pack : tensor<?x256x1x1xf32>
 }
-//      CHECK: #[[RESHAPE_GENERIC_CONFIG:.+]] = #iree_cpu.lowering_config<vector_common_parallel = [1, 1, 16, 32]>
-//      CHECK: #[[RESHAPE_FILL_CONFIG:.+]] = #iree_cpu.lowering_config<vector_common_parallel = [1, 1, 16]>
-//      CHECK: #[[RESHAPE_ROOT_CONFIG:.+]] = #iree_cpu.lowering_config<distribution = [1, 1, 64, 32, 0, 0], vector_common_parallel = [1, 1, 16, 32, 0, 0], vector_reduction = [0, 0, 0, 0, 32, 8]>
+//      CHECK: #[[RESHAPE_GENERIC_CONFIG:.+]] = #iree_cpu.lowering_config<vector_common_parallel = [1, 1, 64, 32]>
+//      CHECK: #[[RESHAPE_FILL_CONFIG:.+]] = #iree_cpu.lowering_config<vector_common_parallel = [1, 1, 64]>
+//      CHECK: #[[RESHAPE_ROOT_CONFIG:.+]] = #iree_cpu.lowering_config<distribution = [1, 1, 64, 32, 0, 0], vector_common_parallel = [1, 1, 64, 32, 0, 0], vector_reduction = [0, 0, 0, 0, 32, 4]>
 //      CHECK: #[[RESHAPE_MAP0:.+]] = affine_map<(d0, d1, d2, d3, d4, d5) -> (d0, d1, d2, d4)>
 //      CHECK: #[[RESHAPE_MAP1:.+]] = affine_map<(d0, d1, d2, d3, d4, d5) -> (d5, d0, d4)>
 //      CHECK: #[[RESHAPE_MAP2:.+]] = affine_map<(d0, d1, d2, d3, d4, d5) -> (d5, d0, d3)>
@@ -1943,8 +1946,10 @@ func.func @inner_tiled_avx512_1x16x1_f32(%lhs: tensor<2x4x2x1xf32>, %rhs: tensor
 
 // -----
 
-// Heads stay whole; the rows' accumulator fits twice the register file (32
-// zmm), and rows x keys share the large-vector budget evenly.
+// Heads stay whole. The rows' accumulator stays under the large-vector check and
+// in a quarter of L1, 32 rows of a 64-element value head; each step scores a
+// native vector of keys per row that allows, and its contractions are cut into
+// 16-element head chunks to stay under the check.
 
 #executable_target_embedded_elf_x86_64_ = #hal.executable.target<"llvm-cpu", "embedded-elf-x86_64", {
       cpu_features = "+avx512f",
@@ -1975,14 +1980,18 @@ func.func @attention_whole_heads_avx512(%query: tensor<2x3x256x32xf32>, %key: te
   } -> tensor<2x3x256x64xf32>, tensor<2x3x256xf32>, tensor<2x3x256xf32>
   return %attention#0 : tensor<2x3x256x64xf32>
 }
-//      CHECK: #[[CONFIG:.+]] = #iree_cpu.lowering_config<distribution = [{{.+}}], vector_common_parallel = [1, 1, 8, 64, 0, 0], vector_reduction = [0, 0, 0, 0, 32, 8]>
+//      CHECK: #[[PV_CONFIG:.+]] = #iree_cpu.lowering_config<vector_inner_parallel = [0, 0, 0, 16, 0]>
+//      CHECK: #[[QK_CONFIG:.+]] = #iree_cpu.lowering_config<vector_reduction = [0, 0, 0, 16, 0]>
+//      CHECK: #[[CONFIG:.+]] = #iree_cpu.lowering_config<distribution = [{{.+}}], vector_common_parallel = [1, 1, 32, 64, 0, 0], vector_reduction = [0, 0, 0, 0, 32, 8]>
 //      CHECK: func.func @attention_whole_heads_avx512
 //      CHECK:   iree_linalg_ext.online_attention
+// CHECK-SAME:     decomposition_config = {pv_attrs = {lowering_config = #[[PV_CONFIG]]}, qk_attrs = {lowering_config = #[[QK_CONFIG]]}}
 // CHECK-SAME:     lowering_config = #[[CONFIG]]
 
 // -----
 
-// AVX2 has a quarter of AVX-512's register space and half its vector budget.
+// AVX2 has half of AVX-512's vector budget: the same rows, with contractions
+// cut into 8-element head chunks.
 
 #executable_target_embedded_elf_x86_64_ = #hal.executable.target<"llvm-cpu", "embedded-elf-x86_64", {
       cpu_features = "+avx,+avx2,+fma",
@@ -2013,9 +2022,12 @@ func.func @attention_whole_heads_avx2(%query: tensor<2x3x256x32xf32>, %key: tens
   } -> tensor<2x3x256x64xf32>, tensor<2x3x256xf32>, tensor<2x3x256xf32>
   return %attention#0 : tensor<2x3x256x64xf32>
 }
-//      CHECK: #[[CONFIG:.+]] = #iree_cpu.lowering_config<distribution = [{{.+}}], vector_common_parallel = [1, 1, 4, 64, 0, 0], vector_reduction = [0, 0, 0, 0, 32, 8]>
+//      CHECK: #[[PV_CONFIG:.+]] = #iree_cpu.lowering_config<vector_inner_parallel = [0, 0, 0, 8, 0]>
+//      CHECK: #[[QK_CONFIG:.+]] = #iree_cpu.lowering_config<vector_reduction = [0, 0, 0, 8, 0]>
+//      CHECK: #[[CONFIG:.+]] = #iree_cpu.lowering_config<distribution = [{{.+}}], vector_common_parallel = [1, 1, 32, 64, 0, 0], vector_reduction = [0, 0, 0, 0, 32, 8]>
 //      CHECK: func.func @attention_whole_heads_avx2
 //      CHECK:   iree_linalg_ext.online_attention
+// CHECK-SAME:     decomposition_config = {pv_attrs = {lowering_config = #[[PV_CONFIG]]}, qk_attrs = {lowering_config = #[[QK_CONFIG]]}}
 // CHECK-SAME:     lowering_config = #[[CONFIG]]
 
 // -----

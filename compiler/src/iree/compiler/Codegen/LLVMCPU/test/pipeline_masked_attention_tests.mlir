@@ -99,3 +99,51 @@ func.func @dynamic_attention_wasm() attributes {hal.executable.target = #wasm} {
   iree_tensor_ext.dispatch.tensor.store %result, %out_binding, offsets = [0, 0, 0], sizes = [1, %n, 64], strides = [1, 1, 1] : tensor<1x?x64xf32> -> !iree_tensor_ext.dispatch.tensor<writeonly:tensor<1x?x64xf32>>{%n}
   return
 }
+
+// -----
+
+// Q @ K of each row and key tile is cut into chunks of the 64-element key head,
+// and the partial last tiles stay masked; every tile still bufferizes in place.
+// CHECK-LABEL: func.func @dynamic_attention_head_chunks_aarch64
+// CHECK-NOT: tensor<
+// CHECK-NOT: iree_linalg_ext.
+// CHECK: scf.for {{.+}} = %c0 to %c64 step %c4 iter_args
+// CHECK-NOT: tensor<
+// CHECK: return
+#layout = #hal.pipeline.layout<constants = 1, bindings = [
+  #hal.pipeline.binding<storage_buffer>, #hal.pipeline.binding<storage_buffer>,
+  #hal.pipeline.binding<storage_buffer>, #hal.pipeline.binding<storage_buffer>,
+  #hal.pipeline.binding<storage_buffer>
+]>
+#aarch64 = #hal.executable.target<"llvm-cpu", "embedded-elf-arm_64", {cpu_features = "+neon", native_vector_size = 16 : index, target_triple = "aarch64-none-elf"}>
+func.func @dynamic_attention_head_chunks_aarch64() attributes {hal.executable.target = #aarch64} {
+  %c0 = arith.constant 0 : index
+  %length = hal.interface.constant.load layout(#layout) ordinal(0) : i32
+  %n_cast = arith.index_castui %length : i32 to index
+  %n = iree_tensor_ext.dispatch.workload.ordinal %n_cast, 0 : index
+  %scale = arith.constant 0.125 : f32
+  %q_binding = hal.interface.binding.subspan layout(#layout) binding(0) alignment(64) offset(%c0) : !iree_tensor_ext.dispatch.tensor<readonly:tensor<1x?x64xf32>>{%n}
+  %k_binding = hal.interface.binding.subspan layout(#layout) binding(1) alignment(64) offset(%c0) : !iree_tensor_ext.dispatch.tensor<readonly:tensor<1x?x64xf32>>{%n}
+  %v_binding = hal.interface.binding.subspan layout(#layout) binding(2) alignment(64) offset(%c0) : !iree_tensor_ext.dispatch.tensor<readonly:tensor<1x?x64xf32>>{%n}
+  %mask_binding = hal.interface.binding.subspan layout(#layout) binding(3) alignment(64) offset(%c0) : !iree_tensor_ext.dispatch.tensor<readonly:tensor<1x?x?xi8>>{%n, %n}
+  %out_binding = hal.interface.binding.subspan layout(#layout) binding(4) alignment(64) offset(%c0) : !iree_tensor_ext.dispatch.tensor<writeonly:tensor<1x?x64xf32>>{%n}
+  %q = iree_tensor_ext.dispatch.tensor.load %q_binding, offsets = [0, 0, 0], sizes = [1, %n, 64], strides = [1, 1, 1] : !iree_tensor_ext.dispatch.tensor<readonly:tensor<1x?x64xf32>>{%n} -> tensor<1x?x64xf32>
+  %k = iree_tensor_ext.dispatch.tensor.load %k_binding, offsets = [0, 0, 0], sizes = [1, %n, 64], strides = [1, 1, 1] : !iree_tensor_ext.dispatch.tensor<readonly:tensor<1x?x64xf32>>{%n} -> tensor<1x?x64xf32>
+  %v = iree_tensor_ext.dispatch.tensor.load %v_binding, offsets = [0, 0, 0], sizes = [1, %n, 64], strides = [1, 1, 1] : !iree_tensor_ext.dispatch.tensor<readonly:tensor<1x?x64xf32>>{%n} -> tensor<1x?x64xf32>
+  %mask = iree_tensor_ext.dispatch.tensor.load %mask_binding, offsets = [0, 0, 0], sizes = [1, %n, %n], strides = [1, 1, 1] : !iree_tensor_ext.dispatch.tensor<readonly:tensor<1x?x?xi8>>{%n, %n} -> tensor<1x?x?xi8>
+  %empty = tensor.empty(%n) : tensor<1x?x64xf32>
+  %result = iree_linalg_ext.attention
+      <indexing_maps = [affine_map<(b, m, k1, k2, n) -> (b, m, k1)>,
+                        affine_map<(b, m, k1, k2, n) -> (b, k2, k1)>,
+                        affine_map<(b, m, k1, k2, n) -> (b, k2, n)>,
+                        affine_map<(b, m, k1, k2, n) -> ()>,
+                        affine_map<(b, m, k1, k2, n) -> (b, m, k2)>,
+                        affine_map<(b, m, k1, k2, n) -> (b, m, n)>]>
+      ins(%q, %k, %v, %scale, %mask : tensor<1x?x64xf32>, tensor<1x?x64xf32>, tensor<1x?x64xf32>, f32, tensor<1x?x?xi8>)
+      outs(%empty : tensor<1x?x64xf32>) {
+    ^bb0(%score: f32):
+      iree_linalg_ext.yield %score : f32
+  } -> tensor<1x?x64xf32>
+  iree_tensor_ext.dispatch.tensor.store %result, %out_binding, offsets = [0, 0, 0], sizes = [1, %n, 64], strides = [1, 1, 1] : tensor<1x?x64xf32> -> !iree_tensor_ext.dispatch.tensor<writeonly:tensor<1x?x64xf32>>{%n}
+  return
+}

@@ -1,8 +1,7 @@
 // RUN: iree-opt --iree-codegen-llvmcpu-configuration-pipeline --iree-codegen-llvmcpu-lowering-pipeline='include-llvm-lowering=false' --split-input-file %s | FileCheck %s
 
-// Attention leaves the pack after it unfused; the pack then takes its own
-// vector tiles over the buffered attention result instead of one vector for
-// the whole workgroup.
+// The pack after attention writes each attention tile with vectors of its own
+// inner tile instead of one vector for the whole workgroup.
 
 #pipeline_layout = #hal.pipeline.layout<bindings = [
   #hal.pipeline.binding<storage_buffer>,
@@ -55,9 +54,6 @@ func.func @attention_pack_consumer() attributes {hal.executable.target = #execut
   return
 }
 // CHECK-LABEL: func.func @attention_pack_consumer
-//       CHECK:   %[[RESULT:.+]] = memref.alloca() {{.*}} : memref<32x1x2x64xf32>
 //       CHECK:   scf.for {{.+}} = %c0 to %c2 step %c1 {
-//       CHECK:     scf.for {{.+}} = %c0 to %c32 step %c8 {
-//       CHECK:       scf.for {{.+}} = %c0 to %c80 step %c8
-//       CHECK:   scf.for {{.+}} = %c0 to %c2 step %c1 {
-//  CHECK-NEXT:     vector.load %[[RESULT]]{{.+}} : memref<32x1x2x64xf32>, vector<64xf32>
+//       CHECK:     scf.for {{.+}} = %c0 to %c80 step %c8
+//       CHECK:     vector.store {{.+}} : memref<2x1x2x64x16xf32, {{.+}}>, vector<16xf32>

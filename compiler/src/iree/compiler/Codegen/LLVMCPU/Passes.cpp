@@ -474,6 +474,15 @@ void addCPULinalgExtTileAndVectorizePipeline(
   if (pipelineOpt.enablePeeling) {
     funcPassManager.addPass(createLLVMCPUPeelPass());
   }
+  // Cut the contractions of decomposed attention along the head dimension when
+  // their lowering configs ask for it: Q @ K at the reduction level, and P @ V
+  // at the inner parallel level.
+  funcPassManager.addPass(
+      createLLVMCPUTilePass(IREE::CPU::TilingLevel::VectorReductionTiles,
+                            /*skipRootOp=*/false));
+  funcPassManager.addPass(
+      createLLVMCPUTilePass(IREE::CPU::TilingLevel::VectorInnerParallelTiles,
+                            /*skipRootOp=*/false));
 
   {
     GenericVectorizationPassOptions options;
