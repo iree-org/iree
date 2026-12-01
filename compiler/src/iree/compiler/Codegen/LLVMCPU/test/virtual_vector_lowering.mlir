@@ -247,3 +247,36 @@ func.func @widenf32_k2(
 // SKIP: llvm.call_intrinsic "llvm.riscv.vfmacc"
 // SKIP-NOT: arith.truncf
 // SKIP: scf.yield {{.*}} : vector<1x32xf16>, vector<[8]xf32>
+
+// -----
+
+func.func @gather_static_subview(%buffer: memref<4x3xf32>, %indices: vector<2xindex>, %mask: vector<2xi1>, %pass: vector<2xf32>, %offset: index) -> vector<2xf32> {
+  %view = memref.subview %buffer[0, 1] [4, 1] [1, 1] : memref<4x3xf32> to memref<4xf32, strided<[3], offset: 1>>
+  %result = vector.gather %view[%offset] [%indices], %mask, %pass : memref<4xf32, strided<[3], offset: 1>>, vector<2xindex>, vector<2xi1>, vector<2xf32> into vector<2xf32>
+  return %result : vector<2xf32>
+}
+// CHECK-LABEL: func.func @gather_static_subview(
+// CHECK: memref.collapse_shape
+// CHECK: arith.muli
+// CHECK: scf.if
+// CHECK-NEXT: vector.load {{.*}} : memref<12xf32>, vector<1xf32>
+
+// -----
+module attributes {hal.executable.target = #hal.executable.target<"llvm-cpu", "embedded-elf-riscv_64", {target_triple = "riscv64-unknown-elf", cpu_features = "+v"}>} {
+  func.func @gather_rvv(%buffer: memref<16xf32>, %indices: vector<2xindex>, %mask: vector<2xi1>, %pass: vector<2xf32>, %offset: index) -> vector<2xf32> {
+    %result = vector.gather %buffer[%offset] [%indices], %mask, %pass : memref<16xf32>, vector<2xindex>, vector<2xi1>, vector<2xf32> into vector<2xf32>
+    return %result : vector<2xf32>
+  }
+}
+// CHECK-LABEL: func.func @gather_rvv(
+// CHECK-NOT: scf.if
+// CHECK: vector.gather
+
+// -----
+func.func @gather_scalable(%buffer: memref<?xf32, strided<[3], offset: ?>>, %indices: vector<[2]xindex>, %mask: vector<[2]xi1>, %pass: vector<[2]xf32>, %offset: index) -> vector<[2]xf32> {
+  %result = vector.gather %buffer[%offset] [%indices], %mask, %pass : memref<?xf32, strided<[3], offset: ?>>, vector<[2]xindex>, vector<[2]xi1>, vector<[2]xf32> into vector<[2]xf32>
+  return %result : vector<[2]xf32>
+}
+// CHECK-LABEL: func.func @gather_scalable(
+// CHECK-NOT: scf.if
+// CHECK: vector.gather
