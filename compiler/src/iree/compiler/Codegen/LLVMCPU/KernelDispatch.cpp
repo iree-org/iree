@@ -1818,6 +1818,20 @@ static SmallVector<std::pair<int64_t, int64_t>> getDivisors(int64_t n) {
   return divisors;
 }
 
+/// Returns true if a user of `op` unpacks its batch dim, dim 0, into the
+/// innermost dim of the destination.
+static bool isBatchUnpackedInnermost(Operation *op) {
+  return llvm::any_of(op->getUsers(), [op](Operation *user) {
+    auto unpackOp = dyn_cast<linalg::UnPackOp>(user);
+    if (!unpackOp || unpackOp.getSource().getDefiningOp() != op) {
+      return false;
+    }
+    ArrayRef<int64_t> outerDimsPerm = unpackOp.getOuterDimsPerm();
+    return !outerDimsPerm.empty() &&
+           outerDimsPerm.front() == unpackOp.getDestRank() - 1;
+  });
+}
+
 static IREE::Codegen::LoweringConfigAttrInterface
 getMmt4dLoweringConfig(Operation *op, Value lhs, Value rhs, Value acc,
                        int mmt4dDimBase, DictionaryAttr targetConfig,
@@ -1832,8 +1846,15 @@ getMmt4dLoweringConfig(Operation *op, Value lhs, Value rhs, Value acc,
 
   auto tilingOp = cast<TilingInterface>(op);
   SmallVector<int64_t> distTileSizes(tilingOp.getLoopIteratorTypes().size(), 0);
+  // A batch unpacked innermost is not split across workgroups: each workgroup
+  // would write a strided part of cache lines that others write too.
+  int64_t batchTileSize = 1;
   if (mmt4dDimBase == 1) {
-    distTileSizes[0] = 1;
+    int64_t batchSize = lhsType.getDimSize(0);
+    if (ShapedType::isStatic(batchSize) && isBatchUnpackedInnermost(op)) {
+      batchTileSize = batchSize;
+    }
+    distTileSizes[0] = batchTileSize;
   }
   //
   // Part 1: set the vectorization tile sizes, vecTileSizes.
@@ -1938,8 +1959,9 @@ getMmt4dLoweringConfig(Operation *op, Value lhs, Value rhs, Value acc,
       if (numTilesM == 1 && numTilesN == 1) {
         accBytes *= clMatmulTileUndercountWholeMatrix;
       }
-      // Filter out too-large tiles.
-      if (lhsBytes + rhsBytes + accBytes > clMatmulTileBytes) {
+      // Filter out too-large tiles, counting every batch of the tile.
+      if (batchTileSize * (lhsBytes + rhsBytes + accBytes) >
+          clMatmulTileBytes) {
         continue;
       }
       // Evaluate the cost model and retain the better candidate.
