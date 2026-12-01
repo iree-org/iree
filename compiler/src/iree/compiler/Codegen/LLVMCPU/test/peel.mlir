@@ -106,3 +106,44 @@ module {
 // CHECK:             linalg.pack {{.*}} : tensor<16x16xf32> -> tensor<1x16x16x1xf32>
 // CHECK:           scf.for
 // CHECK:             linalg.pack {{.*}} : tensor<16x?xf32> -> tensor<1x?x16x1xf32>
+
+// -----
+
+// The key loop of online attention peels into full key tiles and a partial
+// last tile, so that only the last tile needs masked vectorization.
+
+#config = #iree_cpu.lowering_config<vector_common_parallel = [4, 0, 0, 64], vector_reduction = [0, 64, 4, 0]>
+func.func @peel_online_attention_key_loop(%query: tensor<4x64xf32>, %key: tensor<?x64xf32>, %value: tensor<?x64xf32>, %acc: tensor<4x64xf32>, %max: tensor<4xf32>, %sum: tensor<4xf32>) -> tensor<4x64xf32> {
+  %c0 = arith.constant 0 : index
+  %c4 = arith.constant 4 : index
+  %scale = arith.constant 0.125 : f32
+  %num_keys = tensor.dim %key, %c0 : tensor<?x64xf32>
+  %0:3 = scf.for %iv = %c0 to %num_keys step %c4 iter_args(%a = %acc, %m = %max, %s = %sum) -> (tensor<4x64xf32>, tensor<4xf32>, tensor<4xf32>) {
+    %size = affine.min affine_map<(d0)[s0] -> (-d0 + s0, 4)>(%iv)[%num_keys]
+    %k = tensor.extract_slice %key[%iv, 0] [%size, 64] [1, 1] : tensor<?x64xf32> to tensor<?x64xf32>
+    %v = tensor.extract_slice %value[%iv, 0] [%size, 64] [1, 1] : tensor<?x64xf32> to tensor<?x64xf32>
+    %1:3 = iree_linalg_ext.online_attention
+        <indexing_maps = [affine_map<(m, k1, k2, n) -> (m, k1)>,
+                          affine_map<(m, k1, k2, n) -> (k2, k1)>,
+                          affine_map<(m, k1, k2, n) -> (k2, n)>,
+                          affine_map<(m, k1, k2, n) -> ()>,
+                          affine_map<(m, k1, k2, n) -> (m, n)>,
+                          affine_map<(m, k1, k2, n) -> (m)>,
+                          affine_map<(m, k1, k2, n) -> (m)>]>
+        {lowering_config = #config}
+        ins(%query, %k, %v, %scale : tensor<4x64xf32>, tensor<?x64xf32>, tensor<?x64xf32>, f32)
+        outs(%a, %m, %s : tensor<4x64xf32>, tensor<4xf32>, tensor<4xf32>) {
+      ^bb0(%score: f32):
+        iree_linalg_ext.yield %score : f32
+    } -> tensor<4x64xf32>, tensor<4xf32>, tensor<4xf32>
+    scf.yield %1#0, %1#1, %1#2 : tensor<4x64xf32>, tensor<4xf32>, tensor<4xf32>
+  }
+  return %0#0 : tensor<4x64xf32>
+}
+// CHECK-LABEL: func.func @peel_online_attention_key_loop
+//       CHECK:   %[[FULL:.+]]:3 = scf.for
+//       CHECK:     iree_linalg_ext.online_attention
+//  CHECK-SAME:       tensor<4x64xf32>, tensor<4x64xf32>, f32
+//       CHECK:   scf.for {{.+}} iter_args({{.+}} = %[[FULL]]#0, {{.+}} = %[[FULL]]#1, {{.+}} = %[[FULL]]#2)
+//       CHECK:     iree_linalg_ext.online_attention
+//  CHECK-SAME:       tensor<?x64xf32>, tensor<?x64xf32>, f32

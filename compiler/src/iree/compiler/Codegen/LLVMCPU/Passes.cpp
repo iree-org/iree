@@ -458,6 +458,10 @@ void addCPULinalgExtTileAndVectorizePipeline(
       /*skipRootFusedAnchors=*/true));
   funcPassManager.addPass(createLLVMCPUTileRootAndFuseInputOperandsPass(
       IREE::CPU::TilingLevel::VectorReductionTiles));
+  // Peeling leaves masks only on the last, partial tiles of each loop.
+  if (pipelineOpt.enablePeeling) {
+    funcPassManager.addPass(createLLVMCPUPeelPass());
+  }
   funcPassManager.addPass(
       IREE::LinalgExt::createDecomposeWinogradTransformPass());
   {
@@ -467,6 +471,9 @@ void addCPULinalgExtTileAndVectorizePipeline(
         IREE::LinalgExt::createDecomposeAttentionPass(options));
   }
   funcPassManager.addPass(iree_compiler::createForallToForPass());
+  if (pipelineOpt.enablePeeling) {
+    funcPassManager.addPass(createLLVMCPUPeelPass());
+  }
 
   {
     GenericVectorizationPassOptions options;
