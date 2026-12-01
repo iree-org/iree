@@ -1126,12 +1126,32 @@ MapStoreOp::getTiledImplementation(OpBuilder &builder,
   Operation *inputSlice =
       getSlice(builder, loc, getInput(), offsets, sizes, inputStrides);
 
-  // Clone the operation with the slice of the input, and then compose the
-  // tiling offsets with the index transformation of the map_store op,
-  // because the space of the transformation source indices is now local to
-  // the new input tile.
+  // Any input tile may write anywhere in the output, so each tile takes the
+  // whole output. With tensor semantics, the tile takes it as a slice at the
+  // position that `getResultTilePosition` reports. That pairs it with the
+  // insertion of the tiled result, which lets bufferization update the output
+  // in place rather than copy all of it for every tile.
+  SmallVector<Operation *> generatedSlices = {inputSlice};
+  Value output = getOutput();
+  if (hasPureTensorSemantics()) {
+    SmallVector<OpFoldResult> outputOffsets, outputSizes;
+    if (failed(getResultTilePosition(builder, /*resultNumber=*/0, offsets,
+                                     sizes, outputOffsets, outputSizes))) {
+      return failure();
+    }
+    SmallVector<OpFoldResult> outputStrides(getOutputRank(),
+                                            builder.getI64IntegerAttr(1));
+    Operation *outputSlice = getSlice(builder, loc, output, outputOffsets,
+                                      outputSizes, outputStrides);
+    output = outputSlice->getResult(0);
+    generatedSlices.push_back(outputSlice);
+  }
+
+  // Clone the operation with the slices, and then compose the tiling offsets
+  // with the index transformation of the map_store op, because the space of
+  // the transformation source indices is now local to the new input tile.
   Operation *tiledOp = mlir::clone(builder, getOperation(), getResultTypes(),
-                                   {inputSlice->getResult(0), getOutput()});
+                                   {inputSlice->getResult(0), output});
   auto tiledMapStoreOp = cast<MapStoreOp>(tiledOp);
   auto indexTransformBuilder =
       [&](ArrayRef<BlockArgument> srcIndices) -> SmallVector<Value> {
@@ -1146,7 +1166,7 @@ MapStoreOp::getTiledImplementation(OpBuilder &builder,
   };
   tiledMapStoreOp.insertTransformationAtStart(builder, indexTransformBuilder,
                                               offsets.size());
-  return TilingResult{{tiledOp}, {tiledOp->getResults()}, {inputSlice}};
+  return TilingResult{{tiledOp}, {tiledOp->getResults()}, generatedSlices};
 }
 
 LogicalResult MapStoreOp::getResultTilePosition(

@@ -4139,10 +4139,16 @@ module attributes { transform.with_named_sequence } {
 //  CHECK-DAG:     %[[TILE_SIZE:.+]] = affine.min #[[MAP]](%[[IV]])[%[[D0]]]
 //  CHECK-DAG:     %[[INPUT_TILE:.+]] = tensor.extract_slice %[[INPUT]]
 // CHECK-SAME:       [%[[IV]]] [%[[TILE_SIZE]]] [1]
-//      CHECK:     iree_linalg_ext.map_store %[[INPUT_TILE]] into %[[LOOP_ARG]]
+//  CHECK-DAG:     %[[OUTPUT_TILE_SIZE:.+]] = tensor.dim %[[LOOP_ARG]], %[[C0]]
+//  CHECK-DAG:     %[[OUTPUT_TILE:.+]] = tensor.extract_slice %[[LOOP_ARG]]
+// CHECK-SAME:       [0] [%[[OUTPUT_TILE_SIZE]]] [1]
+//      CHECK:     %[[TILED:.+]] = iree_linalg_ext.map_store %[[INPUT_TILE]] into %[[OUTPUT_TILE]]
 // CHECK-NEXT:       ^bb0(%[[IDX:.+]]: index):
 //  CHECK-DAG:         %[[IDX_OFFSET:.+]] = affine.apply #[[MAP1]](%[[IDX]], %[[IV]])
 //      CHECK:         iree_linalg_ext.yield %[[IDX_OFFSET]], %[[TRUE]]
+//      CHECK:     %[[OUTPUT_SIZE:.+]] = tensor.dim %[[OUTPUT]], %[[C0]]
+//      CHECK:     tensor.insert_slice %[[TILED]] into %[[LOOP_ARG]]
+// CHECK-SAME:       [0] [%[[OUTPUT_SIZE]]] [1]
 
 // -----
 
