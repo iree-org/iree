@@ -370,9 +370,7 @@ def main(args):
 
     if args.paths:
         try:
-            directories = list(
-                dict.fromkeys(path_to_directory(path) for path in args.paths)
-            )
+            directories = list({path_to_directory(path) for path in args.paths})
         except FileNotFoundError as e:
             log(f"ERROR: {e}")
             sys.exit(1)
