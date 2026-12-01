@@ -316,3 +316,31 @@ func.func @unpack_5d_to_4d_regression(%arg0: tensor<32x2x1x1x16xf32>, %arg1: ten
 // CHECK-SAME:       outer_dims_perm = [1, 0] inner_dims_pos = [0, 1] inner_tiles = [1, 16]
 // CHECK-SAME:       into %[[DEST_SLICE]]
 // CHECK:        return %[[RES]]
+
+// -----
+
+// The rank-reduced unpack is inserted directly into the shared output. A
+// separate slice of the same destination would make bufferization copy it.
+func.func @unpack_5d_to_4d_in_forall(%arg0: tensor<32x8x16x16x16xi32>, %arg1: tensor<128x256x32xi32>) -> tensor<128x256x32xi32> attributes {
+  hal.executable.target = #hal.executable.target<"llvm-cpu", "xyz", {ukernels = "unpack", target_triple="x86_64-xyz-xyz", cpu_features=""}>
+} {
+  %c16 = arith.constant 16 : index
+  %0 = scf.forall (%arg2, %arg3, %arg4) in (32, 8, 16) shared_outs(%arg5 = %arg1) -> (tensor<128x256x32xi32>) {
+    %1 = affine.apply affine_map<(d0) -> (d0 * 16)>(%arg3)
+    %2 = affine.apply affine_map<(d0) -> (d0 * 16)>(%arg4)
+    %extracted_slice = tensor.extract_slice %arg0[%arg2, %arg3, %arg4, 0, 0] [1, 1, 1, 16, 16] [1, 1, 1, 1, 1] : tensor<32x8x16x16x16xi32> to tensor<1x1x1x16x16xi32>
+    %extracted_slice_0 = tensor.extract_slice %arg5[%1, %2, %arg2] [16, 16, 1] [1, 1, 1] : tensor<128x256x32xi32> to tensor<16x16x1xi32>
+    %unpack = linalg.unpack %extracted_slice outer_dims_perm = [2, 0, 1] inner_dims_pos = [0, 1] inner_tiles = [16, 16] into %extracted_slice_0 : tensor<1x1x1x16x16xi32> -> tensor<16x16x1xi32>
+    %cast = tensor.cast %unpack : tensor<16x16x1xi32> to tensor<?x?x1xi32>
+    scf.forall.in_parallel {
+      tensor.parallel_insert_slice %cast into %arg5[%1, %2, %arg2] [%c16, %c16, 1] [1, 1, 1] : tensor<?x?x1xi32> into tensor<128x256x32xi32>
+    }
+  }
+  return %0 : tensor<128x256x32xi32>
+}
+// CHECK-LABEL: func.func @unpack_5d_to_4d_in_forall
+// CHECK:         scf.forall {{.+}} shared_outs(%[[OUT:.+]] = %{{.+}})
+// CHECK:           %[[UNPACK:.+]] = linalg.unpack
+// CHECK-SAME:        tensor<1x1x16x16xi32> -> tensor<16x16xi32>
+// CHECK:           tensor.parallel_insert_slice %[[UNPACK]] into %[[OUT]]
+// CHECK-SAME:        [16, 16, 1] [1, 1, 1] : tensor<16x16xi32> into tensor<128x256x32xi32>

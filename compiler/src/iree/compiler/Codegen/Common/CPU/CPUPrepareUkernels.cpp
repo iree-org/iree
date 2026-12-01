@@ -443,6 +443,7 @@ void CPUPrepareUkernelsPass::runOnOperation() {
   tensor::populateMergeConsecutiveInsertExtractSlicePatterns(patterns);
   tensor::populateFoldTensorSubsetOpPatterns(patterns);
   tensor::InsertSliceOp::getCanonicalizationPatterns(patterns, ctx);
+  tensor::ParallelInsertSliceOp::getCanonicalizationPatterns(patterns, ctx);
   tensor::ExtractSliceOp::getCanonicalizationPatterns(patterns, ctx);
   tensor::EmptyOp::getCanonicalizationPatterns(patterns, ctx);
   linalg::PackOp::getCanonicalizationPatterns(patterns, ctx);
