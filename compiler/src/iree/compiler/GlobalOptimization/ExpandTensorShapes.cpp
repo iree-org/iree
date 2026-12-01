@@ -4,24 +4,19 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-#include <utility>
-
 #include "iree/compiler/Dialect/Flow/IR/FlowDialect.h"
 #include "iree/compiler/Dialect/Flow/IR/FlowOps.h"
 #include "iree/compiler/Dialect/Util/IR/UtilDialect.h"
 #include "iree/compiler/Dialect/Util/IR/UtilOps.h"
-#include "iree/compiler/Dialect/Util/Transforms/Patterns.h"
 #include "iree/compiler/GlobalOptimization/Passes.h"
 #include "iree/compiler/Utils/IntegerSet.h"
 #include "llvm/ADT/BreadthFirstIterator.h"
-#include "llvm/Support/Debug.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/Dominance.h"
-#include "mlir/IR/IRMapping.h"
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/Pass/Pass.h"
 
@@ -101,7 +96,7 @@ static ExpandedGlobalMap expandGlobalTensorDims(Operation *rootOp,
 }
 
 //===----------------------------------------------------------------------===//
-// Structural IR rewriting patterns
+// Structural IR rewriting
 //===----------------------------------------------------------------------===//
 
 // Returns true if operands or results of |op| use dynamically-shaped tensors.
@@ -295,7 +290,7 @@ static void retieResults(Operation *op, Operation *newOp,
 }
 
 // Moves tensor dims from global stores to loads.
-// Requires that the ExpandGlobalStoreOp pattern performs the stores.
+// Requires that expandGlobalStoreOp performs the stores.
 //
 // Example:
 //  %0 = util.global.load @foo : tensor<?xf32>
@@ -328,7 +323,7 @@ static void expandGlobalLoadOp(IREE::Util::GlobalLoadOpInterface op,
 }
 
 // Moves tensor dims from global stores to loads.
-// Requires that the ExpandGlobalLoadOp pattern performs the loads.
+// Requires that expandGlobalLoadOp performs the loads.
 //
 // Example:
 //  %1 = flow.tensor.tie_shape %0 : tensor<?xf32>{%d}
@@ -365,8 +360,8 @@ static void expandInitializerOp(IREE::Util::InitializerOp op,
   expandRegion(op.getRegion(), symbolTable, globalMap, indexSet, tensorDimMap);
 }
 
-// Inserts dimension associate reshapes on tensor arguments.
-// Requires that the ExpandCallOp/ExpandReturnOp patterns handle passing dims.
+// Expands tensor arguments and results into (tensor, dynamic dims...).
+// Requires that expandCallOp/expandReturnOp handle passing dims.
 //
 // Example:
 //  util.func @foo(%0: tensor<?xf32>)
@@ -391,7 +386,7 @@ static void expandFuncOp(IREE::Util::FuncOp op, SymbolTable &symbolTable,
 }
 
 // Splits tensor operands and results into (tensor, dynamic dims...).
-// Requires that the ExpandFuncOp/ExpandReturnOp patterns handle passing dims.
+// Requires that expandFuncOp/expandReturnOp handle passing dims.
 //
 // Example:
 //  %a = flow.tensor.tie_shape %0 : tensor<?xf32>{%d}
@@ -428,7 +423,7 @@ static void expandCallOp(IREE::Util::CallOp op, SymbolTable &symbolTable,
 }
 
 // Moves dynamic dims to callers upon return.
-// Requires that the ExpandFuncOp/ExpandCallOp patterns handle passing dims.
+// Requires that expandFuncOp/expandCallOp handle passing dims.
 //
 // Example:
 //  %1 = flow.tensor.tie_shape %0 : tensor<?xf32>{%d}
@@ -452,7 +447,7 @@ static void expandReturnOp(IREE::Util::ReturnOp op, IndexSet &indexSet,
 }
 
 // Moves dynamic dims across branches.
-// Requires that the ExpandFuncOp pattern handles modifying the block args.
+// Requires that expandRegion expands the destination block arguments.
 //
 // Example:
 //    %1 = flow.tensor.tie_shape %0 : tensor<?xf32>{%d}
@@ -538,8 +533,8 @@ static void expandWhileOp(mlir::scf::WhileOp op, SymbolTable &symbolTable,
   auto resultTypes = expandTypes(op.getResultTypes());
 
   auto newOp = scf::WhileOp::create(builder, op.getLoc(), resultTypes, operands,
-                                    /*beforeBody*/ nullptr,
-                                    /*afterBody*/ nullptr);
+                                    /*beforeBuilder=*/nullptr,
+                                    /*afterBuilder=*/nullptr);
 
   newOp.getBefore().takeBody(op.getBefore());
   newOp.getAfter().takeBody(op.getAfter());
@@ -547,6 +542,32 @@ static void expandWhileOp(mlir::scf::WhileOp op, SymbolTable &symbolTable,
   expandRegion(newOp.getBefore(), symbolTable, globalMap, indexSet,
                tensorDimMap);
   expandRegion(newOp.getAfter(), symbolTable, globalMap, indexSet,
+               tensorDimMap);
+  retieResults(op, newOp, tensorDimMap);
+  op.erase();
+}
+
+// Moves dynamic dims across scf.for iter_args, yields and results.
+//
+// Example:
+//    %1 = flow.tensor.tie_shape %0 : tensor<?xf32>{%d}
+//    %r = scf.for %i = %lb to %ub step %s iter_args(%t = %1) -> tensor<?xf32>
+//  ->
+//    %r:2 = scf.for %i = %lb to %ub step %s iter_args(%t = %0, %td = %d)
+//        -> (tensor<?xf32>, index) {
+//      %2 = flow.tensor.tie_shape %t : tensor<?xf32>{%td}
+//    %3 = flow.tensor.tie_shape %r#0 : tensor<?xf32>{%r#1}
+static void expandForOp(mlir::scf::ForOp op, SymbolTable &symbolTable,
+                        ExpandedGlobalMap &globalMap, IndexSet &indexSet,
+                        TensorDimMap &tensorDimMap) {
+  OpBuilder builder(op);
+  auto initArgs = expandOperands(op.getLoc(), op.getInitArgs(), tensorDimMap,
+                                 indexSet, builder);
+  auto newOp = scf::ForOp::create(builder, op.getLoc(), op.getLowerBound(),
+                                  op.getUpperBound(), op.getStep(), initArgs);
+  newOp.setUnsignedCmp(op.getUnsignedCmp());
+  newOp.getRegion().takeBody(op.getRegion());
+  expandRegion(newOp.getRegion(), symbolTable, globalMap, indexSet,
                tensorDimMap);
   retieResults(op, newOp, tensorDimMap);
   op.erase();
@@ -616,6 +637,8 @@ static void expandTensorDims(Operation *op, SymbolTable &symbolTable,
     expandCondBranchOp(condBranchOp, indexSet, tensorDimMap);
   } else if (auto selectOp = dyn_cast<mlir::arith::SelectOp>(op)) {
     expandSelectOp(selectOp, indexSet, tensorDimMap);
+  } else if (auto forOp = dyn_cast<mlir::scf::ForOp>(op)) {
+    expandForOp(forOp, symbolTable, globalMap, indexSet, tensorDimMap);
   } else if (auto whileOp = dyn_cast<mlir::scf::WhileOp>(op)) {
     expandWhileOp(whileOp, symbolTable, globalMap, indexSet, tensorDimMap);
   } else if (auto ifOp = dyn_cast<mlir::scf::IfOp>(op)) {
