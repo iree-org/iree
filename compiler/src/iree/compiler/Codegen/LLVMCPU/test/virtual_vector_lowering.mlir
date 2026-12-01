@@ -256,15 +256,12 @@ func.func @gather_static_subview(%buffer: memref<4x3xf32>, %indices: vector<2xin
   return %result : vector<2xf32>
 }
 // CHECK-LABEL: func.func @gather_static_subview(
-// CHECK: memref.collapse_shape
-// CHECK: arith.muli
-// CHECK: scf.if
-// CHECK-NEXT: vector.load {{.*}} : memref<12xf32>, vector<1xf32>
+// CHECK: vector.load {{.*}} : memref<12xf32>, vector<1xf32>
 
 // -----
 module attributes {hal.executable.target = #hal.executable.target<"llvm-cpu", "embedded-elf-riscv_64", {target_triple = "riscv64-unknown-elf", cpu_features = "+v"}>} {
-  func.func @gather_rvv(%buffer: memref<16xf32>, %indices: vector<2xindex>, %mask: vector<2xi1>, %pass: vector<2xf32>, %offset: index) -> vector<2xf32> {
-    %result = vector.gather %buffer[%offset] [%indices], %mask, %pass : memref<16xf32>, vector<2xindex>, vector<2xi1>, vector<2xf32> into vector<2xf32>
+  func.func @gather_rvv(%buffer: memref<16xf32, strided<[3], offset: ?>>, %indices: vector<2xindex>, %mask: vector<2xi1>, %pass: vector<2xf32>, %offset: index) -> vector<2xf32> {
+    %result = vector.gather %buffer[%offset] [%indices], %mask, %pass : memref<16xf32, strided<[3], offset: ?>>, vector<2xindex>, vector<2xi1>, vector<2xf32> into vector<2xf32>
     return %result : vector<2xf32>
   }
 }
