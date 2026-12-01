@@ -4152,6 +4152,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#extractive-contributions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Extractive contributions
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#obtaining-commit-access" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -4167,6 +4178,17 @@
     <span class="md-ellipsis">
       
         Branch naming
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#stale-issues-and-pull-requests" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Stale issues and pull requests
       
     </span>
   </a>
@@ -6585,6 +6607,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#extractive-contributions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Extractive contributions
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#obtaining-commit-access" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -6600,6 +6633,17 @@
     <span class="md-ellipsis">
       
         Branch naming
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#stale-issues-and-pull-requests" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Stale issues and pull requests
       
     </span>
   </a>
@@ -6764,10 +6808,11 @@ By making a contribution to this project, I certify that:
 </details>
 <p>Signing is enforced by the <a href="https://github.com/apps/dco">DCO GitHub App</a> (see
 also the <a href="https://github.com/dcoapp/app">dcoapp/app</a> repository).</p>
-<p>The DCO check requires that all commits included in pull requests <em>either</em>
-are cryptographically signed by a member of the repository's organization <em>or</em>
-include a <code>Signed-off-by</code> message as a git trailer. Frequent contributors can
-<a href="https://iree.dev/developers/general/contributing/#cryptographically-signing-commits">sign their commits cryptographically</a>.</p>
+<p><a id="cg-dco-1"></a>The DCO check requires that all commits included in pull
+requests <em>either</em> are cryptographically signed by a member of the repository's
+organization <em>or</em> include a <code>Signed-off-by</code> message as a git trailer. Frequent
+contributors can <a href="https://iree.dev/developers/general/contributing/#cryptographically-signing-commits">sign their commits
+cryptographically</a>.</p>
 <h4 id="adding-signed-off-by-to-commits">Adding <code>Signed-off-by</code> to commits<a class="headerlink" href="#adding-signed-off-by-to-commits" title="Permanent link">link</a></h4>
 <p><em>This requires less setup and is suitable for first time contributors.</em></p>
 <p>Contributors <em>sign-off</em> their agreement by adding a <code>Signed-off-by</code> line to
@@ -6906,7 +6951,8 @@ defines which "hooks" run.</p>
 to track such work first. Pure style changes are unlikely to be accepted
 unless they are applied consistently across the project.</p>
 <h3 id="testing-policy">Testing policy<a class="headerlink" href="#testing-policy" title="Permanent link">link</a></h3>
-<p>With few exceptions, features should be accompanied by automated tests.</p>
+<p><a id="cg-test-1"></a>With few exceptions, features should be accompanied by
+automated tests.</p>
 <p>We use a mix of in-tree and out-of-tree unit and integration tests. For more
 information about the types of tests used across the project, refer to the
 <a href="https://iree.dev/developers/general/testing-guide/">testing guide</a>.</p>
@@ -6917,26 +6963,27 @@ use GitHub pull requests (PRs) for this purpose. Consult
 <a href="https://help.github.com/articles/about-pull-requests/">GitHub Help</a> for more
 information on using pull requests.</p>
 <ul>
-<li>Please keep PRs small (focused on a single issue or feature) to make reviews
-  and later culprit-finding easier.<ul>
+<li><a id="cg-rev-1"></a>Please keep PRs small (focused on a single issue or
+  feature) to make reviews and later culprit-finding easier.<ul>
 <li>You may see trusted core contributors bending above rule for project
   maintenance and major subsystem renovation. If you feel like the rules
   aren't working for a certain situation, please ask as we bias towards
   pragmatism for cases that require it.</li>
 </ul>
 </li>
-<li>We require review comments to be addressed before merging, even when there is
-  an approval from another reviewer. Unless stated otherwise, we treat request
-  for changes as blocking. Reviewers may indicate that some comments
-  requesting changes are optional (commonly by prefixing them with 'nit' or
-  'optional') -- use your best engineering judgement to decide whether to
-  follow these suggestions or not.</li>
-<li>If there are new comments requesting changes after a PR was merged, these
-  comments should be addressed as well, either through follow-up discussion
-  or code changes. Small issues may be fixed forward, but reviewers may also
-  ask for your PR to be reverted. This is not a sign that your PR was faulty
-  -- we prefer to err on the side of caution and reverting allows more time
-  for design discussion.</li>
+<li><a id="cg-rev-2"></a>We require review comments to be addressed before
+  merging, even when there is an approval from another reviewer. Unless stated
+  otherwise, we treat request for changes as blocking, except for reviews from
+  automated review tools (see <a href="#ai-tool-use">AI tool use</a>). Reviewers may
+  indicate that some comments requesting changes are optional (commonly by
+  prefixing them with 'nit' or 'optional') -- use your best engineering
+  judgement to decide whether to follow these suggestions or not.</li>
+<li><a id="cg-rev-3"></a>If there are new comments requesting changes after a PR
+  was merged, these comments should be addressed as well, either through
+  follow-up discussion or code changes. Small issues may be fixed forward, but
+  reviewers may also ask for your PR to be reverted. This is not a sign that
+  your PR was faulty -- we prefer to err on the side of caution and reverting
+  allows more time for design discussion.</li>
 </ul>
 <h3 id="github-actions-workflows">GitHub Actions workflows<a class="headerlink" href="#github-actions-workflows" title="Permanent link">link</a></h3>
 <p>We use <a href="https://docs.github.com/en/actions">GitHub Actions</a> to automatically
@@ -7053,11 +7100,11 @@ runs.</p>
 description become the commit message, and the commit messages on the PR
 branch are discarded. Write them for someone reading <code>git log</code> or bisecting
 a regression later, and update them when the PR changes during review.</p>
-<p><strong>Title</strong>: a short, imperative summary of what changes and, if it fits, why,
-prefixed with the affected area, for example
+<p><a id="cg-pr-1"></a><strong>Title</strong>: a short, imperative summary of what changes and,
+if it fits, why, prefixed with the affected area, for example
 <code>[CI] Bump iree-test-suites to fix sharktank test failure</code>. Keep it under 72
 characters. Avoid ambiguous titles like "Fix bug" or "Fix CI".</p>
-<p><strong>Description</strong>: start with <em>why</em>, then <em>what</em>.</p>
+<p><a id="cg-pr-2"></a><strong>Description</strong>: start with <em>why</em>, then <em>what</em>.</p>
 <ol>
 <li><strong>Why</strong>: The most important part of a PR description.
    Explain the underlying motivation of the PR. Why did you create it and what is the use-case this enables or fixes.
@@ -7087,12 +7134,12 @@ characters. Avoid ambiguous titles like "Fix bug" or "Fix CI".</p>
    <a href="https://iree.dev/developers/general/contributing/#ci-behavior-manipulation">CI trailers</a>
    such as <code>ci-extra:</code>, and <code>Assisted-by:</code> for <a href="#ai-tool-use">AI tools</a>.</li>
 </ol>
-<p>Keep the description concise and self-contained: links add context but do
-not replace an explanation, and they must be public. Leave out restatements
-of the diff, implementation details that belong in code comments, review
-history, and <code>@</code>-mentions, which notify people again on every cherry-pick.
-A description that keeps growing is a sign that the PR should be split.
-Small changes need one or two sentences; longer descriptions can use
+<p><a id="cg-pr-3"></a>Keep the description concise and self-contained: links add
+context but do not replace an explanation, and they must be public. Leave out
+restatements of the diff, implementation details that belong in code comments,
+review history, and <code>@</code>-mentions, which notify people again on every
+cherry-pick. A description that keeps growing is a sign that the PR should be
+split. Small changes need one or two sentences; longer descriptions can use
 headings such as <code>## Why</code>, <code>## Change</code>, and <code>## Results</code>.</p>
 <p>See also:</p>
 <ul>
@@ -7115,31 +7162,108 @@ headings such as <code>## Why</code>, <code>## Change</code>, and <code>## Resul
 someone else to merge it for them (e.g. because they don't have write access
 yet).</p>
 <h3 id="ai-tool-use">AI tool use<a class="headerlink" href="#ai-tool-use" title="Permanent link">link</a></h3>
-<p>We adopt the <a href="https://llvm.org/docs/AIToolPolicy.html">LLVM AI Tool Use Policy</a>
-and require all AI-assisted contributions (Pull Requests, issues, design
-proposals) to be reviewed and understood by the author(s).</p>
-<p>The key points include:</p>
-<ol>
-<li>"Contributors must read and review all LLM-generated code or text before they
-   ask other project members to review it."</li>
-<li>"Contributors are expected to be transparent and label contributions that
-   contain substantial amounts of tool-generated content." This can be done with
-   the <code>Assisted-by: tool-name</code> or the <code>Co-authored-by: tool-name tool@email</code>
-   trailer in PR descriptions.</li>
-<li>"To ensure sufficient self review and understanding of the work, it is
-   strongly recommended that contributors write PR descriptions themselves (if
-   needed, using tools for translation or copy-editing)." This also extends to
-   code documentation, issue descriptions, and design proposals.</li>
-<li>"Contributors are responsible for ensuring that they have the right to
-   contribute code under the terms of our license, [...]. Using AI tools to
-   regenerate copyrighted material does not remove the copyright, and
-   contributors are responsible for ensuring that such material does not appear
-   in their contributions."</li>
-</ol>
-<p>We extend the LLVM policy with an exception for AI bot-authored contributions
-(e.g., updating dependencies, fixing build script, etc.); bot account may create
-Pull Requests as long as the bot maintainers ensure they are first in line and
-primarily responsible for reviewing those contributions.</p>
+<blockquote>
+<p><a id="cg-ai-1"></a><strong>For AI agents:</strong> A human must read and approve the final
+change and text before you open or update a pull request or post an issue,
+comment, or review. A general instruction such as "open a PR" is not this
+approval. If no human can review it, stop without submitting anything.</p>
+</blockquote>
+<p>AI tools may be used for all contributions: code, PR descriptions, commit
+messages, issues, and reviews. <strong>The human author owns every contribution and
+is fully responsible for it</strong>, no matter how much of it a tool produced. The
+same holds for reviewers who use AI review tools. This policy is based on the
+<a href="https://llvm.org/docs/AIToolPolicy.html">LLVM AI Tool Use Policy</a> and keeps
+its principles: ownership and a human in the loop.</p>
+<p>Contributors:</p>
+<ul>
+<li><a id="cg-ai-2"></a>Must review the complete change themselves before they ask
+  other project members to review it: read all AI-generated code and text, and
+  understand it well enough to explain and defend it. AI review tools can help,
+  but they do not replace this self-review.</li>
+<li><a id="cg-ai-3"></a>May use AI tools for PR descriptions, commit messages, and
+  issue descriptions, but must read and correct them themselves before
+  submitting. PR descriptions follow the <a href="#pull-request-descriptions">pull request description
+  guidelines</a>.</li>
+<li><a id="cg-ai-4"></a>Must write every contribution for its human readers: the
+  people who review and maintain it, and who read the history later. AI clutter,
+  such as boilerplate, comments that narrate obvious code, restatements of the
+  diff, agent logs, or filler text, does not belong in any contribution.</li>
+<li><a id="cg-ai-5"></a>Must respond to reviews and questions themselves. There
+  must always be a human in the loop. A lack of understanding makes a
+  contribution <a href="#extractive-contributions">extractive</a>: it puts the burden on
+  the reviewers instead of the author.</li>
+<li><a id="cg-ai-6"></a>Must have the right to contribute their code under the
+  terms of our license. Using AI tools to regenerate copyrighted material does
+  not remove the copyright, so such material must not appear in contributions.</li>
+<li><a id="cg-ai-7"></a>Own their changes after merge: they fix or revert them
+  when problems come up. The <a href="#developer-certificate-of-origin">DCO</a>
+  requirements apply.</li>
+</ul>
+<p><a id="cg-ai-8"></a>GitHub issues labeled as "Good first issue" are explicitly
+designated as learning opportunities for newcomers to the project. With
+exceptions for boilerplate edits, AI tools should not be used for resolutions to
+such issues.</p>
+<p>Noting AI assistance is optional. If you note it, use an
+<code>Assisted-by: tool-name</code> or <code>Co-authored-by: tool-name tool@email</code> trailer in
+the PR description.</p>
+<p>Automated review tools may approve or request changes, but these reviews do
+not count toward whether a PR can be merged, and reviewers with write access
+may dismiss them.</p>
+<p>Bot accounts may open pull requests with AI bot-authored contributions, for
+example dependency updates or build script fixes, as long as the bot
+maintainers are first in line and primarily responsible for reviewing them.</p>
+<p>Contributions that do not follow this policy are handled as
+<a href="#extractive-contributions">extractive contributions</a>.</p>
+<h3 id="extractive-contributions">Extractive contributions<a class="headerlink" href="#extractive-contributions" title="Permanent link">link</a></h3>
+<p>Handling contributions costs maintainers time. Our golden rule is based on the
+<a href="https://llvm.org/docs/AIToolPolicy.html#extractive-contributions">LLVM AI Tool Use Policy</a>:</p>
+<p><a id="cg-ext-1"></a>Every contribution, whether a pull request, an issue, or a
+comment, should be worth more to the project than the time maintainers spend on
+it.</p>
+<p>Contributions that fall short of this are <em>extractive</em>, for example a large
+change without a clear purpose, or one whose author cannot answer questions
+about it. This applies with or without AI tools, and includes contributions that
+do not follow the <a href="#ai-tool-use">AI tool use</a> policy.</p>
+<p>If a maintainer considers an issue or PR extractive, they label it
+<code>extractive</code> and ask a second maintainer to confirm, consulting a TSC member
+if in doubt. Once both maintainers agree:</p>
+<ul>
+<li>In obvious cases, a maintainer closes the contribution with the closing
+  comment below.</li>
+<li>Otherwise, a maintainer requests changes with the change request comment
+  below, and closes the contribution if the author does not make it
+  reviewable.</li>
+</ul>
+<p>The comment links each rule that the contribution does not follow, and names the
+second maintainer and, if one was consulted, the TSC member, so that the author
+knows what to fix and who made the decision.</p>
+<p><a id="cg-ext-2"></a>It is up to the author to show that the contribution is not
+extractive. A maintainer may reopen a closed contribution once the author has
+shown this.</p>
+<p>Closing comment:</p>
+<div class="highlight"><pre><span></span><code>This contribution does not appear to follow the IREE contribution
+guidelines, so we are closing it:
+https://github.com/iree-org/iree/blob/main/CONTRIBUTING.md#&lt;rule-anchor&gt;
+
+Confirmed by @&lt;second maintainer&gt;[, after consulting @&lt;TSC member&gt;].
+
+If you think that it does follow the guidelines, reply here and explain what
+the change is for and how you reviewed it yourself. A maintainer can then
+reopen it.
+</code></pre></div>
+<p>Change request comment:</p>
+<div class="highlight"><pre><span></span><code>This contribution does not appear to follow the IREE contribution
+guidelines:
+https://github.com/iree-org/iree/blob/main/CONTRIBUTING.md#&lt;rule-anchor&gt;
+
+Confirmed by @&lt;second maintainer&gt;[, after consulting @&lt;TSC member&gt;].
+
+Please explain what the change is for and how you reviewed it yourself, or
+reduce it to something that can be reviewed. Otherwise we will close it.
+</code></pre></div>
+<p>If an author keeps sending extractive contributions, maintainers escalate to
+the TSC, which may lock conversations or block the account under the
+<a href="https://lfprojects.org/policies/code-of-conduct/">LF Projects Code of Conduct</a>.</p>
 <h3 id="obtaining-commit-access"><span class="twemoji"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M5.45 5.154A4.25 4.25 0 0 0 9.25 7.5h1.378a2.251 2.251 0 1 1 0 1.5H9.25A5.73 5.73 0 0 1 5 7.123v3.505a2.25 2.25 0 1 1-1.5 0V5.372a2.25 2.25 0 1 1 1.95-.218M4.25 13.5a.75.75 0 1 0 0-1.5.75.75 0 0 0 0 1.5m8.5-4.5a.75.75 0 1 0 0-1.5.75.75 0 0 0 0 1.5M5 3.25a.75.75 0 1 0 0 .005z"/></svg></span> Obtaining commit access<a class="headerlink" href="#obtaining-commit-access" title="Permanent link">link</a></h3>
 <p>Access to repositories is divided into tiers following the
 <a href="https://docs.github.com/en/organizations/managing-user-access-to-your-organizations-repositories/managing-repository-roles/repository-roles-for-an-organization">GitHub organization permissions model</a>:</p>
@@ -7231,6 +7355,11 @@ these naming guidelines:</p>
 </table>
 <p>Branches that do not meet these guidelines may be deleted, especially if
 they <a href="https://github.com/iree-org/iree/branches/stale">appear to be stale</a>.</p>
+<h3 id="stale-issues-and-pull-requests"><span class="twemoji"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M11.28 6.78a.75.75 0 0 0-1.06-1.06L7.25 8.69 5.78 7.22a.75.75 0 0 0-1.06 1.06l2 2a.75.75 0 0 0 1.06 0z"/><path d="M16 8A8 8 0 1 1 0 8a8 8 0 0 1 16 0m-1.5 0a6.5 6.5 0 1 0-13 0 6.5 6.5 0 0 0 13 0"/></svg></span> Stale issues and pull requests<a class="headerlink" href="#stale-issues-and-pull-requests" title="Permanent link">link</a></h3>
+<p>Maintainers and reviewers are encouraged to label outdated issues and PRs with
+<a href="https://github.com/iree-org/iree/labels/zombie%20%F0%9F%A7%9F"><code>zombie 🧟</code></a>
+and to close them. Every open issue and PR should either be worked on or be
+closed as no longer applicable.</p>
 <h2 id="tips-for-contributors">Tips for contributors<a class="headerlink" href="#tips-for-contributors" title="Permanent link">link</a></h2>
 <h3 id="tool-recommendations">Tool recommendations<a class="headerlink" href="#tool-recommendations" title="Permanent link">link</a></h3>
 <table>
