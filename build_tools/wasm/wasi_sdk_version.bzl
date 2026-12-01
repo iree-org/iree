@@ -16,6 +16,7 @@ with regex to extract the values; keep the format machine-friendly:
 # Includes: clang 21.1.4, lld, wasi-libc (musl), libc++, compiler-rt.
 WASI_SDK_VERSION = "30.0"
 WASI_SDK_TAG = "wasi-sdk-30"
+WASI_SDK_LINUX_X86_64_ASSET_ID = "349659806"
 
 # URL template: replace {version}, {arch}, {os}.
 WASI_SDK_URL_TEMPLATE = "https://github.com/WebAssembly/wasi-sdk/releases/download/{tag}/wasi-sdk-{version}-{arch}-{os}.tar.gz"

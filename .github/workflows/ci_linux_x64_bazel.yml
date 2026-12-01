@@ -33,13 +33,20 @@ jobs:
           submodules: true
       - name: Install Python requirements
         run: python3 -m pip install -r ./runtime/bindings/python/iree/runtime/build_requirements.txt
+      - name: Install Bazelisk
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: ./build_tools/bazel/install_bazelisk.sh 1.30.0
+      - name: Download WASI SDK
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 build_tools/wasm/download_ci_wasi_sdk.py "${RUNNER_TEMP}/wasi-dist"
       - name: Build and test with Bazel
         env:
           IREE_CUDA_DEPS_DIR: /usr/local/iree_cuda_deps
         run: |
-          ./build_tools/bazel/install_bazelisk.sh 1.30.0
           cp ./build_tools/scripts/fetch_cuda_deps.sh /usr/local/bin
           /usr/local/bin/fetch_cuda_deps.sh ${IREE_CUDA_DEPS_DIR}
-          ./build_tools/bazel/build_test_all.sh
+          ./build_tools/bazel/build_test_all.sh --distdir="${RUNNER_TEMP}/wasi-dist"
 
       # Alerting on failure is the responsibility of the calling job.

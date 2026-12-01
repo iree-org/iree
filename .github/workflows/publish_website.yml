@@ -79,6 +79,8 @@ jobs:
       #   https://github.com/llvm/torch-mlir (see below)
       #   https://github.com/llvm/torch-mlir-release
       - name: Generating release index
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           ./build_tools/python_deploy/generate_release_index.py \
             --repos="iree-org/iree,iree-org/iree-turbine" \
