@@ -16,6 +16,7 @@ See bazel_to_cmake.py for usage.
 import itertools
 import re
 import os
+import pathlib
 
 import bazel_to_cmake_targets
 
@@ -817,7 +818,28 @@ class BuildFileFunctions(object):
         """Direct handler for iree_wasm_cc_test (loaded from .bzl)."""
         self.wasm_cc_test(**kwargs)
 
-    def enforce_glob(self, files, **kwargs):
+    def enforce_glob(self, files, include, exclude=None, **kwargs):
+        # Mirrors build_tools/bazel/enforce_glob.bzl so a stale list fails here.
+        build_dir = pathlib.Path(self._build_dir)
+        matched = set()
+        for pattern in include:
+            matched.update(
+                p.relative_to(build_dir).as_posix()
+                for p in build_dir.glob(pattern)
+                if p.is_file()
+            )
+        for pattern in exclude or []:
+            matched.difference_update(
+                p.relative_to(build_dir).as_posix() for p in build_dir.glob(pattern)
+            )
+        matched.discard("CMakeLists.txt")
+        missing = sorted(matched - set(files))
+        extra = sorted(set(files) - matched)
+        if missing or extra:
+            raise ValueError(
+                f"enforce_glob list does not match {include}."
+                f" Missing {missing}. Extra {extra}."
+            )
         return files
 
     def glob(self, include, exclude=None, exclude_directories=1):
