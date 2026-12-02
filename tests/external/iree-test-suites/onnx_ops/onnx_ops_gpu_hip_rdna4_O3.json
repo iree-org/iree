@@ -278,6 +278,8 @@
     "onnx/node/generated/test_lstm_with_peepholes",
     "onnx/node/generated/test_qlinearmatmul_2D_int8_float16",
     "onnx/node/generated/test_qlinearmatmul_2D_int8_float32",
+    "onnx/node/generated/test_qlinearmatmul_2D_uint8_float16",
+    "onnx/node/generated/test_qlinearmatmul_2D_uint8_float32",
     "onnx/node/generated/test_qlinearmatmul_3D_int8_float16",
     "onnx/node/generated/test_qlinearmatmul_3D_int8_float32",
     "onnx/node/generated/test_qlinearmatmul_3D_uint8_float16",
