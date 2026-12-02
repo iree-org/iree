@@ -97,6 +97,12 @@ jobs:
           sudo apt install -y ninja-build
           echo "CC=clang" >> $GITHUB_ENV
           echo "CXX=clang++" >> $GITHUB_ENV
+      - name: (Windows) Install ccache
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash ./build_tools/scripts/install_windows_ccache.sh
       - name: (Windows) Configure MSVC
         if: contains(matrix.name, 'windows')
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
@@ -113,6 +119,8 @@ jobs:
       - name: ccache
         uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168 # v1.2.26
         with:
+          install: ${{ runner.os == 'Windows' && 'no' || 'detect' }}
+          verbose: ${{ runner.os == 'Windows' && '1' || '0' }}
           key: ${{ github.job }}-${{ matrix.name }}
           save: ${{ needs.setup.outputs.write-caches == 1 }}
       - name: CMake - configure
@@ -121,6 +129,7 @@ jobs:
             -G Ninja \
             -B ${BUILD_DIR} \
             -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            ${{ runner.os == 'Windows' && '-DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded' || '' }} \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DIREE_BUILD_COMPILER=OFF \
@@ -201,9 +210,16 @@ jobs:
         with:
           key: ${{ github.job }}
           save: ${{ needs.setup.outputs.write-caches == 1 }}
+      - name: Download WASI SDK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 build_tools/wasm/download_ci_wasi_sdk.py "${RUNNER_TEMP}/wasi-dist"
       - name: CMake - configure
         run: |
+          mkdir -p "${RUNNER_TEMP}/wasi-sdk"
+          tar -xf "${RUNNER_TEMP}"/wasi-dist/*.tar.gz -C "${RUNNER_TEMP}/wasi-sdk" --strip-components=1
           cmake \
+            -DIREE_WASI_SDK_ROOT="${RUNNER_TEMP}/wasi-sdk" \
             -G Ninja \
             -B ${BUILD_DIR} \
             -DCMAKE_TOOLCHAIN_FILE=build_tools/cmake/wasm32.cmake \
@@ -249,6 +265,12 @@ jobs:
           sudo apt install -y ninja-build
           echo "CC=clang" >> $GITHUB_ENV
           echo "CXX=clang++" >> $GITHUB_ENV
+      - name: (Windows) Install ccache
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash ./build_tools/scripts/install_windows_ccache.sh
       - name: (Windows) Configure MSVC
         if: contains(matrix.runs-on, 'windows')
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
@@ -268,6 +290,8 @@ jobs:
       - name: ccache
         uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168 # v1.2.26
         with:
+          install: ${{ runner.os == 'Windows' && 'no' || 'detect' }}
+          verbose: ${{ runner.os == 'Windows' && '1' || '0' }}
           key: ${{ github.job }}-${{ matrix.runs-on}}-${{ matrix.provider }}
           save: ${{ needs.setup.outputs.write-caches == 1 }}
       - name: CMake - configure
@@ -276,6 +300,7 @@ jobs:
             -G Ninja \
             -B ${BUILD_DIR} \
             -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            ${{ runner.os == 'Windows' && '-DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded' || '' }} \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DIREE_BUILD_COMPILER=OFF \

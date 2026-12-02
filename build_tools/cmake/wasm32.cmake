@@ -67,6 +67,7 @@ endif()
 # Users can provide IREE_WASI_SDK_ROOT to skip the download.
 # Otherwise we download wasi-sdk into the build directory.
 if(NOT "${IREE_WASI_SDK_ROOT}" STREQUAL "")
+  list(APPEND CMAKE_TRY_COMPILE_PLATFORM_VARIABLES IREE_WASI_SDK_ROOT)
   set(_WASI_SDK_ROOT "${IREE_WASI_SDK_ROOT}")
 else()
   # Download wasi-sdk into the build tree (idempotent via stamp file).

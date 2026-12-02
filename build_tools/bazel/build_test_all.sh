@@ -9,6 +9,7 @@
 # Build IREE's core workspace with Bazel and runs tests.
 # Designed for CI, but can be run manually.
 #
+# Additional arguments are passed to both bazel cquery and bazel test.
 # Looks at environment variables and uses CI-friendly defaults for unset vars.
 #
 # GPU / hardware-dependent tests can be enabled by setting any of these to 0:
@@ -166,6 +167,7 @@ declare -a BAZEL_STARTUP_CMD=(
 declare -a BAZEL_TEST_CMD=(
   "${BAZEL_STARTUP_CMD[@]}"
   test
+  "$@"
 )
 
 if [[ ! -z "${SANDBOX_BASE}" ]]; then
@@ -192,7 +194,7 @@ BAZEL_TEST_CMD+=(
 )
 
 CQUERY_STARLARK='str(target.label) if "IncompatiblePlatformProvider" not in providers(target) else ""'
-"${BAZEL_STARTUP_CMD[@]}" cquery //... \
+"${BAZEL_STARTUP_CMD[@]}" cquery "$@" //... \
     --output=starlark --starlark:expr="${CQUERY_STARLARK}" 2>/dev/null | \
   grep -v '^$' | \
   xargs --max-args 1000000 --max-chars 1000000 --exit \

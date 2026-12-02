@@ -112,11 +112,11 @@ jobs:
     env:
       PACKAGE_DOWNLOAD_DIR: ${{ github.workspace }}/.packages
       VENV_DIR: ${{ github.workspace }}/.venv
-      GH_TOKEN: ${{ github.token }}
       RISCV_TOOLCHAIN_ROOT: ${{ github.workspace }}/riscv/xpack-gcc
       # xPack riscv-none-elf gcc: newlib is built -mcmodel=medany and ships
       # semihost.specs, as samples/baremetal_riscv64 requires.
       XPACK_GCC_VERSION: "15.2.0-1"
+      XPACK_GCC_ASSET_ID: "307838096"
       XPACK_GCC_SHA256: "aaaa8060c914851a3e5ee1ba82cc3d6f80972f90638a05c6e823a37557a33758"
     steps:
       # General setup.
@@ -158,10 +158,12 @@ jobs:
           key: riscv-baremetal-toolchain-xpack-${{ env.XPACK_GCC_VERSION }}-${{ runner.arch }}
       - name: Bootstrap toolchain
         if: ${{ steps.restore-toolchain.outputs.cache-hit != 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           TARBALL="xpack-riscv-none-elf-gcc-${XPACK_GCC_VERSION}-linux-x64.tar.gz"
-          wget -q "https://github.com/xpack-dev-tools/riscv-none-elf-gcc-xpack/releases/download/v${XPACK_GCC_VERSION}/${TARBALL}"
-          echo "${XPACK_GCC_SHA256}  ${TARBALL}" | sha256sum -c -
+          bash build_tools/scripts/download_github_release.sh xpack-dev-tools/riscv-none-elf-gcc-xpack \
+            "${XPACK_GCC_ASSET_ID}" "${XPACK_GCC_SHA256}" "${TARBALL}"
           mkdir -p "${RISCV_TOOLCHAIN_ROOT}"
           tar -xzf "${TARBALL}" -C "${RISCV_TOOLCHAIN_ROOT}" --no-same-owner --strip-components=1
           rm "${TARBALL}"

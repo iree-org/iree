@@ -17,6 +17,10 @@ with regex to extract the values; keep the format machine-friendly:
 WASI_SDK_VERSION = "30.0"
 WASI_SDK_TAG = "wasi-sdk-30"
 
+# List asset names and IDs with:
+# gh api repos/WebAssembly/wasi-sdk/releases/tags/<tag> --jq '.assets[] | [.name, .id] | @tsv'
+WASI_SDK_LINUX_X86_64_ASSET_ID = "349659806"
+
 # URL template: replace {version}, {arch}, {os}.
 WASI_SDK_URL_TEMPLATE = "https://github.com/WebAssembly/wasi-sdk/releases/download/{tag}/wasi-sdk-{version}-{arch}-{os}.tar.gz"
 
