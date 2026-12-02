@@ -87,9 +87,11 @@ use_repo(
     "com_google_googletest",
     "dawn",
     "dlmalloc",
+    "hexagon_sdk",
     "hip_api_headers",
     "hsa_runtime_headers",
     "iree_amdgpu_device_toolchain",
+    "iree_android_ndk",
     "iree_cuda",
     "iree_external_hal_drivers",
     "llvm-raw",
@@ -104,6 +106,14 @@ use_repo(
     "vulkan_headers",
     "wasi_sdk",
     "webgpu_headers",
+)
+
+# Experimental Qualcomm Hexagon DSP HAL driver. Only built and registered with
+# --config=hexagon, see experimental/runtime/src/iree/hal/drivers/hexagon.
+iree_ext.external_hal_driver(
+    enabled_by = "//experimental/runtime/src/iree/hal/drivers/hexagon/registration:enabled",
+    register_fn = "iree_hal_hexagon_driver_module_register",
+    target = "//experimental/runtime/src/iree/hal/drivers/hexagon/registration",
 )
 
 # The LLVM overlay imports @llvm-raw from its own llvm_repos_extension, which
@@ -137,3 +147,7 @@ torch_mlir_configure(
     name = "torch-mlir",
     src_workspace = "@torch-mlir-raw//:CMakeLists.txt",
 )
+
+# Android aarch64 cross-compilation toolchain using the Android NDK. Only
+# selected when building for the android_arm64 platform (--config=android_arm64).
+register_toolchains("//build_tools/bazel/android:aarch64_android_toolchain")
