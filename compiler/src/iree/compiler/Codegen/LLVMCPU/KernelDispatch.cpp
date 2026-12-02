@@ -1571,6 +1571,10 @@ getMatmulVectorSizes(mlir::FunctionOpInterface entryPointFn,
       }
       tileSizes[i] = std::min(tileSize, dimSize);
     }
+  } else if (numLoops == 2 && staticShape[0] > 0 && !scalableTileFlags[0]) {
+    // Matrix-vector contractions have a single parallel dimension. Avoid
+    // masking every tile when that dimension is smaller than the vector tile.
+    tileSizes[0] = std::min(tileSizes[0], staticShape[0]);
   }
 
   LDBG() << "Matmul vector sizes: " << tileSizes;

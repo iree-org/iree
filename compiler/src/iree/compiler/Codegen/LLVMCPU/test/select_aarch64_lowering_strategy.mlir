@@ -18,6 +18,20 @@ func.func @matmul_tensors_default(%7: tensor<?x?xf32>, %8: tensor<?x?xf32>, %9: 
 
 // -----
 
+#executable_target_embedded_elf_arm_64_ = #hal.executable.target<"llvm-cpu", "embedded-elf-arm_64", {data_layout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-f80:128-n8:16:32:64-S128", native_vector_size = 16 : index, target_triple = "aarch64-none-elf"}>
+func.func @vecmat_dynamic_reduction(%lhs: tensor<?xf64>, %rhs: tensor<?x8xf64>, %init: tensor<8xf64>) -> tensor<8xf64> attributes {hal.executable.target = #executable_target_embedded_elf_arm_64_} {
+  %result = linalg.vecmat ins(%lhs, %rhs : tensor<?xf64>, tensor<?x8xf64>) outs(%init : tensor<8xf64>) -> tensor<8xf64>
+  return %result : tensor<8xf64>
+}
+//   CHECK-DAG: #[[CONFIG:.+]] = #iree_cpu.lowering_config<cache_parallel = [8, 0], distribution = [8, 0], vector_common_parallel = [8, 0], vector_reduction = [0, 1]>
+//   CHECK-DAG: #[[TRANSLATION:.+]] = #iree_codegen.translation_info<pipeline = #iree_cpu.pipeline<DoubleTilingExpert>, {{\{}}enable_loop_peeling}>
+//       CHECK: func.func @vecmat_dynamic_reduction(
+//  CHECK-SAME:     translation_info = #[[TRANSLATION]]
+//       CHECK: linalg.vecmat
+//  CHECK-SAME:     lowering_config = #[[CONFIG]]
+
+// -----
+
 // Check tile sizes depend on output element type - altering output element type changes tile sizes.
 #executable_target_embedded_elf_arm_64_ = #hal.executable.target<"llvm-cpu", "embedded-elf-arm_64", {data_layout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-f80:128-n8:16:32:64-S128", native_vector_size = 16 : index, target_triple = "aarch64-none-elf"}>
 func.func @matmul_tensors_default_f16(%7: tensor<?x?xf16>, %8: tensor<?x?xf16>, %9: tensor<?x?xf16>) -> tensor<?x?xf16> attributes {hal.executable.target = #executable_target_embedded_elf_arm_64_} {
