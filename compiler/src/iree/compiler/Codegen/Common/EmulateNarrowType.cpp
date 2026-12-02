@@ -137,11 +137,87 @@ struct ConvertHalInterfaceBindingSubspan final
   }
 };
 
+// Preserve the selected byte and the returned old value when an existing
+// bitwise atomic is packed into a word. For example, an i8 AND at index 3
+// applies (mask << 24) | 0x00ffffff to word 0, leaving its other bytes intact.
+//   %old = memref.atomic_rmw andi %mask, %bytes[%c3] : (...) -> i8
+// becomes
+//   %oldWord = memref.atomic_rmw andi %wordMask, %words[%c0] : (...) -> i32
+//   %shifted = arith.shrui %oldWord, %c24 : i32
+//   %old = arith.trunci %shifted : i32 to i8
+struct ConvertNarrowBitwiseAtomic final
+    : OpConversionPattern<memref::AtomicRMWOp> {
+  using Base::Base;
+
+  LogicalResult
+  matchAndRewrite(memref::AtomicRMWOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    MemRefType sourceType = op.getMemRefType();
+    auto convertedType =
+        getTypeConverter()->convertType<MemRefType>(sourceType);
+    if (!convertedType || !convertedType.getElementType().isInteger(32) ||
+        !sourceType.getElementType().isSignlessInteger()) {
+      return rewriter.notifyMatchFailure(
+          op, "expected narrow integer word storage");
+    }
+    int sourceWidthInBits = sourceType.getElementTypeBitWidth();
+    if (sourceWidthInBits >= 32 || 32 % sourceWidthInBits != 0 ||
+        (op.getKind() != arith::AtomicRMWKind::andi &&
+         op.getKind() != arith::AtomicRMWKind::ori)) {
+      return rewriter.notifyMatchFailure(op,
+                                         "expected a narrow bitwise atomic");
+    }
+    SmallVector<int64_t> strides;
+    int64_t offset;
+    if (sourceType.getRank() != 1 ||
+        failed(sourceType.getStridesAndOffset(strides, offset)) ||
+        strides.front() != 1 || offset != 0) {
+      return rewriter.notifyMatchFailure(
+          op, "requires folded atomic buffer aliases");
+    }
+
+    Location loc = op.getLoc();
+    Type wordType = rewriter.getI32Type();
+    Value elementsPerWord =
+        arith::ConstantIndexOp::create(rewriter, loc, 32 / sourceWidthInBits);
+    Value index = adaptor.getIndices().front();
+    Value wordIndex =
+        arith::DivUIOp::create(rewriter, loc, index, elementsPerWord);
+    Value elementOffset =
+        arith::RemUIOp::create(rewriter, loc, index, elementsPerWord);
+    Value bitOffset =
+        arith::IndexCastUIOp::create(rewriter, loc, wordType, elementOffset);
+    Value width =
+        arith::ConstantIntOp::create(rewriter, loc, sourceWidthInBits, 32);
+    bitOffset = arith::MulIOp::create(rewriter, loc, bitOffset, width);
+    Value operand =
+        arith::ExtUIOp::create(rewriter, loc, wordType, adaptor.getValue());
+    operand = arith::ShLIOp::create(rewriter, loc, operand, bitOffset);
+    if (op.getKind() == arith::AtomicRMWKind::andi) {
+      Value elementMask = arith::ConstantIntOp::create(
+          rewriter, loc, (int64_t{1} << sourceWidthInBits) - 1, 32);
+      Value shiftedMask =
+          arith::ShLIOp::create(rewriter, loc, elementMask, bitOffset);
+      Value allOnes = arith::ConstantIntOp::create(rewriter, loc, -1, 32);
+      Value outsideMask =
+          arith::XOrIOp::create(rewriter, loc, shiftedMask, allOnes);
+      operand = arith::OrIOp::create(rewriter, loc, operand, outsideMask);
+    }
+    Value oldWord =
+        memref::AtomicRMWOp::create(rewriter, loc, op.getKind(), operand,
+                                    adaptor.getMemref(), ValueRange{wordIndex});
+    Value oldElement =
+        arith::ShRUIOp::create(rewriter, loc, oldWord, bitOffset);
+    rewriter.replaceOpWithNewOp<arith::TruncIOp>(op, op.getType(), oldElement);
+    return success();
+  }
+};
+
 static void populateIreeNarrowTypeEmulationPatterns(
     arith::NarrowTypeEmulationConverter &converter,
     RewritePatternSet &patterns) {
-  patterns.add<ConvertHalInterfaceBindingSubspan>(converter,
-                                                  patterns.getContext());
+  patterns.add<ConvertHalInterfaceBindingSubspan, ConvertNarrowBitwiseAtomic>(
+      converter, patterns.getContext());
   patterns.add<ConvertDynamicNarrowAllocation<memref::AllocOp>,
                ConvertDynamicNarrowAllocation<memref::AllocaOp>>(
       converter, patterns.getContext());

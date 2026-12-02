@@ -10,6 +10,7 @@
 #include "iree/compiler/Codegen/SPIRV/Utils.h"
 #include "iree/compiler/Codegen/Utils/GPUUtils.h"
 #include "llvm/ADT/STLExtras.h"
+#include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/Pass/PassManager.h"
 
@@ -62,6 +63,18 @@ static bool has16BitStorage(Operation *function) {
       .wasInterrupted();
 }
 
+// Byte-sized atomics produced by sub-byte emulation need word storage even
+// when byte loads, stores and arithmetic are native.
+static bool hasNarrowAtomicUpdates(Operation *function) {
+  return function
+      ->walk([](memref::AtomicRMWOp op) {
+        auto integer = dyn_cast<IntegerType>(op.getType());
+        return integer && integer.getWidth() < 32 ? WalkResult::interrupt()
+                                                  : WalkResult::advance();
+      })
+      .wasInterrupted();
+}
+
 // The common arithmetic pass preserves each f16 rounding boundary with exact
 // software conversions. Retyping those values as integer storage afterwards
 // also preserves bitcasts, including NaN payloads, without half-pack
@@ -103,9 +116,7 @@ struct SPIRVEmulateF16StoragePass final
 
   // Returns whether `function`, which holds no f16 values, still needs its
   // 16-bit storage emulated in 32-bit words: it uses 16-bit storage and the
-  // target lacks native 16-bit storage or 16-bit integer arithmetic. Byte
-  // storage alone needs no emulation; its subbyte atomic updates are widened
-  // by SPIR-V conversion, not by narrow-type emulation again.
+  // target lacks native 16-bit storage or 16-bit integer arithmetic.
   static bool needsWordStorageEmulation(IREE::GPU::TargetAttr target,
                                         FunctionOpInterface function) {
     bool nativeStorage =
@@ -123,11 +134,16 @@ struct SPIRVEmulateF16StoragePass final
     if (!target) {
       return;
     }
-    if (supportsNativeSPIRVF16(target)) {
+    bool nativeHalf = supportsNativeSPIRVF16(target);
+    bool needsWordAtomics = hasNarrowAtomicUpdates(function);
+    if (nativeHalf && !needsWordAtomics) {
       return;
     }
-    bool emulateHalf = hasHalfValues(function);
-    if (!emulateHalf && !needsWordStorageEmulation(target, function)) {
+    bool emulateHalf = !nativeHalf && hasHalfValues(function);
+    // Narrow atomic updates need word storage even when byte loads, stores and
+    // arithmetic are native.
+    if (!emulateHalf && !needsWordAtomics &&
+        !needsWordStorageEmulation(target, function)) {
       return;
     }
     OpPassManager pipeline = buildHalfEmulationPipeline(

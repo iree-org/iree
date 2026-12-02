@@ -173,12 +173,20 @@ static iree_status_t iree_hal_command_buffer_validate_buffer_requirements(
     iree_hal_command_buffer_validation_state_t* validation_state,
     iree_hal_buffer_ref_t buffer_ref,
     iree_hal_buffer_binding_requirements_t requirements) {
+  // A whole-buffer reference ends wherever its buffer or slot ends.
+  const bool is_whole_buffer = buffer_ref.length == IREE_HAL_WHOLE_BUFFER;
+  if (is_whole_buffer) {
+    requirements.max_byte_offset = buffer_ref.offset;
+  }
+
   // If the buffer is directly specified we can validate it inline.
   if (buffer_ref.buffer) {
     iree_hal_buffer_binding_t binding = {
         .buffer = buffer_ref.buffer,
         .offset = 0,
-        .length = buffer_ref.offset + buffer_ref.length,
+        .length = is_whole_buffer
+                      ? iree_hal_buffer_byte_length(buffer_ref.buffer)
+                      : buffer_ref.offset + buffer_ref.length,
     };
     return iree_hal_command_buffer_validate_binding_requirements(
         command_buffer, validation_state, binding, requirements);

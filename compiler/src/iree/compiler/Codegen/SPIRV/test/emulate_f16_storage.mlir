@@ -177,3 +177,20 @@ func.func @half_storage_native_without_int16(%i: index, %j: index) attributes {h
 // CHECK: arith.addf {{.+}} : f16
 // CHECK: math.copysign {{.+}} : f16
 // CHECK: memref.store {{.+}} : memref<3x5xf16,
+
+// -----
+
+// Byte atomics produced by packed writes need words even with native byte storage.
+#target = #hal.executable.target<"vulkan-spirv", "vulkan-spirv-fb", {iree_codegen.target_info = #iree_gpu.target<arch = "", features = "spirv:v1.3,cap:Shader", wgp = <compute = fp32|fp16|int32|int16|int8, storage = b32|b16|b8, subgroup = none, subgroup_size_choices = [32], max_workgroup_sizes = [128, 128, 64], max_thread_count_per_workgroup = 128, max_workgroup_memory_bytes = 16384, max_workgroup_counts = [65535, 65535, 65535]>>}>
+#layout = #hal.pipeline.layout<bindings = [#hal.pipeline.binding<storage_buffer>]>
+func.func @packed_storage_native_half(%i: index, %value: i8, %half: f16) -> f16 attributes {hal.executable.target = #target} {
+  %out = hal.interface.binding.subspan layout(#layout) binding(0) : memref<3xi8, #spirv.storage_class<StorageBuffer>>
+  %old = memref.atomic_rmw ori %value, %out[%i] : (i8, memref<3xi8, #spirv.storage_class<StorageBuffer>>) -> i8
+  %result = arith.addf %half, %half : f16
+  return %result : f16
+}
+// CHECK-LABEL: func.func @packed_storage_native_half(
+// CHECK: hal.interface.binding.subspan {{.+}} : memref<1xi32,
+// CHECK: memref.atomic_rmw ori {{.+}} : (i32, memref<1xi32,
+// CHECK: arith.addf {{.+}} : f16
+// CHECK: return {{.+}} : f16

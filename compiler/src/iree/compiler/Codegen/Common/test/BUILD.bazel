@@ -52,6 +52,7 @@ iree_lit_test_suite(
             "decompose_softmax.mlir",
             "eliminate_empty_tensors.mlir",
             "emulate_16bit_float_arithmetic.mlir",
+            "emulate_narrow_bitwise_atomics.mlir",
             "emulate_narrow_copysign_invalid.mlir",
             "emulate_narrow_dynamic_allocation.mlir",
             "emulate_narrow_fma_invalid.mlir",

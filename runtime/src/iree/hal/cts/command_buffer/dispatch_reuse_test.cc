@@ -383,6 +383,57 @@ TEST_P(DispatchReuseTest, MixedDirectAndIndirectBindings) {
   EXPECT_THAT(data, ::testing::ElementsAre(-9.0f, 2.5f, 2.5f, -9.0f));
 }
 
+// An indirect binding with a whole-buffer length takes the rest of the slot
+// bound at submission.
+TEST_P(DispatchReuseTest, IndirectWholeBufferBinding) {
+  static constexpr iree_device_size_t kElementCount = 4;
+  static constexpr iree_device_size_t kByteLength =
+      kElementCount * sizeof(float);
+
+  Ref<iree_hal_buffer_t> input;
+  IREE_ASSERT_OK(
+      CreateFilledDeviceBuffer<float>(kByteLength, -2.5f, input.out()));
+
+  Ref<iree_hal_buffer_t> output;
+  IREE_ASSERT_OK(
+      CreateFilledDeviceBuffer<float>(kByteLength, -9.0f, output.out()));
+
+  Ref<iree_hal_command_buffer_t> command_buffer;
+  IREE_ASSERT_OK(iree_hal_command_buffer_create(
+      device_, IREE_HAL_COMMAND_BUFFER_MODE_DEFAULT,
+      IREE_HAL_COMMAND_CATEGORY_DISPATCH, IREE_HAL_QUEUE_AFFINITY_ANY,
+      /*binding_capacity=*/1, command_buffer.out()));
+  IREE_ASSERT_OK(iree_hal_command_buffer_begin(command_buffer));
+
+  iree_hal_buffer_ref_t binding_refs[2] = {
+      {/*binding=*/0, /*buffer_slot=*/0, input,
+       /*offset=*/1 * sizeof(float), /*length=*/2 * sizeof(float)},
+      {/*binding=*/1, /*buffer_slot=*/0, /*buffer=*/nullptr,
+       /*offset=*/0, /*length=*/IREE_HAL_WHOLE_BUFFER},
+  };
+  iree_hal_buffer_ref_list_t bindings = {
+      /*.count=*/IREE_ARRAYSIZE(binding_refs),
+      /*.values=*/binding_refs,
+  };
+  IREE_ASSERT_OK(iree_hal_command_buffer_dispatch(
+      command_buffer, absf_executable_,
+      iree_hal_executable_function_from_index(0),
+      iree_hal_make_static_dispatch_config(1, 1, 1),
+      iree_const_byte_span_empty(), bindings, IREE_HAL_DISPATCH_FLAG_NONE));
+  IREE_ASSERT_OK(iree_hal_command_buffer_end(command_buffer));
+
+  iree_hal_buffer_binding_t table_bindings[1] = {{
+      /*buffer=*/output,
+      /*offset=*/0,
+      /*length=*/kByteLength,
+  }};
+  iree_hal_buffer_binding_table_t binding_table = {1, table_bindings};
+  SubmitWithBindingsAndWait(command_buffer, binding_table);
+
+  auto data = ReadBufferData<float>(output);
+  EXPECT_THAT(data, ::testing::ElementsAre(2.5f, 2.5f, -9.0f, -9.0f));
+}
+
 // Submits an indirect dispatch command buffer behind an unresolved wait, then
 // releases the command buffer and an input binding before the wait is signaled.
 // queue_execute must copy the binding table metadata and retain the bound

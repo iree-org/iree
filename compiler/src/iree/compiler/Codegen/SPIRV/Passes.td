@@ -40,7 +40,8 @@ def SPIRVEmulateF16StoragePass :
   let description = [{
     Emulates unsupported half-precision values and narrow integer storage.
     Preserves each half-precision rounding boundary and the original bits
-    observed by bitcasts. Leaves native representations unchanged.
+    observed by bitcasts. Retains native half arithmetic. Storage emulation
+    preserves neighbouring packed elements during concurrent updates.
   }];
 }
 
