@@ -2333,8 +2333,9 @@ findAttentionStep(const AttentionStepLimits &limits) {
 
 /// Vector tiles that keep static head dimensions whole: a tile of the value
 /// head dimension recomputes Q @ K. A step takes as many query rows as its f32
-/// accumulator allows, under the large-vector check and in a quarter of a
-/// conservative L1 data cache, since the rows share each key and value load.
+/// accumulator allows under the large-vector check, and as fit with their
+/// queries in a quarter of a conservative L1 data cache, since the rows share
+/// each key and value load.
 /// It scores one native vector of keys for each row that limit allows, so
 /// fewer rows take more keys, while the K and V tiles of the keys fit in half
 /// of the L1 data cache. Each contraction of a step must also stay under the
@@ -2375,9 +2376,15 @@ static std::optional<AttentionVectorTiles> getWholeHeadAttentionVectorTiles(
   }
   int64_t maxContractionElements =
       (getMaxVectorSizeForLargeVectorCheck(targetAttr) - 1) / kF32Bytes;
-  int64_t accumulatorRows = std::min(
-      floorPowerOf2(maxContractionElements / *valueHead),
-      floorPowerOf2(kConservativeL1Bytes / 4 / kF32Bytes / *valueHead));
+  // Each query row of a step brings its query and its f32 accumulator.
+  int64_t bytesPerRow =
+      *keyHead * IREE::Util::getTypeBitWidth(
+                     getElementTypeOrSelf(attnOp.getQuery().getType())) /
+          8 +
+      *valueHead * kF32Bytes;
+  int64_t accumulatorRows =
+      std::min(floorPowerOf2(maxContractionElements / *valueHead),
+               floorPowerOf2(kConservativeL1Bytes / 4 / bytesPerRow));
   AttentionStepLimits limits = {
       /*maxRows=*/std::min(floorPowerOf2(bounds[rowDim]), accumulatorRows),
       maxKeys,

@@ -107,7 +107,7 @@ func.func @dynamic_attention_wasm() attributes {hal.executable.target = #wasm} {
 // CHECK-LABEL: func.func @dynamic_attention_head_chunks_aarch64
 // CHECK-NOT: tensor<
 // CHECK-NOT: iree_linalg_ext.
-// CHECK: scf.for {{.+}} = %c0 to %c64 step %c4 iter_args
+// CHECK: scf.for {{.+}} = %c0 to %c64 step %c8 iter_args
 // CHECK-NOT: tensor<
 // CHECK: return
 #layout = #hal.pipeline.layout<constants = 1, bindings = [

@@ -55,5 +55,5 @@ func.func @attention_pack_consumer() attributes {hal.executable.target = #execut
 }
 // CHECK-LABEL: func.func @attention_pack_consumer
 //       CHECK:   scf.for {{.+}} = %c0 to %c2 step %c1 {
-//       CHECK:     scf.for {{.+}} = %c0 to %c80 step %c8
+//       CHECK:     scf.for {{.+}} = %c0 to %c80 step %c16
 //       CHECK:     vector.store {{.+}} : memref<2x1x2x64x16xf32, {{.+}}>, vector<16xf32>
