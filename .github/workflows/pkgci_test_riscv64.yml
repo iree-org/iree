@@ -159,7 +159,7 @@ jobs:
       - name: Bootstrap toolchain
         if: ${{ steps.restore-toolchain.outputs.cache-hit != 'true' }}
         env:
-          GITHUB_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           TARBALL="xpack-riscv-none-elf-gcc-${XPACK_GCC_VERSION}-linux-x64.tar.gz"
           bash build_tools/scripts/download_github_release.sh xpack-dev-tools/riscv-none-elf-gcc-xpack \

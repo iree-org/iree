@@ -13,10 +13,11 @@ url="https://api.github.com/repos/$1/releases/assets/$2"
 sha256="$3"
 output="$4"
 authorization=""
-if [[ -n "${GITHUB_TOKEN:-}" ]]; then
-  authorization="Authorization: Bearer ${GITHUB_TOKEN}"
+if [[ -n "${GH_TOKEN:-}" ]]; then
+  authorization="Authorization: Bearer ${GH_TOKEN}"
 fi
 for attempt in 1 2 3; do
+  echo "Downloading $1 release asset $2 (attempt ${attempt}/3)" >&2
   # A cached redirect may point at an expired signed asset URL.
   if curl --proto '=https' --proto-redir '=https' --fail --silent --show-error \
       --header 'Accept: application/octet-stream' --header @- \
@@ -26,7 +27,7 @@ for attempt in 1 2 3; do
     exit 0
   fi
   if [[ "${attempt}" != 3 ]]; then
-    sleep "${attempt}"
+    sleep "$((5 * attempt))"
   fi
 done
 exit 1

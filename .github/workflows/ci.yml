@@ -101,7 +101,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: bash
         env:
-          GITHUB_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
         run: bash ./build_tools/scripts/install_windows_ccache.sh
       - name: (Windows) Configure MSVC
         if: contains(matrix.name, 'windows')
@@ -120,6 +120,7 @@ jobs:
         uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168 # v1.2.26
         with:
           install: ${{ runner.os == 'Windows' && 'no' || 'detect' }}
+          verbose: ${{ runner.os == 'Windows' && '1' || '0' }}
           key: ${{ github.job }}-${{ matrix.name }}
           save: ${{ needs.setup.outputs.write-caches == 1 }}
       - name: CMake - configure
@@ -128,6 +129,7 @@ jobs:
             -G Ninja \
             -B ${BUILD_DIR} \
             -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            ${{ runner.os == 'Windows' && '-DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded' || '' }} \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DIREE_BUILD_COMPILER=OFF \
@@ -210,7 +212,7 @@ jobs:
           save: ${{ needs.setup.outputs.write-caches == 1 }}
       - name: Download WASI SDK
         env:
-          GITHUB_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
         run: python3 build_tools/wasm/download_ci_wasi_sdk.py "${RUNNER_TEMP}/wasi-dist"
       - name: CMake - configure
         run: |
@@ -267,7 +269,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: bash
         env:
-          GITHUB_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
         run: bash ./build_tools/scripts/install_windows_ccache.sh
       - name: (Windows) Configure MSVC
         if: contains(matrix.runs-on, 'windows')
@@ -289,6 +291,7 @@ jobs:
         uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168 # v1.2.26
         with:
           install: ${{ runner.os == 'Windows' && 'no' || 'detect' }}
+          verbose: ${{ runner.os == 'Windows' && '1' || '0' }}
           key: ${{ github.job }}-${{ matrix.runs-on}}-${{ matrix.provider }}
           save: ${{ needs.setup.outputs.write-caches == 1 }}
       - name: CMake - configure
@@ -297,6 +300,7 @@ jobs:
             -G Ninja \
             -B ${BUILD_DIR} \
             -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            ${{ runner.os == 'Windows' && '-DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded' || '' }} \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DIREE_BUILD_COMPILER=OFF \
