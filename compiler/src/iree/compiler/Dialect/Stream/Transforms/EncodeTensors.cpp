@@ -465,11 +465,18 @@ struct EncodeTensorFillOp : OpRewritePattern<IREE::Stream::TensorFillOp> {
                 "required";
     }
 
-    // Dense:
+    // Dense: as with slices and updates the region must be contiguous, so its
+    // byte length follows from the number of elements it covers.
     auto targetOffset = calculateElementByteOffset(
         op.getLoc(), targetType, targetDims, op.getStartIndices(), rewriter);
-    auto targetLength = calculateElementByteOffset(
-        op.getLoc(), targetType, targetDims, op.getLengths(), rewriter);
+    Value elementCount =
+        rewriter.createOrFold<arith::ConstantIndexOp>(op.getLoc(), 1);
+    for (Value length : op.getLengths()) {
+      elementCount = rewriter.createOrFold<arith::MulIOp>(op.getLoc(),
+                                                          elementCount, length);
+    }
+    auto targetLength = calculateStorageElementOffsetInBytes(
+        op.getLoc(), targetType, elementCount, rewriter);
     auto targetEnd = rewriter.createOrFold<arith::AddIOp>(
         op.getLoc(), targetOffset, targetLength);
     rewriter.replaceOpWithNewOp<IREE::Stream::AsyncFillOp>(
