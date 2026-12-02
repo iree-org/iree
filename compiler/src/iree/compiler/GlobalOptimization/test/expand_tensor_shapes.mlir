@@ -219,12 +219,12 @@ util.func private @scf_while(%arg0 : tensor<?xf32>, %arg1 : i32) {
   } do {
    ^bb0(%arg3: i32, %arg4 : tensor<?xf32>) :
     // CHECK:  ^bb0(%[[ARG3:.+]]: i32, %[[ARG4:.+]]: tensor<?xf32>, %[[ARG5:.+]]: index):
-    // CHECK:    %[[TIE:.+]] = flow.tensor.tie_shape %[[ARG4]] : tensor<?xf32>{%[[ARG5]]}
+    // CHECK:    %[[TIE:.+]] = flow.tensor.tie_shape %[[ARG4]] : tensor<?xf32>{%arg5}
     // CHECK:    %[[ADDI:.+]] = arith.addi %[[ARG3]], %[[C1]]
     // CHECK:    %[[ADDF:.+]] = arith.addf %[[TIE]], %[[TIE]]
     // CHECK:    %[[C0:.+]] = arith.constant 0
     // CHECK:    %[[DIM:.+]] = tensor.dim %[[ADDF]], %[[C0]]
-    // CHECK:    scf.yield %[[ARG3]], %[[ADDF]], %[[DIM]] : i32, tensor<?xf32>, index
+    // CHECK:    scf.yield %arg3, %6, %dim : i32, tensor<?xf32>, index
     %1 = arith.addi %arg3, %one : i32
     %2 = arith.addf %arg4, %arg4 : tensor<?xf32>
     scf.yield %arg3, %2 :  i32, tensor<?xf32>
