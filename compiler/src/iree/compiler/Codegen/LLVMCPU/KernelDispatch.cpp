@@ -2473,9 +2473,9 @@ setDefaultGenericOpRootConfig(mlir::FunctionOpInterface entryPointFn,
   // allocation limit See #9469 for example.
   distConfig.maxTileSizes.append(numLoops, clDefaultDistTileSize / 2);
   // For a single parallel loop, prefer a short tail to one-element workgroups.
-  distConfig.keepProposedTileWhenUnit =
-      numLoops == 1 && genericOp.getNumParallelLoops() == 1 &&
-      genericOp.hasPureTensorSemantics();
+  distConfig.keepProposedTileWhenUnit = numLoops == 1 &&
+                                        genericOp.getNumParallelLoops() == 1 &&
+                                        genericOp.hasPureTensorSemantics();
 
   SmallVector<int64_t> distTileSizes =
       getDefaultDistributedLevelTileSizes(genericOp, distConfig);
