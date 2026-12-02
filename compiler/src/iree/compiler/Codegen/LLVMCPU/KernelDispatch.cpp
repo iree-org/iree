@@ -2242,8 +2242,10 @@ static void boundAttentionTileForUnfusedPack(
 /// step, rows x keys, preferring them balanced, while the f32 accumulator of
 /// the rows fills at most twice the register file, the K and V tiles of the
 /// keys fit in half of a conservative L1 data cache, and both contractions
-/// stay under the large-vector check. Returns nullopt when the register file is
-/// unknown, or a head dimension is dynamic or not a multiple of `vectorSize`.
+/// stay under the large-vector check. Attention without query rows, such as
+/// single-token decode whose row dimension was folded away, takes steps of one
+/// query. Returns nullopt when the register file is unknown, or a head
+/// dimension is dynamic or not a multiple of `vectorSize`.
 static std::optional<SmallVector<int64_t>> getWholeHeadAttentionVectorTiles(
     IREE::LinalgExt::OnlineAttentionOp attnOp,
     const IREE::LinalgExt::AttentionOpDetail &opInfo,
@@ -2252,8 +2254,7 @@ static std::optional<SmallVector<int64_t>> getWholeHeadAttentionVectorTiles(
   // Most CPU cores this backend targets have at least 32 KiB of L1 data cache.
   constexpr int64_t kConservativeL1Bytes = 32 * 1024;
   int64_t registerBits = getRegisterSpaceBitsIfKnown(targetAttr);
-  if (!registerBits || opInfo.getMDims().empty() ||
-      opInfo.getK2Dims().empty()) {
+  if (!registerBits || opInfo.getK2Dims().empty()) {
     return std::nullopt;
   }
   auto headSize = [&](ArrayRef<int64_t> dims) -> std::optional<int64_t> {
@@ -2280,9 +2281,12 @@ static std::optional<SmallVector<int64_t>> getWholeHeadAttentionVectorTiles(
                             [&](int64_t dim) { return bounds[dim] != 1; });
     return it == llvm::reverse(dims).end() ? dims.back() : *it;
   };
-  int64_t rowDim = pick(opInfo.getMDims());
+  std::optional<int64_t> rowDim;
+  if (!opInfo.getMDims().empty()) {
+    rowDim = pick(opInfo.getMDims());
+  }
   int64_t keyDim = pick(opInfo.getK2Dims());
-  if (ShapedType::isDynamic(bounds[rowDim])) {
+  if (rowDim && ShapedType::isDynamic(bounds[*rowDim])) {
     return std::nullopt;
   }
   auto floorPow2 = [](int64_t value) -> int64_t {
@@ -2303,8 +2307,10 @@ static std::optional<SmallVector<int64_t>> getWholeHeadAttentionVectorTiles(
   }
   // The accumulator is f32; an accumulator past the register file stays in L1
   // at little cost, measured up to twice its size.
-  int64_t maxRows = std::min(floorPow2(bounds[rowDim]),
-                             floorPow2(2 * registerBits / 32 / *valueHead));
+  int64_t maxRows =
+      rowDim ? std::min(floorPow2(bounds[*rowDim]),
+                        floorPow2(2 * registerBits / 32 / *valueHead))
+             : 1;
   int64_t contractionElements =
       getMaxVectorSizeForLargeVectorCheck(targetAttr) * 8 / 32;
   int64_t head = std::max(*keyHead, *valueHead);
@@ -2335,7 +2341,9 @@ static std::optional<SmallVector<int64_t>> getWholeHeadAttentionVectorTiles(
       tiles[dim] = bounds[dim];
     }
   }
-  tiles[rowDim] = rows;
+  if (rowDim) {
+    tiles[*rowDim] = rows;
+  }
   tiles[keyDim] = keys;
   return tiles;
 }
