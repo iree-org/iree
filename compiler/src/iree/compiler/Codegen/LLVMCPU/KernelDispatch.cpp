@@ -2363,12 +2363,21 @@ static LogicalResult setRootConfig(mlir::FunctionOpInterface entryPointFn,
   DistributionHeuristicConfig config;
   int64_t vectorSize =
       getVectorSize(entryPointFn, attnOp.getOutput().getType());
+  config.minTileSizes.resize(opInfo.getDomainRank(), 1);
   config.maxTileSizes.resize(opInfo.getDomainRank(), clDefaultDistTileSize);
   config.vectorSizeHints.resize(opInfo.getDomainRank(), vectorSize);
   // Distribute batch dimensions completely on workgroups (tile_size = 1).
   for (int batch : opInfo.getBatchDims()) {
     config.maxTileSizes[batch] = 1;
     config.vectorSizeHints[batch] = 1;
+  }
+  // Every workgroup tile of the value head recomputes Q @ K for its rows, so
+  // a static value head stays whole.
+  for (int valueHeadDim : opInfo.getNDims()) {
+    if (ShapedType::isStatic(ubs[valueHeadDim])) {
+      config.minTileSizes[valueHeadDim] = ubs[valueHeadDim];
+      config.maxTileSizes[valueHeadDim] = ubs[valueHeadDim];
+    }
   }
   SmallVector<int64_t> distTileSizes =
       getDefaultDistributedLevelTileSizes(attnOp, config);

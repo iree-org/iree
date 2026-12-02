@@ -1397,6 +1397,8 @@ func.func @attention_with_store_side_pack_stack_bound(
 
 // -----
 
+// A 128-element value head stays whole in each workgroup, since every tile of
+// it would recompute Q @ K.
 #executable_target_embedded_elf_x86_64_ = #hal.executable.target<"llvm-cpu", "embedded-elf-x86_64", {
       cpu = "generic", cpu_features = "",
       data_layout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-f80:128-n8:16:32:64-S128",
@@ -1437,9 +1439,9 @@ func.func @attention_transpose_distribute_4d(%29: index, %37: tensor<4x4x?x128xf
   } -> tensor<4x?x4x128xf32>
   return %49 : tensor<4x?x4x128xf32>
 }
-//      CHECK: #[[ATTN4D_CONFIG0:.+]] = #iree_cpu.lowering_config<vector_common_parallel = [1, 1, 2, 64]>
-//      CHECK: #[[ATTN4D_CONFIG1:.+]] = #iree_cpu.lowering_config<vector_common_parallel = [1, 1, 2]>
-//      CHECK: #[[ATTN4D_CONFIG2:.+]] = #iree_cpu.lowering_config<distribution = [1, 1, 64, 64, 0, 0, 0, 0], vector_common_parallel = [1, 1, 2, 64, 0, 0, 0, 0], vector_reduction = [0, 0, 0, 0, 128, 16, 1, 1]>
+//      CHECK: #[[ATTN4D_CONFIG0:.+]] = #iree_cpu.lowering_config<vector_common_parallel = [1, 1, 1, 128]>
+//      CHECK: #[[ATTN4D_CONFIG1:.+]] = #iree_cpu.lowering_config<vector_common_parallel = [1, 1, 1]>
+//      CHECK: #[[ATTN4D_CONFIG2:.+]] = #iree_cpu.lowering_config<distribution = [1, 1, 64, 128, 0, 0, 0, 0], vector_common_parallel = [1, 1, 1, 128, 0, 0, 0, 0], vector_reduction = [0, 0, 0, 0, 128, 32, 1, 1]>
 //      CHECK: #[[ATTN4D_MAP0:.+]] = affine_map<(d0, d1, d2, d3, d4, d5, d6, d7) -> (d0, d1, d2, d4)>
 //      CHECK: #[[ATTN4D_MAP1:.+]] = affine_map<(d0, d1, d2, d3, d4, d5, d6, d7) -> (d0, d1, d5, d6, d7, d4)>
 //      CHECK: #[[ATTN4D_MAP2:.+]] = affine_map<(d0, d1, d2, d3, d4, d5, d6, d7) -> (d0, d1, d5, d6, d7, d3)>
