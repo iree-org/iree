@@ -88,8 +88,8 @@ be used to resolve them.
 
 Toradex published
 [a blog post on running LLMs and VLMs on the Verdin iMX95](https://www.toradex.com/blog/roofline-llms-vlms-verdin-imx95)
-with Roofline, following Roofline joining the Toradex partner network in
-October.
+with Roofline, in which Juan Pisula shows how to use both the CPU and the NPU
+to improve performance and efficiency.
 
 ## The IREE community took IREE to the browser and to bare metal
 
