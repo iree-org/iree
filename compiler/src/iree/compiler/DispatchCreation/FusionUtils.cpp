@@ -11,10 +11,46 @@
 #include "compiler/src/iree/compiler/Dialect/Flow/Transforms/RegionOpUtils.h"
 #include "iree/compiler/Dialect/Flow/IR/FlowOps.h"
 #include "iree/compiler/Dialect/LinalgExt/Utils/Utils.h"
+#include "llvm/ADT/SetVector.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
+#include "mlir/Transforms/RegionUtils.h"
 
 namespace mlir::iree_compiler::DispatchCreation {
+
+bool wouldExceedDispatchOperandLimit(ArrayRef<Operation *> operations) {
+  llvm::SmallPtrSet<Operation *, 16> group(operations.begin(),
+                                           operations.end());
+  llvm::SmallSetVector<Value, kIreeMaxOperandCount> dispatchOperands;
+  int64_t numResults = 0;
+
+  for (Operation *op : operations) {
+    auto visitOperand = [&](OpOperand *operand) {
+      if (!isa<RankedTensorType>(operand->get().getType())) {
+        return;
+      }
+      Operation *definingOp = operand->get().getDefiningOp();
+      if (llvm::isa_and_nonnull<linalg::FillOp, tensor::EmptyOp>(definingOp)) {
+        return;
+      }
+      if (!definingOp || !group.contains(definingOp)) {
+        dispatchOperands.insert(operand->get());
+      }
+    };
+    visitUsedValuesDefinedAbove(op->getRegions(), visitOperand);
+    llvm::for_each(llvm::make_pointer_range(op->getOpOperands()), visitOperand);
+
+    for (OpResult result : op->getResults()) {
+      if (llvm::any_of(result.getUsers(), [&](Operation *user) {
+            return !group.contains(user);
+          })) {
+        ++numResults;
+      }
+    }
+  }
+  return (dispatchOperands.size() + numResults) > kIreeMaxOperandCount;
+}
 
 bool areFusableAsElementwiseOps(MLIRContext *context, OpOperand *fusedOperand,
                                 ElementwiseOpsFusabilityOptions options) {
