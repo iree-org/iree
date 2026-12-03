@@ -210,8 +210,8 @@ for tooling/IDEs.
 
 Tests for the Python packages (`iree.compiler`, `iree.runtime` and `iree.core`)
 are written in Python and run by [pytest](https://docs.pytest.org/en/stable/).
-Some older test files are still run as scripts, as described at the end of
-this section. The tests are in files named `*_test.py`, next to the package
+Test files that pytest cannot run are run as scripts, as described at the end
+of this section. The tests are in files named `*_test.py`, next to the package
 they test:
 
 * [`compiler/bindings/python/test/`](https://github.com/iree-org/iree/tree/main/compiler/bindings/python/test)
@@ -236,7 +236,7 @@ To run pytest yourself, make the packages importable first, as described in
 python -m pytest runtime/bindings/python/tests/vm_test.py
 ```
 
-With Bazel, which so far only builds `iree.core` as a Python package:
+With Bazel, run the test targets of a package, for example:
 
 ```shell
 bazel test //core/python/...
@@ -267,8 +267,8 @@ iree_py_test(
 ```
 
 Files that pytest cannot run take the `SCRIPT` option and are run as scripts.
-These are the samples that are run as a check, and older test files that run
-their checks or exit when they are imported, or that are configured through
+These are the samples that are run as a check, and test files that run their
+checks or exit when they are imported, or that are configured through
 their own command line. With `SCRIPT`, `ARGS` are passed to the file.
 Otherwise they are passed to pytest.
 
