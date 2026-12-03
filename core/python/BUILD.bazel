@@ -19,6 +19,7 @@ package(
 PY_SRCS = enforce_glob(
     [
         "iree/core/__init__.py",
+        "iree/core/_package_test.py",
         "iree/core/_paths.py",
         "iree/core/config.py",
         "iree/core/plugins.py",

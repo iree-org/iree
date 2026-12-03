@@ -35,6 +35,7 @@ jobs:
       version: ${{ steps.versions.outputs.version }}
       compiler-version: ${{ steps.versions.outputs.compiler-version }}
       runtime-version: ${{ steps.versions.outputs.runtime-version }}
+      core-version: ${{ steps.versions.outputs.core-version }}
       patch-release: ${{ steps.versions.outputs.patch-release }}
       release-packages: ${{ steps.versions.outputs.release-packages }}
     steps:
@@ -71,6 +72,7 @@ jobs:
       package_version: ${{ needs.setup.outputs.version }}
       compiler_package_version: ${{ needs.setup.outputs.compiler-version }}
       runtime_package_version: ${{ needs.setup.outputs.runtime-version }}
+      core_package_version: ${{ needs.setup.outputs.core-version }}
       attest: true
 
   validate:
@@ -83,6 +85,7 @@ jobs:
       package_version: ${{ needs.setup.outputs.version }}
       compiler_package_version: ${{ needs.setup.outputs.compiler-version }}
       runtime_package_version: ${{ needs.setup.outputs.runtime-version }}
+      core_package_version: ${{ needs.setup.outputs.core-version }}
       legacy_package_version: ${{ inputs.legacy_package_version }}
 
   release:

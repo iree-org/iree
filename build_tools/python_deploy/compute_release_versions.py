@@ -13,8 +13,8 @@
 # `iree-X.Y.Z` with an optional suffix like `rc20261202` for a candidate
 # release, as schedule_candidate_release.yml and oneshot_candidate_release.yml
 # create it, so that a tag at a commit with other version files fails here.
-# compute_local_version.py gives the compiler and runtime versions, with the
-# suffix of the tag.
+# compute_local_version.py gives the compiler, runtime and core versions, with
+# the suffix of the tag.
 #
 # Usage:
 #   ./compute_release_versions.py iree-3.15.0rc20261202
@@ -67,6 +67,9 @@ compiler_version = version_script(
 runtime_version = version_script(
     "compute_local_version.py", REPO_ROOT / "runtime", *version_args
 )
+core_version = version_script(
+    "compute_local_version.py", REPO_ROOT / "core/python", *version_args
+)
 patch_release = Version(common_version).micro != 0
 
 # A candidate release contains all packages.
@@ -74,6 +77,7 @@ release_packages = [
     "main-dist-linux",
     "py-compiler-pkg",
     "py-runtime-pkg",
+    "py-core-pkg",
     "py-tf-compiler-tools-pkg",
 ]
 
@@ -81,6 +85,7 @@ outputs = {
     "version": version,
     "compiler-version": compiler_version,
     "runtime-version": runtime_version,
+    "core-version": core_version,
     "patch-release": "true" if patch_release else "false",
     "release-packages": json.dumps(release_packages),
 }
