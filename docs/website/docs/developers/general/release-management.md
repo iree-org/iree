@@ -402,8 +402,6 @@ module version, and whether they changed since the previous release:
     When you publish the GitHub release, check "latest" only if no newer
     minor version is released, e.g. not for 3.12.1 after 3.13.0.
 
-![one_shot_patch](./one-shot-patch.png)
-
 ## :octicons-cross-reference-16: Useful references
 
 * [Chapter 24: Continuous Delivery](https://abseil.io/resources/swe-book/html/ch24.html)
