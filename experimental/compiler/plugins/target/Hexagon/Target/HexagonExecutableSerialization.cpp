@@ -16,6 +16,7 @@
 
 #include "experimental/compiler/plugins/target/Hexagon/CodeGen/Conversion/HexagonRuntimeLinking.h"
 #include "experimental/compiler/plugins/target/Hexagon/Target/HexagonLLVMTarget.h"
+#include "experimental/compiler/plugins/target/Hexagon/Target/LLVMPasses/ExpandVectorTruncToI1.h"
 #include "experimental/compiler/plugins/target/Hexagon/Target/LibraryBuilder.h"
 #include "experimental/compiler/plugins/target/Hexagon/Target/Linking/HexagonLinker.h"
 #include "experimental/runtime/src/iree/hal/drivers/hexagon/dsp/rt/executable_library.h"
@@ -25,10 +26,16 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Bitcode/BitcodeWriter.h"
+#include "llvm/IR/DiagnosticHandler.h"
+#include "llvm/IR/DiagnosticInfo.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/LegacyPassManager.h"
 #include "llvm/IR/Module.h"
+#include "llvm/IR/PassManager.h"
+#include "llvm/IR/Verifier.h"
+#include "llvm/Passes/PassBuilder.h"
+#include "llvm/Passes/StandardInstrumentations.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/FileUtilities.h"
@@ -73,6 +80,49 @@ static_assert(
 // Temporary files handed to the linker. Each one is deleted when its remover is
 // destroyed at the end of serialization.
 using TemporaryFiles = llvm::SmallVector<std::unique_ptr<llvm::FileRemover>>;
+
+// LLVM only knows a function's final frame size, including register spills,
+// after register allocation. Use its `warn-stack-size` diagnostic to enforce a
+// per-function frame limit during object generation.
+//
+// This is not a whole-call-chain stack analysis: it does not add the frames of
+// callers and callees that can be live at the same time. Module-local call
+// chains can still exceed the DSP stack while every individual frame is below
+// the limit.
+static llvm::cl::opt<unsigned> clHexagonFailOnStackFramesLargerThan(
+    "iree-hexagon-fail-on-stack-frames-larger-than",
+    llvm::cl::desc(
+        "Fail compilation if any individual Hexagon function's final stack "
+        "frame (locals and register spills measured after register allocation) "
+        "exceeds the specified byte count. This is a per-frame check; it does "
+        "not sum frames across a call chain. Set to 0 to disable."),
+    llvm::cl::init(12 * 1024));
+
+// Records the per-function stack-size diagnostics LLVM emits during codegen.
+// Non stack diagnostics fall through (return false) to LLVM's default printing.
+class StackSizeDiagnosticHandler : public llvm::DiagnosticHandler {
+ public:
+  struct Violation {
+    std::string function;
+    uint64_t stackSize;
+  };
+
+  explicit StackSizeDiagnosticHandler(std::vector<Violation>& violations)
+      : violations(violations) {}
+
+  bool handleDiagnostics(const llvm::DiagnosticInfo& info) override {
+    if (info.getKind() != llvm::DK_StackSize) {
+      return false;
+    }
+    const auto& stackDiag = llvm::cast<llvm::DiagnosticInfoStackSize>(info);
+    violations.push_back(
+        {stackDiag.getFunction().getName().str(), stackDiag.getStackSize()});
+    return true;
+  }
+
+ private:
+  std::vector<Violation>& violations;
+};
 
 static void dumpMLIRModuleToPath(llvm::StringRef path, llvm::StringRef baseName,
                                  llvm::StringRef suffix,
@@ -221,6 +271,52 @@ static void buildExecutableMetadata(llvm::Module& llvmModule,
       llvm::GlobalValue::VisibilityTypes::DefaultVisibility);
   queryLibraryFunc->setLinkage(
       llvm::GlobalValue::LinkageTypes::ExternalLinkage);
+}
+
+// Runs the LLVM middle-end optimization pipeline at O2. Loop interleaving,
+// loop vectorization, loop unrolling and SLP vectorization stay disabled,
+// matching the defaults of the LLVMCPU backend this was derived from.
+static LogicalResult runLLVMOptimizationPasses(
+    llvm::TargetMachine& targetMachine, llvm::Module& llvmModule) {
+  llvm::LoopAnalysisManager loopAnalysisManager;
+  llvm::FunctionAnalysisManager functionAnalysisManager;
+  llvm::CGSCCAnalysisManager cgsccAnalysisManager;
+  llvm::ModuleAnalysisManager moduleAnalysisManager;
+
+  // Honors LLVM's debugging flags, such as -print-after-all.
+  llvm::PassInstrumentationCallbacks passInstrumentationCallbacks;
+  llvm::StandardInstrumentations standardInstrumentations(
+      llvmModule.getContext(), /*DebugLogging=*/false);
+  standardInstrumentations.registerCallbacks(passInstrumentationCallbacks);
+
+  llvm::PipelineTuningOptions tuningOptions;
+  tuningOptions.LoopInterleaving = false;
+  tuningOptions.LoopVectorization = false;
+  tuningOptions.LoopUnrolling = false;
+  tuningOptions.SLPVectorization = false;
+
+  llvm::PassBuilder passBuilder(llvmModule.getContext(), &targetMachine,
+                                tuningOptions, /*PGOOpt=*/std::nullopt,
+                                &passInstrumentationCallbacks);
+  passBuilder.registerModuleAnalyses(moduleAnalysisManager);
+  passBuilder.registerCGSCCAnalyses(cgsccAnalysisManager);
+  passBuilder.registerFunctionAnalyses(functionAnalysisManager);
+  passBuilder.registerLoopAnalyses(loopAnalysisManager);
+  passBuilder.crossRegisterProxies(loopAnalysisManager, functionAnalysisManager,
+                                   cgsccAnalysisManager, moduleAnalysisManager);
+  // FIXME: workaround for https://github.com/llvm/llvm-project/issues/237238
+  passBuilder.registerOptimizerLastEPCallback(
+      [](llvm::ModulePassManager& modulePassManager, llvm::OptimizationLevel,
+         llvm::ThinOrFullLTOPhase) {
+        modulePassManager.addPass(llvm::createModuleToFunctionPassAdaptor(
+            ExpandVectorTruncToI1Pass()));
+      });
+
+  llvm::ModulePassManager modulePassManager =
+      passBuilder.buildPerModuleDefaultPipeline(llvm::OptimizationLevel::O2);
+  modulePassManager.run(llvmModule, moduleAnalysisManager);
+
+  return failure(llvm::verifyModule(llvmModule, &llvm::errs()));
 }
 
 // Writes `data` to a new temporary file and returns its path.
@@ -417,6 +513,20 @@ mlir::LogicalResult serializeHexagonExecutable(
                          *llvmModule);
   }
 
+  // Run the LLVM IR middle-end optimization pipeline before instruction
+  // selection.
+  if (failed(runLLVMOptimizationPasses(*targetMachine, *llvmModule))) {
+    return variantOp.emitOpError()
+           << "failed to run LLVM IR optimization passes for Hexagon";
+  }
+
+  if (!serializationOptions.dumpIntermediatesPath.empty()) {
+    dumpLLVMModuleToPath(serializationOptions.dumpIntermediatesPath,
+                         serializationOptions.dumpBaseName,
+                         llvm::StringRef(variantOp.getName().str() + ".opt"),
+                         *llvmModule);
+  }
+
   // Dump assembly
   if (!serializationOptions.dumpBinariesPath.empty()) {
     dumpAssemblyFromLLVMModule(variantOp, *llvmModule, *targetMachine,
@@ -424,11 +534,44 @@ mlir::LogicalResult serializeHexagonExecutable(
                                serializationOptions.dumpBaseName);
   }
 
+  // Ask LLVM to report defined functions whose final frame exceeds the
+  // configured per-frame limit. PrologEpilogInserter evaluates this attribute
+  // after register allocation, when both fixed stack objects and spills are
+  // known. The diagnostic handler records those reports so serialization can
+  // return an MLIR error after object generation.
+  std::vector<StackSizeDiagnosticHandler::Violation> stackViolations;
+  const unsigned stackFrameLimit = clHexagonFailOnStackFramesLargerThan;
+  if (stackFrameLimit > 0) {
+    std::string thresholdStr = std::to_string(stackFrameLimit);
+    for (llvm::Function& func : llvmModule->functions()) {
+      if (func.isDeclaration()) {
+        continue;
+      }
+      func.addFnAttr("warn-stack-size", thresholdStr);
+    }
+    context.setDiagnosticHandler(
+        std::make_unique<StackSizeDiagnosticHandler>(stackViolations),
+        /*RespectFilters=*/false);
+  }
+
   TemporaryFiles tempFiles;
   llvm::SmallVector<std::string> objectPaths;
   if (failed(generateObjectFile(*llvmModule, *targetMachine, variantOp,
                                 serializationOptions, libraryName, tempFiles,
                                 objectPaths))) {
+    return failure();
+  }
+
+  if (!stackViolations.empty()) {
+    InFlightDiagnostic diag =
+        variantOp.emitOpError()
+        << "Hexagon function stack frame exceeds the configured limit of "
+        << stackFrameLimit << " B. Offending "
+        << (stackViolations.size() == 1 ? "function:" : "functions:");
+    for (const auto& violation : stackViolations) {
+      diag.attachNote() << violation.function << ": " << violation.stackSize
+                        << " B frame (includes register spills)";
+    }
     return failure();
   }
 
