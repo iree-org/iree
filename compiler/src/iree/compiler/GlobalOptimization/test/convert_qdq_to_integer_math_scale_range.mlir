@@ -77,7 +77,8 @@ func.func @f16_dequantization_rounding() -> tensor<1x1xf16> {
 // CHECK: linalg.generic {{.*}} outs(%{{.+}} : tensor<1x1xi32>)
 // CHECK: arith.extsi %{{.+}} : i16 to i32
 // CHECK: linalg.generic {{.*}} outs(%{{.+}} : tensor<1x1xf16>)
-// CHECK: %[[REAL:.+]] = arith.sitofp %{{.+}} : i32 to f16
+// CHECK: %[[WIDE:.+]] = arith.sitofp %{{.+}} : i32 to f32
+// CHECK-NEXT: %[[REAL:.+]] = arith.truncf %[[WIDE]] : f32 to f16
 // CHECK-NEXT: linalg.yield %[[REAL]] : f16
 
 // -----

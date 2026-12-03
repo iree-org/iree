@@ -10,6 +10,7 @@
 #include "iree/compiler/Dialect/TensorExt/IR/TensorExtOps.h"
 #include "iree/compiler/Dialect/TensorExt/IR/TensorExtTypes.h"
 #include "iree/compiler/DispatchCreation/Passes.h"
+#include "iree/compiler/Utils/RewriteUtils.h"
 #include "mlir/IR/BuiltinAttributes.h"
 
 namespace mlir::iree_compiler::DispatchCreation {
@@ -231,13 +232,13 @@ bitcastWorkgroupsOutputs(RewriterBase &rewriter,
       workgroupsOp.getTiedResultOperandIndices(), workgroupsOp->getAttrs());
   newWorkgroupsOp->setDialectAttrs(workgroupsOp->getDialectAttrs());
   auto &newBody = newWorkgroupsOp.getClosureBodyRegion();
-  newBody.takeBody(workgroupsOp.getClosureBodyRegion());
+  moveRegionBody(rewriter, workgroupsOp.getClosureBodyRegion(), newBody);
 
-  // Copy the workgroup_count region.
+  // Move the workgroup_count region.
   auto &workgroupCountRegion = workgroupsOp.getWorkgroupCount();
   if (!workgroupCountRegion.empty()) {
     auto &newWorkgroupCountRegion = newWorkgroupsOp.getWorkgroupCount();
-    newWorkgroupCountRegion.takeBody(workgroupCountRegion);
+    moveRegionBody(rewriter, workgroupCountRegion, newWorkgroupCountRegion);
   }
 
   // Bitcast back to the original types for replacement.

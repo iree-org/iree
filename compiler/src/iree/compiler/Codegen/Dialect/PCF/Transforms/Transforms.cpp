@@ -7,6 +7,7 @@
 #include "iree/compiler/Codegen/Dialect/PCF/Transforms/Transforms.h"
 #include "iree/compiler/Codegen/Dialect/PCF/IR/PCFOps.h"
 #include "iree/compiler/Codegen/Dialect/PCF/IR/PCFTypes.h"
+#include "iree/compiler/Utils/RewriteUtils.h"
 #include "mlir/Analysis/SliceAnalysis.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/Dialect/Vector/IR/VectorOps.h"
@@ -147,8 +148,9 @@ PCF::GenericOp cloneWithNewResultTypes(RewriterBase &rewriter,
       rewriter, genericOp.getLoc(), newResultTypes, genericOp.getScope(),
       newTiedArgs, newDynamicSizes, newIsTied, genericOp.getNumIterators(),
       genericOp.getSyncOnReturn());
-  newGenericOp.getRegion().takeBody(genericOp.getRegion());
-  newGenericOp.getInitializer().takeBody(genericOp.getInitializer());
+  moveRegionBody(rewriter, genericOp.getRegion(), newGenericOp.getRegion());
+  moveRegionBody(rewriter, genericOp.getInitializer(),
+                 newGenericOp.getInitializer());
   newGenericOp.setNumLeadingArgs(genericOp.getNumLeadingArgs());
   return newGenericOp;
 }
@@ -162,7 +164,7 @@ PCF::LoopOp cloneWithNewResultTypes(RewriterBase &rewriter, PCF::LoopOp loopOp,
       PCF::LoopOp::create(rewriter, loopOp.getLoc(), newResultTypes,
                           loopOp.getScope(), loopOp.getCount(), newTiedArgs,
                           newDynamicSizes, newIsTied, loopOp.getSyncOnReturn());
-  newLoopOp.getRegion().takeBody(loopOp.getRegion());
+  moveRegionBody(rewriter, loopOp.getRegion(), newLoopOp.getRegion());
   return newLoopOp;
 }
 
