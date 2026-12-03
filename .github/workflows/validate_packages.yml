@@ -1,27 +1,26 @@
-# Publishes a draft snapshot, after performing validation to make sure all linux
-# packages are stable.
-name: Validate and Publish Release
+# Tests the Linux packages that build_package.yml built in the calling run, to
+# make sure that they are stable. candidate_release.yml calls this workflow
+# before it publishes a release.
+name: Validate Packages
 
 on:
-  workflow_dispatch:
+  workflow_call:
     inputs:
-      release_id:
-        description: "Release id to publish"
-        required: true
       package_version:
         description: "Version of the package"
+        type: string
         required: true
       compiler_package_version:
         description: "Version of the iree-base-compiler package"
+        type: string
         required: true
       runtime_package_version:
         description: "Version of the iree-base-runtime package"
+        type: string
         required: true
       legacy_package_version:
         description: "Version of the iree-tools-tf and iree-tools-tflite packages"
-        required: true
-      build_run_id:
-        description: "Run ID for the build_package.yml workflow that triggered this workflow"
+        type: string
         required: true
 
 permissions:
@@ -33,16 +32,15 @@ jobs:
     # TODO(jennik): Look into testing windows and macos builds.
     runs-on: ubuntu-24.04
     steps:
+      # Puts each artifact in a directory of its name.
       - name: Download packages
         id: download_packages
-        uses: dawidd6/action-download-artifact@a92c7ae74cf1df8810783758581e485ac3aaa309 # v28
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          github_token: ${{secrets.WRITE_ACCESS_TOKEN}}
-          workflow: build_package.yml
-          run_id: ${{ github.event.inputs.build_run_id }}
+          pattern: wheels-*
       - name: Extract and display downloaded files
         env:
-          PACKAGE_VERSION: ${{ github.event.inputs.package_version }}
+          PACKAGE_VERSION: ${{ inputs.package_version }}
         run: |
           tar -xf "wheels-linux-x86_64-main-dist-linux/iree-dist-${PACKAGE_VERSION}-linux-x86_64.tar.xz"
           pwd
@@ -55,9 +53,9 @@ jobs:
       - name: Install python packages
         id: install_python_packages
         env:
-          COMPILER_PACKAGE_VERSION: ${{ github.event.inputs.compiler_package_version }}
-          RUNTIME_PACKAGE_VERSION: ${{ github.event.inputs.runtime_package_version }}
-          LEGACY_PACKAGE_VERSION: ${{ github.event.inputs.legacy_package_version }}
+          COMPILER_PACKAGE_VERSION: ${{ inputs.compiler_package_version }}
+          RUNTIME_PACKAGE_VERSION: ${{ inputs.runtime_package_version }}
+          LEGACY_PACKAGE_VERSION: ${{ inputs.legacy_package_version }}
         run: |
           python -m pip install -f file://$PWD/wheels-linux-x86_64-py-compiler-pkg/ "iree-base-compiler[onnx]==${COMPILER_PACKAGE_VERSION}"
           python -m pip install -f file://$PWD/wheels-linux-x86_64-py-runtime-pkg/ "iree-base-runtime==${RUNTIME_PACKAGE_VERSION}"
@@ -140,47 +138,3 @@ jobs:
       - name: Py iree-profile-render
         id: py_iree_profile_render
         run: iree-profile-render --help
-
-  publish_release:
-    name: "Publish release"
-    needs: validate_packages
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Publish Release
-        id: publish_release
-        uses: eregon/publish-release@01df127f5e9a3c26935118e22e738d95b59d10ce # v1.0.6
-        env:
-          GITHUB_TOKEN: ${{ secrets.WRITE_ACCESS_TOKEN }}
-        with:
-          release_id: ${{ github.event.inputs.release_id }}
-
-      - name: Checking out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          token: ${{ secrets.WRITE_ACCESS_TOKEN }}
-          persist-credentials: false
-          # Get all history. Otherwise the latest-snapshot branch can't be
-          # fast-forwarded.
-          fetch-depth: 0
-
-      - name: Set up python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.11"
-
-      - name: Check for patch release
-        env:
-          PACKAGE_VERSION: ${{ github.event.inputs.package_version }}
-        run: |
-          python -m pip install packaging
-          is_patch_release="$(python -c "import os;from packaging.version import Version;print('true' if Version(os.environ['PACKAGE_VERSION']).micro !=0 else 'false')")"
-          echo "is_patch_release=${is_patch_release}" >> $GITHUB_ENV
-
-      - name: Updating latest-snapshot branch
-        # Do not update the branch if the release is a patch release
-        if: ${{ env.is_patch_release == 'false'}}
-        uses: ad-m/github-push-action@881a6320fdb16eb5318c5054f31c218aec2b324c # v1.3.0
-        with:
-          github_token: ${{ secrets.WRITE_ACCESS_TOKEN }}
-          branch: latest-snapshot
-          force: true

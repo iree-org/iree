@@ -13,9 +13,10 @@ These are scheduled automatically each day by the
 main (for non optional CI tasks), created a tag of the format
 `iree-{X.Y.ZrcYYYYMMDD}` and schedules automation to populate the release.
 
-The `build_package.yml` workflow then runs jobs to do builds for all
-platforms and packages, finally triggering the
-`validate_and_publish_release.yml` workflow.
+The `candidate_release.yml` workflow then runs at that tag. It calls
+`build_package.yml` to build and attest all platforms and packages,
+`validate_packages.yml` to test them, and `github_release.yml` to publish them
+as a release.
 
 Release artifacts are uploaded as a GitHub
 [pre release](https://github.com/iree-org/iree/releases) and an index of files

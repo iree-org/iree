@@ -36,6 +36,7 @@ major, minor, and patch levels (`X.Y.Z`), as well as suffixes like
 
 * [`compute_common_version.py`](./compute_common_version.py)
 * [`compute_local_version.py`](./compute_local_version.py)
+* [`compute_release_versions.py`](./compute_release_versions.py)
 * [`promote_whl_from_rc_to_final.py`](./promote_whl_from_rc_to_final.py)
 
 ### PyPI deployment
