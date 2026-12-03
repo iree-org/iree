@@ -7,7 +7,7 @@
 # Creates the GitHub release for the tag of the calling run, with the files and
 # attestation bundles that build_package.yml built in that run. Each file must
 # have an attestation from build_package.yml for the tag. candidate_release.yml
-# calls this workflow after the packages pass their tests.
+# and publish_pypi.yml call this workflow after the packages pass their tests.
 name: GitHub Release
 
 on:
@@ -23,6 +23,10 @@ on:
         default: ""
       prerelease:
         description: "Mark the release as a pre-release"
+        type: boolean
+        default: false
+      draft:
+        description: "Keep the release as a draft instead of publishing it"
         type: boolean
         default: false
       packages:
@@ -66,6 +70,7 @@ jobs:
           TITLE: ${{ inputs.title }}
           NOTES: ${{ inputs.notes }}
           PRERELEASE: ${{ inputs.prerelease }}
+          DRAFT: ${{ inputs.draft }}
           PACKAGES: ${{ join(fromJSON(inputs.packages), ' ') }}
         run: |
           shopt -s nullglob
@@ -99,8 +104,10 @@ jobs:
           echo "${release_id}" > "${RUNNER_TEMP}/draft-release-id"
           gh release upload "${TAG}" "${files[@]}"
           rm "${RUNNER_TEMP}/draft-release-id"
-          gh api --method PATCH "repos/${GITHUB_REPOSITORY}/releases/${release_id}" \
-            -F draft=false > /dev/null
+          if [[ "${DRAFT}" != true ]]; then
+            gh api --method PATCH "repos/${GITHUB_REPOSITORY}/releases/${release_id}" \
+              -F draft=false > /dev/null
+          fi
 
       - name: Delete the draft release
         if: failure() || cancelled()
