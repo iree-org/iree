@@ -150,17 +150,22 @@ static LogicalResult reduceDefiningOp(PatternRewriter &rewriter, Value input) {
   return success();
 }
 
-/// Drops the first element from all the tile sizes list. The first element is
-/// for the batch dimension.
+/// Drops the tile size of loop `pos` from every tiling level of `config`, for
+/// an op rewritten without that loop. The rewritten op needs the config even
+/// when it does not become a ukernel afterwards: without one, it skips vector
+/// tiling and is vectorized as a whole. A level that lists no size for `pos` is
+/// left as it is.
 static IREE::CPU::LoweringConfigAttr
-dropBatchTileSize(IREE::CPU::LoweringConfigAttr config) {
+dropTileSize(IREE::CPU::LoweringConfigAttr config, size_t pos) {
   SmallVector<IREE::CPU::LoweringConfigLevelInfo> tilingInfo =
       config.getAvailableTilingInfo();
   SmallVector<NamedAttribute> newItems;
   for (auto [level, tileSizes, scalableTileFlags] : tilingInfo) {
-    tileSizes.erase(tileSizes.begin());
-    if (!scalableTileFlags.empty()) {
-      scalableTileFlags.erase(scalableTileFlags.begin());
+    if (pos < tileSizes.size()) {
+      tileSizes.erase(tileSizes.begin() + pos);
+      if (!scalableTileFlags.empty()) {
+        scalableTileFlags.erase(scalableTileFlags.begin() + pos);
+      }
     }
     newItems.emplace_back(
         IREE::CPU::getTilingLevelName(level),
@@ -206,7 +211,7 @@ struct ConvertBatchMmt4DtoMmt4DPattern
       auto loweringConfig =
           getLoweringConfig<IREE::CPU::LoweringConfigAttr>(oldFillOp);
       if (loweringConfig) {
-        auto config = dropBatchTileSize(loweringConfig);
+        auto config = dropTileSize(loweringConfig, /*pos=*/0);
         setLoweringConfig(reducedOut.getDefiningOp(), config);
       }
     } else {
@@ -241,7 +246,7 @@ struct ConvertBatchMmt4DtoMmt4DPattern
 
     auto loweringConfig = getLoweringConfig<IREE::CPU::LoweringConfigAttr>(op);
     if (loweringConfig) {
-      auto config = dropBatchTileSize(loweringConfig);
+      auto config = dropTileSize(loweringConfig, /*pos=*/0);
       setLoweringConfig(mmt4DOp, config);
     }
 
@@ -318,6 +323,12 @@ struct Convert3DPackto2DPackPattern : OpRewritePattern<linalg::PackOp> {
     auto newPackOp = linalg::PackOp::create(
         rewriter, loc, reducedSrc, reducedDest, newInnerDimsPos,
         packOp.getMixedTiles(), packOp.getPaddingValue(), newOuterDimsPerm);
+    // The pack loops are the outer destination dims, so the dropped loop is
+    // `destPos`.
+    if (auto loweringConfig =
+            getLoweringConfig<IREE::CPU::LoweringConfigAttr>(packOp)) {
+      setLoweringConfig(newPackOp, dropTileSize(loweringConfig, destPos));
+    }
 
     auto insertSliceOp = tensor::createCanonicalRankReducingInsertSliceOp(
         rewriter, loc, newPackOp.getResult(), packOp.getDest());
@@ -399,6 +410,12 @@ struct Convert5DUnPackto4DUnPackPattern : OpRewritePattern<linalg::UnPackOp> {
     auto newUnpackOp = linalg::UnPackOp::create(
         rewriter, loc, reducedSrc, reducedDest, newInnerDimsPos,
         unpackOp.getMixedTiles(), newOuterDimsPerm);
+    // The unpack loops are the destination dims, so the dropped loop is
+    // `destPos`.
+    if (auto loweringConfig =
+            getLoweringConfig<IREE::CPU::LoweringConfigAttr>(unpackOp)) {
+      setLoweringConfig(newUnpackOp, dropTileSize(loweringConfig, destPos));
+    }
 
     auto insertSliceOp = tensor::createCanonicalRankReducingInsertSliceOp(
         rewriter, loc, newUnpackOp.getResult(), unpackOp.getDest());
