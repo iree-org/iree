@@ -49,6 +49,7 @@ iree_lit_test_suite(
             "pack_sub_byte_quantized_constants_pipeline.mlir",
             "propagate_affine_quantization.mlir",
             "propagate_linalg_transpose.mlir",
+            "propagate_linalg_transpose_for_targets.mlir",
             "raise_special_ops.mlir",
             "remove_zero_extent_tensors.mlir",
             "split_large_constants.mlir",
