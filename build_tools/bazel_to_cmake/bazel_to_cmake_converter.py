@@ -52,6 +52,7 @@ _COMPILER_PLUGIN_CMAKE_OPTIONS = {
     "//compiler/plugins:input_torch_enabled": "IREE_INPUT_TORCH",
     "//compiler/plugins:input_tosa_enabled": "IREE_INPUT_TOSA",
     "//compiler/plugins:hal_target_cuda_enabled": "IREE_TARGET_BACKEND_CUDA",
+    "//compiler/plugins:hal_target_hexagon_enabled": "IREE_TARGET_BACKEND_HEXAGON",
     "//compiler/plugins:hal_target_llvm_cpu_enabled": "IREE_TARGET_BACKEND_LLVM_CPU",
     "//compiler/plugins:hal_target_metal_spirv_enabled": "IREE_TARGET_BACKEND_METAL_SPIRV",
     "//compiler/plugins:hal_target_rocm_enabled": "IREE_TARGET_BACKEND_ROCM",

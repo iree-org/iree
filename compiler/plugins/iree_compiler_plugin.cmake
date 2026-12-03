@@ -20,6 +20,10 @@ if(IREE_TARGET_BACKEND_CUDA)
   add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/target/CUDA target/CUDA)
 endif()
 
+if(IREE_TARGET_BACKEND_HEXAGON)
+  add_subdirectory("${IREE_SOURCE_DIR}/experimental/compiler/plugins/target/Hexagon" target/Hexagon)
+endif()
+
 if(IREE_TARGET_BACKEND_LLVM_CPU)
   add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/target/LLVMCPU target/LLVMCPU)
 endif()
