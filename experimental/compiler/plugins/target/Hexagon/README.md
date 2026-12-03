@@ -5,12 +5,17 @@ HAL executable variant. Translation of a dispatch to DSP code currently emits
 an unsupported-lowering diagnostic. Target selection requires only the host
 compiler.
 
-From a configured IREE Bazel checkout, build the compiler and run the test:
+To enable Hexagon alongside the usual host plugins, run from the IREE root:
 
 ```sh
-bazel build --iree_compiler_plugins=hal_target_hexagon //tools:iree-compile
-bazel test --iree_compiler_plugins=hal_target_hexagon //experimental/compiler/plugins/target/Hexagon/test:lit
+IREE_TARGET_BACKEND_HEXAGON=ON python3 configure_bazel.py
+bazel build //tools:iree-compile
+bazel test //experimental/compiler/plugins/target/Hexagon/test:lit
 ```
+
+A compiler built with only `--iree_compiler_plugins=hal_target_hexagon`
+also supports target selection. Pass `--iree-opt-const-eval=false` when
+compiling with it because IREE's constant-evaluation JIT uses a local backend.
 
 With CMake, add `-DIREE_TARGET_BACKEND_HEXAGON=ON` to the host build
 configuration, build `iree-compile` and `FileCheck`, and run
