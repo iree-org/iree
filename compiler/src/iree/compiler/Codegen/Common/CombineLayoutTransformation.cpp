@@ -388,17 +388,19 @@ foldPadIntoMapStore(RewriterBase &rewriter, tensor::PadOp padOp,
   auto proveEmptyRange = [&](RewriterBase &rewriter, Location loc, Value lb,
                              Value ub) -> bool {
     // Model diff = ub - lb  as an affine map (d0, d1) -> (d0 - d1)
-    // and ask for a constant upper bound on diff.
+    // and ask for a closed constant upper bound on diff.
     // If we can prove UB(diff) <= 0, then "diff <= 0" -> "ub - lb <= 0" ->
     // "lb >= ub".
     MLIRContext *ctx = rewriter.getContext();
     auto diffMap = AffineMap::get(
         /*dimCount=*/2, /*symbolCount=*/0,
         {getAffineDimExpr(0, ctx) - getAffineDimExpr(1, ctx)}, ctx);
+    ValueBoundsOptions options;
+    options.closedUB = true;
     auto ubConstantBound = ValueBoundsConstraintSet::computeConstantBound(
         presburger::BoundType::UB,
         ValueBoundsConstraintSet::Variable(diffMap, ValueRange{ub, lb}),
-        /*stopCondition=*/stopConditionFn);
+        /*stopCondition=*/stopConditionFn, options);
     return succeeded(ubConstantBound) && *ubConstantBound <= 0;
   };
 
