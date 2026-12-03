@@ -791,3 +791,25 @@ util.func public @asyncCastConcreteMismatchTransfers(%source: !stream.resource<c
   // CHECK: util.return %[[TRANSFER]] : !stream.resource<external>
   util.return %cast : !stream.resource<external>
 }
+
+// -----
+
+// Tests that a passthrough op whose result already has a concrete lifetime that
+// differs from the refined one gets exactly one transfer. The await result type
+// is not updated by the transfer so the pattern matches again; it must not keep
+// inserting transfers (this used to loop until running out of memory).
+
+// CHECK-LABEL: @variable_param_await_transient_single_transfer
+util.func private @variable_param_await_transient_single_transfer(%scope: !util.buffer, %key: !util.buffer, %timepoint: !stream.timepoint, %size: index) -> !stream.timepoint {
+  %c0_i64 = arith.constant 0 : i64
+  // CHECK: %[[PARAM:.+]], %[[PARAM_TP:.+]] = stream.async.parameter.load {{.+}} : !stream.resource<variable>
+  %param, %param_tp = stream.async.parameter.load on(#hal.device.affinity<@device>) await(%timepoint) %scope::%key[%c0_i64] : !stream.resource<variable>{%size} => !stream.timepoint
+  // CHECK: %[[PARAM_TRANSFER:.+]] = stream.async.transfer %[[PARAM]] {{.+}} -> to({{.+}}) !stream.resource<transient>
+  // CHECK: %[[READY:.+]] = stream.timepoint.await %[[PARAM_TP]] => %[[PARAM_TRANSFER]]
+  %ready = stream.timepoint.await %param_tp => %param : !stream.resource<variable>{%size}
+  // CHECK-NEXT: %[[READY_TRANSFER:.+]] = stream.async.transfer %[[READY]] {{.+}} -> !stream.resource<transient>
+  // CHECK-NOT: stream.async.transfer
+  // CHECK: stream.resource.dealloca {{.+}} => %[[READY_TRANSFER]] : !stream.resource<transient>
+  %dealloca_tp = stream.resource.dealloca on(#hal.device.affinity<@device>) await(%timepoint) => %ready : !stream.resource<variable>{%size} => !stream.timepoint
+  util.return %dealloca_tp : !stream.timepoint
+}

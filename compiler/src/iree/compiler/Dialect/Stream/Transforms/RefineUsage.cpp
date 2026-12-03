@@ -151,6 +151,28 @@ struct UsageRefinementPattern : OpRewritePattern<OpT> {
     }
   }
 
+  // Returns true if |result| needs no further transition: it has no consumers
+  // (ignoring size queries) or its only consumer is a transfer to a concrete
+  // lifetime. Concrete-lifetime results keep their type when transitioned, so
+  // without this check the pattern would re-match and insert transfers forever.
+  static bool hasTransitionedConsumer(Value result) {
+    auto consumers =
+        llvm::make_filter_range(result.getUsers(), [](Operation *op) {
+          return !isa<IREE::Stream::ResourceSizeOp>(op);
+        });
+    if (consumers.empty()) {
+      return true;
+    }
+    if (!llvm::hasSingleElement(consumers)) {
+      return false;
+    }
+    auto consumerOp =
+        dyn_cast<IREE::Stream::AsyncTransferOp>(*consumers.begin());
+    return consumerOp &&
+           cast<IREE::Stream::ResourceType>(consumerOp.getResult().getType())
+                   .getLifetime() != IREE::Stream::Lifetime::Unknown;
+  }
+
   // Updates the |result| type to the lifetime derived by analysis, if needed.
   // Returns true if a change was made.
   bool applyResultTransition(Operation *op, Value result,
@@ -169,6 +191,9 @@ struct UsageRefinementPattern : OpRewritePattern<OpT> {
       // Transitioning from one lifetime to another; insert a transfer
       // placeholder (as we may later decide it's ok to transition on a
       // particular device).
+      if (hasTransitionedConsumer(result)) {
+        return false;
+      }
       auto resultSize = rewriter.createOrFold<IREE::Stream::ResourceSizeOp>(
           op->getLoc(), result, /*affinity=*/IREE::Stream::AffinityAttr{});
       auto affinityAttr = getOpAffinity(op);
@@ -207,19 +232,9 @@ struct UsageRefinementPattern : OpRewritePattern<OpT> {
     } else if (oldType.getLifetime() != IREE::Stream::Lifetime::Unknown) {
       // Transitioning from one lifetime to another; insert a transfer
       // placeholder (as we may later decide it's ok to transition on a
-      // particular device). Note that the consumer may be a transfer in which
-      // case we don't need to insert the op.
-      if (result.hasOneUse()) {
-        auto consumerOp =
-            dyn_cast<IREE::Stream::AsyncTransferOp>(*result.getUsers().begin());
-        if (consumerOp) {
-          auto finalType = cast<IREE::Stream::ResourceType>(
-              consumerOp.getResult().getType());
-          if (finalType.getLifetime() != IREE::Stream::Lifetime::Unknown) {
-            // Already have a transfer to the new lifetime.
-            return false;
-          }
-        }
+      // particular device).
+      if (hasTransitionedConsumer(result)) {
+        return false;
       }
       auto transferOp = IREE::Stream::AsyncTransferOp::create(
           rewriter, result.getLoc(), newType, result, resultSize, resultSize,
