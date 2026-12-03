@@ -22,6 +22,12 @@ void HexagonOptions::bindOptions(mlir::iree_compiler::OptionsBinder& binder) {
       llvm::cl::desc(
           "Hexagon features supported to be passed to the llvm backend (e.g. "
           "+hvxv79,+hvx-length128b). Use llc to determine other options."));
+
+  binder.opt<std::string>(
+      "iree-hexagon-linker-path", linker, llvm::cl::cat(category),
+      llvm::cl::desc("Hexagon linker tool path to use during serialization. "
+                     "Currently supported linkers are lld and hexagon-clang "
+                     "(available in Hexagon's SDK)"));
 }
 
 }  // namespace mlir::iree_compiler::hexagon::target

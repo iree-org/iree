@@ -15,6 +15,9 @@ namespace HAL = mlir::iree_compiler::IREE::HAL;
 
 class HexagonTargetDevice final : public HAL::TargetDevice {
  public:
+  explicit HexagonTargetDevice(const HexagonOptions& options)
+      : options(options) {}
+
   HAL::DeviceTargetAttr getDefaultDeviceTarget(
       mlir::MLIRContext* context,
       const HAL::TargetRegistry& targetRegistry) const override {
@@ -41,11 +44,14 @@ class HexagonTargetDevice final : public HAL::TargetDevice {
     return HAL::DeviceTargetAttr::buildDeviceIDAndExecutableFormatsMatch(
         loc, device, "hexagon*", targetAttr.getExecutableTargets(), builder);
   }
+
+ private:
+  const HexagonOptions& options;
 };
 
 std::shared_ptr<HAL::TargetDevice> createHexagonTargetDevice(
     const HexagonOptions& options) {
-  return std::make_shared<HexagonTargetDevice>();
+  return std::make_shared<HexagonTargetDevice>(options);
 }
 
 }  // namespace mlir::iree_compiler::hexagon::target

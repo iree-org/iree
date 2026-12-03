@@ -12,6 +12,8 @@ package(
     licenses = ["notice"],  # Apache 2.0
 )
 
+exports_files(["rt/executable_library.h"])
+
 # Device library loaded on the DSP when a Hexagon device is created. Deploy as
 # <bin>/../lib/hexagon/libhexagon_dsp_skel.so next to the tools.
 iree_hexagon_dsp_library(

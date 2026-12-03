@@ -6,8 +6,13 @@
 
 #include "experimental/compiler/plugins/target/Hexagon/Target/HexagonLLVMTarget.h"
 
+#include <mutex>
+
 #include "experimental/compiler/plugins/target/Hexagon/CodeGen/TargetConfig.h"
 #include "iree/compiler/Codegen/Utils/Utils.h"
+#include "llvm/MC/TargetRegistry.h"
+#include "llvm/Support/TargetSelect.h"
+#include "llvm/TargetParser/Triple.h"
 #include "mlir/IR/Builders.h"
 
 namespace mlir::iree_compiler::hexagon::target {
@@ -16,6 +21,23 @@ using codegen::kMaxStackAllocationSizeAttrName;
 using codegen::kNativeVectorSizeAttrName;
 
 static constexpr char kCpuAttrName[] = "cpu";
+
+// Registers all LLVM components required for Hexagon code generation.
+void initializeHexagonTarget() {
+  static std::once_flag init;
+  std::call_once(init, []() {
+    LLVMInitializeHexagonTargetInfo();
+    LLVMInitializeHexagonTarget();
+    LLVMInitializeHexagonTargetMC();
+    LLVMInitializeHexagonAsmPrinter();
+    // These two symbols are not currently needed. If they became necessary
+    // though, they are not provided by the compiler object this plugin is being
+    // dynamically loaded into, so they would need to be added to the plugin
+    // itself.
+    // LLVMInitializeHexagonAsmParser();
+    // LLVMInitializeHexagonDisassembler();
+  });
+}
 
 void HexagonTarget::storeToConfigAttrs(
     mlir::MLIRContext* context,
@@ -59,6 +81,37 @@ HexagonTarget createHexagonTarget(const HexagonOptions& options) {
   target.vectorWidthInBytes = getHvxVectorWidthInBytes(options.features);
   target.maxStackAllocSizeInBytes = 16 * 1024;
   return target;
+}
+
+std::unique_ptr<llvm::TargetMachine> createHexagonTargetMachine(
+    mlir::DictionaryAttr config,
+    const llvm::cl::LibraryOptionsContext& libraryOptions) {
+  std::optional<llvm::StringRef> tripleStr = getConfigTargetTriple(config);
+  if (!tripleStr) {
+    return nullptr;
+  }
+  auto dspAttr = config.getAs<mlir::StringAttr>(kCpuAttrName);
+  llvm::StringRef dsp = dspAttr ? dspAttr.getValue() : "";
+  llvm::StringRef dspFeatures = getConfigCpuFeatures(config).value_or("");
+
+  llvm::Triple triple(*tripleStr);
+  std::string errorMessage;
+  const llvm::Target* llvmTarget =
+      llvm::TargetRegistry::lookupTarget(triple, errorMessage);
+  if (!llvmTarget) {
+    return nullptr;
+  }
+
+  llvm::TargetOptions targetOptions;
+  // Place every function and global in its own section.
+  targetOptions.FunctionSections = true;
+  targetOptions.DataSections = true;
+  targetOptions.UniqueSectionNames = true;
+  targetOptions.MCOptions.LibraryOptions = &libraryOptions;
+
+  return std::unique_ptr<llvm::TargetMachine>(llvmTarget->createTargetMachine(
+      triple, dsp, dspFeatures, targetOptions, llvm::Reloc::Model::PIC_,
+      /*CM=*/std::nullopt, llvm::CodeGenOptLevel::Aggressive, /*JIT=*/false));
 }
 
 }  // namespace mlir::iree_compiler::hexagon::target

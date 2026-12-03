@@ -16,6 +16,7 @@ def _iree_compiler_dependencies_impl(_module_ctx):
             "AArch64",
             "AMDGPU",
             "ARM",
+            "Hexagon",
             "NVPTX",
             "RISCV",
             "SPIRV",

@@ -1,0 +1,152 @@
+# Copyright 2026 The IREE Authors
+#
+# Licensed under the Apache License v2.0 with LLVM Exceptions.
+# See https://llvm.org/LICENSE.txt for license information.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+load("//build_tools/bazel:build_defs.oss.bzl", "iree_compiler_cc_library")
+
+package(
+    default_visibility = ["//visibility:public"],
+    features = ["layering_check"],
+    licenses = ["notice"],
+)
+
+iree_compiler_cc_library(
+    name = "HexagonOptions",
+    srcs = ["HexagonOptions.cpp"],
+    hdrs = ["HexagonOptions.h"],
+    target_compatible_with = select({
+        "//compiler/plugins:hal_target_hexagon_enabled": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [
+        "//compiler/src/iree/compiler/Utils",
+        "@llvm-project//llvm:Support",
+    ],
+)
+
+iree_compiler_cc_library(
+    name = "HexagonLLVMTarget",
+    srcs = ["HexagonLLVMTarget.cpp"],
+    hdrs = ["HexagonLLVMTarget.h"],
+    target_compatible_with = select({
+        "//compiler/plugins:hal_target_hexagon_enabled": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [
+        ":HexagonOptions",
+        "//compiler/src/iree/compiler/Codegen/Utils",
+        "//experimental/compiler/plugins/target/Hexagon/CodeGen:TargetConfig",
+        "@llvm-project//llvm:HexagonCodeGen",
+        "@llvm-project//llvm:MC",
+        "@llvm-project//llvm:Support",
+        "@llvm-project//llvm:Target",
+        "@llvm-project//llvm:TargetParser",
+        "@llvm-project//mlir:IR",
+    ],
+)
+
+iree_compiler_cc_library(
+    name = "LibraryBuilder",
+    srcs = ["LibraryBuilder.cpp"],
+    hdrs = ["LibraryBuilder.h"],
+    target_compatible_with = select({
+        "//compiler/plugins:hal_target_hexagon_enabled": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [
+        "@llvm-project//llvm:Core",
+        "@llvm-project//llvm:Support",
+        "@llvm-project//llvm:TargetParser",
+        "@llvm-project//mlir:Support",
+    ],
+)
+
+iree_compiler_cc_library(
+    name = "HexagonTargetDevice",
+    srcs = ["HexagonTargetDevice.cpp"],
+    hdrs = ["HexagonTargetDevice.h"],
+    target_compatible_with = select({
+        "//compiler/plugins:hal_target_hexagon_enabled": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [
+        ":HexagonOptions",
+        "//compiler/src/iree/compiler/Dialect/HAL/Target",
+        "@llvm-project//mlir:IR",
+        "@llvm-project//mlir:Support",
+    ],
+)
+
+iree_compiler_cc_library(
+    name = "HexagonExecutableSerialization",
+    srcs = [
+        "HexagonExecutableSerialization.cpp",
+        "//experimental/runtime/src/iree/hal/drivers/hexagon/dsp:rt/executable_library.h",
+    ],
+    hdrs = ["HexagonExecutableSerialization.h"],
+    target_compatible_with = select({
+        "//compiler/plugins:hal_target_hexagon_enabled": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [
+        ":HexagonLLVMTarget",
+        ":HexagonOptions",
+        ":LibraryBuilder",
+        "//compiler/src/iree/compiler/Dialect/HAL/IR",
+        "//compiler/src/iree/compiler/Dialect/HAL/Target",
+        "//compiler/src/iree/compiler/Utils",
+        "//experimental/compiler/plugins/target/Hexagon/CodeGen:HexagonRuntimeLinking",
+        "//experimental/compiler/plugins/target/Hexagon/Target/Linking:HexagonLinker",
+        "@llvm-project//llvm:BitWriter",
+        "@llvm-project//llvm:Core",
+        "@llvm-project//llvm:MC",
+        "@llvm-project//llvm:Support",
+        "@llvm-project//llvm:Target",
+        "@llvm-project//llvm:TransformUtils",
+        "@llvm-project//mlir:IR",
+        "@llvm-project//mlir:LLVMDialect",
+        "@llvm-project//mlir:ToLLVMIRTranslation",
+    ],
+)
+
+iree_compiler_cc_library(
+    name = "HexagonTargetBackend",
+    srcs = ["HexagonTargetBackend.cpp"],
+    hdrs = ["HexagonTargetBackend.h"],
+    target_compatible_with = select({
+        "//compiler/plugins:hal_target_hexagon_enabled": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [
+        ":HexagonExecutableSerialization",
+        ":HexagonLLVMTarget",
+        ":HexagonOptions",
+        "//compiler/src/iree/compiler/Dialect/HAL/IR",
+        "//compiler/src/iree/compiler/Dialect/HAL/Target",
+        "@llvm-project//mlir:BuiltinToLLVMIRTranslation",
+        "@llvm-project//mlir:IR",
+        "@llvm-project//mlir:LLVMDialect",
+        "@llvm-project//mlir:LLVMToLLVMIRTranslation",
+        "@llvm-project//mlir:Pass",
+    ],
+)
+
+iree_compiler_cc_library(
+    name = "HexagonSession",
+    srcs = ["HexagonSession.cpp"],
+    hdrs = ["HexagonSession.h"],
+    target_compatible_with = select({
+        "//compiler/plugins:hal_target_hexagon_enabled": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [
+        ":HexagonOptions",
+        ":HexagonTargetBackend",
+        ":HexagonTargetDevice",
+        "//compiler/src/iree/compiler/Dialect/HAL/Target",
+        "//compiler/src/iree/compiler/PluginAPI",
+        "//compiler/src/iree/compiler/Utils",
+    ],
+)

@@ -7,12 +7,16 @@
 #ifndef IREE_HEXAGON_HAL_HEXAGONLLVMTARGET_H_
 #define IREE_HEXAGON_HAL_HEXAGONLLVMTARGET_H_
 
+#include <memory>
 #include <string>
 
 #include "experimental/compiler/plugins/target/Hexagon/Target/HexagonOptions.h"
+#include "llvm/Target/TargetMachine.h"
 #include "mlir/IR/BuiltinAttributes.h"
 
 namespace mlir::iree_compiler::hexagon::target {
+
+void initializeHexagonTarget();
 
 // Describes the LLVM Hexagon target. It is stored in the executable target
 // configuration, which is the only thing serialization reads back.
@@ -32,6 +36,13 @@ struct HexagonTarget {
 };
 
 HexagonTarget createHexagonTarget(const HexagonOptions& options);
+
+// Creates the LLVM target machine for the target described in `config`.
+// `libraryOptions` supplies LLVM's command-line options and must outlive the
+// target machine. Returns nullptr on failure.
+std::unique_ptr<llvm::TargetMachine> createHexagonTargetMachine(
+    mlir::DictionaryAttr config,
+    const llvm::cl::LibraryOptionsContext& libraryOptions);
 
 }  // namespace mlir::iree_compiler::hexagon::target
 
