@@ -12,9 +12,9 @@
 
 name: Build Release Packages
 
-# candidate_release.yml calls this workflow to build a release. It only builds,
-# attests and stores the packages as artifacts of the run: the calling workflow
-# tests and publishes them.
+# candidate_release.yml and publish_pypi.yml call this workflow to build a
+# release. It only builds, attests and stores the packages as artifacts of the
+# run: the calling workflow tests and publishes them.
 on:
   workflow_dispatch:
     inputs:
@@ -38,6 +38,10 @@ on:
       core_package_version:
         description: "Version of the iree-base-core package"
         required: true
+      require_all_builds:
+        description: "Fail if any build fails, including the experimental ones"
+        type: boolean
+        default: false
   # Builds the commit that the calling run started on, which is the commit that
   # the attestations name.
   workflow_call:
@@ -66,6 +70,10 @@ on:
         description: "Version of the iree-base-core package"
         type: string
         required: true
+      require_all_builds:
+        description: "Fail if any build fails, including the experimental ones"
+        type: boolean
+        default: false
       attest:
         description: "Attest the built files"
         type: boolean
@@ -166,7 +174,9 @@ jobs:
     name: "${{ matrix.build-family }} :: Build ${{ matrix.build-package }} Package"
     needs: setup_metadata
     runs-on: ${{ matrix.runs-on }}
-    continue-on-error: ${{ matrix.experimental }}
+    # An experimental build may fail without failing the workflow, unless all
+    # builds are required, as for a stable release from publish_pypi.yml.
+    continue-on-error: ${{ matrix.experimental && !inputs.require_all_builds }}
     permissions:
       contents: read
       # Required by actions/attest to sign and store build provenance.
