@@ -108,6 +108,7 @@ iree_cc_library(
     iree::compiler::Dialect::HAL::Target
     iree::compiler::Utils
     iree::experimental::compiler::plugins::target::Hexagon::CodeGen::HexagonRuntimeLinking
+    iree::experimental::compiler::plugins::target::Hexagon::CodeGen::IR::HexagonIR
     iree::experimental::compiler::plugins::target::Hexagon::Target::LLVMPasses
     iree::experimental::compiler::plugins::target::Hexagon::Target::Linking::HexagonLinker
   PUBLIC
@@ -126,6 +127,7 @@ iree_cc_library(
     ::HexagonExecutableSerialization
     ::HexagonLLVMTarget
     ::HexagonOptions
+    MLIRAsyncDialect
     MLIRBuiltinToLLVMIRTranslation
     MLIRIR
     MLIRLLVMDialect
@@ -133,6 +135,7 @@ iree_cc_library(
     MLIRPass
     iree::compiler::Dialect::HAL::IR
     iree::compiler::Dialect::HAL::Target
+    iree::experimental::compiler::plugins::target::Hexagon::CodeGen::IR::HexagonIR
   PUBLIC
 )
 endif()
@@ -149,11 +152,22 @@ iree_cc_library(
     ::HexagonOptions
     ::HexagonTargetBackend
     ::HexagonTargetDevice
+    MLIRArithTransforms
+    MLIRAsyncDialect
+    MLIRMemRefAllocationOpInterfaceImpl
+    MLIRSCFTransforms
     iree::compiler::Dialect::HAL::Target
     iree::compiler::PluginAPI
     iree::compiler::Utils
+    iree::experimental::compiler::plugins::target::Hexagon::CodeGen::IR::HexagonIR
   PUBLIC
 )
 endif()
+
+target_link_libraries(iree_experimental_compiler_plugins_target_Hexagon_Target_HexagonSession PUBLIC
+    MLIRArithBufferDeallocationOpInterfaceImpl
+    MLIRSCFBufferDeallocationOpInterfaceImpl
+    MLIRSCFBufferizableOpInterfaceImpl
+)
 
 ### BAZEL_TO_CMAKE_PRESERVES_ALL_CONTENT_BELOW_THIS_LINE ###

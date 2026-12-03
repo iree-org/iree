@@ -8,7 +8,9 @@ load("//build_tools/bazel:iree_lit_test.bzl", "iree_lit_test_suite")
 
 iree_lit_test_suite(
     name = "lit",
+    # Enable target/plugin_registration.mlir with the Hexagon configuration pipeline.
     srcs = [
+        "target/dispatch_attrs_binding_masks.mlir",
         "target/executable_generation_and_dumping.mlir",
         "target/native_runtime_linking_keeps_undefined_symbols.mlir",
         "target/query_function_generation_and_visibility.mlir",

@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "experimental/compiler/plugins/target/Hexagon/CodeGen/Conversion/HexagonRuntimeLinking.h"
+#include "experimental/compiler/plugins/target/Hexagon/CodeGen/IR/HexagonAttrs.h"
 #include "experimental/compiler/plugins/target/Hexagon/Target/HexagonLLVMTarget.h"
 #include "experimental/compiler/plugins/target/Hexagon/Target/LLVMPasses/ExpandVectorTruncToI1.h"
 #include "experimental/compiler/plugins/target/Hexagon/Target/LibraryBuilder.h"
@@ -247,6 +248,23 @@ static void buildExecutableMetadata(llvm::Module& llvmModule,
     }
 
     LibraryBuilder::DispatchAttrs dispatchAttrs = {};
+
+    // Hardware resources HexagonAnnotateDispatchResourcesPass measured, for
+    // the DSP scheduler. Without them RESOURCES_VALID stays clear and the DSP
+    // assumes the dispatch needs every resource.
+    if (auto resources =
+            exportOp->getAttrOfType<IREE::Hexagon::DispatchResourcesAttr>(
+                IREE::Hexagon::DispatchResourcesAttr::getAttrName())) {
+      using HexagonFlags = LibraryBuilder::HexagonDispatchFlags;
+      uint64_t flags = static_cast<uint64_t>(HexagonFlags::RESOURCES_VALID);
+      if (resources.getHvx())
+        flags |= static_cast<uint64_t>(HexagonFlags::USES_HVX);
+      if (resources.getHmx())
+        flags |= static_cast<uint64_t>(HexagonFlags::USES_HMX);
+      dispatchAttrs.hexagonFlags = flags;
+      dispatchAttrs.vtcmBytes = static_cast<uint64_t>(resources.getVtcmBytes());
+      dispatchAttrs.threads = static_cast<uint64_t>(resources.getThreads());
+    }
 
     // Bindings the dispatch only reads, so the DSP neither flushes them nor
     // treats them as written.
