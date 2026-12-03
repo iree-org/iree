@@ -34,13 +34,9 @@
 
 static llvm::cl::opt<bool> clPropagateCollapseAcrossExpands(
     "iree-dispatch-creation-propagate-collapse-across-expands",
-    llvm::cl::desc("Enables change to propagate collapse shapes across expand "
-                   "shapes. This flag is meant as a stop-gap solution before "
-                   "making this default due to codegen issues."),
-    llvm::cl::init(false));
-static llvm::cl::opt<bool> clRefineReshapesForFusion(
-    "iree-dispatch-creation-refine-reshapes-for-fusion",
-    llvm::cl::desc("Refine static collapse/expand pairs between compute ops"),
+    llvm::cl::desc(
+        "Propagate expand shapes through preceding collapse shapes "
+        "with disjoint reassociations or a common static refinement"),
     llvm::cl::init(true));
 
 namespace mlir::iree_compiler::DispatchCreation {
@@ -653,8 +649,7 @@ static LogicalResult refineReassociationGroup(
 }
 
 // Expose a collapse that can sink into the consumer, and an expand that can
-// bubble into the producer. Keep disjoint reassociations under the existing
-// propagate-collapse-across-expands option.
+// bubble into the producer. The tensor dialect handles disjoint reassociations.
 struct RefineReshapesForFusion : OpRewritePattern<tensor::ExpandShapeOp> {
   using Base::Base;
 
@@ -831,10 +826,8 @@ void BubbleUpExpandShapesPass::runOnOperation() {
   memref::populateResolveRankedShapedTypeResultDimsPatterns(
       bubbleExpandShapePatterns);
 
-  if (clRefineReshapesForFusion) {
-    bubbleExpandShapePatterns.add<RefineReshapesForFusion>(context);
-  }
   if (clPropagateCollapseAcrossExpands) {
+    bubbleExpandShapePatterns.add<RefineReshapesForFusion>(context);
     tensor::populateBubbleUpExpandShapePatterns(bubbleExpandShapePatterns);
   }
 

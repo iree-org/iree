@@ -1,12 +1,14 @@
 // RUN: iree-opt --split-input-file --pass-pipeline="builtin.module(iree-dispatch-creation-preprocessing-pipeline,util.func(iree-dispatch-creation-form-dispatch-regions))" %s | FileCheck %s
-// RUN: iree-opt --split-input-file --iree-dispatch-creation-refine-reshapes-for-fusion=false --pass-pipeline="builtin.module(iree-dispatch-creation-preprocessing-pipeline,util.func(iree-dispatch-creation-form-dispatch-regions))" %s | FileCheck %s --check-prefix=OFF
+// RUN: iree-opt --split-input-file --iree-dispatch-creation-propagate-collapse-across-expands=false --pass-pipeline="builtin.module(iree-dispatch-creation-preprocessing-pipeline,util.func(iree-dispatch-creation-form-dispatch-regions))" %s | FileCheck %s --check-prefix=OFF
 // RUN: iree-opt --split-input-file --pass-pipeline="builtin.module(util.func(iree-dispatch-creation-bubble-up-expand-shapes))" %s | FileCheck %s --check-prefix=GROUP
+// RUN: iree-opt --split-input-file --iree-dispatch-creation-propagate-collapse-across-expands=false --pass-pipeline="builtin.module(util.func(iree-dispatch-creation-bubble-up-expand-shapes))" %s | FileCheck %s --check-prefix=GROUP-OFF
 
 // A unit extent and a split of the same collapsed dimension used to strand
 // the truncation in its own dispatch.
 // CHECK-LABEL: util.func public @matmul_unit_epilogue
 // CHECK: flow.dispatch.region -> (tensor<1x1024xf16>)
 // CHECK: linalg.matmul
+// CHECK-NOT: flow.return
 // CHECK: arith.truncf
 // CHECK: arith.addf
 // CHECK: flow.return
@@ -39,6 +41,7 @@ util.func public @matmul_unit_epilogue(
 // CHECK-LABEL: util.func public @matmul_split_epilogue
 // CHECK: flow.dispatch.region -> (tensor<2x512xf16>)
 // CHECK: linalg.matmul
+// CHECK-NOT: flow.return
 // CHECK: arith.truncf
 // CHECK: flow.return
 // CHECK-NOT: flow.dispatch.region
@@ -75,6 +78,7 @@ util.func public @matmul_split_epilogue(
 // CHECK: flow.return
 // CHECK: flow.dispatch.region
 // CHECK: arith.addf
+// CHECK-NOT: flow.return
 // CHECK: arith.addf
 // CHECK: flow.return
 // CHECK-NOT: flow.dispatch.region
@@ -154,6 +158,7 @@ util.func public @refine_groups(%arg0: tensor<2x6x5x1xf32>) -> tensor<4x3x1x5xf3
 // CHECK: flow.return
 // CHECK: flow.dispatch.region
 // CHECK: arith.addf
+// CHECK-NOT: flow.return
 // CHECK: arith.addf
 // CHECK: flow.return
 // CHECK-NOT: flow.dispatch.region
@@ -184,4 +189,62 @@ util.func public @multi_use_matmul_adjacent_reshapes(%lhs: tensor<2x32xf32>, %rh
     linalg.yield %v : f32
   } -> tensor<4x8xf32>
   util.return %result, %p : tensor<4x8xf32>, tensor<2x16xf32>
+}
+
+// -----
+
+// Collapse the first pair and expand the last dimension. The same switch
+// controls the existing disjoint case and the overlapping cases above.
+// GROUP-LABEL: @disjoint_groups
+// GROUP: %[[E:.+]] = tensor.expand_shape %arg0
+// GROUP: tensor.collapse_shape %[[E]]
+// GROUP-OFF-LABEL: @disjoint_groups
+// GROUP-OFF: %[[C:.+]] = tensor.collapse_shape %arg0
+// GROUP-OFF: tensor.expand_shape %[[C]]
+util.func public @disjoint_groups(%arg0: tensor<2x3x12xf32>) -> tensor<6x3x4xf32> {
+  %c = tensor.collapse_shape %arg0 [[0, 1], [2]] : tensor<2x3x12xf32> into tensor<6x12xf32>
+  %e = tensor.expand_shape %c [[0], [1, 2]] output_shape [6, 3, 4] : tensor<6x12xf32> into tensor<6x3x4xf32>
+  util.return %e : tensor<6x3x4xf32>
+}
+
+// -----
+
+// A second use of the collapsed value keeps the overlapping pair in place.
+// GROUP-LABEL: @shared_collapse
+// GROUP: %[[P:.+]] = linalg.copy
+// GROUP: %[[C:.+]] = tensor.collapse_shape %[[P]]
+// GROUP: %[[E:.+]] = tensor.expand_shape %[[C]]
+// GROUP: util.return %[[C]],
+util.func public @shared_collapse(%arg0: tensor<2x6xf32>) -> (tensor<12xf32>, tensor<4x3xf32>) {
+  %p = linalg.copy ins(%arg0 : tensor<2x6xf32>) outs(%arg0 : tensor<2x6xf32>) -> tensor<2x6xf32>
+  %c = tensor.collapse_shape %p [[0, 1]] : tensor<2x6xf32> into tensor<12xf32>
+  %e = tensor.expand_shape %c [[0, 1]] output_shape [4, 3] : tensor<12xf32> into tensor<4x3xf32>
+  %q = linalg.copy ins(%e : tensor<4x3xf32>) outs(%e : tensor<4x3xf32>) -> tensor<4x3xf32>
+  util.return %c, %q : tensor<12xf32>, tensor<4x3xf32>
+}
+
+// -----
+
+// GROUP-LABEL: @zero_extent
+// GROUP: %[[C:.+]] = tensor.collapse_shape
+// GROUP: tensor.expand_shape %[[C]]
+util.func public @zero_extent(%arg0: tensor<2x0xf32>) -> tensor<4x0xf32> {
+  %p = linalg.copy ins(%arg0 : tensor<2x0xf32>) outs(%arg0 : tensor<2x0xf32>) -> tensor<2x0xf32>
+  %c = tensor.collapse_shape %p [[0, 1]] : tensor<2x0xf32> into tensor<0xf32>
+  %e = tensor.expand_shape %c [[0, 1]] output_shape [4, 0] : tensor<0xf32> into tensor<4x0xf32>
+  %q = linalg.copy ins(%e : tensor<4x0xf32>) outs(%e : tensor<4x0xf32>) -> tensor<4x0xf32>
+  util.return %q : tensor<4x0xf32>
+}
+
+// -----
+
+// GROUP-LABEL: @dynamic_extent
+// GROUP: %[[C:.+]] = tensor.collapse_shape
+// GROUP: tensor.expand_shape %[[C]]
+util.func public @dynamic_extent(%arg0: tensor<2x?xf32>, %n: index) -> tensor<?x4xf32> {
+  %p = linalg.copy ins(%arg0 : tensor<2x?xf32>) outs(%arg0 : tensor<2x?xf32>) -> tensor<2x?xf32>
+  %c = tensor.collapse_shape %p [[0, 1]] : tensor<2x?xf32> into tensor<?xf32>
+  %e = tensor.expand_shape %c [[0, 1]] output_shape [%n, 4] : tensor<?xf32> into tensor<?x4xf32>
+  %q = linalg.copy ins(%e : tensor<?x4xf32>) outs(%e : tensor<?x4xf32>) -> tensor<?x4xf32>
+  util.return %q : tensor<?x4xf32>
 }
