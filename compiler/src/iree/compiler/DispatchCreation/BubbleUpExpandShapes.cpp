@@ -38,6 +38,11 @@ static llvm::cl::opt<bool> clPropagateCollapseAcrossExpands(
                    "shapes. This flag is meant as a stop-gap solution before "
                    "making this default due to codegen issues."),
     llvm::cl::init(false));
+static llvm::cl::opt<bool> clRefineReshapesForFusion(
+    "iree-dispatch-creation-refine-reshapes-for-fusion",
+    llvm::cl::desc("Refine static collapse/expand pairs between compute ops"),
+    llvm::cl::init(true));
+
 namespace mlir::iree_compiler::DispatchCreation {
 
 #define GEN_PASS_DEF_BUBBLEUPEXPANDSHAPESPASS
@@ -610,6 +615,107 @@ static bool isReshapeBlockingFusion(Operation *producer, Operation *consumer) {
   return isFusableOp(producer) && isFusableOp(consumer);
 }
 
+// Split both shapes at the same boundaries, preserving dimension order. For
+// example, 2x512 and 4x256 have the refinement 2x2x256. A boundary that cuts
+// through the other dimension without dividing it (2x3 vs 3x2) cannot be
+// represented by reassociating whole dimensions.
+static LogicalResult refineReassociationGroup(
+    ArrayRef<int64_t> srcShape, ArrayRef<int64_t> dstShape,
+    ArrayRef<int64_t> srcGroup, ArrayRef<int64_t> dstGroup,
+    SmallVectorImpl<int64_t> &shape,
+    SmallVectorImpl<ReassociationIndices> &expandGroups,
+    SmallVectorImpl<ReassociationIndices> &collapseGroups) {
+  int64_t i = srcGroup.front(), j = dstGroup.front();
+  int64_t srcRemaining = srcShape[i], dstRemaining = dstShape[j];
+  while (true) {
+    int64_t factor = std::min(srcRemaining, dstRemaining);
+    if (std::max(srcRemaining, dstRemaining) % factor != 0) {
+      return failure();
+    }
+    expandGroups[i].push_back(shape.size());
+    collapseGroups[j].push_back(shape.size());
+    shape.push_back(factor);
+
+    srcRemaining /= factor;
+    dstRemaining /= factor;
+    bool advanceSrc = srcRemaining == 1 && i < srcGroup.back();
+    bool advanceDst = dstRemaining == 1 && j < dstGroup.back();
+    if (!advanceSrc && !advanceDst) {
+      return success(srcRemaining == 1 && dstRemaining == 1);
+    }
+    if (advanceSrc) {
+      srcRemaining = srcShape[++i];
+    }
+    if (advanceDst) {
+      dstRemaining = dstShape[++j];
+    }
+  }
+}
+
+// Expose a collapse that can sink into the consumer, and an expand that can
+// bubble into the producer. Keep disjoint reassociations under the existing
+// propagate-collapse-across-expands option.
+struct RefineReshapesForFusion : OpRewritePattern<tensor::ExpandShapeOp> {
+  using Base::Base;
+
+  LogicalResult matchAndRewrite(tensor::ExpandShapeOp expand,
+                                PatternRewriter &rewriter) const override {
+    auto collapse = expand.getSrc().getDefiningOp<tensor::CollapseShapeOp>();
+    if (!collapse || !collapse->hasOneUse() ||
+        !IREE::Flow::isNonNullAndOutsideDispatch(expand)) {
+      return failure();
+    }
+    auto isCompute = [](Operation *op) {
+      return op && isa_and_nonnull<linalg::LinalgDialect,
+                                   IREE::LinalgExt::IREELinalgExtDialect>(
+                       op->getDialect());
+    };
+    if (!isCompute(collapse.getSrc().getDefiningOp()) ||
+        !llvm::any_of(expand->getUsers(), isCompute)) {
+      return failure();
+    }
+
+    auto srcType = collapse.getSrcType();
+    auto dstType = expand.getResultType();
+    auto positive = [](int64_t extent) { return extent > 0; };
+    if (srcType.getEncoding() || dstType.getEncoding() ||
+        collapse.getResultType().getEncoding() ||
+        !llvm::all_of(srcType.getShape(), positive) ||
+        !llvm::all_of(dstType.getShape(), positive)) {
+      return failure();
+    }
+    auto srcGroups = collapse.getReassociationIndices();
+    auto dstGroups = expand.getReassociationIndices();
+    SmallVector<int64_t> shape;
+    SmallVector<ReassociationIndices> expandGroups(srcType.getRank());
+    SmallVector<ReassociationIndices> collapseGroups(dstType.getRank());
+    bool hasOverlappingChange = false;
+    for (auto [src, dst] : llvm::zip_equal(srcGroups, dstGroups)) {
+      if (src.size() > 1 && dst.size() > 1 &&
+          srcType.getShape().slice(src.front(), src.size()) !=
+              dstType.getShape().slice(dst.front(), dst.size())) {
+        hasOverlappingChange = true;
+      }
+      if (failed(refineReassociationGroup(srcType.getShape(),
+                                          dstType.getShape(), src, dst, shape,
+                                          expandGroups, collapseGroups))) {
+        return failure();
+      }
+    }
+    // Leave pairs that compose into one reshape to tensor canonicalization.
+    if (!hasOverlappingChange || shape.size() == expandGroups.size() ||
+        shape.size() == collapseGroups.size()) {
+      return failure();
+    }
+    auto refined = tensor::ExpandShapeOp::create(
+        rewriter, expand.getLoc(), srcType.clone(shape), collapse.getSrc(),
+        expandGroups);
+    rewriter.replaceOpWithNewOp<tensor::CollapseShapeOp>(
+        expand, dstType, refined, collapseGroups);
+    return success();
+  }
+};
+
 } // namespace
 
 /// If the domain of the operation is being expanded by unit dimensions, check
@@ -725,6 +831,9 @@ void BubbleUpExpandShapesPass::runOnOperation() {
   memref::populateResolveRankedShapedTypeResultDimsPatterns(
       bubbleExpandShapePatterns);
 
+  if (clRefineReshapesForFusion) {
+    bubbleExpandShapePatterns.add<RefineReshapesForFusion>(context);
+  }
   if (clPropagateCollapseAcrossExpands) {
     tensor::populateBubbleUpExpandShapePatterns(bubbleExpandShapePatterns);
   }
