@@ -99,6 +99,12 @@ Toradex published
 with Roofline, in which Juan Pisula shows how to use both the CPU and the NPU
 to improve performance and efficiency.
 
+## IREE community meeting
+
+The 25 November community meeting featured a talk on building an IREE backend
+for a custom FPGA accelerator, from LLM to hardware. Watch the recording
+[on YouTube](https://www.youtube.com/watch?v=LddPfbArbu4).
+
 ## The IREE community took IREE to the browser and to bare metal
 
 A few highlights from the community this month:
