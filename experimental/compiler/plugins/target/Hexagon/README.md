@@ -5,6 +5,10 @@ HAL executable variant. Translation of a dispatch to DSP code currently emits
 an unsupported-lowering diagnostic. Target selection requires only the host
 compiler.
 
+The default target is v79. Use `--iree-hexagon-v` and
+`--iree-hexagon-features` to configure the CPU and features recorded on the
+HAL executable variant.
+
 To enable Hexagon alongside the usual host plugins, run from the IREE root:
 
 ```sh
