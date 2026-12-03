@@ -4091,6 +4091,56 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#python-tests" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Python tests
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Python tests">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#running-a-test_2" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Running a test
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#writing-a-test_2" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Writing a test
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#configuring-the-build-system_2" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Configuring the build system
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#iree-core-end-to-end-e2e-tests" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -4114,7 +4164,7 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#running-a-test_2" class="md-nav__link">
+  <a href="#running-a-test_3" class="md-nav__link">
     <span class="md-ellipsis">
       
         Running a Test
@@ -4136,7 +4186,7 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#writing-a-test_2" class="md-nav__link">
+  <a href="#writing-a-test_3" class="md-nav__link">
     <span class="md-ellipsis">
       
         Writing a test
@@ -4147,7 +4197,7 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#configuring-the-build-system_2" class="md-nav__link">
+  <a href="#configuring-the-build-system_3" class="md-nav__link">
     <span class="md-ellipsis">
       
         Configuring the build system
@@ -6367,6 +6417,56 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#python-tests" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Python tests
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Python tests">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#running-a-test_2" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Running a test
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#writing-a-test_2" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Writing a test
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#configuring-the-build-system_2" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Configuring the build system
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#iree-core-end-to-end-e2e-tests" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -6390,7 +6490,7 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#running-a-test_2" class="md-nav__link">
+  <a href="#running-a-test_3" class="md-nav__link">
     <span class="md-ellipsis">
       
         Running a Test
@@ -6412,7 +6512,7 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#writing-a-test_2" class="md-nav__link">
+  <a href="#writing-a-test_3" class="md-nav__link">
     <span class="md-ellipsis">
       
         Writing a test
@@ -6423,7 +6523,7 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#configuring-the-build-system_2" class="md-nav__link">
+  <a href="#configuring-the-build-system_3" class="md-nav__link">
     <span class="md-ellipsis">
       
         Configuring the build system
@@ -6590,6 +6690,12 @@ components and use different tooling depending on the needs of that component.</
 <td>CMake</td>
 <td>Host/Device</td>
 </tr>
+<tr>
+<td style="text-align: left;">Python tests</td>
+<td style="text-align: left;">iree_py_test</td>
+<td>Bazel/CMake</td>
+<td>Host</td>
+</tr>
 </tbody>
 </table>
 <p>There are also more <code>*_test_suite</code> targets that groups test targets with the
@@ -6727,6 +6833,56 @@ for managing profiling state. Tests run with coverage enabled with automatically
 write profiles to the build directory and then the
 <code>iree-runtime-coverage-export</code> target can be built to export LCOV information
 for tooling/IDEs.</p>
+<h2 id="python-tests">Python tests<a class="headerlink" href="#python-tests" title="Permanent link">link</a></h2>
+<p>Tests for the Python packages (<code>iree.compiler</code>, <code>iree.runtime</code> and <code>iree.core</code>)
+are written in Python and run by <a href="https://docs.pytest.org/en/stable/">pytest</a>.
+Test files that pytest cannot run are run as scripts, as described at the end
+of this section. The tests are in files named <code>*_test.py</code>, next to the package
+they test:</p>
+<ul>
+<li><a href="https://github.com/iree-org/iree/tree/main/compiler/bindings/python/test"><code>compiler/bindings/python/test/</code></a></li>
+<li><a href="https://github.com/iree-org/iree/tree/main/runtime/bindings/python/tests"><code>runtime/bindings/python/tests/</code></a></li>
+<li><a href="https://github.com/iree-org/iree/tree/main/core/python/test"><code>core/python/test/</code></a></li>
+</ul>
+<h3 id="running-a-test_2">Running a test<a class="headerlink" href="#running-a-test_2" title="Permanent link">link</a></h3>
+<p>With CMake, the tests are registered with CTest. They need pytest for the
+Python interpreter of the build. It is installed with
+<code>runtime/bindings/python/iree/runtime/build_requirements.txt</code>.</p>
+<div class="highlight"><pre><span></span><code><span class="c1"># From the build directory</span>
+ctest<span class="w"> </span>-R<span class="w"> </span>runtime/bindings/python
+</code></pre></div>
+<p>To run pytest yourself, make the packages importable first, as described in
+<a href="../../../building-from-source/getting-started/#using-the-python-bindings">Using the Python bindings</a>:</p>
+<div class="highlight"><pre><span></span><code>python<span class="w"> </span>-m<span class="w"> </span>pytest<span class="w"> </span>runtime/bindings/python/tests/vm_test.py
+</code></pre></div>
+<p>With Bazel, run the test targets of a package, for example:</p>
+<div class="highlight"><pre><span></span><code>bazel<span class="w"> </span><span class="nb">test</span><span class="w"> </span>//core/python/...
+</code></pre></div>
+<h3 id="writing-a-test_2">Writing a test<a class="headerlink" href="#writing-a-test_2" title="Permanent link">link</a></h3>
+<p>pytest runs test functions and <code>unittest.TestCase</code> classes alike, so both
+styles can be used. Most existing tests are <code>unittest.TestCase</code> classes.</p>
+<p>A test that needs an optional package should skip itself when the package is
+missing, for example with <code>unittest.skipUnless</code> on the test class. Do not skip
+a whole file while it is imported: pytest then finds no test in the file and
+reports a failure.</p>
+<h3 id="configuring-the-build-system_2">Configuring the build system<a class="headerlink" href="#configuring-the-build-system_2" title="Permanent link">link</a></h3>
+<p>In CMake, use <code>iree_py_test</code> for tests of the Python bindings, and
+<code>iree_local_py_test</code> for tests that do not need them:</p>
+<div class="highlight"><pre><span></span><code><span class="nb">iree_py_test</span><span class="p">(</span>
+<span class="w">  </span><span class="s">NAME</span>
+<span class="w">    </span><span class="s">vm_test</span>
+<span class="w">  </span><span class="s">SRCS</span>
+<span class="w">    </span><span class="s2">"vm_test.py"</span>
+<span class="p">)</span>
+</code></pre></div>
+<p>Files that pytest cannot run take the <code>SCRIPT</code> option and are run as scripts.
+These are the samples that are run as a check, and test files that run their
+checks or exit when they are imported, or that are configured through
+their own command line. With <code>SCRIPT</code>, <code>ARGS</code> are passed to the file.
+Otherwise they are passed to pytest.</p>
+<p>In Bazel, use <code>iree_py_test</code> from <code>//build_tools/bazel:iree_py_test.bzl</code>. The
+Bazel to CMake converter does not convert it, so the CMake side is written by
+hand or added with <code>iree_cmake_extra_content</code>.</p>
 <h2 id="iree-core-end-to-end-e2e-tests">IREE core end-to-end (e2e) tests<a class="headerlink" href="#iree-core-end-to-end-e2e-tests" title="Permanent link">link</a></h2>
 <p>Here "end-to-end" means from the input accepted by the IREE core compiler
 (dialects like TOSA, StableHLO, Linalg) to execution using the IREE runtime
@@ -6747,7 +6903,7 @@ need to build the special <code>iree-test-deps</code> target to generate test fi
 to running CTest (from the build directory):</p>
 <div class="highlight"><pre><span></span><code>cmake<span class="w"> </span>--build<span class="w"> </span>.<span class="w"> </span>--target<span class="w"> </span>iree-test-deps
 </code></pre></div>
-<h3 id="running-a-test_2">Running a Test<a class="headerlink" href="#running-a-test_2" title="Permanent link">link</a></h3>
+<h3 id="running-a-test_3">Running a Test<a class="headerlink" href="#running-a-test_3" title="Permanent link">link</a></h3>
 <p>For the test
 <a href="https://github.com/iree-org/iree/blob/main/tests/e2e/stablehlo_ops/floor.mlir"><code>tests/e2e/stablehlo_ops/floor.mlir</code></a>
 compiled for the VMVX target backend and running on the VMVX driver (here they
@@ -6762,7 +6918,7 @@ drivers).</p>
 <h3 id="setting-test-environments_1">Setting test environments<a class="headerlink" href="#setting-test-environments_1" title="Permanent link">link</a></h3>
 <p>Similarly, you can use environment variables to select Vulkan implementations
 for running tests as explained in the <a href="#runtime-tests">Runtime tests</a> section.</p>
-<h3 id="writing-a-test_2">Writing a test<a class="headerlink" href="#writing-a-test_2" title="Permanent link">link</a></h3>
+<h3 id="writing-a-test_3">Writing a test<a class="headerlink" href="#writing-a-test_3" title="Permanent link">link</a></h3>
 <p>These tests live in <code>tests/e2e</code>. A single test consists of a <code>.mlir</code> source
 file specifying an IREE module where each exported function takes no inputs and
 returns no results and corresponds to a single test case.</p>
@@ -6826,7 +6982,7 @@ check.expect_almost_eq(%result, %expected) : tensor&lt;f32&gt;
 <p>The "module" name for the test suite comes from the default name for an implicit
 MLIR module. To give the test suite a more descriptive name, use an explicit
 named top-level module in this file.</p>
-<h3 id="configuring-the-build-system_2">Configuring the build system<a class="headerlink" href="#configuring-the-build-system_2" title="Permanent link">link</a></h3>
+<h3 id="configuring-the-build-system_3">Configuring the build system<a class="headerlink" href="#configuring-the-build-system_3" title="Permanent link">link</a></h3>
 <p>A single <code>.mlir</code> source file can be turned into a test target with the
 <code>iree_check_test</code> Bazel macro (and corresponding CMake function).</p>
 <div class="highlight"><pre><span></span><code><span class="n">load</span><span class="p">(</span><span class="s2">"//build_tools/bazel:iree_check_test.bzl"</span><span class="p">,</span> <span class="s2">"iree_check_test"</span><span class="p">)</span>
