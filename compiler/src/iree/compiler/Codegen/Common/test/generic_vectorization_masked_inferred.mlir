@@ -270,6 +270,43 @@ func.func @single_dynamic_unpack_infer_vector_size(%arg0: tensor<?x?x16x16xf32>,
 
 // -----
 
+// Same as above, but the source slice is rank-reducing. Its sizes also list
+// the unit dim it drops, which is not a dim of the unpack source.
+#map = affine_map<(d0)[s0] -> (16, -d0 + s0)>
+#map1 = affine_map<(d0)[s0] -> (32, -d0 + s0)>
+#map2 = affine_map<(d0) -> (d0 floordiv 16)>
+#map3 = affine_map<(d0) -> (d0 ceildiv 16)>
+func.func @single_dynamic_unpack_rank_reducing_source_infer_vector_size(%arg0: tensor<1x?x?x16x16xf32>, %arg1: tensor<?x?xf32>) -> tensor<?x?xf32> {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %c16 = arith.constant 16 : index
+  %c32 = arith.constant 32 : index
+  %dim = tensor.dim %arg1, %c0 : tensor<?x?xf32>
+  %dim_0 = tensor.dim %arg1, %c1 : tensor<?x?xf32>
+  %0 = scf.for %arg2 = %c0 to %dim step %c16 iter_args(%arg3 = %arg1) -> (tensor<?x?xf32>) {
+    %1 = scf.for %arg4 = %c0 to %dim_0 step %c32 iter_args(%arg5 = %arg3) -> (tensor<?x?xf32>) {
+      %2 = affine.min #map(%arg2)[%dim]
+      %3 = affine.min #map1(%arg4)[%dim_0]
+      %4 = affine.apply #map2(%arg2)
+      %5 = affine.apply #map2(%arg4)
+      %6 = affine.apply #map3(%3)
+      %extracted_slice = tensor.extract_slice %arg0[0, %4, %5, 0, 0] [1, 1, %6, 16, 16] [1, 1, 1, 1, 1] : tensor<1x?x?x16x16xf32> to tensor<1x?x16x16xf32>
+      %extracted_slice_3 = tensor.extract_slice %arg5[%arg2, %arg4] [%2, %3] [1, 1] : tensor<?x?xf32> to tensor<?x?xf32>
+      %unpack = linalg.unpack %extracted_slice outer_dims_perm = [0, 1] inner_dims_pos = [0, 1] inner_tiles = [16, 16] into %extracted_slice_3 : tensor<1x?x16x16xf32> -> tensor<?x?xf32>
+      %inserted_slice = tensor.insert_slice %unpack into %arg5[%arg2, %arg4] [%2, %3] [1, 1] : tensor<?x?xf32> into tensor<?x?xf32>
+      scf.yield %inserted_slice : tensor<?x?xf32>
+    }
+    scf.yield %1 : tensor<?x?xf32>
+  }
+  return %0 : tensor<?x?xf32>
+}
+// CHECK-LABEL: func.func @single_dynamic_unpack_rank_reducing_source_infer_vector_size
+// CHECK:         vector.create_mask {{.+}} : vector<1x2x16x16xi1>
+// CHECK:         vector.shape_cast {{.+}} : vector<1x16x2x16xf32> to vector<16x32xf32>
+// CHECK:         vector.create_mask {{.+}} : vector<16x32xi1>
+
+// -----
+
 #map = affine_map<(d0)[s0] -> (-d0 + s0, 16)>
 #map1 = affine_map<(d0)[s0] -> (-d0 + s0, 32)>
 #map2 = affine_map<(d0) -> (d0 floordiv 16)>
@@ -690,9 +727,8 @@ func.func @arg_compare_1d_reduction_extract_slice(%input: tensor<1024xf32>,
 // -----
 
 // Test multi-dimensional batched reduction where output comes from extract_slice
-// (simulates scf.forall batching). The fix ensures vectorSizes comes from input
-// shape [4, 8, 128] even when inferSizesFromIR would return wrong sizes [4, 8, 1]
-// from extract_slice.
+// (simulates scf.forall batching). The vector sizes come from the input shape
+// [4, 8, 128], which includes the reduction dim, not from the [4, 8] output.
 func.func @arg_compare_multidim_batched_extract_slice(%input: tensor<4x8x128xf32>,
                                                       %out_val_tile: tensor<4x8x1xf32>,
                                                       %out_idx_tile: tensor<4x8x1xi32>)
