@@ -71,18 +71,26 @@ element locations, a single source of truth for parameter ranges, a proof
 before any byte-level copy, and a general device fallback when no such proof
 exists. Feedback is welcome.
 
-## Contributing guidelines now cover AI tools
+## Contributing guidelines allow wider AI tool use
 
-The
-[IREE contributing guidelines](https://github.com/iree-org/iree/blob/main/CONTRIBUTING.md#ai-tool-use)
-now include a policy on AI tools, based on the
-[LLVM AI Tool Use Policy](https://llvm.org/docs/AIToolPolicy.html). AI tools may
-be used for code, PR descriptions, commit messages, issues and reviews, but the
-human author owns every contribution and must review it in full before asking
-others to. AI agents need a human to read and approve the final change before
-opening a pull request or posting an issue, comment or review. Issues labeled
-"Good first issue" are reserved for newcomers to learn, so AI tools should not
-be used to resolve them.
+The TSC has updated the
+[AI tool use policy](https://github.com/iree-org/iree/blob/main/CONTRIBUTING.md#ai-tool-use)
+in the IREE contributing guidelines. AI tools may now be used for all
+contributions, including PR descriptions, commit messages, issues and reviews,
+and noting AI assistance is now optional.
+
+In return, the policy makes human ownership explicit. The human author is fully
+responsible for every contribution, must review the complete change and be
+able to explain it before asking others to review it, must answer review
+questions themselves, and owns the change after it is merged. AI agents need a
+human to approve the final change before opening a pull request or posting an
+issue, comment or review. Reviews from automated review tools do not count
+toward merging.
+
+A new
+[extractive contributions](https://github.com/iree-org/iree/blob/main/CONTRIBUTING.md#extractive-contributions)
+section describes how maintainers handle contributions that cost more review
+time than they are worth, with or without AI tools.
 
 ## Toradex runs LLMs and VLMs on the Verdin iMX95
 
