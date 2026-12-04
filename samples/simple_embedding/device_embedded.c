@@ -19,6 +19,7 @@
 
 // Compiled module embedded here to avoid file IO:
 #include "samples/simple_embedding/simple_embedding_test_bytecode_module_cpu_arm_64_c.h"
+#include "samples/simple_embedding/simple_embedding_test_bytecode_module_cpu_ppc_64le_c.h"
 #include "samples/simple_embedding/simple_embedding_test_bytecode_module_cpu_riscv_32_c.h"
 #include "samples/simple_embedding/simple_embedding_test_bytecode_module_cpu_riscv_64_c.h"
 #include "samples/simple_embedding/simple_embedding_test_bytecode_module_cpu_x86_64_c.h"
@@ -91,6 +92,9 @@ const iree_const_byte_span_t load_bytecode_module_data() {
 #elif IREE_ARCH_ARM_64
   const struct iree_file_toc_t* module_file_toc =
       iree_samples_simple_embedding_test_module_cpu_arm_64_create();
+#elif IREE_ARCH_PPC_64LE
+  const struct iree_file_toc_t* module_file_toc =
+      iree_samples_simple_embedding_test_module_cpu_ppc_64le_create();
 #else
 #error "Unsupported platform."
 #endif

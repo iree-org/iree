@@ -272,6 +272,8 @@ static const char* fatelf_machine_id_str(iree_elf64_half_t value) {
       return "x86";
     case 0x28:  // EM_ARM / 40
       return "arm";
+    case 0x15:  // EM_PPC64 / 21
+      return "ppc64";
     case 0xB7:  // EM_AARCH64 / 183
       return "aarch64";
     case 0xF3:  // EM_RISCV / 243

@@ -59,6 +59,16 @@ LLVMTarget::create(std::string_view triple, std::string_view cpu,
                       ? llvm::sys::getProcessTriple()
                       : triple;
   llvm::Triple targetTriple(target.triple);
+  // Only little-endian PowerPC64 (ELFv2) is supported by the runtime and the
+  // embedded ELF loader; reject big-endian triples up front instead of
+  // producing executables that no IREE runtime can load.
+  if (targetTriple.getArch() == llvm::Triple::ppc64) {
+    status = ResolveCPUAndCPUFeaturesStatus::UnsupportedTriple;
+    target.triple = targetTriple.str();
+    target.cpu = cpu;
+    target.cpuFeatures = cpuFeatures;
+    return target;
+  }
   // Special casing if linkEmbedded.
   if (targetTriple.isWasm()) {
     // The embedded ELF loader is not supported on WebAssembly, so force it off.
@@ -297,6 +307,11 @@ LLVMTarget::loadFromConfigAttr(Location loc, DictionaryAttr config,
     std::optional<LLVMTarget> maybeTarget =
         LLVMTarget::create(*triple, cpu.value_or(""), cpuFeatures.value_or(""),
                            linkEmbedded, status);
+    if (status == ResolveCPUAndCPUFeaturesStatus::UnsupportedTriple) {
+      emitError(loc) << "while creating CPU target: "
+                     << getMessage(status, *triple);
+      return {};
+    }
     if (status != ResolveCPUAndCPUFeaturesStatus::OK) {
       // TODO(#18561): after people have had time to adapt, typically by adding
       // --iree-llvmcpu-target-cpu=generic (or another value) to their invokes,
@@ -501,6 +516,7 @@ static void initializeLLVMTargets() {
 // to the build file or you will get undefined symbol errors at link time.
 #define LLVM_INITIALIZE_TARGET_AArch64() LLVM_INITIALIZE_GENERIC(AArch64)
 #define LLVM_INITIALIZE_TARGET_ARM() LLVM_INITIALIZE_GENERIC(ARM)
+#define LLVM_INITIALIZE_TARGET_PowerPC() LLVM_INITIALIZE_GENERIC(PowerPC)
 #define LLVM_INITIALIZE_TARGET_RISCV() LLVM_INITIALIZE_GENERIC(RISCV)
 #define LLVM_INITIALIZE_TARGET_X86() LLVM_INITIALIZE_GENERIC(X86)
 #define LLVM_INITIALIZE_TARGET_WebAssembly()                                   \
@@ -518,7 +534,6 @@ static void initializeLLVMTargets() {
 #define LLVM_INITIALIZE_TARGET_Mips()
 #define LLVM_INITIALIZE_TARGET_MSP430()
 #define LLVM_INITIALIZE_TARGET_NVPTX()
-#define LLVM_INITIALIZE_TARGET_PowerPC()
 #define LLVM_INITIALIZE_TARGET_Sparc()
 #define LLVM_INITIALIZE_TARGET_SystemZ()
 #define LLVM_INITIALIZE_TARGET_VE()

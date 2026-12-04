@@ -14,6 +14,7 @@
 // IREE_ARCH_ENUM (IREE_ARCH_ENUM_ARM_32, etc)
 // IREE_ARCH_ARM_32
 // IREE_ARCH_ARM_64
+// IREE_ARCH_PPC_64LE
 // IREE_ARCH_RISCV_32
 // IREE_ARCH_RISCV_64
 // IREE_ARCH_WASM_32
@@ -66,6 +67,7 @@
 enum iree_arch_enum_e {
   IREE_ARCH_ENUM_ARM_32,
   IREE_ARCH_ENUM_ARM_64,
+  IREE_ARCH_ENUM_PPC_64LE,
   IREE_ARCH_ENUM_RISCV_32,
   IREE_ARCH_ENUM_RISCV_64,
   IREE_ARCH_ENUM_WASM_32,
@@ -85,6 +87,20 @@ enum iree_arch_enum_e {
 #define IREE_ARCH_ENUM IREE_ARCH_ENUM_ARM_32
 #define IREE_ARCH_ARM_32 1
 #endif  // ARM
+
+#if (defined(__powerpc64__) || defined(__PPC64__) || defined(_ARCH_PPC64)) && \
+    defined(__LITTLE_ENDIAN__)
+#define IREE_ARCH "ppc_64le"
+#define IREE_ARCH_ENUM IREE_ARCH_ENUM_PPC_64LE
+#define IREE_ARCH_PPC_64LE 1
+#endif  // PPC
+
+#if (defined(__powerpc64__) || defined(__PPC64__) || defined(_ARCH_PPC64)) && \
+    !defined(__LITTLE_ENDIAN__)
+// Only the little-endian ELFv2 ABI (ppc64le) is supported; the big-endian
+// powerpc64 ABI is not handled by the ELF loader or the LLVMCPU target setup.
+#error Big-endian PowerPC64 is not supported.
+#endif  // big-endian PPC64
 
 #if defined(__riscv) && (__riscv_xlen == 32)
 #define IREE_ARCH "riscv_32"
@@ -119,9 +135,10 @@ enum iree_arch_enum_e {
 #endif  // X86
 
 #if !defined(IREE_ARCH_ARM_32) && !defined(IREE_ARCH_ARM_64) &&     \
-    !defined(IREE_ARCH_RISCV_32) && !defined(IREE_ARCH_RISCV_64) && \
-    !defined(IREE_ARCH_WASM_32) && !defined(IREE_ARCH_WASM_64) &&   \
-    !defined(IREE_ARCH_X86_32) && !defined(IREE_ARCH_X86_64)
+    !defined(IREE_ARCH_PPC_64LE) && !defined(IREE_ARCH_RISCV_32) && \
+    !defined(IREE_ARCH_RISCV_64) && !defined(IREE_ARCH_WASM_32) &&  \
+    !defined(IREE_ARCH_WASM_64) && !defined(IREE_ARCH_X86_32) &&    \
+    !defined(IREE_ARCH_X86_64)
 #error Unknown architecture.
 #endif  // all archs
 

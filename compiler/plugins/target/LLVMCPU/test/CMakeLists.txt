@@ -68,4 +68,23 @@ iree_lit_test_suite(
 
 endif()
 
+iree_compiler_targeting_iree_arch(_IREE_COMPILER_TARGETING_PPC_64LE "ppc_64le")
+if(_IREE_COMPILER_TARGETING_PPC_64LE)
+
+iree_lit_test_suite(
+  NAME
+    lit_ppc64le
+  SRCS
+    "resolve_cpu_ppc64le.mlir"
+    "smoketest_ppc64le.mlir"
+  TOOLS
+    ${IREE_LLD_TARGET}
+    FileCheck
+    iree-compile
+    iree-opt
+    not
+)
+
+endif()
+
 ### BAZEL_TO_CMAKE_PRESERVES_ALL_CONTENT_BELOW_THIS_LINE ###
