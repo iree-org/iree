@@ -71,6 +71,7 @@ iree_lit_test_suite(
     "set_split_reduction_sizes_outer_reduction.mlir"
     "sink_reshapes.mlir"
     "split_reduction.mlir"
+    "tensor_barriers_with_dispatch_regions.mlir"
     "tensor_pad_to_tensor_insert_slice.mlir"
     "transpose_generic_ops.mlir"
     "verify_materialized_layout_target.mlir"

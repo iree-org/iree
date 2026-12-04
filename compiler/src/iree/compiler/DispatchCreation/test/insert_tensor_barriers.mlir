@@ -217,3 +217,25 @@ util.func public @with_hal_alias(%arg0: !hal.buffer_view, %arg1: !hal.fence) {
 //       CHECK:   %[[ALIAS:.+]] = hal.tensor.alias wait(%[[ARG1]]) => %[[END]]
 //       CHECK:   %[[BARRIER:.+]] = hal.tensor.barrier join(%[[ALIAS]]
 //       CHECK:   util.return
+
+// -----
+
+// A dispatch region that exists already is one unit of compute. The barriers
+// stay outside the region.
+util.func public @with_dispatch_region(%arg0: !hal.buffer_view) -> !hal.buffer_view {
+  %0 = hal.tensor.import %arg0 : !hal.buffer_view -> tensor<2x3x4xf32>
+  %1 = flow.dispatch.region -> (tensor<2x12xf32>) {
+    %2 = tensor.collapse_shape %0 [[0], [1, 2]] : tensor<2x3x4xf32> into tensor<2x12xf32>
+    flow.return %2 : tensor<2x12xf32>
+  }
+  %3 = hal.tensor.export %1 : tensor<2x12xf32> -> !hal.buffer_view
+  util.return %3 : !hal.buffer_view
+}
+// CHECK-LABEL: util.func public @with_dispatch_region
+//       CHECK:   %[[IMPORT:.+]] = hal.tensor.import
+//       CHECK:   %[[START:.+]] = iree_tensor_ext.compute_barrier.start %[[IMPORT]]
+//       CHECK:   %[[REGION:.+]] = flow.dispatch.region
+//  CHECK-NEXT:     %[[COLLAPSE:.+]] = tensor.collapse_shape %[[START]]
+//  CHECK-NEXT:     flow.return %[[COLLAPSE]]
+//       CHECK:   %[[END:.+]] = iree_tensor_ext.compute_barrier.end %[[REGION]]
+//       CHECK:   hal.tensor.export %[[END]]
