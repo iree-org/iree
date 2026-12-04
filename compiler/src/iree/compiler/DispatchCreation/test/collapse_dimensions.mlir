@@ -1365,3 +1365,30 @@ util.func public @do_not_collapse_unknown_encoding(%arg0: tensor<2x4xi1, #iree_e
   }
   util.return %0 : tensor<2x4xi1, #iree_encoding.unknown>
 }
+
+// -----
+
+// Collapsing the leading unit dimension does not change the column index.
+// A smaller divisor still wraps within that column range.
+// CHECK-LABEL: @collapse_unit_index
+// CHECK:         flow.dispatch.region -> (tensor<256xindex>)
+// CHECK:           %[[COL:.+]] = linalg.index 0
+// CHECK-NEXT:      %[[REM:.+]] = arith.remsi %[[COL]], %c7
+// CHECK-NEXT:      linalg.yield %[[REM]]
+util.func public @collapse_unit_index() -> tensor<1x256xindex> {
+  %c7 = arith.constant 7 : index
+  %result = flow.dispatch.region -> (tensor<1x256xindex>) {
+    %empty = tensor.empty() : tensor<1x256xindex>
+    %values = linalg.generic {
+      indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>],
+      iterator_types = ["parallel", "parallel"]
+    } outs(%empty : tensor<1x256xindex>) {
+    ^bb0(%out: index):
+      %column = linalg.index 1 : index
+      %wrapped = arith.remsi %column, %c7 : index
+      linalg.yield %wrapped : index
+    } -> tensor<1x256xindex>
+    flow.return %values : tensor<1x256xindex>
+  }
+  util.return %result : tensor<1x256xindex>
+}
