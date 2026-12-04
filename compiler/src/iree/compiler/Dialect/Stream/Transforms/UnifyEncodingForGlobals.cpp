@@ -132,9 +132,10 @@ public:
     return sourceGlobals.at(key);
   }
 
-  // Returns the unified encoding for the given source key.
+  // Returns the unified encoding for the given source key, or nullptr if its
+  // encodings are kept as they are.
   Attribute getUnifiedEncoding(StringRef key) const {
-    return unifiedEncodings.at(key);
+    return unifiedEncodings.lookup(key);
   }
 
 private:
@@ -270,11 +271,11 @@ LogicalResult GlobalEncodingAnalyzer::computeUnifiedEncodings() {
 
     LDBG() << "Use encoding resolver " << layoutResolver
            << " to unify encodings for source global: " << sourceName;
-    unifiedEncodings[sourceName] =
-        layoutResolver.getUnifiedEncoding(encodingAttrVersions);
-    // Fallback to identity encoding on failure.
-    if (!unifiedEncodings[sourceName]) {
-      unifiedEncodings[sourceName] = IREE::Encoding::IdentityAttr::get(ctx);
+    // A resolver that cannot unify keeps every use's own encoding: falling back
+    // to the identity encoding would give up data tiling for all of them.
+    if (Attribute unifiedEncoding =
+            layoutResolver.getUnifiedEncoding(encodingAttrVersions)) {
+      unifiedEncodings[sourceName] = unifiedEncoding;
     }
   }
 
@@ -739,6 +740,58 @@ static void collectUpdatesForStreamTensorOps(Explorer &explorer,
   }
 }
 
+// Returns true if |lhs| and |rhs| encode the same data the same way, given that
+// they encode the same source.
+static bool isSameEncode(TensorEncodeOp lhs, TensorEncodeOp rhs) {
+  return lhs.getAffinityAttr() == rhs.getAffinityAttr() &&
+         lhs.getSourceEncoding() == rhs.getSourceEncoding() &&
+         lhs.getResultEncoding() == rhs.getResultEncoding() &&
+         lhs.getSourceEncodingDims().empty() &&
+         rhs.getSourceEncodingDims().empty() &&
+         lhs.getResultEncodingDims().empty() &&
+         rhs.getResultEncodingDims().empty();
+}
+
+// Makes every encoded global of |sourceInfo| that is encoded like the first one
+// in its block store the first one's value, so FuseGlobals keeps one copy.
+static void storeFirstEncodedVersion(SourceGlobalInfo sourceInfo) {
+  SmallVector<std::pair<IREE::Util::GlobalStoreOpInterface, TensorEncodeOp>>
+      versions;
+  for (EncodedGlobalInfo &encodedInfo : sourceInfo.encodedVersions) {
+    IREE::Util::GlobalStoreOpInterface storeOp =
+        findStoreOp(encodedInfo.encodeOp.getResult());
+    if (!storeOp) {
+      return;
+    }
+    versions.push_back({storeOp, encodedInfo.encodeOp});
+  }
+  // The first value dominates the later stores only within one block.
+  Block *block = versions.front().first->getBlock();
+  if (llvm::any_of(versions, [&](auto version) {
+        return version.first->getBlock() != block;
+      })) {
+    return;
+  }
+  llvm::sort(versions, [](auto lhs, auto rhs) {
+    return lhs.first->isBeforeInBlock(rhs.first);
+  });
+  auto [firstStoreOp, firstEncodeOp] = versions.front();
+  Value firstValue = firstStoreOp.getStoredGlobalValue();
+  // The stored value may be a clone of the encoded result placed elsewhere.
+  auto getPlacement = [](Value value) -> Attribute {
+    auto affinityOp = value.getDefiningOp<IREE::Stream::AffinityOpInterface>();
+    return affinityOp ? affinityOp.getAffinityAttr() : Attribute();
+  };
+  for (auto [storeOp, encodeOp] : llvm::drop_begin(versions)) {
+    Value value = storeOp.getStoredGlobalValue();
+    if (isSameEncode(encodeOp, firstEncodeOp) &&
+        value.getType() == firstValue.getType() &&
+        getPlacement(value) == getPlacement(firstValue)) {
+      storeOp.setStoredGlobalValue(firstValue);
+    }
+  }
+}
+
 struct UnifyEncodingForGlobalsPass
     : impl::UnifyEncodingForGlobalsPassBase<UnifyEncodingForGlobalsPass> {
   void runOnOperation() override {
@@ -765,6 +818,9 @@ struct UnifyEncodingForGlobalsPass
       SourceGlobalInfo sourceInfo = analyzer.getSourceInfo(sourceName);
       // Update each encode op to use the unified encoding.
       Attribute unifiedEncoding = analyzer.getUnifiedEncoding(sourceName);
+      if (!unifiedEncoding) {
+        continue;
+      }
       LDBG() << "Unifying encodings for source global: " << sourceName << " to "
              << unifiedEncoding;
       for (EncodedGlobalInfo &encodedInfo : sourceInfo.encodedVersions) {
@@ -784,6 +840,13 @@ struct UnifyEncodingForGlobalsPass
 
     // Apply all tensor encoding updates in one shot.
     applyTensorEncodingUpdates(tensorEncodingUpdates);
+
+    // The encoded versions of a source now hold the same contents; keep one.
+    for (StringRef sourceName : candidates) {
+      if (analyzer.getUnifiedEncoding(sourceName)) {
+        storeFirstEncodedVersion(analyzer.getSourceInfo(sourceName));
+      }
+    }
 
     // Collect dispatch ops that need executable updates. Only include those
     // with recognizable entry points (executable exists with proper binding

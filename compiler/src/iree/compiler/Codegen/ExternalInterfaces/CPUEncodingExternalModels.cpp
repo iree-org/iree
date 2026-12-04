@@ -1885,6 +1885,45 @@ struct CPULayoutResolverAttr final
     MLIRContext *ctx = attr.getContext();
     return CPUEncodingResolverAttr::get(ctx, getPackedLayoutImpl(attr, type));
   }
+
+  // Unifies only encodings that resolve to the same layout, so no use changes
+  // its tiling. Returns nullptr otherwise.
+  Attribute getUnifiedEncoding(Attribute attr,
+                               ArrayRef<Attribute> encodings) const {
+    Attribute commonLayout;
+    IREE::Encoding::EncodingAttr firstEncoding;
+    for (Attribute encoding : encodings) {
+      auto encodingAttr = dyn_cast<IREE::Encoding::EncodingAttr>(encoding);
+      if (!encodingAttr || !encodingAttr.getUserIndexingMaps()) {
+        return nullptr;
+      }
+      // The dummy type below takes the encoding's element type, not the real
+      // storage type, so it only stands in for encodings that agree on element
+      // types, including the original type before bitcast packing.
+      if (!firstEncoding) {
+        firstEncoding = encodingAttr;
+      }
+      if (encodingAttr.getElementTypes() != firstEncoding.getElementTypes() ||
+          encodingAttr.getOriginalElementType() !=
+              firstEncoding.getOriginalElementType()) {
+        return nullptr;
+      }
+      // The layout depends on the encoding and the target, not on the shape.
+      int64_t rank = encodingAttr.getMapForOperandIndex().getNumResults();
+      Type elementType =
+          encodingAttr
+              .getElementTypesArray()[encodingAttr.getOperandIndex().getInt()];
+      auto type = RankedTensorType::get(
+          SmallVector<int64_t>(rank, ShapedType::kDynamic), elementType,
+          encodingAttr);
+      Attribute layout = getLayout(attr, type);
+      if (commonLayout && layout != commonLayout) {
+        return nullptr;
+      }
+      commonLayout = layout;
+    }
+    return encodings.empty() ? nullptr : encodings.front();
+  }
 };
 
 struct CPUSerializableAttr final
