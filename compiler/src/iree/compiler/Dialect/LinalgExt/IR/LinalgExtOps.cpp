@@ -2648,11 +2648,12 @@ LogicalResult ExpReductionOp::verify() {
 /// iteration dimensions the parameter varies over, so they fix both its rank
 /// and its extents: `()` is per-tensor, `(d0)` is per-channel over `d0`.
 /// `iterationDimToInputDim` gives the input dimension that bounds each
-/// iteration dimension.
+/// iteration dimension. `valueName` names the input in diagnostics.
 static LogicalResult
 verifyQuantizationParameter(Operation *op, StringRef name, Value qparam,
                             AffineMap qparamMap, ShapedType inputType,
-                            ArrayRef<int64_t> iterationDimToInputDim) {
+                            ArrayRef<int64_t> iterationDimToInputDim,
+                            StringRef valueName = "quantized value") {
   auto qparamType = dyn_cast<ShapedType>(qparam.getType());
   if (!qparamType) {
     if (qparamMap.getNumResults() != 0) {
@@ -2678,9 +2679,120 @@ verifyQuantizationParameter(Operation *op, StringRef name, Value qparam,
     if (qparamSize != valueSize) {
       return op->emitOpError("expected ")
              << name << " dimension " << qparamDim << " to have size "
-             << valueSize << " to match dimension " << valueDim
-             << " of the quantized value, got " << qparamSize;
+             << valueSize << " to match dimension " << valueDim << " of the "
+             << valueName << ", got " << qparamSize;
     }
+  }
+  return success();
+}
+
+/// Verifies that each of `maps` is a projected permutation of `rank`
+/// dimensions without symbols, as the affine quantization ops require.
+/// `valueName` names the value whose rank is `rank` in diagnostics.
+static LogicalResult
+verifyQuantizationIndexingMaps(Operation *op, ArrayRef<AffineMap> maps,
+                               int64_t rank,
+                               StringRef valueName = "quantized value") {
+  for (auto [index, map] : llvm::enumerate(maps)) {
+    if (static_cast<int64_t>(map.getNumDims()) != rank) {
+      return op->emitOpError("expected indexing map ")
+             << index << " to have " << rank
+             << " dimensions to match the rank of the " << valueName << ", got "
+             << map.getNumDims();
+    }
+    if (map.getNumSymbols() != 0) {
+      return op->emitOpError("expected indexing map ")
+             << index << " to have no symbols";
+    }
+    // Non-projected maps, such as `d1 floordiv 32` for block quantization, are
+    // not supported; blocked quantization is expressed on an expanded shape.
+    if (!map.isProjectedPermutation()) {
+      return op->emitOpError("expected indexing map ")
+             << index << " to be a projected permutation, got "
+             << AffineMapAttr::get(map);
+    }
+  }
+  return success();
+}
+
+/// Returns, for each iteration dimension, the input dimension that the
+/// permutation `inputMap` reads along it.
+static SmallVector<int64_t> getIterationDimToInputDim(AffineMap inputMap) {
+  SmallVector<int64_t> iterationDimToInputDim(inputMap.getNumDims());
+  for (auto [position, expr] : llvm::enumerate(inputMap.getResults())) {
+    iterationDimToInputDim[cast<AffineDimExpr>(expr).getPosition()] = position;
+  }
+  return iterationDimToInputDim;
+}
+
+/// Verifies the number of indexing maps, their shape and that the input map is
+/// a permutation of the `rank` input dimensions.
+static LogicalResult verifyQuantizationMaps(Operation *op,
+                                            ArrayRef<AffineMap> maps,
+                                            size_t expectedMaps, int64_t rank,
+                                            StringRef valueName) {
+  if (maps.size() != expectedMaps) {
+    return op->emitOpError("expected ")
+           << expectedMaps << " indexing maps, one per operand, got "
+           << maps.size();
+  }
+  if (failed(verifyQuantizationIndexingMaps(op, maps, rank, valueName))) {
+    return failure();
+  }
+  AffineMap inputMap = maps.front();
+  if (static_cast<int64_t>(inputMap.getNumResults()) != rank) {
+    return op->emitOpError("expected the input indexing map to be a "
+                           "permutation with ")
+           << rank << " results, got " << AffineMapAttr::get(inputMap);
+  }
+  return success();
+}
+
+/// Verifies that the scale is a float that does not mix formats of the same
+/// width with any float type in `valueTypes`.
+static LogicalResult verifyScaleElementType(Operation *op,
+                                            Type scaleElementType,
+                                            ArrayRef<Type> valueTypes) {
+  auto scaleType = dyn_cast<FloatType>(scaleElementType);
+  if (!scaleType) {
+    return op->emitOpError(
+               "expected scale to have a floating point element type, got ")
+           << scaleElementType;
+  }
+  for (Type type : valueTypes) {
+    auto floatType = dyn_cast<FloatType>(type);
+    if (floatType && floatType != scaleType &&
+        floatType.getWidth() == scaleType.getWidth()) {
+      return op->emitOpError("cannot mix equal-width floating point types ")
+             << floatType << " and " << scaleType;
+    }
+  }
+  return success();
+}
+
+/// Verifies the optional zero point operand and `zp_unsigned`.
+static LogicalResult verifyZeroPoint(Operation *op, Value zeroPoint,
+                                     ArrayRef<AffineMap> maps,
+                                     ShapedType inputType,
+                                     ArrayRef<int64_t> iterationDimToInputDim,
+                                     bool zpUnsigned, StringRef valueName) {
+  if (!zeroPoint) {
+    if (zpUnsigned) {
+      return op->emitOpError(
+          "zp_unsigned is only allowed when a zero_point operand is present");
+    }
+    return success();
+  }
+  if (failed(verifyQuantizationParameter(op, "zero_point", zeroPoint, maps[2],
+                                         inputType, iterationDimToInputDim,
+                                         valueName))) {
+    return failure();
+  }
+  Type zeroPointElementType = getElementTypeOrSelf(zeroPoint.getType());
+  if (!zeroPointElementType.isSignlessInteger()) {
+    return op->emitOpError("expected zero_point to have a signless integer "
+                           "element type, got ")
+           << zeroPointElementType;
   }
   return success();
 }
@@ -2695,31 +2807,9 @@ static LogicalResult verifyAffineQuantizationOp(OpTy op) {
   int64_t rank = inputType.getRank();
 
   SmallVector<AffineMap> maps = op.getIndexingMapsArray();
-  size_t expectedMaps = op.getZeroPoint() ? 4 : 3;
-  if (maps.size() != expectedMaps) {
-    return op.emitOpError("expected ")
-           << expectedMaps << " indexing maps, one per operand, got "
-           << maps.size();
-  }
-
-  for (auto [index, map] : llvm::enumerate(maps)) {
-    if (static_cast<int64_t>(map.getNumDims()) != rank) {
-      return op.emitOpError("expected indexing map ")
-             << index << " to have " << rank
-             << " dimensions to match the rank of the quantized value, got "
-             << map.getNumDims();
-    }
-    if (map.getNumSymbols() != 0) {
-      return op.emitOpError("expected indexing map ")
-             << index << " to have no symbols";
-    }
-    // Non-projected maps, such as `d1 floordiv 32` for block quantization, are
-    // not supported; blocked quantization is expressed on an expanded shape.
-    if (!map.isProjectedPermutation()) {
-      return op.emitOpError("expected indexing map ")
-             << index << " to be a projected permutation, got "
-             << AffineMapAttr::get(map);
-    }
+  if (failed(verifyQuantizationMaps(op, maps, op.getZeroPoint() ? 4 : 3, rank,
+                                    "quantized value"))) {
+    return failure();
   }
 
   // The op is elementwise over the value, so every value element is read and
@@ -2727,22 +2817,17 @@ static LogicalResult verifyAffineQuantizationOp(OpTy op) {
   // projections. A non-identity permutation is a transpose folded into the op.
   AffineMap inputMap = maps.front();
   AffineMap outputMap = maps.back();
-  for (auto [name, map] : {std::make_pair("input", inputMap),
-                           std::make_pair("output", outputMap)}) {
-    if (static_cast<int64_t>(map.getNumResults()) != rank) {
-      return op.emitOpError("expected the ")
-             << name << " indexing map to be a permutation with " << rank
-             << " results, got " << AffineMapAttr::get(map);
-    }
+  if (static_cast<int64_t>(outputMap.getNumResults()) != rank) {
+    return op.emitOpError("expected the output indexing map to be a "
+                          "permutation with ")
+           << rank << " results, got " << AffineMapAttr::get(outputMap);
   }
 
   // The input map names the input dimension each iteration dim reads, which is
   // what gives the iteration space its extents. The output has to have those
   // same extents, reordered by its own map.
-  SmallVector<int64_t> iterationDimToInputDim(rank);
-  for (auto [position, expr] : llvm::enumerate(inputMap.getResults())) {
-    iterationDimToInputDim[cast<AffineDimExpr>(expr).getPosition()] = position;
-  }
+  SmallVector<int64_t> iterationDimToInputDim =
+      getIterationDimToInputDim(inputMap);
   SmallVector<int64_t> expectedOutputShape =
       llvm::map_to_vector(outputMap.getResults(), [&](AffineExpr expr) {
         return inputType.getDimSize(
@@ -2756,20 +2841,10 @@ static LogicalResult verifyAffineQuantizationOp(OpTy op) {
 
   AffineMap scaleMap = maps[1];
 
-  auto scaleType = dyn_cast<FloatType>(op.getScaleElementType());
-  if (!scaleType) {
-    return op.emitOpError(
-               "expected scale to have a floating point element type, got ")
-           << op.getScaleElementType();
-  }
-
-  for (Type type : {inputType.getElementType(), outputType.getElementType()}) {
-    auto floatType = dyn_cast<FloatType>(type);
-    if (floatType && floatType != scaleType &&
-        floatType.getWidth() == scaleType.getWidth()) {
-      return op.emitOpError("cannot mix equal-width floating point types ")
-             << floatType << " and " << scaleType;
-    }
+  if (failed(verifyScaleElementType(
+          op, op.getScaleElementType(),
+          {inputType.getElementType(), outputType.getElementType()}))) {
+    return failure();
   }
 
   if (failed(verifyQuantizationParameter(op, "scale", op.getScale(), scaleMap,
@@ -2777,25 +2852,9 @@ static LogicalResult verifyAffineQuantizationOp(OpTy op) {
     return failure();
   }
 
-  Value zeroPoint = op.getZeroPoint();
-  if (!zeroPoint) {
-    if (op.getZpUnsigned()) {
-      return op.emitOpError(
-          "zp_unsigned is only allowed when a zero_point operand is present");
-    }
-    return success();
-  }
-  Type zeroPointType = zeroPoint.getType();
-  if (failed(verifyQuantizationParameter(op, "zero_point", zeroPoint, maps[2],
-                                         inputType, iterationDimToInputDim))) {
-    return failure();
-  }
-  if (!getElementTypeOrSelf(zeroPointType).isSignlessInteger()) {
-    return op.emitOpError("expected zero_point to have a signless integer "
-                          "element type, got ")
-           << getElementTypeOrSelf(zeroPointType);
-  }
-  return success();
+  return verifyZeroPoint(op, op.getZeroPoint(), maps, inputType,
+                         iterationDimToInputDim, op.getZpUnsigned(),
+                         "quantized value");
 }
 
 /// Verifies that the inclusive range `[quantMin, quantMax]` is representable
@@ -2978,6 +3037,103 @@ DEFINE_AFFINE_QUANTIZATION_OP_METHODS(QuantizeAffineOp)
 DEFINE_AFFINE_QUANTIZATION_OP_METHODS(DequantizeAffineOp)
 
 #undef DEFINE_AFFINE_QUANTIZATION_OP_METHODS
+
+//===----------------------------------------------------------------------===//
+// ChooseQParamsAffineOp
+//===----------------------------------------------------------------------===//
+
+LogicalResult ChooseQParamsAffineOp::verify() {
+  ShapedType inputType = getInputType();
+  int64_t rank = inputType.getRank();
+  Value zeroPoint = getZeroPoint();
+
+  SmallVector<AffineMap> maps = getIndexingMapsArray();
+  if (failed(verifyQuantizationMaps(getOperation(), maps, zeroPoint ? 3 : 2,
+                                    rank, "input"))) {
+    return failure();
+  }
+  AffineMap inputMap = maps.front();
+  // The scale and the zero point describe the same blocks.
+  if (zeroPoint && maps[1] != maps[2]) {
+    return emitOpError("expected scale and zero_point to have the same "
+                       "indexing map");
+  }
+
+  auto realType = dyn_cast<FloatType>(inputType.getElementType());
+  if (!realType) {
+    return emitOpError("expected input to have a floating point element type, "
+                       "got ")
+           << inputType.getElementType();
+  }
+  // The decomposition negates the range, which needs a signed format.
+  if (!APFloat::semanticsHasSignedRepr(realType.getFloatSemantics())) {
+    return emitOpError("expected input to have a signed floating point "
+                       "element type, got ")
+           << realType;
+  }
+  if (failed(verifyScaleElementType(getOperation(), getScaleElementType(),
+                                    {realType}))) {
+    return failure();
+  }
+
+  SmallVector<int64_t> iterationDimToInputDim =
+      getIterationDimToInputDim(inputMap);
+  if (failed(verifyQuantizationParameter(getOperation(), "scale", getScale(),
+                                         maps[1], inputType,
+                                         iterationDimToInputDim, "input"))) {
+    return failure();
+  }
+  if (failed(verifyZeroPoint(getOperation(), zeroPoint, maps, inputType,
+                             iterationDimToInputDim, getZpUnsigned(),
+                             "input"))) {
+    return failure();
+  }
+
+  // The scales divide by the quantized range, so it has to be non-empty, and
+  // a zero point outside the range would not be a point on the grid.
+  if (getQuantMin() >= getQuantMax() || getQuantMin() > 0 ||
+      getQuantMax() < 0) {
+    return emitOpError("expected a non-empty quantization range that includes "
+                       "0, got [")
+           << getQuantMin() << ", " << getQuantMax() << "]";
+  }
+  if (zeroPoint &&
+      failed(verifyQuantizationRange(
+          getOperation(), getElementTypeOrSelf(zeroPoint.getType()),
+          getQuantMin(), getQuantMax(), getZpUnsigned()))) {
+    return failure();
+  }
+  if (getMapping() == QuantizationMapping::SymmetricQmax &&
+      getQuantMax() <= 0) {
+    return emitOpError("expected a positive quant_max for the symmetric_qmax "
+                       "mapping");
+  }
+  if (!(getEps().convertToDouble() >= 0.0)) {
+    return emitOpError("expected a non-negative eps, got ")
+           << getEps().convertToDouble();
+  }
+  return success();
+}
+
+SmallVector<AffineMap> ChooseQParamsAffineOp::getIndexingMapsArray() {
+  return llvm::to_vector(getIndexingMaps().getAsValueRange<AffineMapAttr>());
+}
+
+SmallVector<utils::IteratorType> ChooseQParamsAffineOp::getLoopIteratorTypes() {
+  SmallVector<utils::IteratorType> iteratorTypes(
+      getRank(), utils::IteratorType::reduction);
+  for (AffineExpr expr : getScaleMap().getResults()) {
+    iteratorTypes[cast<AffineDimExpr>(expr).getPosition()] =
+        utils::IteratorType::parallel;
+  }
+  return iteratorTypes;
+}
+
+LogicalResult ChooseQParamsAffineOp::reifyResultShapes(
+    OpBuilder &b, ReifiedRankedShapedTypeDims &reifiedReturnShapes) {
+  return cast<LinalgExtOp>(getOperation())
+      .reifyResultShapes(b, reifiedReturnShapes);
+}
 
 //===----------------------------------------------------------------------===//
 // Im2colOp
@@ -4050,6 +4206,7 @@ DEFINE_OP_GET_EFFECTS(OnlineAttentionOp)
 DEFINE_OP_GET_EFFECTS(ExpReductionOp)
 DEFINE_OP_GET_EFFECTS(QuantizeAffineOp)
 DEFINE_OP_GET_EFFECTS(DequantizeAffineOp)
+DEFINE_OP_GET_EFFECTS(ChooseQParamsAffineOp)
 DEFINE_OP_GET_EFFECTS(Im2colOp)
 DEFINE_OP_GET_EFFECTS(CustomOp)
 
