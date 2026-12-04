@@ -2090,6 +2090,9 @@ def IREELinalgExt_ChooseQParamsAffineOp
 
     `zero_point` is optional, since the symmetric mappings may not need it.
     `zp_unsigned` declares that its signless elements are unsigned.
+    `finite_init` starts the reduction to the range of each block from the
+    largest finite values instead of infinities, for backends that do not
+    support non-finite constants.
 
     Example:
 
@@ -2115,7 +2118,8 @@ def IREELinalgExt_ChooseQParamsAffineOp
       IREELinalgExt_QuantizationBoundAttr:$quant_min,
       IREELinalgExt_QuantizationBoundAttr:$quant_max,
       F64Attr:$eps,
-      UnitAttr:$zp_unsigned
+      UnitAttr:$zp_unsigned,
+      UnitAttr:$finite_init
   );
   let results = (outs Variadic<AnyRankedTensor>:$results);
 
@@ -2134,10 +2138,6 @@ def IREELinalgExt_ChooseQParamsAffineOp
     // when present.
     AffineMap getInputMap() { return getIndexingMapsArray().front(); }
     AffineMap getScaleMap() { return getIndexingMapsArray()[1]; }
-    AffineMap getZeroPointMap() {
-      assert(getZeroPoint() && "expected a zero_point operand");
-      return getIndexingMapsArray()[2];
-    }
 
     ShapedType getInputType() {
       return cast<ShapedType>(getInput().getType());
@@ -2154,12 +2154,6 @@ def IREELinalgExt_ChooseQParamsAffineOp
 
     // The input dimensions that the scale map does not index are reduced.
     SmallVector<utils::IteratorType> getLoopIteratorTypes();
-
-    // Returns whether `[quantMin, quantMax]` is a non-empty range that
-    // includes 0, as every mapping requires.
-    static bool isValidQuantizationRange(int64_t quantMin, int64_t quantMax) {
-      return quantMin < quantMax && quantMin <= 0 && quantMax >= 0;
-    }
 
     // Returns the zero point of the `symmetric` mapping, the middle of
     // `[quantMin, quantMax]`.

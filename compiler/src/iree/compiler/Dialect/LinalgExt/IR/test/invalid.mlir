@@ -2822,6 +2822,34 @@ func.func @choose_qparams_affine_range_without_zero(%input: tensor<4x8xf32>,
 
 // -----
 
+func.func @choose_qparams_affine_mixed_float_formats(
+    %input: tensor<4x8xf16>, %scale: tensor<4xbf16>) -> tensor<4xbf16> {
+  // expected-error @+1 {{cannot mix equal-width floating point types 'f16' and 'bf16'}}
+  %0 = iree_linalg_ext.choose_qparams_affine
+      <indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>,
+                        affine_map<(d0, d1) -> (d0)>],
+       mapping = symmetric_qmax, quant_min = -128, quant_max = 127, eps = 1.0e-05>
+      ins(%input : tensor<4x8xf16>)
+      outs(%scale : tensor<4xbf16>) -> tensor<4xbf16>
+  return %0 : tensor<4xbf16>
+}
+
+// -----
+
+func.func @choose_qparams_affine_unsigned_float_input(
+    %input: tensor<4x8xf8E8M0FNU>, %scale: tensor<4xf32>) -> tensor<4xf32> {
+  // expected-error @+1 {{expected input to have a signed floating point element type, got 'f8E8M0FNU'}}
+  %0 = iree_linalg_ext.choose_qparams_affine
+      <indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>,
+                        affine_map<(d0, d1) -> (d0)>],
+       mapping = symmetric_qmax, quant_min = -128, quant_max = 127, eps = 1.0e-05>
+      ins(%input : tensor<4x8xf8E8M0FNU>)
+      outs(%scale : tensor<4xf32>) -> tensor<4xf32>
+  return %0 : tensor<4xf32>
+}
+
+// -----
+
 // symmetric_qmax divides by quant_max, so it must be positive.
 func.func @choose_qparams_affine_symmetric_qmax_nonpositive_qmax(
     %input: tensor<4x8xf32>, %scale: tensor<4xf32>) -> tensor<4xf32> {

@@ -40,8 +40,10 @@ func.func @choose_qparams_affine_asymmetric(%input: tensor<4x8xf32>,
 //       CHECK:     %[[DESCALED:.+]] = arith.divf %[[MIN_NEG]], %[[SCALE]] : f32
 //       CHECK:     %[[ROUNDED:.+]] = math.roundeven %[[DESCALED]] : f32
 //       CHECK:     %[[ZP:.+]] = arith.subf %{{.+}}, %[[ROUNDED]] : f32
-//       CHECK:     %[[LO:.+]] = arith.maxnumf %[[ZP]], %{{.+}} : f32
-//       CHECK:     %[[HI:.+]] = arith.minnumf %[[LO]], %{{.+}} : f32
+//       CHECK:     %[[BELOW:.+]] = arith.cmpf ult, %[[ZP]], %[[QMIN:.+]] : f32
+//       CHECK:     %[[LO:.+]] = arith.select %[[BELOW]], %[[QMIN]], %[[ZP]] : f32
+//       CHECK:     %[[ABOVE:.+]] = arith.cmpf ogt, %[[LO]], %[[QMAX:.+]] : f32
+//       CHECK:     %[[HI:.+]] = arith.select %[[ABOVE]], %[[QMAX]], %[[LO]] : f32
 //       CHECK:     %[[EMPTY:.+]] = arith.cmpf ogt, %[[MIN]], %[[MAX]] : f32
 //       CHECK:     %[[SEL_SCALE:.+]] = arith.select %[[EMPTY]], %{{.+}}, %[[SCALE]] : f32
 //       CHECK:     %[[EXT:.+]] = arith.extf %[[SEL_SCALE]] : f32 to f64
@@ -78,8 +80,10 @@ func.func @choose_qparams_affine_per_token_min_error(%input: tensor<2x?x8xf32>,
 //       CHECK:     %[[ERR:.+]] = arith.addf %[[MIN_ERR]], %[[MAX_ERR]] : f32
 //       CHECK:     %[[USE_MIN:.+]] = arith.cmpf ogt, %[[ERR]]
 //       CHECK:     %[[SEL:.+]] = arith.select %[[USE_MIN]]
-//       CHECK:     %[[LO:.+]] = arith.maxnumf %[[SEL]]
-//       CHECK:     %[[HI:.+]] = arith.minnumf %[[LO]]
+//       CHECK:     %[[BELOW:.+]] = arith.cmpf ult, %[[SEL]]
+//       CHECK:     %[[LO:.+]] = arith.select %[[BELOW]], %{{.+}}, %[[SEL]]
+//       CHECK:     %[[ABOVE:.+]] = arith.cmpf ogt, %[[LO]]
+//       CHECK:     %[[HI:.+]] = arith.select %[[ABOVE]], %{{.+}}, %[[LO]]
 //       CHECK:     math.roundeven %[[HI]] : f32
 //       CHECK:     arith.fptosi %{{.+}} : f32 to i8
 
@@ -206,3 +210,25 @@ func.func @choose_qparams_affine_bf16(%input: tensor<4x8xbf16>,
 //       CHECK:     arith.divf %{{.+}}, %[[SCALE]] : bf16
 //       CHECK:     arith.extf %{{.+}} : bf16 to f32
 //       CHECK:     arith.fptosi %{{.+}} : bf16 to i8
+
+// -----
+
+// finite_init starts the range reduction from the largest finite values.
+func.func @choose_qparams_affine_finite_init(%input: tensor<4x8xf32>,
+    %scale: tensor<4xf32>) -> tensor<4xf32> {
+  %0 = iree_linalg_ext.choose_qparams_affine
+      <indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>,
+                        affine_map<(d0, d1) -> (d0)>],
+       mapping = symmetric_qmax, quant_min = -128, quant_max = 127,
+       eps = 1.0e-05, finite_init>
+      ins(%input : tensor<4x8xf32>)
+      outs(%scale : tensor<4xf32>) -> tensor<4xf32>
+  return %0 : tensor<4xf32>
+}
+// CHECK-LABEL: func.func @choose_qparams_affine_finite_init(
+//   CHECK-NOT:   0x7F800000
+//   CHECK-NOT:   0xFF800000
+//       CHECK:   %[[FLT_MAX:.+]] = arith.constant 3.40282347E+38 : f32
+//       CHECK:   linalg.fill ins(%[[FLT_MAX]] : f32)
+//       CHECK:   %[[NEG_FLT_MAX:.+]] = arith.constant -3.40282347E+38 : f32
+//       CHECK:   linalg.fill ins(%[[NEG_FLT_MAX]] : f32)

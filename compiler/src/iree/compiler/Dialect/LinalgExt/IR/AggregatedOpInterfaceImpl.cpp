@@ -1421,7 +1421,8 @@ ChooseQParamsAffineOp::decomposeOperation(OpBuilder &b) {
   auto createFilledInit = [&](bool negative) -> Value {
     Value empty = tensor::EmptyOp::create(b, loc, parameterSizes, computeType);
     // Types without infinities start from their largest finite values.
-    bool finite = !APFloat::semanticsHasInf(computeType.getFloatSemantics());
+    bool finite = getFiniteInit() ||
+                  !APFloat::semanticsHasInf(computeType.getFloatSemantics());
     Value identity = arith::getIdentityValue(
         negative ? arith::AtomicRMWKind::maximumf
                  : arith::AtomicRMWKind::minimumf,
@@ -1476,13 +1477,15 @@ ChooseQParamsAffineOp::decomposeOperation(OpBuilder &b) {
         auto getQMax = [&]() -> Value {
           return qmax ? qmax : (qmax = constant(quantMax));
         };
-        // `maxnumf`/`minnumf` bring a NaN zero point onto a bound, where
-        // converting it to an integer would be poison.
         auto clamp = [&](Value value) -> Value {
-          Value clamped =
-              arith::MaxNumFOp::create(nested, nestedLoc, value, getQMin());
-          return arith::MinNumFOp::create(nested, nestedLoc, clamped,
-                                          getQMax());
+          Value belowMin = arith::CmpFOp::create(
+              nested, nestedLoc, arith::CmpFPredicate::ULT, value, getQMin());
+          Value clamped = arith::SelectOp::create(nested, nestedLoc, belowMin,
+                                                  getQMin(), value);
+          Value aboveMax = arith::CmpFOp::create(
+              nested, nestedLoc, arith::CmpFPredicate::OGT, clamped, getQMax());
+          return arith::SelectOp::create(nested, nestedLoc, aboveMax, getQMax(),
+                                         clamped);
         };
 
         auto computeAbsMax = [&]() -> Value {

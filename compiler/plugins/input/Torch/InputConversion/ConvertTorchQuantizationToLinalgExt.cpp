@@ -1036,8 +1036,12 @@ static bool computesInInputType(Type inputType) {
 // expanded.
 template <typename OpTy>
 struct ConvertChooseQParams final : OpConversionPattern<OpTy> {
-  using OpConversionPattern<OpTy>::OpConversionPattern;
   using OpAdaptor = typename OpTy::Adaptor;
+
+  ConvertChooseQParams(const TypeConverter &typeConverter, MLIRContext *context,
+                       bool allowNonFinites)
+      : OpConversionPattern<OpTy>(typeConverter, context),
+        allowNonFinites(allowNonFinites) {}
 
   LogicalResult
   matchAndRewrite(OpTy op, OpAdaptor adaptor,
@@ -1070,10 +1074,10 @@ struct ConvertChooseQParams final : OpConversionPattern<OpTy> {
     if (failed(params)) {
       return failure();
     }
-    if (!IREE::LinalgExt::ChooseQParamsAffineOp::isValidQuantizationRange(
-            params->quantMin, params->quantMax)) {
-      return rewriter.notifyMatchFailure(
-          op, "expected an ordered quantization range including 0");
+    // PyTorch clamps the scale to a negative eps, but LinalgExt
+    // requires a non-negative one.
+    if (params->eps < 0.0) {
+      return rewriter.notifyMatchFailure(op, "expected a non-negative eps");
     }
 
     ArrayRef<unsigned> parameterDims = params->parameterDims;
@@ -1114,7 +1118,11 @@ struct ConvertChooseQParams final : OpConversionPattern<OpTy> {
                                                       params->mapping),
         rewriter.getI64IntegerAttr(params->quantMin),
         rewriter.getI64IntegerAttr(params->quantMax),
-        rewriter.getF64FloatAttr(params->eps), /*zp_unsigned=*/nullptr);
+        rewriter.getF64FloatAttr(params->eps),
+        isUnsignedZeroPoint(op.getZeroPoint().getType())
+            ? rewriter.getUnitAttr()
+            : nullptr,
+        allowNonFinites ? nullptr : rewriter.getUnitAttr());
 
     SmallVector<Value> results;
     SmallVector<RankedTensorType> resultTypes = {scaleType, zeroPointType};
@@ -1126,11 +1134,16 @@ struct ConvertChooseQParams final : OpConversionPattern<OpTy> {
     rewriter.replaceOp(op, results);
     return success();
   }
+
+private:
+  bool allowNonFinites;
 };
 
 class ConvertTorchQuantizationToLinalgExtPass final
     : public impl::ConvertTorchQuantizationToLinalgExtPassBase<
           ConvertTorchQuantizationToLinalgExtPass> {
+  using Base::Base;
+
   void getDependentDialects(DialectRegistry &registry) const override {
     registry.insert<IREE::LinalgExt::IREELinalgExtDialect,
                     TorchConversion::TorchConversionDialect,
@@ -1161,15 +1174,17 @@ class ConvertTorchQuantizationToLinalgExtPass final
         ConvertDequantize<
             Torch::QuantizedDecomposedDequantizePerChannelGroupOp>,
         ConvertDequantize<Torch::QuantizedDecomposedDequantizePerTokenOp>,
-        ConvertDequantize<Torch::TorchaoDequantizeAffineOp>,
+        ConvertDequantize<Torch::TorchaoDequantizeAffineOp>>(typeConverter,
+                                                             context);
+    patterns.add<
         ConvertChooseQParams<Torch::QuantizedDecomposedChooseQparamsTensorOp>,
         ConvertChooseQParams<
             Torch::QuantizedDecomposedChooseQparamsSymmetricTensorOp>,
         ConvertChooseQParams<
             Torch::QuantizedDecomposedChooseQparamsPerTokenAsymmetricOp>,
         ConvertChooseQParams<
-            Torch::QuantizedDecomposedChooseQparamsPerTokenOp>>(typeConverter,
-                                                                context);
+            Torch::QuantizedDecomposedChooseQparamsPerTokenOp>>(
+        typeConverter, context, allowNonFinites);
     // These ops are deliberately not marked illegal: ops whose metadata
     // LinalgExt cannot represent remain for the Torch-to-Linalg lowering.
     if (failed(applyPartialConversion(getOperation(), target,

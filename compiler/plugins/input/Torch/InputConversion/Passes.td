@@ -42,6 +42,9 @@ def ConvertTorchQuantizationToLinalgExtPass :
     into generic arithmetic so later IREE optimization can still identify
     quantized computations.
   }];
+  let options = [
+    Option<"allowNonFinites", "allow-non-finites", "bool", /*default=*/"true",
+           "Allow non-finite reduction initializers in the emitted ops.">];
 }
 
 def SetStrictSymbolicShapesPass :

@@ -937,6 +937,50 @@ func.func @choose_qparams_tensor_f16(%input: !torch.vtensor<[4,8],f16>)
 
 // -----
 
+// The zero point of LinalgExt is integer, so float zero points result
+// are left for the Torch-to-Linalg lowering.
+// CHECK-LABEL: func.func @choose_qparams_tensor_float_zero_point(
+// CHECK: torch.quantized_decomposed.choose_qparams.tensor
+// CHECK-NOT: iree_linalg_ext.choose_qparams_affine
+func.func @choose_qparams_tensor_float_zero_point(
+    %input: !torch.vtensor<[4,8],f32>)
+    -> (!torch.vtensor<[1],f64>, !torch.vtensor<[1],f32>) {
+  %minimum = torch.constant.int -128
+  %maximum = torch.constant.int 127
+  %eps = torch.constant.float 1.000000e-08
+  %dtype = torch.constant.int 1
+  %scale, %zero_point = torch.quantized_decomposed.choose_qparams.tensor
+      %input, %minimum, %maximum, %eps, %dtype
+      : !torch.vtensor<[4,8],f32>, !torch.int, !torch.int, !torch.float,
+        !torch.int -> !torch.vtensor<[1],f64>, !torch.vtensor<[1],f32>
+  return %scale, %zero_point
+      : !torch.vtensor<[1],f64>, !torch.vtensor<[1],f32>
+}
+
+// -----
+
+// LinalgExt's scale and zero point share one shape, so results of
+// different shapes are left for the Torch-to-Linalg lowering.
+// CHECK-LABEL: func.func @choose_qparams_tensor_mismatched_shapes(
+// CHECK: torch.quantized_decomposed.choose_qparams.tensor
+// CHECK-NOT: iree_linalg_ext.choose_qparams_affine
+func.func @choose_qparams_tensor_mismatched_shapes(
+    %input: !torch.vtensor<[4,8],f32>)
+    -> (!torch.vtensor<[1],f64>, !torch.vtensor<[2],si64>) {
+  %minimum = torch.constant.int -128
+  %maximum = torch.constant.int 127
+  %eps = torch.constant.float 1.000000e-08
+  %dtype = torch.constant.int 1
+  %scale, %zero_point = torch.quantized_decomposed.choose_qparams.tensor
+      %input, %minimum, %maximum, %eps, %dtype
+      : !torch.vtensor<[4,8],f32>, !torch.int, !torch.int, !torch.float,
+        !torch.int -> !torch.vtensor<[1],f64>, !torch.vtensor<[2],si64>
+  return %scale, %zero_point
+      : !torch.vtensor<[1],f64>, !torch.vtensor<[2],si64>
+}
+
+// -----
+
 // Each token has its own parameters, indexed by the leading dimensions,
 // including the dynamic one, and the int8 dtype gives the bounds. The results
 // are expanded into the unit last dimension of PT2E.
@@ -1023,6 +1067,48 @@ func.func @choose_qparams_per_token_uint8(%input: !torch.vtensor<[4,8],f32>)
         -> !torch.vtensor<[4,1],f64>, !torch.vtensor<[4,1],si64>
   return %scale, %zero_point
       : !torch.vtensor<[4,1],f64>, !torch.vtensor<[4,1],si64>
+}
+
+// -----
+
+// An unsigned zero point marks the signless LinalgExt zero point as unsigned.
+// CHECK-LABEL: func.func @choose_qparams_tensor_uint8(
+// CHECK: iree_linalg_ext.choose_qparams_affine
+// CHECK-SAME: quant_min = 0, quant_max = 255
+// CHECK-SAME: zp_unsigned
+func.func @choose_qparams_tensor_uint8(%input: !torch.vtensor<[4,8],f32>)
+    -> (!torch.vtensor<[1],f64>, !torch.vtensor<[1],ui8>) {
+  %minimum = torch.constant.int 0
+  %maximum = torch.constant.int 255
+  %eps = torch.constant.float 1.000000e-08
+  %dtype = torch.constant.int 0
+  %scale, %zero_point = torch.quantized_decomposed.choose_qparams.tensor
+      %input, %minimum, %maximum, %eps, %dtype
+      : !torch.vtensor<[4,8],f32>, !torch.int, !torch.int, !torch.float,
+        !torch.int -> !torch.vtensor<[1],f64>, !torch.vtensor<[1],ui8>
+  return %scale, %zero_point
+      : !torch.vtensor<[1],f64>, !torch.vtensor<[1],ui8>
+}
+
+// -----
+
+// LinalgExt requires a non-negative eps, so a negative one is left for the
+// Torch-to-Linalg lowering.
+// CHECK-LABEL: func.func @choose_qparams_tensor_negative_eps(
+// CHECK: torch.quantized_decomposed.choose_qparams.tensor
+// CHECK-NOT: iree_linalg_ext.choose_qparams_affine
+func.func @choose_qparams_tensor_negative_eps(%input: !torch.vtensor<[4,8],f32>)
+    -> (!torch.vtensor<[1],f64>, !torch.vtensor<[1],si64>) {
+  %minimum = torch.constant.int -128
+  %maximum = torch.constant.int 127
+  %eps = torch.constant.float -1.000000e-08
+  %dtype = torch.constant.int 0
+  %scale, %zero_point = torch.quantized_decomposed.choose_qparams.tensor
+      %input, %minimum, %maximum, %eps, %dtype
+      : !torch.vtensor<[4,8],f32>, !torch.int, !torch.int, !torch.float,
+        !torch.int -> !torch.vtensor<[1],f64>, !torch.vtensor<[1],si64>
+  return %scale, %zero_point
+      : !torch.vtensor<[1],f64>, !torch.vtensor<[1],si64>
 }
 
 // -----

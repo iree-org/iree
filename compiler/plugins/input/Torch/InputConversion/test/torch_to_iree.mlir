@@ -106,6 +106,8 @@ func.func @torchao_dequantize(
 // Torch-to-Linalg would expand it into generic arithmetic.
 // CHECK-LABEL: util.func public @choose_qparams_per_token_asymmetric$async(
 // CHECK: iree_linalg_ext.choose_qparams_affine
+// NONFINITE-NOT: finite_init
+// FINITE-SAME: finite_init
 func.func @choose_qparams_per_token_asymmetric(
     %input: !torch.vtensor<[4,8],f32>)
     -> (!torch.vtensor<[4,1],f64>, !torch.vtensor<[4,1],si64>) {
