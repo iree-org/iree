@@ -1,4 +1,5 @@
 // RUN: iree-opt --iree-dispatch-creation-elementwise-op-fusion --split-input-file --mlir-print-local-scope  %s | FileCheck %s
+// RUN: iree-opt --pass-pipeline='builtin.module(iree-dispatch-creation-elementwise-op-fusion,util.func(iree-dispatch-creation-form-split-reduction-dispatches))' --split-input-file --mlir-print-local-scope %s | FileCheck %s --check-prefix=SPLIT
 
 util.func public @transpose_attention(%arg0: tensor<4x64x32x128xf16>, %arg1: tensor<4x64x32x128xf16>, %arg2: tensor<4x64x32x128xf16>, %arg3: f16) -> tensor<4x64x4096xf16> {
   %0 = tensor.empty() : tensor<4x32x64x128xf16>
@@ -841,3 +842,72 @@ util.func public @fuse_transpose_with_index_flip(%arg0: tensor<64x3x3x64xbf16>) 
 //       CHECK:       %[[EXTRACT:.+]] = tensor.extract %[[ARG0]][%[[IDX0]], %[[SUB0]], %[[SUB1]], %[[IDX1]]] : tensor<64x3x3x64xbf16>
 //       CHECK:       linalg.yield %[[EXTRACT]] : bf16
 //       CHECK:   util.return %[[RESULT]]
+
+// -----
+
+#row = affine_map<(i) -> (i)>
+#scalar = affine_map<(i) -> ()>
+
+util.func public @sum_squares(%x: tensor<257xf32>) -> tensor<f32> {
+  %zero = arith.constant 0.0 : f32
+  %scratch = tensor.empty() : tensor<257xf32>
+  %squares = linalg.generic {indexing_maps = [#row, #row], iterator_types = ["parallel"]}
+      ins(%x : tensor<257xf32>) outs(%scratch : tensor<257xf32>) {
+  ^bb0(%value: f32, %unused: f32):
+    %square = arith.mulf %value, %value : f32
+    linalg.yield %square : f32
+  } -> tensor<257xf32>
+  %out = tensor.empty() : tensor<f32>
+  %init = linalg.fill ins(%zero : f32) outs(%out : tensor<f32>) -> tensor<f32>
+  %sum = linalg.generic {indexing_maps = [#row, #scalar], iterator_types = ["reduction"]}
+      ins(%squares : tensor<257xf32>) outs(%init : tensor<f32>)
+      attrs = {iree_linalg_ext.split_reduction = [64 : index]} {
+  ^bb0(%value: f32, %acc: f32):
+    %total = arith.addf %value, %acc : f32
+    linalg.yield %total : f32
+  } -> tensor<f32>
+  util.return %sum : tensor<f32>
+}
+// CHECK-LABEL: util.func public @sum_squares(
+//  CHECK-NOT:   linalg.generic
+//      CHECK:   %[[SUM:.+]] = linalg.generic
+// CHECK-SAME:     iterator_types = ["reduction"]
+// CHECK-SAME:     iree_linalg_ext.split_reduction = [64 : index]
+//      CHECK:     %[[SQUARE:.+]] = arith.mulf
+// CHECK-NEXT:     %[[TOTAL:.+]] = arith.addf %[[SQUARE]],
+// CHECK-NEXT:     linalg.yield %[[TOTAL]]
+//      CHECK:   util.return %[[SUM]]
+// SPLIT-LABEL: util.func public @sum_squares(
+//       SPLIT:   scf.forall {{.*}} to (257) step (64)
+//       SPLIT:       arith.mulf
+
+util.func public @split_reduction_producer_reads_init(%x: tensor<257xf32>, %initial: tensor<257xf32>) -> tensor<f32> {
+  %zero = arith.constant 0.0 : f32
+  %products = linalg.generic {indexing_maps = [#row, #row], iterator_types = ["parallel"]}
+      ins(%x : tensor<257xf32>) outs(%initial : tensor<257xf32>) {
+  ^bb0(%value: f32, %init_value: f32):
+    %product = arith.mulf %value, %init_value : f32
+    linalg.yield %product : f32
+  } -> tensor<257xf32>
+  %out = tensor.empty() : tensor<f32>
+  %init = linalg.fill ins(%zero : f32) outs(%out : tensor<f32>) -> tensor<f32>
+  %sum = linalg.generic {indexing_maps = [#row, #scalar], iterator_types = ["reduction"]}
+      ins(%products : tensor<257xf32>) outs(%init : tensor<f32>)
+      attrs = {iree_linalg_ext.split_reduction = [64 : index]} {
+  ^bb0(%value: f32, %acc: f32):
+    %total = arith.addf %value, %acc : f32
+    linalg.yield %total : f32
+  } -> tensor<f32>
+  util.return %sum : tensor<f32>
+}
+// CHECK-LABEL: util.func public @split_reduction_producer_reads_init(
+//      CHECK:   %[[PRODUCTS:.+]] = linalg.generic
+//      CHECK:     arith.mulf
+//      CHECK:   %[[SUM:.+]] = linalg.generic
+// CHECK-SAME:     ins(%[[PRODUCTS]] : tensor<257xf32>)
+// CHECK-SAME:     iree_linalg_ext.split_reduction = [64 : index]
+//      CHECK:     arith.addf
+//      CHECK:   util.return %[[SUM]]
+// SPLIT-LABEL: util.func public @split_reduction_producer_reads_init(
+//       SPLIT:   arith.mulf
+//       SPLIT:   scf.forall {{.*}} to (257) step (64)
