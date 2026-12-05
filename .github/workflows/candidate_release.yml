@@ -1,0 +1,126 @@
+# Copyright 2026 The IREE Authors
+#
+# Licensed under the Apache License v2.0 with LLVM Exceptions.
+# See https://llvm.org/LICENSE.txt for license information.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+# Builds, tests and publishes a candidate release `iree-*`.
+#
+# schedule_candidate_release.yml and oneshot_candidate_release.yml push the
+# candidate tag and dispatch this workflow at that tag. The workflow then runs
+# as it is at the tagged commit, computes the versions from the tag, and the
+# attestations of the built files name that commit.
+name: Candidate Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      package_suffix:
+        description: "Suffix to append to package names"
+        default: ""
+      legacy_package_version:
+        description: "Version of the iree-tools-tf and iree-tools-tflite packages"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  setup:
+    name: Compute versions
+    # Only for a candidate tag.
+    if: startsWith(github.ref, 'refs/tags/iree-')
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.versions.outputs.version }}
+      compiler-version: ${{ steps.versions.outputs.compiler-version }}
+      runtime-version: ${{ steps.versions.outputs.runtime-version }}
+      patch-release: ${{ steps.versions.outputs.patch-release }}
+      release-packages: ${{ steps.versions.outputs.release-packages }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: false
+
+      - name: Compute versions
+        id: versions
+        # Unlike the default shell, `bash` sets pipefail, so that the step fails
+        # when the script fails.
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          python3 build_tools/python_deploy/compute_release_versions.py "${TAG}" \
+            | tee -a "${GITHUB_OUTPUT}"
+
+  build:
+    name: Build
+    needs: setup
+    permissions:
+      contents: read
+      # Required by build_package.yml to attest the built files.
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    uses: $/.github/workflows/build_package.yml
+    with:
+      package_suffix: ${{ inputs.package_suffix }}
+      legacy_package_version: ${{ inputs.legacy_package_version }}
+      package_version: ${{ needs.setup.outputs.version }}
+      compiler_package_version: ${{ needs.setup.outputs.compiler-version }}
+      runtime_package_version: ${{ needs.setup.outputs.runtime-version }}
+      attest: true
+
+  validate:
+    name: Validate
+    needs: [setup, build]
+    permissions:
+      contents: read
+    uses: $/.github/workflows/validate_packages.yml
+    with:
+      package_version: ${{ needs.setup.outputs.version }}
+      compiler_package_version: ${{ needs.setup.outputs.compiler-version }}
+      runtime_package_version: ${{ needs.setup.outputs.runtime-version }}
+      legacy_package_version: ${{ inputs.legacy_package_version }}
+
+  release:
+    name: Release
+    needs: [setup, validate]
+    permissions:
+      contents: write # Create the release and upload its files.
+      attestations: read # Verify the attestations of the build jobs.
+    uses: $/.github/workflows/github_release.yml
+    with:
+      title: iree candidate ${{ github.ref_name }}
+      notes: Automatic candidate release of iree.
+      prerelease: true
+      packages: ${{ needs.setup.outputs.release-packages }}
+    secrets:
+      # Publishing with the workflow token would not trigger
+      # publish_website.yml, which runs when a release is published.
+      token: ${{ secrets.WRITE_ACCESS_TOKEN }}
+
+  update_latest_snapshot:
+    name: Update latest-snapshot branch
+    needs: [setup, release]
+    # Do not update the branch if the release is a patch release
+    if: needs.setup.outputs.patch-release == 'false'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checking out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          token: ${{ secrets.WRITE_ACCESS_TOKEN }}
+          persist-credentials: false
+          # Get all history. Otherwise the latest-snapshot branch can't be
+          # fast-forwarded.
+          fetch-depth: 0
+
+      - name: Updating latest-snapshot branch
+        uses: ad-m/github-push-action@881a6320fdb16eb5318c5054f31c218aec2b324c # v1.3.0
+        with:
+          github_token: ${{ secrets.WRITE_ACCESS_TOKEN }}
+          branch: latest-snapshot
+          force: true

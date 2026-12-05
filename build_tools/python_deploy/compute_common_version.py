@@ -51,7 +51,7 @@ runtime_version = load_version_info(VERSION_FILE_RUNTIME_PATH)
 runtime_package_version = runtime_version.get("package-version")
 runtime_base_version = Version(runtime_package_version).base_version
 
-if runtime_base_version > compiler_base_version:
+if Version(runtime_base_version) > Version(compiler_base_version):
     common_version = runtime_base_version
 else:
     common_version = compiler_base_version
