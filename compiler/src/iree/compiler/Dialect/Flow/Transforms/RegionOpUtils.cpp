@@ -31,6 +31,7 @@
 #include "mlir/Dialect/Linalg/Utils/Utils.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/Dialect/Tensor/Utils/Utils.h"
+#include "mlir/Dialect/UB/IR/UBOps.h"
 #include "mlir/Dialect/Utils/StructuredOpsUtils.h"
 #include "mlir/IR/Block.h"
 #include "mlir/IR/BuiltinTypes.h"
@@ -867,6 +868,12 @@ static bool shouldBlockMatmulProducerFusion(Operation *op) {
 /// operations as roots.
 bool isCloneableIntoDispatchOp(Operation *op,
                                CloneableIntoDispatchOptions options) {
+  // Keep scalar poison in the executable instead of passing it from the VM.
+  if (op && isa<ub::PoisonOp>(op) &&
+      op->getResult(0).getType().isIntOrIndexOrFloat()) {
+    return true;
+  }
+
   if (isUncloneableOp(op)) {
     return false;
   }
