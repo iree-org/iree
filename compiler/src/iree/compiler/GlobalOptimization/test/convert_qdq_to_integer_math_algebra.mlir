@@ -844,3 +844,589 @@ func.func @mixed_reduction_21988(%aq: tensor<1x21988xi8>, %a_s: f32, %a_z: i8, %
 // CHECK-NOT: iree_linalg_ext.dequantize_affine
 // CHECK: linalg.generic
 // CHECK-SAME: outs(%{{.+}} : tensor<1x1xi32>)
+
+//===----------------------------------------------------------------------===//
+// Integer results
+//
+// With unit scales, the result is the integer result itself. When its only use
+// converts it to i32, as for ONNX MatMulInteger and ConvInteger, that user
+// takes the integer result, which stays exact beyond the float type's integer
+// range. The accumulator bound does not apply there, since wrapped i32
+// intermediates still give the result modulo 2^32. Every other case keeps the
+// floating-point epilogue, or is not rewritten beyond the bound.
+//===----------------------------------------------------------------------===//
+
+// -----
+
+// Unit scales, per tensor for `a` and a splat per column for `b`.
+func.func @unit_scales_integer_result(%aq: tensor<4x8xi8>, %a_z: i8, %bq: tensor<8x16xi8>, %b_z: tensor<16xi8>) -> tensor<4x16xi32> {
+  %one = arith.constant 1.000000e+00 : f32
+  %ones = arith.constant dense<1.000000e+00> : tensor<16xf32>
+  %a_i = tensor.empty() : tensor<4x8xf32>
+  %a = iree_linalg_ext.dequantize_affine
+      <indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>,
+                        affine_map<(d0, d1) -> ()>,
+                        affine_map<(d0, d1) -> ()>,
+                        affine_map<(d0, d1) -> (d0, d1)>]>
+      ins(%aq, %one, %a_z : tensor<4x8xi8>, f32, i8)
+      outs(%a_i : tensor<4x8xf32>) -> tensor<4x8xf32>
+  %b_i = tensor.empty() : tensor<8x16xf32>
+  %b = iree_linalg_ext.dequantize_affine
+      <indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>,
+                        affine_map<(d0, d1) -> (d1)>,
+                        affine_map<(d0, d1) -> (d1)>,
+                        affine_map<(d0, d1) -> (d0, d1)>]>
+      ins(%bq, %ones, %b_z : tensor<8x16xi8>, tensor<16xf32>, tensor<16xi8>)
+      outs(%b_i : tensor<8x16xf32>) -> tensor<8x16xf32>
+  %cst = arith.constant 0.000000e+00 : f32
+  %e = tensor.empty() : tensor<4x16xf32>
+  %f = linalg.fill ins(%cst : f32) outs(%e : tensor<4x16xf32>) -> tensor<4x16xf32>
+  %c = linalg.matmul ins(%a, %b : tensor<4x8xf32>, tensor<8x16xf32>)
+      outs(%f : tensor<4x16xf32>) -> tensor<4x16xf32>
+  %r_i = tensor.empty() : tensor<4x16xi32>
+  %r = linalg.generic {indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d0, d1)>], iterator_types = ["parallel", "parallel"]}
+      ins(%c : tensor<4x16xf32>) outs(%r_i : tensor<4x16xi32>) {
+  ^bb0(%in: f32, %out: i32):
+    %i = arith.fptosi %in : f32 to i32
+    linalg.yield %i : i32
+  } -> tensor<4x16xi32>
+  return %r : tensor<4x16xi32>
+}
+// CHECK-LABEL: func.func @unit_scales_integer_result(
+// CHECK-NOT: arith.sitofp
+// CHECK: %[[D:.+]] = linalg.generic {{.*}} outs(%{{.+}} : tensor<4x16xi32>)
+// CHECK-NOT: arith.sitofp
+// CHECK: %[[RESULT:.+]] = linalg.generic {{.*}} ins(%[[D]], %{{.+}} : tensor<4x16xi32>, tensor<4x16xi32>)
+// CHECK-SAME: outs(%{{.+}} : tensor<4x16xi32>)
+// CHECK-NEXT: ^bb0(%[[P:[a-zA-Z0-9_]+]]: i32, %[[C:[a-zA-Z0-9_]+]]: i32, %{{.+}}: i32):
+// CHECK-NEXT: %[[EXACT:.+]] = arith.subi %[[P]], %[[C]] : i32
+// CHECK-NEXT: linalg.yield %[[EXACT]] : i32
+// CHECK-NOT: arith.fptosi
+// CHECK: return %[[RESULT]]
+
+// -----
+
+// The depth of @mixed_reduction_21989 in
+// convert_qdq_to_integer_math_negative.mlir, one element beyond the i32 bound,
+// with unit scales and an i32 result. The intermediates may wrap, but the
+// integer result is still exact whenever it fits in i32.
+func.func @unit_scales_integer_result_beyond_accumulator_bound(%aq: tensor<1x21989xi8>, %a_z: i8, %bq: tensor<21989x1xi8>, %b_z: i8) -> tensor<1x1xi32> {
+  %one = arith.constant 1.000000e+00 : f32
+  %a_i = tensor.empty() : tensor<1x21989xf32>
+  %a = iree_linalg_ext.dequantize_affine
+      <input_unsigned, zp_unsigned,
+       indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>,
+                        affine_map<(d0, d1) -> ()>,
+                        affine_map<(d0, d1) -> ()>,
+                        affine_map<(d0, d1) -> (d0, d1)>]>
+      ins(%aq, %one, %a_z : tensor<1x21989xi8>, f32, i8)
+      outs(%a_i : tensor<1x21989xf32>) -> tensor<1x21989xf32>
+  %b_i = tensor.empty() : tensor<21989x1xf32>
+  %b = iree_linalg_ext.dequantize_affine
+      <indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>,
+                        affine_map<(d0, d1) -> ()>,
+                        affine_map<(d0, d1) -> ()>,
+                        affine_map<(d0, d1) -> (d0, d1)>]>
+      ins(%bq, %one, %b_z : tensor<21989x1xi8>, f32, i8)
+      outs(%b_i : tensor<21989x1xf32>) -> tensor<21989x1xf32>
+  %cst = arith.constant 0.000000e+00 : f32
+  %e = tensor.empty() : tensor<1x1xf32>
+  %f = linalg.fill ins(%cst : f32) outs(%e : tensor<1x1xf32>) -> tensor<1x1xf32>
+  %c = linalg.matmul ins(%a, %b : tensor<1x21989xf32>, tensor<21989x1xf32>)
+      outs(%f : tensor<1x1xf32>) -> tensor<1x1xf32>
+  %r_i = tensor.empty() : tensor<1x1xi32>
+  %r = linalg.generic {indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d0, d1)>], iterator_types = ["parallel", "parallel"]}
+      ins(%c : tensor<1x1xf32>) outs(%r_i : tensor<1x1xi32>) {
+  ^bb0(%in: f32, %out: i32):
+    %i = arith.fptosi %in : f32 to i32
+    linalg.yield %i : i32
+  } -> tensor<1x1xi32>
+  return %r : tensor<1x1xi32>
+}
+// CHECK-LABEL: func.func @unit_scales_integer_result_beyond_accumulator_bound(
+// CHECK-NOT: iree_linalg_ext.dequantize_affine
+// CHECK: %[[D:.+]] = linalg.generic {{.*}} ins(%{{.+}}, %{{.+}} : tensor<1x21989xi8>, tensor<21989x1xi8>) outs(%{{.+}} : tensor<1x1xi32>)
+// CHECK-NOT: arith.sitofp
+// CHECK: %[[RESULT:.+]] = linalg.generic {{.*}} ins(%[[D]], %{{.+}} : tensor<1x1xi32>, tensor<1x1xi32>)
+// CHECK-NEXT: ^bb0(%[[P:[a-zA-Z0-9_]+]]: i32, %[[C:[a-zA-Z0-9_]+]]: i32, %{{.+}}: i32):
+// CHECK-NEXT: %[[EXACT:.+]] = arith.subi %[[P]], %[[C]] : i32
+// CHECK-NEXT: linalg.yield %[[EXACT]] : i32
+// CHECK-NOT: arith.fptosi
+// CHECK: return %[[RESULT]]
+
+// -----
+
+// Unit-dim folding collapses the conversion of a batch-1 matmul but not the
+// matmul. The integer result is collapsed the same way.
+func.func @unit_scales_integer_result_through_collapse(%aq: tensor<1x8xi8>, %a_z: i8, %bq: tensor<8x16xi8>, %b_z: i8) -> tensor<16xi32> {
+  %one = arith.constant 1.000000e+00 : f32
+  %a_i = tensor.empty() : tensor<1x8xf32>
+  %a = iree_linalg_ext.dequantize_affine
+      <indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>,
+                        affine_map<(d0, d1) -> ()>,
+                        affine_map<(d0, d1) -> ()>,
+                        affine_map<(d0, d1) -> (d0, d1)>]>
+      ins(%aq, %one, %a_z : tensor<1x8xi8>, f32, i8)
+      outs(%a_i : tensor<1x8xf32>) -> tensor<1x8xf32>
+  %b_i = tensor.empty() : tensor<8x16xf32>
+  %b = iree_linalg_ext.dequantize_affine
+      <indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>,
+                        affine_map<(d0, d1) -> ()>,
+                        affine_map<(d0, d1) -> ()>,
+                        affine_map<(d0, d1) -> (d0, d1)>]>
+      ins(%bq, %one, %b_z : tensor<8x16xi8>, f32, i8)
+      outs(%b_i : tensor<8x16xf32>) -> tensor<8x16xf32>
+  %cst = arith.constant 0.000000e+00 : f32
+  %e = tensor.empty() : tensor<1x16xf32>
+  %f = linalg.fill ins(%cst : f32) outs(%e : tensor<1x16xf32>) -> tensor<1x16xf32>
+  %c = linalg.matmul ins(%a, %b : tensor<1x8xf32>, tensor<8x16xf32>)
+      outs(%f : tensor<1x16xf32>) -> tensor<1x16xf32>
+  %collapsed = tensor.collapse_shape %c [[0, 1]] : tensor<1x16xf32> into tensor<16xf32>
+  %r_i = tensor.empty() : tensor<16xi32>
+  %r = linalg.generic {indexing_maps = [affine_map<(d0) -> (d0)>, affine_map<(d0) -> (d0)>], iterator_types = ["parallel"]}
+      ins(%collapsed : tensor<16xf32>) outs(%r_i : tensor<16xi32>) {
+  ^bb0(%in: f32, %out: i32):
+    %i = arith.fptosi %in : f32 to i32
+    linalg.yield %i : i32
+  } -> tensor<16xi32>
+  return %r : tensor<16xi32>
+}
+// CHECK-LABEL: func.func @unit_scales_integer_result_through_collapse(
+// CHECK-NOT: arith.sitofp
+// CHECK: %[[D:.+]] = linalg.generic {{.*}} outs(%{{.+}} : tensor<1x16xi32>)
+// CHECK-NOT: arith.sitofp
+// CHECK: %[[RESULT:.+]] = linalg.generic {{.*}} ins(%[[D]], %{{.+}} :
+// CHECK-NEXT: ^bb0(%[[P:[a-zA-Z0-9_]+]]: i32, %[[C:[a-zA-Z0-9_]+]]: i32, %{{.+}}: i32):
+// CHECK-NEXT: arith.subi %[[P]], %[[C]] : i32
+// CHECK: %[[COLLAPSED:.+]] = tensor.collapse_shape %[[RESULT]] {{\[}}[0, 1]] : tensor<1x16xi32> into tensor<16xi32>
+// CHECK-NOT: arith.fptosi
+// CHECK: return %[[COLLAPSED]]
+
+// -----
+
+// A reshape chain with a dynamic size defined after the matmul. Each reshape
+// is updated in place, so its output shape stays dominated.
+func.func @unit_scales_integer_result_dynamic_reshapes(%aq: tensor<?x8xi8>, %a_z: i8, %bq: tensor<8x16xi8>, %b_z: i8) -> tensor<?x4xi32> {
+  %one = arith.constant 1.000000e+00 : f32
+  %c0 = arith.constant 0 : index
+  %c4 = arith.constant 4 : index
+  %m = tensor.dim %aq, %c0 : tensor<?x8xi8>
+  %a_i = tensor.empty(%m) : tensor<?x8xf32>
+  %a = iree_linalg_ext.dequantize_affine
+      <indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>,
+                        affine_map<(d0, d1) -> ()>,
+                        affine_map<(d0, d1) -> ()>,
+                        affine_map<(d0, d1) -> (d0, d1)>]>
+      ins(%aq, %one, %a_z : tensor<?x8xi8>, f32, i8)
+      outs(%a_i : tensor<?x8xf32>) -> tensor<?x8xf32>
+  %b_i = tensor.empty() : tensor<8x16xf32>
+  %b = iree_linalg_ext.dequantize_affine
+      <indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>,
+                        affine_map<(d0, d1) -> ()>,
+                        affine_map<(d0, d1) -> ()>,
+                        affine_map<(d0, d1) -> (d0, d1)>]>
+      ins(%bq, %one, %b_z : tensor<8x16xi8>, f32, i8)
+      outs(%b_i : tensor<8x16xf32>) -> tensor<8x16xf32>
+  %cst = arith.constant 0.000000e+00 : f32
+  %e = tensor.empty(%m) : tensor<?x16xf32>
+  %f = linalg.fill ins(%cst : f32) outs(%e : tensor<?x16xf32>) -> tensor<?x16xf32>
+  %c = linalg.matmul ins(%a, %b : tensor<?x8xf32>, tensor<8x16xf32>)
+      outs(%f : tensor<?x16xf32>) -> tensor<?x16xf32>
+  %collapsed = tensor.collapse_shape %c [[0, 1]] : tensor<?x16xf32> into tensor<?xf32>
+  %quads = arith.muli %m, %c4 : index
+  %expanded = tensor.expand_shape %collapsed [[0, 1]] output_shape [%quads, 4] : tensor<?xf32> into tensor<?x4xf32>
+  %r_i = tensor.empty(%quads) : tensor<?x4xi32>
+  %r = linalg.generic {indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d0, d1)>], iterator_types = ["parallel", "parallel"]}
+      ins(%expanded : tensor<?x4xf32>) outs(%r_i : tensor<?x4xi32>) {
+  ^bb0(%in: f32, %out: i32):
+    %i = arith.fptosi %in : f32 to i32
+    linalg.yield %i : i32
+  } -> tensor<?x4xi32>
+  return %r : tensor<?x4xi32>
+}
+// CHECK-LABEL: func.func @unit_scales_integer_result_dynamic_reshapes(
+// CHECK-NOT: arith.sitofp
+// CHECK: %[[D:.+]] = linalg.generic {{.*}} outs(%{{.+}} : tensor<?x16xi32>)
+// CHECK-NOT: arith.sitofp
+// CHECK: %[[RESULT:.+]] = linalg.generic {{.*}} ins(%[[D]], %{{.+}} :
+// CHECK-NEXT: ^bb0(%[[P:[a-zA-Z0-9_]+]]: i32, %[[C:[a-zA-Z0-9_]+]]: i32, %{{.+}}: i32):
+// CHECK-NEXT: arith.subi %[[P]], %[[C]] : i32
+// CHECK: %[[COLLAPSED:.+]] = tensor.collapse_shape %[[RESULT]] {{\[}}[0, 1]] : tensor<?x16xi32> into tensor<?xi32>
+// CHECK: %[[QUADS:.+]] = arith.muli
+// CHECK: %[[EXPANDED:.+]] = tensor.expand_shape %[[COLLAPSED]] {{\[}}[0, 1]] output_shape [%[[QUADS]], 4] : tensor<?xi32> into tensor<?x4xi32>
+// CHECK-NOT: arith.fptosi
+// CHECK: return %[[EXPANDED]]
+
+// -----
+
+// ONNX ConvInteger lowers to the same form around a convolution.
+func.func @unit_scales_integer_result_conv(%aq: tensor<1x3x3x1xi8>, %a_z: i8, %bq: tensor<2x2x1x2xi8>, %b_z: tensor<2xi8>) -> tensor<1x2x2x2xi32> {
+  %one = arith.constant 1.000000e+00 : f32
+  %ones = arith.constant dense<1.000000e+00> : tensor<2xf32>
+  %a_i = tensor.empty() : tensor<1x3x3x1xf32>
+  %a = iree_linalg_ext.dequantize_affine
+      <indexing_maps = [affine_map<(n, h, w, c) -> (n, h, w, c)>,
+                        affine_map<(n, h, w, c) -> ()>,
+                        affine_map<(n, h, w, c) -> ()>,
+                        affine_map<(n, h, w, c) -> (n, h, w, c)>]>
+      ins(%aq, %one, %a_z : tensor<1x3x3x1xi8>, f32, i8)
+      outs(%a_i : tensor<1x3x3x1xf32>) -> tensor<1x3x3x1xf32>
+  %b_i = tensor.empty() : tensor<2x2x1x2xf32>
+  %b = iree_linalg_ext.dequantize_affine
+      <indexing_maps = [affine_map<(h, w, c, f) -> (h, w, c, f)>,
+                        affine_map<(h, w, c, f) -> (f)>,
+                        affine_map<(h, w, c, f) -> (f)>,
+                        affine_map<(h, w, c, f) -> (h, w, c, f)>]>
+      ins(%bq, %ones, %b_z : tensor<2x2x1x2xi8>, tensor<2xf32>, tensor<2xi8>)
+      outs(%b_i : tensor<2x2x1x2xf32>) -> tensor<2x2x1x2xf32>
+  %cst = arith.constant 0.000000e+00 : f32
+  %e = tensor.empty() : tensor<1x2x2x2xf32>
+  %f = linalg.fill ins(%cst : f32) outs(%e : tensor<1x2x2x2xf32>) -> tensor<1x2x2x2xf32>
+  %c = linalg.conv_2d_nhwc_hwcf {dilations = dense<1> : tensor<2xi64>, strides = dense<1> : tensor<2xi64>}
+      ins(%a, %b : tensor<1x3x3x1xf32>, tensor<2x2x1x2xf32>)
+      outs(%f : tensor<1x2x2x2xf32>) -> tensor<1x2x2x2xf32>
+  %r_i = tensor.empty() : tensor<1x2x2x2xi32>
+  %r = linalg.generic {indexing_maps = [affine_map<(d0, d1, d2, d3) -> (d0, d1, d2, d3)>, affine_map<(d0, d1, d2, d3) -> (d0, d1, d2, d3)>], iterator_types = ["parallel", "parallel", "parallel", "parallel"]}
+      ins(%c : tensor<1x2x2x2xf32>) outs(%r_i : tensor<1x2x2x2xi32>) {
+  ^bb0(%in: f32, %out: i32):
+    %i = arith.fptosi %in : f32 to i32
+    linalg.yield %i : i32
+  } -> tensor<1x2x2x2xi32>
+  return %r : tensor<1x2x2x2xi32>
+}
+// CHECK-LABEL: func.func @unit_scales_integer_result_conv(
+// CHECK-NOT: arith.sitofp
+// CHECK: %[[D:.+]] = linalg.generic {{.*}} outs(%{{.+}} : tensor<1x2x2x2xi32>)
+// CHECK-NOT: arith.sitofp
+// CHECK: %[[RESULT:.+]] = linalg.generic {{.*}} ins(%[[D]], %{{.+}} :
+// CHECK-NEXT: ^bb0(%[[P:[a-zA-Z0-9_]+]]: i32, %[[C:[a-zA-Z0-9_]+]]: i32, %{{.+}}: i32):
+// CHECK-NEXT: %[[EXACT:.+]] = arith.subi %[[P]], %[[C]] : i32
+// CHECK-NEXT: linalg.yield %[[EXACT]] : i32
+// CHECK-NOT: arith.fptosi
+// CHECK: return %[[RESULT]]
+
+// -----
+
+// A scale other than 1 keeps the floating-point epilogue and its user.
+func.func @non_unit_scale_float_result(%aq: tensor<4x8xi8>, %a_z: i8, %bq: tensor<8x16xi8>, %b_z: i8) -> tensor<4x16xi32> {
+  %half = arith.constant 5.000000e-01 : f32
+  %one = arith.constant 1.000000e+00 : f32
+  %a_i = tensor.empty() : tensor<4x8xf32>
+  %a = iree_linalg_ext.dequantize_affine
+      <indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>,
+                        affine_map<(d0, d1) -> ()>,
+                        affine_map<(d0, d1) -> ()>,
+                        affine_map<(d0, d1) -> (d0, d1)>]>
+      ins(%aq, %half, %a_z : tensor<4x8xi8>, f32, i8)
+      outs(%a_i : tensor<4x8xf32>) -> tensor<4x8xf32>
+  %b_i = tensor.empty() : tensor<8x16xf32>
+  %b = iree_linalg_ext.dequantize_affine
+      <indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>,
+                        affine_map<(d0, d1) -> ()>,
+                        affine_map<(d0, d1) -> ()>,
+                        affine_map<(d0, d1) -> (d0, d1)>]>
+      ins(%bq, %one, %b_z : tensor<8x16xi8>, f32, i8)
+      outs(%b_i : tensor<8x16xf32>) -> tensor<8x16xf32>
+  %cst = arith.constant 0.000000e+00 : f32
+  %e = tensor.empty() : tensor<4x16xf32>
+  %f = linalg.fill ins(%cst : f32) outs(%e : tensor<4x16xf32>) -> tensor<4x16xf32>
+  %c = linalg.matmul ins(%a, %b : tensor<4x8xf32>, tensor<8x16xf32>)
+      outs(%f : tensor<4x16xf32>) -> tensor<4x16xf32>
+  %r_i = tensor.empty() : tensor<4x16xi32>
+  %r = linalg.generic {indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d0, d1)>], iterator_types = ["parallel", "parallel"]}
+      ins(%c : tensor<4x16xf32>) outs(%r_i : tensor<4x16xi32>) {
+  ^bb0(%in: f32, %out: i32):
+    %i = arith.fptosi %in : f32 to i32
+    linalg.yield %i : i32
+  } -> tensor<4x16xi32>
+  return %r : tensor<4x16xi32>
+}
+// CHECK-LABEL: func.func @non_unit_scale_float_result(
+// CHECK: arith.sitofp
+// CHECK: arith.fptosi
+
+// -----
+
+// A scale of `b` other than 1 keeps the floating-point epilogue as well.
+func.func @non_unit_rhs_scale_float_result(%aq: tensor<4x8xi8>, %a_z: i8, %bq: tensor<8x16xi8>, %b_z: i8) -> tensor<4x16xi32> {
+  %one = arith.constant 1.000000e+00 : f32
+  %half = arith.constant 5.000000e-01 : f32
+  %a_i = tensor.empty() : tensor<4x8xf32>
+  %a = iree_linalg_ext.dequantize_affine
+      <indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>,
+                        affine_map<(d0, d1) -> ()>,
+                        affine_map<(d0, d1) -> ()>,
+                        affine_map<(d0, d1) -> (d0, d1)>]>
+      ins(%aq, %one, %a_z : tensor<4x8xi8>, f32, i8)
+      outs(%a_i : tensor<4x8xf32>) -> tensor<4x8xf32>
+  %b_i = tensor.empty() : tensor<8x16xf32>
+  %b = iree_linalg_ext.dequantize_affine
+      <indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>,
+                        affine_map<(d0, d1) -> ()>,
+                        affine_map<(d0, d1) -> ()>,
+                        affine_map<(d0, d1) -> (d0, d1)>]>
+      ins(%bq, %half, %b_z : tensor<8x16xi8>, f32, i8)
+      outs(%b_i : tensor<8x16xf32>) -> tensor<8x16xf32>
+  %cst = arith.constant 0.000000e+00 : f32
+  %e = tensor.empty() : tensor<4x16xf32>
+  %f = linalg.fill ins(%cst : f32) outs(%e : tensor<4x16xf32>) -> tensor<4x16xf32>
+  %c = linalg.matmul ins(%a, %b : tensor<4x8xf32>, tensor<8x16xf32>)
+      outs(%f : tensor<4x16xf32>) -> tensor<4x16xf32>
+  %r_i = tensor.empty() : tensor<4x16xi32>
+  %r = linalg.generic {indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d0, d1)>], iterator_types = ["parallel", "parallel"]}
+      ins(%c : tensor<4x16xf32>) outs(%r_i : tensor<4x16xi32>) {
+  ^bb0(%in: f32, %out: i32):
+    %i = arith.fptosi %in : f32 to i32
+    linalg.yield %i : i32
+  } -> tensor<4x16xi32>
+  return %r : tensor<4x16xi32>
+}
+// CHECK-LABEL: func.func @non_unit_rhs_scale_float_result(
+// CHECK: arith.sitofp
+// CHECK: arith.fptosi
+
+// -----
+
+// Unit scales with a zero point that varies along the block dim G: the sum
+// across blocks stays a floating-point reduction, so the epilogue stays float.
+func.func @unit_scales_float_reduction(%aq: tensor<4x2x4xi8>, %a_z: tensor<4x2xi8>, %bq: tensor<2x4x16xi8>) -> tensor<4x16xi32> {
+  %ones = arith.constant dense<1.000000e+00> : tensor<4x2xf32>
+  %one = arith.constant 1.000000e+00 : f32
+  %a_i = tensor.empty() : tensor<4x2x4xf32>
+  %a = iree_linalg_ext.dequantize_affine
+      <indexing_maps = [affine_map<(d0, d1, d2) -> (d0, d1, d2)>,
+                        affine_map<(d0, d1, d2) -> (d0, d1)>,
+                        affine_map<(d0, d1, d2) -> (d0, d1)>,
+                        affine_map<(d0, d1, d2) -> (d0, d1, d2)>]>
+      ins(%aq, %ones, %a_z : tensor<4x2x4xi8>, tensor<4x2xf32>, tensor<4x2xi8>)
+      outs(%a_i : tensor<4x2x4xf32>) -> tensor<4x2x4xf32>
+  %b_i = tensor.empty() : tensor<2x4x16xf32>
+  %b = iree_linalg_ext.dequantize_affine
+      <indexing_maps = [affine_map<(d0, d1, d2) -> (d0, d1, d2)>,
+                        affine_map<(d0, d1, d2) -> ()>,
+                        affine_map<(d0, d1, d2) -> (d0, d1, d2)>]>
+      ins(%bq, %one : tensor<2x4x16xi8>, f32)
+      outs(%b_i : tensor<2x4x16xf32>) -> tensor<2x4x16xf32>
+  %cst = arith.constant 0.000000e+00 : f32
+  %e = tensor.empty() : tensor<4x16xf32>
+  %f = linalg.fill ins(%cst : f32) outs(%e : tensor<4x16xf32>) -> tensor<4x16xf32>
+  %c = linalg.contract
+      indexing_maps = [affine_map<(m, n, g, l) -> (m, g, l)>,
+                       affine_map<(m, n, g, l) -> (g, l, n)>,
+                       affine_map<(m, n, g, l) -> (m, n)>]
+      ins(%a, %b : tensor<4x2x4xf32>, tensor<2x4x16xf32>)
+      outs(%f : tensor<4x16xf32>) -> tensor<4x16xf32>
+  %r_i = tensor.empty() : tensor<4x16xi32>
+  %r = linalg.generic {indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d0, d1)>], iterator_types = ["parallel", "parallel"]}
+      ins(%c : tensor<4x16xf32>) outs(%r_i : tensor<4x16xi32>) {
+  ^bb0(%in: f32, %out: i32):
+    %i = arith.fptosi %in : f32 to i32
+    linalg.yield %i : i32
+  } -> tensor<4x16xi32>
+  return %r : tensor<4x16xi32>
+}
+// CHECK-LABEL: func.func @unit_scales_float_reduction(
+// CHECK: arith.addf
+// CHECK: arith.fptosi
+
+// -----
+
+// Unit scales, but the float result has another use, so it is still needed.
+// The conversion is the last-created use, which use lists put first.
+func.func @unit_scales_reused_result(%aq: tensor<4x8xi8>, %a_z: i8, %bq: tensor<8x16xi8>, %b_z: i8) -> (tensor<4x16xi32>, tensor<2x16xf32>) {
+  %one = arith.constant 1.000000e+00 : f32
+  %a_i = tensor.empty() : tensor<4x8xf32>
+  %a = iree_linalg_ext.dequantize_affine
+      <indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>,
+                        affine_map<(d0, d1) -> ()>,
+                        affine_map<(d0, d1) -> ()>,
+                        affine_map<(d0, d1) -> (d0, d1)>]>
+      ins(%aq, %one, %a_z : tensor<4x8xi8>, f32, i8)
+      outs(%a_i : tensor<4x8xf32>) -> tensor<4x8xf32>
+  %b_i = tensor.empty() : tensor<8x16xf32>
+  %b = iree_linalg_ext.dequantize_affine
+      <indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>,
+                        affine_map<(d0, d1) -> ()>,
+                        affine_map<(d0, d1) -> ()>,
+                        affine_map<(d0, d1) -> (d0, d1)>]>
+      ins(%bq, %one, %b_z : tensor<8x16xi8>, f32, i8)
+      outs(%b_i : tensor<8x16xf32>) -> tensor<8x16xf32>
+  %cst = arith.constant 0.000000e+00 : f32
+  %e = tensor.empty() : tensor<4x16xf32>
+  %f = linalg.fill ins(%cst : f32) outs(%e : tensor<4x16xf32>) -> tensor<4x16xf32>
+  %c = linalg.matmul ins(%a, %b : tensor<4x8xf32>, tensor<8x16xf32>)
+      outs(%f : tensor<4x16xf32>) -> tensor<4x16xf32>
+  %other = tensor.extract_slice %c[0, 0] [2, 16] [1, 1] : tensor<4x16xf32> to tensor<2x16xf32>
+  %r_i = tensor.empty() : tensor<4x16xi32>
+  %r = linalg.generic {indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d0, d1)>], iterator_types = ["parallel", "parallel"]}
+      ins(%c : tensor<4x16xf32>) outs(%r_i : tensor<4x16xi32>) {
+  ^bb0(%in: f32, %out: i32):
+    %i = arith.fptosi %in : f32 to i32
+    linalg.yield %i : i32
+  } -> tensor<4x16xi32>
+  return %r, %other : tensor<4x16xi32>, tensor<2x16xf32>
+}
+// CHECK-LABEL: func.func @unit_scales_reused_result(
+// CHECK: arith.sitofp
+// CHECK: arith.fptosi
+
+// -----
+
+// Unit scales, but the user converts to i16 rather than the i32 accumulator.
+func.func @unit_scales_narrow_integer_result(%aq: tensor<4x8xi8>, %a_z: i8, %bq: tensor<8x16xi8>, %b_z: i8) -> tensor<4x16xi16> {
+  %one = arith.constant 1.000000e+00 : f32
+  %a_i = tensor.empty() : tensor<4x8xf32>
+  %a = iree_linalg_ext.dequantize_affine
+      <indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>,
+                        affine_map<(d0, d1) -> ()>,
+                        affine_map<(d0, d1) -> ()>,
+                        affine_map<(d0, d1) -> (d0, d1)>]>
+      ins(%aq, %one, %a_z : tensor<4x8xi8>, f32, i8)
+      outs(%a_i : tensor<4x8xf32>) -> tensor<4x8xf32>
+  %b_i = tensor.empty() : tensor<8x16xf32>
+  %b = iree_linalg_ext.dequantize_affine
+      <indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>,
+                        affine_map<(d0, d1) -> ()>,
+                        affine_map<(d0, d1) -> ()>,
+                        affine_map<(d0, d1) -> (d0, d1)>]>
+      ins(%bq, %one, %b_z : tensor<8x16xi8>, f32, i8)
+      outs(%b_i : tensor<8x16xf32>) -> tensor<8x16xf32>
+  %cst = arith.constant 0.000000e+00 : f32
+  %e = tensor.empty() : tensor<4x16xf32>
+  %f = linalg.fill ins(%cst : f32) outs(%e : tensor<4x16xf32>) -> tensor<4x16xf32>
+  %c = linalg.matmul ins(%a, %b : tensor<4x8xf32>, tensor<8x16xf32>)
+      outs(%f : tensor<4x16xf32>) -> tensor<4x16xf32>
+  %r_i = tensor.empty() : tensor<4x16xi16>
+  %r = linalg.generic {indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d0, d1)>], iterator_types = ["parallel", "parallel"]}
+      ins(%c : tensor<4x16xf32>) outs(%r_i : tensor<4x16xi16>) {
+  ^bb0(%in: f32, %out: i16):
+    %i = arith.fptosi %in : f32 to i16
+    linalg.yield %i : i16
+  } -> tensor<4x16xi16>
+  return %r : tensor<4x16xi16>
+}
+// CHECK-LABEL: func.func @unit_scales_narrow_integer_result(
+// CHECK: arith.sitofp
+// CHECK: arith.fptosi %{{.+}} : f32 to i16
+
+// -----
+
+// Unit scales, but the conversion reads its input transposed. The shapes agree
+// because the result is square.
+func.func @unit_scales_transposed_conversion(%aq: tensor<4x8xi8>, %a_z: i8, %bq: tensor<8x4xi8>, %b_z: i8) -> tensor<4x4xi32> {
+  %one = arith.constant 1.000000e+00 : f32
+  %a_i = tensor.empty() : tensor<4x8xf32>
+  %a = iree_linalg_ext.dequantize_affine
+      <indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>,
+                        affine_map<(d0, d1) -> ()>,
+                        affine_map<(d0, d1) -> ()>,
+                        affine_map<(d0, d1) -> (d0, d1)>]>
+      ins(%aq, %one, %a_z : tensor<4x8xi8>, f32, i8)
+      outs(%a_i : tensor<4x8xf32>) -> tensor<4x8xf32>
+  %b_i = tensor.empty() : tensor<8x4xf32>
+  %b = iree_linalg_ext.dequantize_affine
+      <indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>,
+                        affine_map<(d0, d1) -> ()>,
+                        affine_map<(d0, d1) -> ()>,
+                        affine_map<(d0, d1) -> (d0, d1)>]>
+      ins(%bq, %one, %b_z : tensor<8x4xi8>, f32, i8)
+      outs(%b_i : tensor<8x4xf32>) -> tensor<8x4xf32>
+  %cst = arith.constant 0.000000e+00 : f32
+  %e = tensor.empty() : tensor<4x4xf32>
+  %f = linalg.fill ins(%cst : f32) outs(%e : tensor<4x4xf32>) -> tensor<4x4xf32>
+  %c = linalg.matmul ins(%a, %b : tensor<4x8xf32>, tensor<8x4xf32>)
+      outs(%f : tensor<4x4xf32>) -> tensor<4x4xf32>
+  %r_i = tensor.empty() : tensor<4x4xi32>
+  %r = linalg.generic {indexing_maps = [affine_map<(d0, d1) -> (d1, d0)>, affine_map<(d0, d1) -> (d0, d1)>], iterator_types = ["parallel", "parallel"]}
+      ins(%c : tensor<4x4xf32>) outs(%r_i : tensor<4x4xi32>) {
+  ^bb0(%in: f32, %out: i32):
+    %i = arith.fptosi %in : f32 to i32
+    linalg.yield %i : i32
+  } -> tensor<4x4xi32>
+  return %r : tensor<4x4xi32>
+}
+// CHECK-LABEL: func.func @unit_scales_transposed_conversion(
+// CHECK: arith.sitofp
+// CHECK: arith.fptosi
+
+// -----
+
+// Unit scales, but the float result also feeds a copy. The collapse is the
+// last-created use, which use lists put first, so the walk through reshapes
+// must stop at a result with several uses.
+func.func @unit_scales_reused_result_beside_collapse(%aq: tensor<1x8xi8>, %a_z: i8, %bq: tensor<8x16xi8>, %b_z: i8) -> (tensor<16xi32>, tensor<1x16xf32>) {
+  %one = arith.constant 1.000000e+00 : f32
+  %a_i = tensor.empty() : tensor<1x8xf32>
+  %a = iree_linalg_ext.dequantize_affine
+      <indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>,
+                        affine_map<(d0, d1) -> ()>,
+                        affine_map<(d0, d1) -> ()>,
+                        affine_map<(d0, d1) -> (d0, d1)>]>
+      ins(%aq, %one, %a_z : tensor<1x8xi8>, f32, i8)
+      outs(%a_i : tensor<1x8xf32>) -> tensor<1x8xf32>
+  %b_i = tensor.empty() : tensor<8x16xf32>
+  %b = iree_linalg_ext.dequantize_affine
+      <indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>,
+                        affine_map<(d0, d1) -> ()>,
+                        affine_map<(d0, d1) -> ()>,
+                        affine_map<(d0, d1) -> (d0, d1)>]>
+      ins(%bq, %one, %b_z : tensor<8x16xi8>, f32, i8)
+      outs(%b_i : tensor<8x16xf32>) -> tensor<8x16xf32>
+  %cst = arith.constant 0.000000e+00 : f32
+  %e = tensor.empty() : tensor<1x16xf32>
+  %f = linalg.fill ins(%cst : f32) outs(%e : tensor<1x16xf32>) -> tensor<1x16xf32>
+  %c = linalg.matmul ins(%a, %b : tensor<1x8xf32>, tensor<8x16xf32>)
+      outs(%f : tensor<1x16xf32>) -> tensor<1x16xf32>
+  %copy = linalg.copy ins(%c : tensor<1x16xf32>) outs(%e : tensor<1x16xf32>) -> tensor<1x16xf32>
+  %collapsed = tensor.collapse_shape %c [[0, 1]] : tensor<1x16xf32> into tensor<16xf32>
+  %r_i = tensor.empty() : tensor<16xi32>
+  %r = linalg.generic {indexing_maps = [affine_map<(d0) -> (d0)>, affine_map<(d0) -> (d0)>], iterator_types = ["parallel"]}
+      ins(%collapsed : tensor<16xf32>) outs(%r_i : tensor<16xi32>) {
+  ^bb0(%in: f32, %out: i32):
+    %i = arith.fptosi %in : f32 to i32
+    linalg.yield %i : i32
+  } -> tensor<16xi32>
+  return %r, %copy : tensor<16xi32>, tensor<1x16xf32>
+}
+// CHECK-LABEL: func.func @unit_scales_reused_result_beside_collapse(
+// CHECK: arith.sitofp
+// CHECK: arith.fptosi
+
+// -----
+
+// Unit scales, but the user converts another value, not its input.
+func.func @unit_scales_conversion_of_other_value(%aq: tensor<4x8xi8>, %a_z: i8, %bq: tensor<8x16xi8>, %b_z: i8, %x: f32) -> tensor<4x16xi32> {
+  %one = arith.constant 1.000000e+00 : f32
+  %a_i = tensor.empty() : tensor<4x8xf32>
+  %a = iree_linalg_ext.dequantize_affine
+      <indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>,
+                        affine_map<(d0, d1) -> ()>,
+                        affine_map<(d0, d1) -> ()>,
+                        affine_map<(d0, d1) -> (d0, d1)>]>
+      ins(%aq, %one, %a_z : tensor<4x8xi8>, f32, i8)
+      outs(%a_i : tensor<4x8xf32>) -> tensor<4x8xf32>
+  %b_i = tensor.empty() : tensor<8x16xf32>
+  %b = iree_linalg_ext.dequantize_affine
+      <indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>,
+                        affine_map<(d0, d1) -> ()>,
+                        affine_map<(d0, d1) -> ()>,
+                        affine_map<(d0, d1) -> (d0, d1)>]>
+      ins(%bq, %one, %b_z : tensor<8x16xi8>, f32, i8)
+      outs(%b_i : tensor<8x16xf32>) -> tensor<8x16xf32>
+  %cst = arith.constant 0.000000e+00 : f32
+  %e = tensor.empty() : tensor<4x16xf32>
+  %f = linalg.fill ins(%cst : f32) outs(%e : tensor<4x16xf32>) -> tensor<4x16xf32>
+  %c = linalg.matmul ins(%a, %b : tensor<4x8xf32>, tensor<8x16xf32>)
+      outs(%f : tensor<4x16xf32>) -> tensor<4x16xf32>
+  %r_i = tensor.empty() : tensor<4x16xi32>
+  %r = linalg.generic {indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d0, d1)>], iterator_types = ["parallel", "parallel"]}
+      ins(%c : tensor<4x16xf32>) outs(%r_i : tensor<4x16xi32>) {
+  ^bb0(%in: f32, %out: i32):
+    %i = arith.fptosi %x : f32 to i32
+    linalg.yield %i : i32
+  } -> tensor<4x16xi32>
+  return %r : tensor<4x16xi32>
+}
+// CHECK-LABEL: func.func @unit_scales_conversion_of_other_value(
+// CHECK: arith.sitofp
+// CHECK: arith.fptosi %{{.+}} : f32 to i32

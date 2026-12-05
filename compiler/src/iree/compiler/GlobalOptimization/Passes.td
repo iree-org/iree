@@ -275,6 +275,15 @@ def ConvertQDQToIntegerMathPass :
     Scaling and partial-result accumulation use at least f32, preserving wider
     scale and output types, before conversion to the output type.
 
+    With unit scales and no floating-point reduction, a result whose only use,
+    possibly through reshapes, converts it to i32 with `arith.fptosi` stays in
+    integer arithmetic, so it is exact even where the floating-point type
+    cannot hold every accumulator value. This skips the rounding of the
+    contraction's floating-point type, so for an f16, bf16 or f32 contraction
+    the i32 result can differ from the rounded floating-point one. The i32
+    bound on the intermediates does not apply there: they may wrap, but the
+    result stays exact modulo 2^32, so it is exact whenever it fits in i32.
+
     Numerical stability is best effort. Reassociation changes floating-point
     rounding; no fixed error bound or preservation of signed zero, NaNs,
     infinities, or overflow/underflow behavior is guaranteed. Disable this

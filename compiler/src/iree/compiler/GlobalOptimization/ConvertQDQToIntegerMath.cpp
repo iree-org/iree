@@ -29,6 +29,7 @@
 #include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "mlir/IR/AffineExpr.h"
 #include "mlir/IR/AffineMap.h"
+#include "mlir/IR/Matchers.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 
 namespace mlir::iree_compiler::GlobalOptimization {
@@ -46,8 +47,8 @@ using detail::QuantizedContraction;
 using detail::QuantizedOperand;
 
 /// Type of every integer intermediate: the contraction, the operand sums, and
-/// the zero-point corrections. The legality check bounds all of them against
-/// this width.
+/// the zero-point corrections. Unless an i32 conversion takes the integer
+/// result directly, the legality check bounds all of them against this width.
 static IntegerType getAccumulatorType(MLIRContext *context) {
   return IntegerType::get(context, kAccumulatorWidth);
 }
@@ -440,6 +441,35 @@ static Value buildOutputConversion(OpBuilder &b, Location loc, Value input,
       .getResult(0);
 }
 
+/// Builds a generic with one iteration per integer partial, the first of
+/// `inputs`. The inverse of the partials' map takes each iteration back to the
+/// caller's domain, filling integer reductions with zero, and every input map
+/// is composed with it. Dimensions omitted by outputMap reduce into `init`.
+static linalg::GenericOp buildPartialsGeneric(
+    OpBuilder &b, Location loc, ArrayRef<IndexedValue> inputs,
+    AffineMap outputMap, Value init,
+    llvm::function_ref<void(OpBuilder &, Location, ValueRange)> bodyBuilder) {
+  AffineMap epilogueMap =
+      inverseAndBroadcastProjectedPermutation(inputs.front().map);
+  SmallVector<Value> values;
+  SmallVector<AffineMap> maps;
+  for (const IndexedValue &input : inputs) {
+    values.push_back(input.value);
+    maps.push_back(input.map.compose(epilogueMap));
+  }
+  AffineMap resultMap = outputMap.compose(epilogueMap);
+  maps.push_back(resultMap);
+  SmallVector<utils::IteratorType> iteratorTypes;
+  for (unsigned dim : llvm::seq<unsigned>(epilogueMap.getNumDims())) {
+    iteratorTypes.push_back(resultMap.isFunctionOfDim(dim)
+                                ? utils::IteratorType::parallel
+                                : utils::IteratorType::reduction);
+  }
+  return linalg::GenericOp::create(b, loc, init.getType(), values,
+                                   ValueRange{init}, maps, iteratorTypes,
+                                   bodyBuilder);
+}
+
 /// Subtracts the integer correction before converting and scaling each partial.
 /// Dimensions omitted by outputMap are reduced after scaling. All input maps
 /// use the domain described by iterationSizes; partials.map is a projected
@@ -449,31 +479,12 @@ static Value buildEpilogue(OpBuilder &b, Location loc, IndexedValue partials,
                            IndexedValue rhsScale, AffineMap outputMap,
                            RankedTensorType outputType,
                            ArrayRef<OpFoldResult> iterationSizes) {
-  // Each integer partial becomes one epilogue iteration. The inverse maps that
-  // iteration back to the caller's domain, filling integer reductions with
-  // zero.
-  AffineMap epilogueMap = inverseAndBroadcastProjectedPermutation(partials.map);
-  unsigned rank = epilogueMap.getNumDims();
-  SmallVector<Value> inputs;
-  SmallVector<AffineMap> maps;
-  for (IndexedValue input : {partials, correction, lhsScale, rhsScale}) {
-    inputs.push_back(input.value);
-    maps.push_back(input.map.compose(epilogueMap));
-  }
-  AffineMap resultMap = outputMap.compose(epilogueMap);
-  maps.push_back(resultMap);
-  SmallVector<utils::IteratorType> iteratorTypes;
-  for (unsigned dim : llvm::seq<unsigned>(rank)) {
-    iteratorTypes.push_back(resultMap.isFunctionOfDim(dim)
-                                ? utils::IteratorType::parallel
-                                : utils::IteratorType::reduction);
-  }
-
   Type outputElementType = outputType.getElementType();
   FloatType computeType = getEpilogueComputeType(
       outputElementType, getElementTypeOrSelf(lhsScale.value.getType()),
       getElementTypeOrSelf(rhsScale.value.getType()));
-  bool isReduction = rank > outputType.getRank();
+  // The epilogue has one dim per dim of the partials.
+  bool isReduction = partials.map.getNumResults() > outputType.getRank();
   Type epilogueElementType = isReduction ? computeType : outputElementType;
 
   // A reduction accumulates into its init; an elementwise epilogue overwrites
@@ -486,8 +497,8 @@ static Value buildEpilogue(OpBuilder &b, Location loc, IndexedValue partials,
           : tensor::EmptyOp::create(b, loc, resultSizes, epilogueElementType)
                 .getResult();
 
-  auto genericOp = linalg::GenericOp::create(
-      b, loc, init.getType(), inputs, ValueRange{init}, maps, iteratorTypes,
+  linalg::GenericOp genericOp = buildPartialsGeneric(
+      b, loc, {partials, correction, lhsScale, rhsScale}, outputMap, init,
       [&](OpBuilder &nested, Location nestedLoc, ValueRange args) {
         Value corrected =
             arith::SubIOp::create(nested, nestedLoc, args[0], args[1]);
@@ -526,6 +537,74 @@ static Value buildEpilogue(OpBuilder &b, Location loc, IndexedValue partials,
                                resultSizes);
 }
 
+/// A use of a contraction result that only converts it to the accumulator
+/// type: the single-use reshapes the result flows through, in order, and the
+/// elementwise generic that converts each element with `arith.fptosi` and
+/// nothing else. Reshapes of either kind are allowed because unit-dim folding
+/// collapses the conversion but keeps named contractions at full rank.
+struct AccumulatorConversion {
+  SmallVector<Operation *> reshapes;
+  linalg::GenericOp generic;
+};
+
+/// Returns the AccumulatorConversion that is the only use of `result`, if any.
+static std::optional<AccumulatorConversion>
+matchAccumulatorConversion(Value result) {
+  AccumulatorConversion match;
+  while (result.hasOneUse() &&
+         isa<tensor::CollapseShapeOp, tensor::ExpandShapeOp>(
+             *result.getUsers().begin())) {
+    Operation *reshape = *result.getUsers().begin();
+    match.reshapes.push_back(reshape);
+    result = reshape->getResult(0);
+  }
+  if (!result.hasOneUse()) {
+    return std::nullopt;
+  }
+  auto user = dyn_cast<linalg::GenericOp>(*result.getUsers().begin());
+  if (!user || user.getNumDpsInputs() != 1 || user.getNumDpsInits() != 1 ||
+      user.getNumReductionLoops() != 0 ||
+      user.getResult(0).getType() !=
+          cast<RankedTensorType>(result.getType())
+              .clone(getElementTypeOrSelf(user.getResult(0).getType())) ||
+      !llvm::all_of(user.getIndexingMapsArray(),
+                    [](AffineMap map) { return map.isIdentity(); })) {
+    return std::nullopt;
+  }
+  Block &body = user.getRegion().front();
+  auto conversion = dyn_cast<arith::FPToSIOp>(&body.front());
+  if (!conversion || body.getOperations().size() != 2 ||
+      conversion.getType() != getAccumulatorType(user.getContext()) ||
+      conversion.getIn() != body.getArgument(0) ||
+      body.getTerminator()->getOperand(0) != conversion.getResult()) {
+    return std::nullopt;
+  }
+  match.generic = user;
+  return match;
+}
+
+/// Builds the integer result partials - correction in the accumulator type.
+/// Requires no remaining reduction dimensions.
+static Value buildIntegerEpilogue(OpBuilder &b, Location loc,
+                                  IndexedValue partials,
+                                  IndexedValue correction, AffineMap outputMap,
+                                  ArrayRef<OpFoldResult> iterationSizes) {
+  assert(partials.map.getNumResults() == outputMap.getNumResults() &&
+         "expected no remaining reduction dimensions");
+  SmallVector<OpFoldResult> resultSizes =
+      applyPermutationMap<OpFoldResult>(outputMap, iterationSizes);
+  Value init = tensor::EmptyOp::create(b, loc, resultSizes,
+                                       getAccumulatorType(b.getContext()));
+  return buildPartialsGeneric(
+             b, loc, {partials, correction}, outputMap, init,
+             [](OpBuilder &nested, Location nestedLoc, ValueRange args) {
+               Value corrected =
+                   arith::SubIOp::create(nested, nestedLoc, args[0], args[1]);
+               linalg::YieldOp::create(nested, nestedLoc, corrected);
+             })
+      .getResult(0);
+}
+
 /// Rewrite contractions over affine-dequantized operands as integer
 /// contractions with zero-point corrections and a scaling epilogue:
 ///
@@ -560,13 +639,34 @@ struct ConvertQDQToIntegerMath : OpInterfaceRewritePattern<linalg::LinalgOp> {
                                 PatternRewriter &rewriter) const override {
     // Match a zero-initialized multiply-add contraction of two dequantized
     // inputs. Separate reductions with invariant quantization parameters from
-    // those requiring floating-point accumulation, and prove that the integer
-    // intermediates fit in i32 before constructing the replacement.
+    // those requiring floating-point accumulation, and check whether the
+    // integer intermediates provably fit in i32.
     FailureOr<QuantizedContraction> maybeDetail = getQuantizedContraction(op);
     if (failed(maybeDetail)) {
       return failure();
     }
     QuantizedContraction &detail = *maybeDetail;
+
+    // With unit scales and no floating-point reduction, the result is the
+    // integer result itself. A use that only converts it back to the
+    // accumulator type, possibly through reshapes, takes the integer result
+    // directly, which stays exact where the floating-point type cannot hold
+    // every accumulator value (e.g. f32 above 2^24 after f64 demotion).
+    std::optional<AccumulatorConversion> accumulatorConversion;
+    if (detail.floatingReductionDims.empty() &&
+        matchPattern(detail.lhs.dequantize.getScale(), m_OneFloat()) &&
+        matchPattern(detail.rhs.dequantize.getScale(), m_OneFloat())) {
+      accumulatorConversion = matchAccumulatorConversion(op->getResult(0));
+    }
+
+    // Without the i32 bound, the integer intermediates may wrap. The integer
+    // result is still exact modulo 2^32, so it is exact whenever it fits in
+    // i32, and the original `arith.fptosi` has no defined result outside i32
+    // (poison for LLVM `fptosi`). The floating-point epilogue would scale the
+    // wrapped value, so it needs the bound.
+    if (!detail.fitsAccumulator && !accumulatorConversion) {
+      return failure();
+    }
 
     // Recover the original loop extents to size the intermediate tensors.
     // Query quantized storage shapes so shape computations do not keep the
@@ -593,6 +693,25 @@ struct ConvertQDQToIntegerMath : OpInterfaceRewritePattern<linalg::LinalgOp> {
     // zero.
     IndexedValue correction =
         buildZeroPointCorrection(rewriter, loc, detail, iterationSizes);
+
+    if (accumulatorConversion) {
+      Value result = buildIntegerEpilogue(rewriter, loc, partials, correction,
+                                          detail.outputMap, iterationSizes);
+      // The reshapes stay where they are and now carry the integer result.
+      Type accumulatorType = getAccumulatorType(rewriter.getContext());
+      for (Operation *reshape : accumulatorConversion->reshapes) {
+        rewriter.modifyOpInPlace(reshape, [&] {
+          reshape->setOperand(0, result);
+          reshape->getResult(0).setType(
+              cast<RankedTensorType>(reshape->getResult(0).getType())
+                  .clone(accumulatorType));
+        });
+        result = reshape->getResult(0);
+      }
+      rewriter.replaceOp(accumulatorConversion->generic, result);
+      rewriter.eraseOp(op);
+      return success();
+    }
 
     // Subtract the correction in integer arithmetic before converting to float
     // to preserve cancellation in large partials. Apply both scales, sum any
