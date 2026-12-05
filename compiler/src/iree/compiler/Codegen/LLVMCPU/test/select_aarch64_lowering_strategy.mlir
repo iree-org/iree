@@ -294,3 +294,32 @@ func.func @gather_attention(
 // CHECK-SAME:     lowering_config = #[[GATHER_CONFIG]]
 //      CHECK:   iree_linalg_ext.online_attention
 // CHECK-SAME:     lowering_config = #[[ATTN_CONFIG]]
+
+// -----
+
+#target = #hal.executable.target<"llvm-cpu", "embedded-elf-arm_64", {data_layout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-f80:128-n8:16:32:64-S128", native_vector_size = 16 : index, target_triple = "aarch64-none-elf"}>
+func.func @guarded_lookup(%indices: tensor<65537xi32>, %table: tensor<4xf64>) -> tensor<65537xf64> attributes {hal.executable.target = #target} {
+  %last = arith.constant 3 : i32
+  %zero = arith.constant 0.0 : f64
+  %empty = tensor.empty() : tensor<65537xf64>
+  %out = linalg.generic {
+    indexing_maps = [affine_map<(i) -> (i)>, affine_map<(i) -> (i)>],
+    iterator_types = ["parallel"]
+  } ins(%indices : tensor<65537xi32>) outs(%empty : tensor<65537xf64>) {
+  ^bb0(%i: i32, %unused: f64):
+    %valid = arith.cmpi ule, %i, %last : i32
+    %result = scf.if %valid -> (f64) {
+      %index = arith.index_cast %i : i32 to index
+      %value = tensor.extract %table[%index] : tensor<4xf64>
+      scf.yield %value : f64
+    } else {
+      scf.yield %zero : f64
+    }
+    linalg.yield %result : f64
+  } -> tensor<65537xf64>
+  return %out : tensor<65537xf64>
+}
+//  CHECK-DAG: #[[CONFIG:.+]] = #iree_cpu.lowering_config<distribution = [32]{{[,>]}}
+//      CHECK: func.func @guarded_lookup(
+//      CHECK:   linalg.generic
+// CHECK-SAME:     lowering_config = #[[CONFIG]]
