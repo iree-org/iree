@@ -1152,6 +1152,80 @@ func.func @batch_mmt4d(%17: tensor<128x10x32x8x1xf32>, %18: tensor<128x80x32x4x1
 
 // -----
 
+// The unpack stores the batch dim innermost, so each workgroup takes the whole
+// batch and the tile bytes count it.
+#executable_target_embedded_elf_x86_64_ = #hal.executable.target<"llvm-cpu", "embedded-elf-x86_64", {cpu = "cascadelake", cpu_features = "", data_layout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-f80:128-n8:16:32:64-S128", native_vector_size = 32 : index, target_triple = "x86_64-unknown-unknown-eabi-elf", ukernels = true}>
+func.func @batch_mmt4d_with_batch_unpacked_innermost(%lhs: tensor<32x8x32x16x2xi8>, %rhs: tensor<32x128x32x16x2xi8>) -> tensor<128x2048x32xi32> attributes {hal.executable.target = #executable_target_embedded_elf_x86_64_} {
+  %c0_i32 = arith.constant 0 : i32
+  %0 = tensor.empty() : tensor<32x8x128x16x16xi32>
+  %1 = linalg.fill ins(%c0_i32 : i32) outs(%0 : tensor<32x8x128x16x16xi32>) -> tensor<32x8x128x16x16xi32>
+  %2 = linalg.batch_mmt4d ins(%lhs, %rhs : tensor<32x8x32x16x2xi8>, tensor<32x128x32x16x2xi8>) outs(%1 : tensor<32x8x128x16x16xi32>) -> tensor<32x8x128x16x16xi32>
+  %3 = tensor.empty() : tensor<128x2048x32xi32>
+  %unpack = linalg.unpack %2 outer_dims_perm = [2, 0, 1] inner_dims_pos = [0, 1] inner_tiles = [16, 16] into %3 : tensor<32x8x128x16x16xi32> -> tensor<128x2048x32xi32>
+  return %unpack : tensor<128x2048x32xi32>
+}
+
+//  CHECK-DAG: #[[CONFIG:.+]] = #iree_cpu.lowering_config<distribution = [32, 8, 2, 0, 0, 0, 0]
+//      CHECK: func.func @batch_mmt4d_with_batch_unpacked_innermost(
+//      CHECK:   linalg.batch_mmt4d
+// CHECK-SAME:     lowering_config = #[[CONFIG]]
+
+// -----
+
+#executable_target_embedded_elf_x86_64_ = #hal.executable.target<"llvm-cpu", "embedded-elf-x86_64", {cpu = "cascadelake", cpu_features = "", data_layout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-f80:128-n8:16:32:64-S128", native_vector_size = 32 : index, target_triple = "x86_64-unknown-unknown-eabi-elf", ukernels = true}>
+func.func @batch_mmt4d_unpacked_without_outer_dims_perm(%lhs: tensor<32x8x32x16x2xi8>, %rhs: tensor<32x128x32x16x2xi8>) -> tensor<32x128x2048xi32> attributes {hal.executable.target = #executable_target_embedded_elf_x86_64_} {
+  %c0_i32 = arith.constant 0 : i32
+  %0 = tensor.empty() : tensor<32x8x128x16x16xi32>
+  %1 = linalg.fill ins(%c0_i32 : i32) outs(%0 : tensor<32x8x128x16x16xi32>) -> tensor<32x8x128x16x16xi32>
+  %2 = linalg.batch_mmt4d ins(%lhs, %rhs : tensor<32x8x32x16x2xi8>, tensor<32x128x32x16x2xi8>) outs(%1 : tensor<32x8x128x16x16xi32>) -> tensor<32x8x128x16x16xi32>
+  %3 = tensor.empty() : tensor<32x128x2048xi32>
+  %unpack = linalg.unpack %2 inner_dims_pos = [1, 2] inner_tiles = [16, 16] into %3 : tensor<32x8x128x16x16xi32> -> tensor<32x128x2048xi32>
+  return %unpack : tensor<32x128x2048xi32>
+}
+
+//  CHECK-DAG: #[[CONFIG:.+]] = #iree_cpu.lowering_config<distribution = [1,
+//      CHECK: func.func @batch_mmt4d_unpacked_without_outer_dims_perm(
+//      CHECK:   linalg.batch_mmt4d
+// CHECK-SAME:     lowering_config = #[[CONFIG]]
+
+// -----
+
+#executable_target_embedded_elf_x86_64_ = #hal.executable.target<"llvm-cpu", "embedded-elf-x86_64", {cpu = "cascadelake", cpu_features = "", data_layout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-f80:128-n8:16:32:64-S128", native_vector_size = 32 : index, target_triple = "x86_64-unknown-unknown-eabi-elf", ukernels = true}>
+func.func @batch_mmt4d_with_batch_unpacked_to_middle(%lhs: tensor<32x8x32x16x2xi8>, %rhs: tensor<32x128x32x16x2xi8>) -> tensor<128x32x2048xi32> attributes {hal.executable.target = #executable_target_embedded_elf_x86_64_} {
+  %c0_i32 = arith.constant 0 : i32
+  %0 = tensor.empty() : tensor<32x8x128x16x16xi32>
+  %1 = linalg.fill ins(%c0_i32 : i32) outs(%0 : tensor<32x8x128x16x16xi32>) -> tensor<32x8x128x16x16xi32>
+  %2 = linalg.batch_mmt4d ins(%lhs, %rhs : tensor<32x8x32x16x2xi8>, tensor<32x128x32x16x2xi8>) outs(%1 : tensor<32x8x128x16x16xi32>) -> tensor<32x8x128x16x16xi32>
+  %3 = tensor.empty() : tensor<128x32x2048xi32>
+  %unpack = linalg.unpack %2 outer_dims_perm = [1, 0, 2] inner_dims_pos = [0, 2] inner_tiles = [16, 16] into %3 : tensor<32x8x128x16x16xi32> -> tensor<128x32x2048xi32>
+  return %unpack : tensor<128x32x2048xi32>
+}
+
+//  CHECK-DAG: #[[CONFIG:.+]] = #iree_cpu.lowering_config<distribution = [1,
+//      CHECK: func.func @batch_mmt4d_with_batch_unpacked_to_middle(
+//      CHECK:   linalg.batch_mmt4d
+// CHECK-SAME:     lowering_config = #[[CONFIG]]
+
+// -----
+
+#executable_target_embedded_elf_x86_64_ = #hal.executable.target<"llvm-cpu", "embedded-elf-x86_64", {cpu = "cascadelake", cpu_features = "", data_layout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-f80:128-n8:16:32:64-S128", native_vector_size = 32 : index, target_triple = "x86_64-unknown-unknown-eabi-elf", ukernels = true}>
+func.func @batch_mmt4d_with_dynamic_batch_unpacked_innermost(%lhs: tensor<?x8x32x16x2xi8>, %rhs: tensor<?x128x32x16x2xi8>, %d: index) -> tensor<128x2048x?xi32> attributes {hal.executable.target = #executable_target_embedded_elf_x86_64_} {
+  %c0_i32 = arith.constant 0 : i32
+  %0 = tensor.empty(%d) : tensor<?x8x128x16x16xi32>
+  %1 = linalg.fill ins(%c0_i32 : i32) outs(%0 : tensor<?x8x128x16x16xi32>) -> tensor<?x8x128x16x16xi32>
+  %2 = linalg.batch_mmt4d ins(%lhs, %rhs : tensor<?x8x32x16x2xi8>, tensor<?x128x32x16x2xi8>) outs(%1 : tensor<?x8x128x16x16xi32>) -> tensor<?x8x128x16x16xi32>
+  %3 = tensor.empty(%d) : tensor<128x2048x?xi32>
+  %unpack = linalg.unpack %2 outer_dims_perm = [2, 0, 1] inner_dims_pos = [0, 1] inner_tiles = [16, 16] into %3 : tensor<?x8x128x16x16xi32> -> tensor<128x2048x?xi32>
+  return %unpack : tensor<128x2048x?xi32>
+}
+
+//  CHECK-DAG: #[[CONFIG:.+]] = #iree_cpu.lowering_config<distribution = [1,
+//      CHECK: func.func @batch_mmt4d_with_dynamic_batch_unpacked_innermost(
+//      CHECK:   linalg.batch_mmt4d
+// CHECK-SAME:     lowering_config = #[[CONFIG]]
+
+// -----
+
 #executable_target_embedded_elf_x86_64_ = #hal.executable.target<"llvm-cpu", "embedded-elf-x86_64", {cpu = "cascadelake", cpu_features = "", data_layout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-f80:128-n8:16:32:64-S128", native_vector_size = 64 : index, target_triple = "x86_64-unknown-unknown-eabi-elf"}>
 func.func @mmt4d_with_large_reduction(%3: tensor<7x18176x16x1xf32>, %4: tensor<284x18176x16x1xf32>) -> tensor<7x284x16x16xf32> attributes {hal.executable.target = #executable_target_embedded_elf_x86_64_} {
   %cst = arith.constant 0.000000e+00 : f32
