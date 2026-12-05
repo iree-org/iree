@@ -132,7 +132,7 @@ Package tests | |
 
 Workflow file | Build status | Event triggers
 -- | --: | --
-[`build_package.yml`](https://github.com/iree-org/iree/blob/main/.github/workflows/build_package.yml) | [![Build Release Packages](https://github.com/iree-org/iree/actions/workflows/build_package.yml/badge.svg)](https://github.com/iree-org/iree/actions/workflows/build_package.yml) | `schedule`
+[`candidate_release.yml`](https://github.com/iree-org/iree/blob/main/.github/workflows/candidate_release.yml) | [![Candidate Release](https://github.com/iree-org/iree/actions/workflows/candidate_release.yml/badge.svg)](https://github.com/iree-org/iree/actions/workflows/candidate_release.yml) | `workflow_dispatch`
 [`publish_website.yml`](https://github.com/iree-org/iree/blob/main/.github/workflows/publish_website.yml) | [![publish_website](https://github.com/iree-org/iree/actions/workflows/publish_website.yml/badge.svg?query=branch%3Amain+event%3Apush)](https://github.com/iree-org/iree/actions/workflows/publish_website.yml?query=branch%3Amain+event%3Apush) | `push`, `release`, `schedule`
 [`samples.yml`](https://github.com/iree-org/iree/blob/main/.github/workflows/samples.yml) | [![Samples](https://github.com/iree-org/iree/actions/workflows/samples.yml/badge.svg?query=branch%3Amain+event%3Aschedule)](https://github.com/iree-org/iree/actions/workflows/samples.yml?query=branch%3Amain+event%3Aschedule) | `schedule`
 

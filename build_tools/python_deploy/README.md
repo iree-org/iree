@@ -36,6 +36,7 @@ major, minor, and patch levels (`X.Y.Z`), as well as suffixes like
 
 * [`compute_common_version.py`](./compute_common_version.py)
 * [`compute_local_version.py`](./compute_local_version.py)
+* [`compute_release_versions.py`](./compute_release_versions.py)
 * [`promote_whl_from_rc_to_final.py`](./promote_whl_from_rc_to_final.py)
 
 ### PyPI deployment
@@ -56,6 +57,12 @@ source .venv/bin/activate
 python -m pip install -r ./pypi_deploy_requirements.txt
 ```
 
+`pypi_deploy_requirements.txt` pins every package by hash. To change or update
+the packages, edit
+[`pypi_deploy_requirements.in`](./pypi_deploy_requirements.in) and run the
+command at the top of `pypi_deploy_requirements.txt` in this directory.
+Dependabot also proposes updates to the pins every week.
+
 ### Release index publication
 
 The [`generate_release_index.py`](./generate_release_index.py) script,
@@ -70,7 +77,7 @@ The release index can be used like so:
 ```bash
 python -m pip install \
   --pre --find-links https://iree.dev/pip-release-links.html \
-  iree-base-compiler iree-base-runtime
+  iree-base-compiler iree-base-runtime iree-base-core
 ```
 
 ## Debugging manylinux builds
