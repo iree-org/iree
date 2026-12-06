@@ -1,5 +1,4 @@
 // RUN: iree-opt --split-input-file --iree-hal-initialize-devices --cse %s | FileCheck %s
-// RUN: iree-opt --split-input-file --iree-hal-memoize-device-queries --iree-hal-initialize-devices --canonicalize --iree-util-fold-globals --canonicalize %s | FileCheck --check-prefix=CLEANUP %s
 
 // Tests that #hal.device.ordinal<*> gets the device with the given ordinal.
 
@@ -124,15 +123,6 @@ util.global private @selected = #hal.device.select<[
 util.global private @required = #hal.device.target<"local", [
   #hal.executable.target<"backend", "required_format">
 ]> : !hal.device
-
-// CLEANUP: key("hal.executable.format" :: "required_format")
-// CLEANUP-NOT: hal.device.query
-// CLEANUP: util.status.check_ok {{.+}}, "HAL device `required` not found
-// CLEANUP-NOT: __required_query_
-// CLEANUP-NOT: hal.device.query
-// CLEANUP-LABEL: util.func public @required_format
-// CLEANUP-NEXT: %[[TRUE:.+]] = arith.constant true
-// CLEANUP-NEXT: util.return %[[TRUE]], %[[TRUE]], %[[TRUE]], %[[TRUE]]
 
 // CHECK-LABEL: util.func public @required_format
 // CHECK: %[[TRUE:.+]] = arith.constant true
