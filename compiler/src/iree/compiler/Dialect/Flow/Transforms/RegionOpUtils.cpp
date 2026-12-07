@@ -845,8 +845,18 @@ getSingleStaticExecutableTarget(ModuleOp moduleOp) {
 // overflow issues. At this level, it's unclear whether the target is a CPU and
 // whether ukernels are enabled, so it's a best effort implementation.
 static bool shouldBlockMatmulProducerFusion(Operation *op) {
-  if (!(isa<IREE::LinalgExt::GatherOp>(op) || LinalgExt::isBitExtendOp(op)) ||
-      !hasContractionConsumer(op)) {
+  bool isMmt4dInputFill =
+      isa<linalg::FillOp>(op) &&
+      llvm::any_of(op->getUsers(), [&](Operation *user) {
+        if (!isa<linalg::Mmt4DOp, linalg::BatchMmt4DOp>(user)) {
+          return false;
+        }
+        return llvm::is_contained(cast<linalg::LinalgOp>(user).getDpsInputs(),
+                                  op->getResult(0));
+      });
+  if (!isMmt4dInputFill &&
+      (!(isa<IREE::LinalgExt::GatherOp>(op) || LinalgExt::isBitExtendOp(op)) ||
+       !hasContractionConsumer(op))) {
     return false;
   }
   auto moduleOp = op->getParentOfType<ModuleOp>();
@@ -871,6 +881,11 @@ bool isCloneableIntoDispatchOp(Operation *op,
     return false;
   }
 
+  // Operand fills also retain the full K dimension when mmt4d uses a ukernel.
+  if (clBlockMatmulProducerFusion && shouldBlockMatmulProducerFusion(op)) {
+    return false;
+  }
+
   // TODO(#8637): `tensor.collapse_shape` and `tensor.expand_shape` are
   // trivially cloneable too, but they cause problems
   // with bufferization. Make them cloneable when fixed.
@@ -878,9 +893,6 @@ bool isCloneableIntoDispatchOp(Operation *op,
           tensor::EmptyOp, tensor::ExtractOp, tensor::ExtractSliceOp,
           complex::CreateOp, IREE::Encoding::UnsetEncodingOp>(op)) {
     return true;
-  }
-  if (clBlockMatmulProducerFusion && shouldBlockMatmulProducerFusion(op)) {
-    return false;
   }
   // TODO: Tune the cases excluded through hasExplicitNonFusableUsers
   // condition in a more targeted manner, then remove the condition.
