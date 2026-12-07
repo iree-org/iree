@@ -60,7 +60,8 @@ TEST_P(BufferMappingTest, AllocatorSupportsBufferMapping) {
                                 IREE_HAL_BUFFER_COMPATIBILITY_ALLOCATABLE));
 
   iree_hal_buffer_t* buffer = NULL;
-  AllocateUninitializedBuffer(allocation_size, &buffer);
+  IREE_ASSERT_OK(iree_hal_allocator_allocate_buffer(device_allocator_, params,
+                                                    allocation_size, &buffer));
 
   EXPECT_TRUE(
       iree_all_bits_set(iree_hal_buffer_memory_type(buffer), params.type));
