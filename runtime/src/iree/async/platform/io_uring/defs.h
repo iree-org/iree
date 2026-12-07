@@ -83,6 +83,7 @@ extern "C" {
 #define IREE_IORING_FEAT_RSRC_TAGS (1u << 10)
 #define IREE_IORING_FEAT_CQE_SKIP (1u << 11)
 #define IREE_IORING_FEAT_LINKED_FILE (1u << 12)
+#define IREE_IORING_FEAT_NO_IOWAIT (1u << 17)  // ENTER_NO_IOWAIT (6.15+)
 
 //===----------------------------------------------------------------------===//
 // Opcodes and operation flags
@@ -190,6 +191,7 @@ extern "C" {
 #define IREE_IORING_ENTER_SQ_WAIT (1u << 2)
 #define IREE_IORING_ENTER_EXT_ARG (1u << 3)
 #define IREE_IORING_ENTER_REGISTERED_RING (1u << 4)
+#define IREE_IORING_ENTER_NO_IOWAIT (1u << 7)  // Don't count waits as iowait.
 
 // SQ ring flags (read from mapped sq_ring->flags).
 
