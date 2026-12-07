@@ -29,10 +29,6 @@ on:
         description: "JSON list of the build packages whose files the release contains"
         type: string
         required: true
-    secrets:
-      token:
-        description: "Token that creates the release, instead of the workflow token"
-        required: false
 
 permissions:
   contents: read
@@ -64,8 +60,7 @@ jobs:
       # TODO: Upload the tar.bz2 files too when ready
       - name: Create release
         env:
-          GH_TOKEN: ${{ secrets.token || github.token }}
-          VERIFY_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
           TITLE: ${{ inputs.title }}
@@ -87,7 +82,7 @@ jobs:
           fi
           for file in "${files[@]}"; do
             if [[ "${file}" != *.sigstore.json ]]; then
-              GH_TOKEN="${VERIFY_TOKEN}" gh attestation verify "${file}" \
+              gh attestation verify "${file}" \
                 --repo "${GITHUB_REPOSITORY}" \
                 --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/build_package.yml" \
                 --source-ref "${GITHUB_REF}"
@@ -116,7 +111,7 @@ jobs:
       - name: Delete the draft release
         if: failure() || cancelled()
         env:
-          GH_TOKEN: ${{ secrets.token || github.token }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           id_file="${RUNNER_TEMP}/draft-release-id"
           if [[ ! -f "${id_file}" ]]; then

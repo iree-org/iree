@@ -97,10 +97,6 @@ jobs:
       notes: Automatic candidate release of iree.
       prerelease: true
       packages: ${{ needs.setup.outputs.release-packages }}
-    secrets:
-      # Publishing with the workflow token would not trigger
-      # publish_website.yml, which runs when a release is published.
-      token: ${{ secrets.WRITE_ACCESS_TOKEN }}
 
   update_latest_snapshot:
     name: Update latest-snapshot branch
