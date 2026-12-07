@@ -90,12 +90,6 @@ jobs:
           done
           # Publishing would otherwise create a missing tag on the default branch.
           gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}" > /dev/null
-          # gh release view also finds drafts.
-          if gh release view "${TAG}" > /dev/null 2>&1; then
-            echo "Release ${TAG} exists already."
-            echo "If it is a draft from an earlier attempt, delete it and re-run this job."
-            exit 1
-          fi
           # The release is a draft until its files are uploaded. The next step
           # deletes it if this job fails or is cancelled before that, but not
           # later, so that it cannot delete a release that is being published.
