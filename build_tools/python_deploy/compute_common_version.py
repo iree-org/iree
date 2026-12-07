@@ -20,17 +20,6 @@ import subprocess
 
 from packaging.version import Version
 
-
-parser = argparse.ArgumentParser()
-
-release_type = parser.add_mutually_exclusive_group(required=True)
-release_type.add_argument("-stable", "--stable-release", action="store_true")
-release_type.add_argument("-rc", "--nightly-release", action="store_true")
-release_type.add_argument("-dev", "--development-release", action="store_true")
-release_type.add_argument("--version-suffix", action="store", type=str)
-
-args = parser.parse_args()
-
 THIS_DIR = Path(__file__).parent.resolve()
 REPO_ROOT = THIS_DIR.parent.parent
 
@@ -43,27 +32,49 @@ def load_version_info(version_file):
         return json.load(f)
 
 
-compiler_version = load_version_info(VERSION_FILE_COMPILER_PATH)
-compiler_package_version = compiler_version.get("package-version")
-compiler_base_version = Version(compiler_package_version).base_version
+def compute_common_version(suffix=""):
+    """Returns the shared base version X.Y.Z followed by `suffix`."""
+    compiler_version = load_version_info(VERSION_FILE_COMPILER_PATH)
+    compiler_package_version = compiler_version.get("package-version")
+    compiler_base_version = Version(compiler_package_version).base_version
 
-runtime_version = load_version_info(VERSION_FILE_RUNTIME_PATH)
-runtime_package_version = runtime_version.get("package-version")
-runtime_base_version = Version(runtime_package_version).base_version
+    runtime_version = load_version_info(VERSION_FILE_RUNTIME_PATH)
+    runtime_package_version = runtime_version.get("package-version")
+    runtime_base_version = Version(runtime_package_version).base_version
 
-if Version(runtime_base_version) > Version(compiler_base_version):
-    common_version = runtime_base_version
-else:
-    common_version = compiler_base_version
+    if Version(runtime_base_version) > Version(compiler_base_version):
+        common_version = runtime_base_version
+    else:
+        common_version = compiler_base_version
+    return common_version + suffix
 
-if args.nightly_release:
-    common_version += "rc" + datetime.today().strftime("%Y%m%d")
-elif args.development_release:
-    common_version += (
-        ".dev0+"
-        + subprocess.check_output(["git", "rev-parse", "HEAD"]).decode("ascii").strip()
-    )
-elif args.version_suffix:
-    common_version += args.version_suffix
 
-print(common_version)
+def main():
+    parser = argparse.ArgumentParser()
+
+    release_type = parser.add_mutually_exclusive_group(required=True)
+    release_type.add_argument("-stable", "--stable-release", action="store_true")
+    release_type.add_argument("-rc", "--nightly-release", action="store_true")
+    release_type.add_argument("-dev", "--development-release", action="store_true")
+    release_type.add_argument("--version-suffix", action="store", type=str)
+
+    args = parser.parse_args()
+
+    suffix = ""
+    if args.nightly_release:
+        suffix = "rc" + datetime.today().strftime("%Y%m%d")
+    elif args.development_release:
+        suffix = (
+            ".dev0+"
+            + subprocess.check_output(["git", "rev-parse", "HEAD"])
+            .decode("ascii")
+            .strip()
+        )
+    elif args.version_suffix:
+        suffix = args.version_suffix
+
+    print(compute_common_version(suffix))
+
+
+if __name__ == "__main__":
+    main()

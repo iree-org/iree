@@ -21,22 +21,15 @@
 
 import argparse
 import json
-import subprocess
 import sys
 from pathlib import Path
 
 from packaging.version import InvalidVersion, Version
 
-THIS_DIR = Path(__file__).parent.resolve()
-REPO_ROOT = THIS_DIR.parent.parent
+from compute_common_version import compute_common_version
+from compute_local_version import compute_local_version
 
-
-def run(*args):
-    return subprocess.check_output(args, cwd=REPO_ROOT, text=True).strip()
-
-
-def version_script(script, *args):
-    return run(sys.executable, THIS_DIR / script, *args)
+REPO_ROOT = Path(__file__).parent.resolve().parent.parent
 
 
 def is_candidate_version(version, common_version):
@@ -51,7 +44,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument("tag", help="release tag, like iree-3.15.0rc20261202")
 args = parser.parse_args()
 
-common_version = version_script("compute_common_version.py", "--stable-release")
+common_version = compute_common_version()
 version = args.tag.removeprefix("iree-")
 if not (args.tag.startswith("iree-") and is_candidate_version(version, common_version)):
     sys.exit(
@@ -60,13 +53,8 @@ if not (args.tag.startswith("iree-") and is_candidate_version(version, common_ve
     )
 
 suffix = version.removeprefix(common_version)
-version_args = ["--version-suffix", suffix] if suffix else ["--stable-release"]
-compiler_version = version_script(
-    "compute_local_version.py", REPO_ROOT / "compiler", *version_args
-)
-runtime_version = version_script(
-    "compute_local_version.py", REPO_ROOT / "runtime", *version_args
-)
+compiler_version = compute_local_version(REPO_ROOT / "compiler", suffix)
+runtime_version = compute_local_version(REPO_ROOT / "runtime", suffix)
 patch_release = Version(common_version).micro != 0
 
 # A candidate release contains all packages.
