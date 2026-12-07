@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "target_device": [
+    "metal"
+  ],
+  "flags": [
+    "--iree-input-type=auto",
+    "--iree-stream-partitioning-favor=max-concurrency",
+    "--iree-dispatch-creation-enable-fuse-padding-into-linalg-consumer-ops"
+  ],
+  "drivers": [
+    "metal"
+  ],
+  "device_lead_allocator": 0
+}

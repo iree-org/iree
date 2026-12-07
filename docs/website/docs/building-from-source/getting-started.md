@@ -424,32 +424,32 @@ through creating an editable wheel or through extending `PYTHONPATH`.
 
 This method links the files in your build tree into your Python package directory
 as an editable wheel. `iree.core` is pure Python and is installed from the
-source tree.
+source tree. Install it first so the compiler uses the local core package.
 
 === ":fontawesome-brands-linux: Linux"
 
     ``` shell
+    python -m pip install -e core/python
     CMAKE_INSTALL_METHOD=ABS_SYMLINK python -m pip install -e ../iree-build/compiler
     CMAKE_INSTALL_METHOD=ABS_SYMLINK python -m pip install -e ../iree-build/runtime
-    python -m pip install -e core/python
     ```
 
 === ":fontawesome-brands-apple: macOS"
 
     ``` shell
+    python -m pip install -e core/python
     CMAKE_INSTALL_METHOD=ABS_SYMLINK python -m pip install -e ../iree-build/compiler
     CMAKE_INSTALL_METHOD=ABS_SYMLINK python -m pip install -e ../iree-build/runtime
-    python -m pip install -e core/python
     ```
 
 === ":fontawesome-brands-windows: Windows"
 
     ``` powershell
+    python -m pip install -e core\python
     $env:CMAKE_INSTALL_MODE="ABS_SYMLINK"
     python -m pip install -e ..\iree-build\compiler
     python -m pip install -e ..\iree-build\runtime
     $env:CMAKE_INSTALL_MODE=null
-    python -m pip install -e core\python
     ```
 
 #### Option B: Extending PYTHONPATH

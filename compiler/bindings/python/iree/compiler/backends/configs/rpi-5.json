@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "target_device": [
+    "local"
+  ],
+  "flags": [
+    "--iree-input-type=auto",
+    "--iree-global-opt-use-im2col-for-convs",
+    "--iree-opt-data-tiling=true",
+    "--iree-llvmcpu-enable-ukernels=all",
+    "--iree-hal-local-target-device-backends=llvm-cpu",
+    "--iree-hal-local-host-device-backends=llvm-cpu",
+    "--iree-llvmcpu-target-triple=aarch64-linux-gnu",
+    "--iree-llvmcpu-matmul-tile-undercount-whole-matrix=1",
+    "--iree-llvmcpu-target-cpu-features=+fp-armv8,+fullfp16,+dotprod,+lse"
+  ],
+  "drivers": [
+    "local-task"
+  ],
+  "device_lead_allocator": 0
+}
