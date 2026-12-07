@@ -24,11 +24,11 @@
 
 #if defined(IREE_HAVE_HAL_LOCAL_TASK_DRIVER_MODULE)
 #include "iree/hal/drivers/local_task/registration/driver_module.h"
+#endif  // IREE_HAVE_HAL_LOCAL_TASK_DRIVER_MODULE
 
 #if defined(IREE_HAVE_HAL_METAL_DRIVER_MODULE)
 #include "iree/hal/drivers/metal/registration/driver_module.h"
 #endif  // IREE_HAVE_HAL_METAL_DRIVER_MODULE
-#endif  // IREE_HAVE_HAL_LOCAL_TASK_DRIVER_MODULE
 
 #if defined(IREE_HAVE_HAL_NULL_DRIVER_MODULE)
 #include "iree/hal/drivers/null/registration/driver_module.h"

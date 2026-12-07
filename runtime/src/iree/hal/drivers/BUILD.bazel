@@ -89,6 +89,12 @@ config_setting(
     },
 )
 
+# Metal is available on macOS independently of the enabled_drivers build flag.
+config_setting(
+    name = "metal_enabled_macos",
+    constraint_values = ["@platforms//os:macos"],
+)
+
 iree_runtime_cc_library(
     name = "drivers",
     srcs = ["init.c"] + (["init_external.c"] if _EXTERNAL_DRIVERS else []),
@@ -113,6 +119,10 @@ iree_runtime_cc_library(
            }) +
            select({
                ":local-task_enabled": ["//runtime/src/iree/hal/drivers/local_task/registration"],
+               "//conditions:default": [],
+           }) +
+           select({
+               ":metal_enabled_macos": ["//runtime/src/iree/hal/drivers/metal/registration"],
                "//conditions:default": [],
            }) +
            select({
