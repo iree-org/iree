@@ -35,8 +35,7 @@
 #
 # Each package is uploaded separately. If an upload fails (e.g. because your
 # credentials lack permission for that PyPI project), the remaining packages
-# are still uploaded and the failures are listed in a summary at the end. The
-# script exits with an error if a check or an upload failed.
+# are still uploaded and the failures are listed in a summary at the end.
 
 set -euo pipefail
 
@@ -270,9 +269,6 @@ function upload_wheels() {
     echo ""
     echo "To upload these wheels without downloading them again, run:"
     echo "  $0 --publish --wheel-dir ${TMPDIR}"
-  fi
-  if (( ${#failed[@]} > 0 )); then
-    exit 1
   fi
 }
 
