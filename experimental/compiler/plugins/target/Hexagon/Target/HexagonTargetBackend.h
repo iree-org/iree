@@ -15,7 +15,7 @@
 namespace mlir::iree_compiler::hexagon::target {
 
 std::shared_ptr<mlir::iree_compiler::IREE::HAL::TargetBackend>
-createHexagonTargetBackend(const HexagonOptions &options);
+createHexagonTargetBackend(const HexagonOptions& options);
 
 }  // namespace mlir::iree_compiler::hexagon::target
 

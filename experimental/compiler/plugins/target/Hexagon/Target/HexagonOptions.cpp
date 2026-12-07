@@ -10,7 +10,7 @@
 
 namespace mlir::iree_compiler::hexagon::target {
 
-void HexagonOptions::bindOptions(mlir::iree_compiler::OptionsBinder &binder) {
+void HexagonOptions::bindOptions(mlir::iree_compiler::OptionsBinder& binder) {
   static llvm::cl::OptionCategory category("Hexagon HAL Target");
 
   binder.opt<std::string>(

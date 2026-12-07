@@ -27,11 +27,11 @@ struct HexagonTarget {
   // Writes the configuration keys read by the codegen passes (several of them
   // reused from LLVMCPU) and by serialization.
   void storeToConfigAttrs(
-      mlir::MLIRContext *context,
-      llvm::SmallVectorImpl<mlir::NamedAttribute> &config) const;
+      mlir::MLIRContext* context,
+      llvm::SmallVectorImpl<mlir::NamedAttribute>& config) const;
 };
 
-HexagonTarget createHexagonTarget(const HexagonOptions &options);
+HexagonTarget createHexagonTarget(const HexagonOptions& options);
 
 }  // namespace mlir::iree_compiler::hexagon::target
 

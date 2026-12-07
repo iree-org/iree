@@ -33,21 +33,21 @@ struct UnsupportedTranslationPass final
 
 class HexagonTargetBackend final : public HAL::TargetBackend {
  public:
-  explicit HexagonTargetBackend(const HexagonOptions &options)
+  explicit HexagonTargetBackend(const HexagonOptions& options)
       : hexagonOptions(options) {}
 
   std::string getLegacyDefaultDeviceID() const override { return "hexagon"; }
 
   void getDefaultExecutableTargets(
-      mlir::MLIRContext *context, llvm::StringRef deviceID,
+      mlir::MLIRContext* context, llvm::StringRef deviceID,
       mlir::DictionaryAttr deviceConfigAttr,
-      llvm::SmallVectorImpl<HAL::ExecutableTargetAttr> &executableTargetAttrs)
+      llvm::SmallVectorImpl<HAL::ExecutableTargetAttr>& executableTargetAttrs)
       const override {
     executableTargetAttrs.push_back(getExecutableTarget(context));
   }
 
   HAL::ExecutableTargetAttr getExecutableTarget(
-      mlir::MLIRContext *context) const {
+      mlir::MLIRContext* context) const {
     mlir::Builder builder(context);
 
     llvm::SmallVector<mlir::NamedAttribute> configItems;
@@ -65,13 +65,13 @@ class HexagonTargetBackend final : public HAL::TargetBackend {
   }
 
   void buildTranslationPassPipeline(HAL::ExecutableTargetAttr targetAttr,
-                                    mlir::OpPassManager &passManager) override {
+                                    mlir::OpPassManager& passManager) override {
     passManager.addPass(std::make_unique<UnsupportedTranslationPass>());
   }
 
   mlir::LogicalResult serializeExecutable(
-      const SerializationOptions &options, HAL::ExecutableVariantOp variantOp,
-      mlir::OpBuilder &executableBuilder) override {
+      const SerializationOptions& options, HAL::ExecutableVariantOp variantOp,
+      mlir::OpBuilder& executableBuilder) override {
     return variantOp.emitOpError(
         "Hexagon executable serialization is not implemented");
   }
@@ -81,7 +81,7 @@ class HexagonTargetBackend final : public HAL::TargetBackend {
 };
 
 std::shared_ptr<HAL::TargetBackend> createHexagonTargetBackend(
-    const HexagonOptions &options) {
+    const HexagonOptions& options) {
   return std::make_shared<HexagonTargetBackend>(options);
 }
 

@@ -7,6 +7,6 @@
 #include "experimental/compiler/plugins/target/Hexagon/Target/HexagonSession.h"
 
 extern "C" bool iree_register_compiler_plugin_hal_target_hexagon(
-    mlir::iree_compiler::PluginRegistrar *registrar) {
+    mlir::iree_compiler::PluginRegistrar* registrar) {
   return mlir::iree_compiler::hexagon::target::registerHexagonPlugin(registrar);
 }

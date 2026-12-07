@@ -20,13 +20,13 @@ struct HexagonSession
     : public mlir::iree_compiler::PluginSession<
           HexagonSession, HexagonOptions,
           mlir::iree_compiler::PluginActivationPolicy::DefaultActivated> {
-  void populateHALTargetDevices(HAL::TargetDeviceList &targets) override {
+  void populateHALTargetDevices(HAL::TargetDeviceList& targets) override {
     targets.add("hexagon", [options = options]() {
       return createHexagonTargetDevice(options);
     });
   }
 
-  void populateHALTargetBackends(HAL::TargetBackendList &targets) override {
+  void populateHALTargetBackends(HAL::TargetBackendList& targets) override {
     targets.add("hexagon", [options = options]() {
       return createHexagonTargetBackend(options);
     });
@@ -35,7 +35,7 @@ struct HexagonSession
 
 }  // namespace
 
-bool registerHexagonPlugin(mlir::iree_compiler::PluginRegistrar *registrar) {
+bool registerHexagonPlugin(mlir::iree_compiler::PluginRegistrar* registrar) {
   registrar->registerPlugin<HexagonSession>("hal_target_hexagon");
   return true;
 }

@@ -17,7 +17,7 @@ struct HexagonOptions {
   std::string version = "79";
   std::string features = "";
 
-  void bindOptions(mlir::iree_compiler::OptionsBinder &binder);
+  void bindOptions(mlir::iree_compiler::OptionsBinder& binder);
 };
 
 }  // namespace mlir::iree_compiler::hexagon::target

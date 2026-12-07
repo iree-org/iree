@@ -14,7 +14,7 @@
 namespace mlir::iree_compiler::hexagon::target {
 
 std::shared_ptr<mlir::iree_compiler::IREE::HAL::TargetDevice>
-createHexagonTargetDevice(const HexagonOptions &options);
+createHexagonTargetDevice(const HexagonOptions& options);
 
 }  // namespace mlir::iree_compiler::hexagon::target
 

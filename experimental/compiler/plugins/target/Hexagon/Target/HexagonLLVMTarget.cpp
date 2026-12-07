@@ -18,8 +18,8 @@ using codegen::kNativeVectorSizeAttrName;
 static constexpr char kCpuAttrName[] = "cpu";
 
 void HexagonTarget::storeToConfigAttrs(
-    mlir::MLIRContext *context,
-    llvm::SmallVectorImpl<mlir::NamedAttribute> &config) const {
+    mlir::MLIRContext* context,
+    llvm::SmallVectorImpl<mlir::NamedAttribute>& config) const {
   mlir::Builder b(context);
   addConfigTargetTriple(context, triple, config);
   config.emplace_back(b.getStringAttr(kCpuAttrName), b.getStringAttr(dsp));
@@ -47,7 +47,7 @@ static int64_t getHvxVectorWidthInBytes(llvm::StringRef features) {
   return width;
 }
 
-HexagonTarget createHexagonTarget(const HexagonOptions &options) {
+HexagonTarget createHexagonTarget(const HexagonOptions& options) {
   HexagonTarget target;
   target.triple = "hexagon-unknown-unknown-elf";
   target.dsp = "hexagonv" + options.version;
