@@ -66,6 +66,31 @@ struct WavePartitionBuilder {
         insertionPt = definingOp; // moving insertion point down
       }
     }
+    // An op that writes an operand in place must also come after any earlier
+    // reader of that operand. This is not a use-def edge, so the topological
+    // sort at the end of the pass would not restore the order.
+    for (auto *op : partition->ops) {
+      auto tiedOp = dyn_cast<IREE::Util::TiedOpInterface>(op);
+      if (!tiedOp) {
+        continue;
+      }
+      for (auto result : op->getResults()) {
+        auto tiedOperand = tiedOp.getTiedResultOperand(result);
+        if (!tiedOperand) {
+          continue;
+        }
+        for (auto *user : tiedOperand.getUsers()) {
+          auto *readerOp = parentBlock->findAncestorOpInBlock(*user);
+          if (!readerOp || partition->ops.contains(readerOp) ||
+              !readerOp->isBeforeInBlock(op)) {
+            continue;
+          }
+          if (!insertionPt || insertionPt->isBeforeInBlock(readerOp)) {
+            insertionPt = readerOp;
+          }
+        }
+      }
+    }
     OpBuilder parentBuilder(context);
     if (insertionPt) {
       parentBuilder.setInsertionPointAfter(insertionPt);

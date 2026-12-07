@@ -128,6 +128,35 @@ util.func public @keepTiedOpsSeparate(%arg0: !stream.resource<external>) -> (!st
 
 // -----
 
+// Tests that an in-place update is not moved above an earlier read of the
+// resource it updates. The update and @dispatch_2 form a concurrency group and
+// that group must be placed after @dispatch_1.
+
+// CHECK-LABEL: @keepTiedWriteAfterRead
+util.func public @keepTiedWriteAfterRead(%arg0: !stream.resource<external>, %arg1: !stream.resource<external>) -> (!stream.resource<external>, !stream.resource<external>, !stream.resource<external>) {
+  %c0 = arith.constant 0 : index
+  %c4 = arith.constant 4 : index
+  %c8 = arith.constant 8 : index
+  %c16 = arith.constant 16 : index
+  // CHECK: stream.async.execute
+  %results:3, %result_timepoint = stream.async.execute with(%arg0 as %capture0: !stream.resource<external>{%c16}, %arg1 as %capture1: !stream.resource<external>{%c8}) -> (!stream.resource<external>{%c4}, !stream.resource<external>{%c16}, !stream.resource<external>{%c4}) {
+    // CHECK: %[[DISPATCH0:.+]] = stream.async.dispatch @ex::@dispatch_0
+    %0 = stream.async.dispatch @ex::@dispatch_0(%capture0[%c0 to %c16 for %c16]) : (!stream.resource<external>{%c16}) -> !stream.resource<external>{%c16}
+    // CHECK-NEXT: %[[DISPATCH1:.+]] = stream.async.dispatch @ex::@dispatch_1(%[[DISPATCH0]]
+    %1 = stream.async.dispatch @ex::@dispatch_1(%0[%c0 to %c16 for %c16]) : (!stream.resource<external>{%c16}) -> !stream.resource<external>{%c4}
+    // CHECK-NEXT: %[[CONCURRENT:.+]]:2 = stream.async.concurrent with(%[[DISPATCH0]] as
+    // CHECK-NEXT: stream.async.update
+    %2 = stream.async.update %capture1, %0[%c8 to %c16] : !stream.resource<external>{%c8} -> %0 as !stream.resource<external>{%c16}
+    // CHECK-NEXT: stream.async.dispatch @ex::@dispatch_2
+    %3 = stream.async.dispatch @ex::@dispatch_2() : () -> !stream.resource<external>{%c4}
+    // CHECK: stream.yield %[[DISPATCH1]], %[[CONCURRENT]]#0, %[[CONCURRENT]]#1
+    stream.yield %1, %2, %3 : !stream.resource<external>{%c4}, !stream.resource<external>{%c16}, !stream.resource<external>{%c4}
+  } => !stream.timepoint
+  util.return %results#0, %results#1, %results#2 : !stream.resource<external>, !stream.resource<external>, !stream.resource<external>
+}
+
+// -----
+
 // TODO(#11249): add a test for in-place collectives (send == recv).
 
 // Tests that multiple collective ops will get grouped together in a concurrent
