@@ -223,3 +223,203 @@ util.func public @storeSharedValueToGlobals(%size: index) {
   util.global.store %unique, @mutableC : !stream.resource<variable>
   util.return
 }
+
+// -----
+
+// Tests that a resource imported without `consume` is copied before it is
+// stored into a mutable global: the global is updated in place on later calls,
+// so it must not keep referencing caller-owned storage.
+
+util.global private mutable @borrowedState : !stream.resource<variable>
+
+// CHECK-LABEL: @storeBorrowedImportToMutableGlobal
+//  CHECK-SAME: (%[[VIEW:.+]]: !util.buffer)
+util.func public @storeBorrowedImportToMutableGlobal(%view: !util.buffer) {
+  %size = stream.tensor.sizeof tensor<256xf32> : index
+  // CHECK: %[[IMPORT:.+]] = stream.tensor.import %[[VIEW]]
+  %import = stream.tensor.import %view : !util.buffer -> tensor<256xf32> in !stream.resource<external>{%size}
+  // CHECK: %[[CAST:.+]] = stream.async.cast %[[IMPORT]]
+  %cast = stream.async.cast %import : !stream.resource<external>{%size} -> !stream.resource<variable>{%size}
+  // CHECK: %[[CLONE:.+]] = stream.async.clone %[[CAST]]
+  // CHECK: util.global.store %[[CLONE]], @borrowedState
+  util.global.store %cast, @borrowedState : !stream.resource<variable>
+  util.return
+}
+
+// -----
+
+// Tests that a mutated resource imported without `consume` is cloned. The
+// import borrows caller-owned storage that the caller may still read after the
+// call, so a single use in this function does not make in-place mutation safe.
+
+// CHECK-LABEL: @borrowedImportNeedsCopy
+//  CHECK-SAME: (%[[VIEW:.+]]: !util.buffer)
+util.func public @borrowedImportNeedsCopy(%view: !util.buffer) -> !stream.resource<*> {
+  %c0 = arith.constant 0 : index
+  %c64 = arith.constant 64 : index
+  %c123_i32 = arith.constant 123 : i32
+  %size = stream.tensor.sizeof tensor<256xf32> : index
+  // CHECK: %[[IMPORT:.+]] = stream.tensor.import %[[VIEW]]
+  %import = stream.tensor.import %view : !util.buffer -> tensor<256xf32> in !stream.resource<external>{%size}
+  // CHECK: %[[CAST:.+]] = stream.async.cast %[[IMPORT]]
+  %cast = stream.async.cast %import : !stream.resource<external>{%size} -> !stream.resource<*>{%size}
+  // CHECK: %[[CLONE:.+]] = stream.async.clone %[[CAST]]
+  // CHECK: %[[FILL:.+]] = stream.async.fill %c123_i32, %[[CLONE]]{{.+}} -> %[[CLONE]]
+  %fill = stream.async.fill %c123_i32, %cast[%c0 to %c64 for %c64] : i32 -> %cast as !stream.resource<*>{%size}
+  // CHECK: util.return %[[FILL]]
+  util.return %fill : !stream.resource<*>
+}
+
+// -----
+
+// Tests that a mutated resource imported without `consume` is cloned when the
+// import is awaited first (as with an async wait fence). The await yields the
+// same caller-owned storage.
+
+// CHECK-LABEL: @borrowedAwaitedImportNeedsCopy
+//  CHECK-SAME: (%[[VIEW:.+]]: !util.buffer, %[[TIMEPOINT:.+]]: !stream.timepoint)
+util.func public @borrowedAwaitedImportNeedsCopy(%view: !util.buffer, %timepoint: !stream.timepoint) -> !stream.resource<*> {
+  %c0 = arith.constant 0 : index
+  %c64 = arith.constant 64 : index
+  %c123_i32 = arith.constant 123 : i32
+  %size = stream.tensor.sizeof tensor<256xf32> : index
+  // CHECK: %[[IMPORT:.+]] = stream.tensor.import %[[VIEW]]
+  %import = stream.tensor.import %view : !util.buffer -> tensor<256xf32> in !stream.resource<external>{%size}
+  // CHECK: %[[AWAIT:.+]] = stream.timepoint.await %[[TIMEPOINT]] => %[[IMPORT]]
+  %await = stream.timepoint.await %timepoint => %import : !stream.resource<external>{%size}
+  // CHECK: %[[CAST:.+]] = stream.async.cast %[[AWAIT]]
+  %cast = stream.async.cast %await : !stream.resource<external>{%size} -> !stream.resource<*>{%size}
+  // CHECK: %[[CLONE:.+]] = stream.async.clone %[[CAST]]
+  // CHECK: %[[FILL:.+]] = stream.async.fill %c123_i32, %[[CLONE]]{{.+}} -> %[[CLONE]]
+  %fill = stream.async.fill %c123_i32, %cast[%c0 to %c64 for %c64] : i32 -> %cast as !stream.resource<*>{%size}
+  // CHECK: util.return %[[FILL]]
+  util.return %fill : !stream.resource<*>
+}
+
+// -----
+
+// Tests that a mutated resource imported without `consume` is cloned when only
+// a subview of the import is used (as with an import at a byte offset). The
+// subview aliases the same caller-owned storage.
+
+// CHECK-LABEL: @borrowedSubviewImportNeedsCopy
+//  CHECK-SAME: (%[[VIEW:.+]]: !util.buffer)
+util.func public @borrowedSubviewImportNeedsCopy(%view: !util.buffer) -> !stream.resource<*> {
+  %c0 = arith.constant 0 : index
+  %c64 = arith.constant 64 : index
+  %c128 = arith.constant 128 : index
+  %c123_i32 = arith.constant 123 : i32
+  %size = stream.tensor.sizeof tensor<256xf32> : index
+  %total_size = arith.addi %size, %c128 : index
+  // CHECK: %[[IMPORT:.+]] = stream.tensor.import %[[VIEW]]
+  %import = stream.tensor.import %view : !util.buffer -> tensor<256xf32> in !stream.resource<external>{%total_size}
+  // CHECK: %[[SUBVIEW:.+]] = stream.resource.subview %[[IMPORT]][%c128]
+  %subview = stream.resource.subview %import[%c128] : !stream.resource<external>{%total_size} -> !stream.resource<external>{%size}
+  // CHECK: %[[CAST:.+]] = stream.async.cast %[[SUBVIEW]]
+  %cast = stream.async.cast %subview : !stream.resource<external>{%size} -> !stream.resource<*>{%size}
+  // CHECK: %[[CLONE:.+]] = stream.async.clone %[[CAST]]
+  // CHECK: %[[FILL:.+]] = stream.async.fill %c123_i32, %[[CLONE]]{{.+}} -> %[[CLONE]]
+  %fill = stream.async.fill %c123_i32, %cast[%c0 to %c64 for %c64] : i32 -> %cast as !stream.resource<*>{%size}
+  // CHECK: util.return %[[FILL]]
+  util.return %fill : !stream.resource<*>
+}
+
+// -----
+
+// Tests that a mutated resource imported without `consume` is cloned when it
+// passes through an affinity barrier. The barrier yields the same caller-owned
+// storage.
+
+// CHECK-LABEL: @borrowedAsyncBarrierImportNeedsCopy
+//  CHECK-SAME: (%[[VIEW:.+]]: !util.buffer)
+util.func public @borrowedAsyncBarrierImportNeedsCopy(%view: !util.buffer) -> !stream.resource<*> {
+  %c0 = arith.constant 0 : index
+  %c64 = arith.constant 64 : index
+  %c123_i32 = arith.constant 123 : i32
+  %size = stream.tensor.sizeof tensor<256xf32> : index
+  // CHECK: %[[IMPORT:.+]] = stream.tensor.import %[[VIEW]]
+  %import = stream.tensor.import %view : !util.buffer -> tensor<256xf32> in !stream.resource<external>{%size}
+  // CHECK: %[[CAST:.+]] = stream.async.cast %[[IMPORT]]
+  %cast = stream.async.cast %import : !stream.resource<external>{%size} -> !stream.resource<*>{%size}
+  // CHECK: %[[BARRIER:.+]] = stream.async.barrier %[[CAST]]
+  %barrier = stream.async.barrier %cast : !stream.resource<*>{%size}
+  // CHECK: %[[CLONE:.+]] = stream.async.clone %[[BARRIER]]
+  // CHECK: %[[FILL:.+]] = stream.async.fill %c123_i32, %[[CLONE]]{{.+}} -> %[[CLONE]]
+  %fill = stream.async.fill %c123_i32, %barrier[%c0 to %c64 for %c64] : i32 -> %barrier as !stream.resource<*>{%size}
+  // CHECK: util.return %[[FILL]]
+  util.return %fill : !stream.resource<*>
+}
+
+// -----
+
+// Tests that a mutated resource imported without `consume` is cloned when it
+// passes through a timepoint barrier. The resource result (not the timepoint
+// result) is tied to the caller-owned storage.
+
+// CHECK-LABEL: @borrowedTimepointBarrierImportNeedsCopy
+//  CHECK-SAME: (%[[VIEW:.+]]: !util.buffer)
+util.func public @borrowedTimepointBarrierImportNeedsCopy(%view: !util.buffer) -> !stream.resource<*> {
+  %c0 = arith.constant 0 : index
+  %c64 = arith.constant 64 : index
+  %c123_i32 = arith.constant 123 : i32
+  %size = stream.tensor.sizeof tensor<256xf32> : index
+  // CHECK: %[[IMPORT:.+]] = stream.tensor.import %[[VIEW]]
+  %import = stream.tensor.import %view : !util.buffer -> tensor<256xf32> in !stream.resource<external>{%size}
+  // CHECK: %[[CAST:.+]] = stream.async.cast %[[IMPORT]]
+  %cast = stream.async.cast %import : !stream.resource<external>{%size} -> !stream.resource<*>{%size}
+  // CHECK: %[[BARRIER:[^,]+]], %{{.+}} = stream.timepoint.barrier %[[CAST]]
+  %barrier, %barrier_timepoint = stream.timepoint.barrier %cast : !stream.resource<*>{%size} => !stream.timepoint
+  // CHECK: %[[CLONE:.+]] = stream.async.clone %[[BARRIER]]
+  // CHECK: %[[FILL:.+]] = stream.async.fill %c123_i32, %[[CLONE]]{{.+}} -> %[[CLONE]]
+  %fill = stream.async.fill %c123_i32, %barrier[%c0 to %c64 for %c64] : i32 -> %barrier as !stream.resource<*>{%size}
+  // CHECK: util.return %[[FILL]]
+  util.return %fill : !stream.resource<*>
+}
+
+// -----
+
+// Tests that a mutated resource imported without `consume` is cloned when it
+// passes through a transients annotation. The result is tied to the annotated
+// resource (caller-owned storage), not to the transient storage operand.
+
+// CHECK-LABEL: @borrowedTransientsImportNeedsCopy
+//  CHECK-SAME: (%[[VIEW:.+]]: !util.buffer, %[[STORAGE:.+]]: !stream.resource<transient>, %[[STORAGE_SIZE:.+]]: index)
+util.func public @borrowedTransientsImportNeedsCopy(%view: !util.buffer, %storage: !stream.resource<transient>, %storage_size: index) -> !stream.resource<*> {
+  %c0 = arith.constant 0 : index
+  %c64 = arith.constant 64 : index
+  %c123_i32 = arith.constant 123 : i32
+  %size = stream.tensor.sizeof tensor<256xf32> : index
+  // CHECK: %[[IMPORT:.+]] = stream.tensor.import %[[VIEW]]
+  %import = stream.tensor.import %view : !util.buffer -> tensor<256xf32> in !stream.resource<external>{%size}
+  // CHECK: %[[CAST:.+]] = stream.async.cast %[[IMPORT]]
+  %cast = stream.async.cast %import : !stream.resource<external>{%size} -> !stream.resource<*>{%size}
+  // CHECK: %[[TRANSIENTS:[^,]+]], %{{.+}} = stream.resource.transients %[[CAST]]
+  %transients, %transients_timepoint = stream.resource.transients %cast : !stream.resource<*>{%size}
+      from %storage : !stream.resource<transient>{%storage_size}
+      => !stream.timepoint
+  // CHECK: %[[CLONE:.+]] = stream.async.clone %[[TRANSIENTS]]
+  // CHECK: %[[FILL:.+]] = stream.async.fill %c123_i32, %[[CLONE]]{{.+}} -> %[[CLONE]]
+  %fill = stream.async.fill %c123_i32, %transients[%c0 to %c64 for %c64] : i32 -> %transients as !stream.resource<*>{%size}
+  // CHECK: util.return %[[FILL]]
+  util.return %fill : !stream.resource<*>
+}
+
+// -----
+
+// Tests that a resource imported with `consume` is mutated in place: ownership
+// was transferred to the program, so no copy is needed for a single use.
+
+// CHECK-LABEL: @consumedImportNoCopy
+util.func public @consumedImportNoCopy(%view: !util.buffer) -> !stream.resource<*> {
+  %c0 = arith.constant 0 : index
+  %c64 = arith.constant 64 : index
+  %c123_i32 = arith.constant 123 : i32
+  %size = stream.tensor.sizeof tensor<256xf32> : index
+  %import = stream.tensor.import consume %view : !util.buffer -> tensor<256xf32> in !stream.resource<external>{%size}
+  // CHECK: %[[CAST:.+]] = stream.async.cast
+  %cast = stream.async.cast %import : !stream.resource<external>{%size} -> !stream.resource<*>{%size}
+  // CHECK-NOT: stream.async.clone
+  // CHECK: stream.async.fill %c123_i32, %[[CAST]]{{.+}} -> %[[CAST]]
+  %fill = stream.async.fill %c123_i32, %cast[%c0 to %c64 for %c64] : i32 -> %cast as !stream.resource<*>{%size}
+  util.return %fill : !stream.resource<*>
+}
