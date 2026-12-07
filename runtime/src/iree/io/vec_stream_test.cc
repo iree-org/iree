@@ -6,9 +6,11 @@
 
 #include "iree/io/vec_stream.h"
 
+#include <algorithm>
 #include <array>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "iree/base/api.h"
 #include "iree/testing/gtest.h"
@@ -371,6 +373,71 @@ TEST(VecStreamTest, ReadExact) {
                                          read_buffer, NULL)),
               StatusIs(StatusCode::kOutOfRange));
   EXPECT_EQ(iree_io_stream_offset(stream.get()), 0);
+}
+
+TEST(VecStreamTest, ReadEmpty) {
+  auto stream = CreateStream(IREE_IO_STREAM_MODE_READABLE);
+  uint8_t read_buffer[4] = {0xDD, 0xDD, 0xDD, 0xDD};
+  iree_host_size_t read_length = 1;
+  IREE_EXPECT_OK(iree_io_stream_read(stream.get(), sizeof(read_buffer),
+                                     read_buffer, &read_length));
+  EXPECT_EQ(read_length, 0);
+  EXPECT_EQ(read_buffer[0], 0xDD);
+  EXPECT_THAT(Status(iree_io_stream_read(stream.get(), sizeof(read_buffer),
+                                         read_buffer, NULL)),
+              StatusIs(StatusCode::kOutOfRange));
+}
+
+// Reads spanning multiple blocks and starting mid-block must honor the offset
+// within the starting block and not shift data from subsequent blocks.
+TEST(VecStreamTest, ReadAcrossBlocks) {
+  // Use a pattern that is not periodic in the block capacity so that any
+  // misplaced bytes are detected.
+  std::vector<uint8_t> data(5000);
+  for (size_t i = 0; i < data.size(); ++i) {
+    data[i] = (uint8_t)((i * 7 + i / 251) % 251);
+  }
+  iree_io_stream_t* raw_stream = NULL;
+  IREE_ASSERT_OK(iree_io_vec_stream_create(
+      IREE_IO_STREAM_MODE_READABLE | IREE_IO_STREAM_MODE_WRITABLE,
+      /*block_size=*/1024, iree_allocator_system(), &raw_stream));
+  StreamPtr stream(raw_stream, iree_io_stream_release);
+  IREE_ASSERT_OK(iree_io_stream_write(stream.get(), data.size(), data.data()));
+  ASSERT_EQ(iree_io_stream_length(stream.get()), data.size());
+
+  // Random-access reads at various offsets and lengths.
+  const size_t offsets[] = {0, 1, 17, 500, 990, 1000, 1023, 1024, 2047, 3333};
+  const size_t lengths[] = {1, 16, 100, 1000, 1024, 1500, 2500};
+  std::vector<uint8_t> read_buffer;
+  for (size_t offset : offsets) {
+    for (size_t length : lengths) {
+      if (offset + length > data.size()) continue;
+      SCOPED_TRACE(testing::Message()
+                   << "offset=" << offset << " length=" << length);
+      read_buffer.assign(length + 1, 0xDD);
+      IREE_ASSERT_OK(
+          iree_io_stream_seek(stream.get(), IREE_IO_STREAM_SEEK_SET, offset));
+      IREE_ASSERT_OK(
+          iree_io_stream_read(stream.get(), length, read_buffer.data(), NULL));
+      EXPECT_EQ(iree_io_stream_offset(stream.get()), offset + length);
+      EXPECT_TRUE(std::equal(read_buffer.begin(), read_buffer.begin() + length,
+                             data.begin() + offset));
+      EXPECT_EQ(read_buffer[length], 0xDD);
+    }
+  }
+
+  // Sequential odd-sized reads over the whole stream.
+  IREE_ASSERT_OK(iree_io_stream_seek(stream.get(), IREE_IO_STREAM_SEEK_SET, 0));
+  std::vector<uint8_t> result;
+  uint8_t chunk[333];
+  while (!iree_io_stream_is_eos(stream.get())) {
+    iree_host_size_t read_length = 0;
+    IREE_ASSERT_OK(
+        iree_io_stream_read(stream.get(), sizeof(chunk), chunk, &read_length));
+    ASSERT_GT(read_length, 0);
+    result.insert(result.end(), chunk, chunk + read_length);
+  }
+  EXPECT_EQ(result, data);
 }
 
 TEST(VecStreamTest, Write) {
