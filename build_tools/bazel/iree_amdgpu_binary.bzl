@@ -6,6 +6,9 @@
 
 """Rules for compiling with clang to produce AMDGPU libraries."""
 
+# Resolved from a label so consumers that override llvm-project get their repo.
+_LLVM_PROJECT_REPO = Label("@llvm-project//clang:builtin_headers_gen").repo_name
+
 def iree_amdgpu_binary(
         name,
         target,
@@ -20,7 +23,7 @@ def iree_amdgpu_binary(
         objcopy_tool = None,
         builtin_headers_dep = "@llvm-project//clang:builtin_headers_gen",
         builtin_headers_marker = None,
-        builtin_headers_include_flag = "-isystem $(BINDIR)/external/+_repo_rules+llvm-project/clang/staging/include/",
+        builtin_headers_include_flag = "-isystem $(BINDIR)/external/%s/clang/staging/include/" % _LLVM_PROJECT_REPO,
         **kwargs):
     """Builds an LLVM shared library for AMDGPU from input files via clang.
 
