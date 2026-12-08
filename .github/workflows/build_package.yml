@@ -10,7 +10,9 @@
 
 name: Build Release Packages
 
-# Note: this workflow is typically invoked by schedule_candidate_release.yml.
+# candidate_release.yml calls this workflow to build a release. It only builds,
+# attests and stores the packages as artifacts of the run: the calling workflow
+# tests and publishes them.
 on:
   workflow_dispatch:
     inputs:
@@ -31,12 +33,34 @@ on:
       runtime_package_version:
         description: "Version of the iree-base-runtime package"
         required: true
-      release_id:
-        description: "Release id to upload artifacts to"
+  # Builds the commit that the calling run started on, which is the commit that
+  # the attestations name.
+  workflow_call:
+    inputs:
+      package_suffix:
+        description: "Suffix to append to package names"
+        type: string
         default: ""
-      commit:
-        description: "Commit to check out"
-        default: ""
+      legacy_package_version:
+        description: "Version of the iree-tools-tf and iree-tools-tflite packages"
+        type: string
+        required: true
+      package_version:
+        description: "Version of the package"
+        type: string
+        required: true
+      compiler_package_version:
+        description: "Version of the iree-base-compiler package"
+        type: string
+        required: true
+      runtime_package_version:
+        description: "Version of the iree-base-runtime package"
+        type: string
+        required: true
+      attest:
+        description: "Attest the built files"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -55,17 +79,16 @@ jobs:
           persist-credentials: false
           path: "c" # Windows can hit path length limits, so use a short path.
           submodules: false
-          ref: ${{ github.event.inputs.commit }}
 
       - name: Write version info (release)
         id: version_local
         shell: bash
         env:
-          PACKAGE_SUFFIX: ${{ github.event.inputs.package_suffix }}
-          LEGACY_PACKAGE_VERSION: ${{ github.event.inputs.legacy_package_version }}
-          PACKAGE_VERSION: ${{ github.event.inputs.package_version }}
-          COMPILER_PACKAGE_VERSION: ${{ github.event.inputs.compiler_package_version }}
-          RUNTIME_PACKAGE_VERSION: ${{ github.event.inputs.runtime_package_version }}
+          PACKAGE_SUFFIX: ${{ inputs.package_suffix }}
+          LEGACY_PACKAGE_VERSION: ${{ inputs.legacy_package_version }}
+          PACKAGE_VERSION: ${{ inputs.package_version }}
+          COMPILER_PACKAGE_VERSION: ${{ inputs.compiler_package_version }}
+          RUNTIME_PACKAGE_VERSION: ${{ inputs.runtime_package_version }}
         run: |
           # Note: `version_info.json` holds the CalVer version and is still used
           # for iree-tools-tf and iree-tools-tflite.
@@ -201,7 +224,6 @@ jobs:
           persist-credentials: false
           path: "c" # Windows can hit path length limits, so use a short path.
           submodules: true
-          ref: ${{ github.event.inputs.commit }}
 
       ##########################################################################
       # OS specific setup
@@ -270,7 +292,7 @@ jobs:
         if: "matrix.build-package == 'py-runtime-pkg' && contains(matrix.build-family, 'linux')"
         shell: bash
         env:
-          package_suffix: ${{ github.event.inputs.package_suffix }}
+          package_suffix: ${{ inputs.package_suffix }}
           packages: "iree-base-runtime"
           output_dir: "${{ github.workspace }}/bindist"
         run: |
@@ -281,7 +303,7 @@ jobs:
         if: "matrix.build-package == 'py-runtime-pkg' && matrix.build-family == 'macos'"
         shell: bash
         env:
-          package_suffix: ${{ github.event.inputs.package_suffix }}
+          package_suffix: ${{ inputs.package_suffix }}
           packages: "iree-base-runtime"
           output_dir: "${{ github.workspace }}/bindist"
           override_python_versions: "3.11 3.12"
@@ -293,7 +315,7 @@ jobs:
         if: "matrix.build-package == 'py-runtime-pkg' && matrix.build-family == 'windows'"
         shell: powershell
         env:
-          package_suffix: ${{ github.event.inputs.package_suffix }}
+          package_suffix: ${{ inputs.package_suffix }}
           packages: "iree-base-runtime"
           output_dir: "${{ github.workspace }}/bindist"
           override_python_versions: "3.11 3.12"
@@ -312,7 +334,7 @@ jobs:
         if: "matrix.build-package == 'py-compiler-pkg' && contains(matrix.build-family, 'linux')"
         shell: bash
         env:
-          package_suffix: ${{ github.event.inputs.package_suffix }}
+          package_suffix: ${{ inputs.package_suffix }}
           packages: "iree-base-compiler"
           output_dir: "${{ github.workspace }}/bindist"
         run: |
@@ -323,7 +345,7 @@ jobs:
         if: "matrix.build-package == 'py-compiler-pkg' && matrix.build-family == 'macos'"
         shell: bash
         env:
-          package_suffix: ${{ github.event.inputs.package_suffix }}
+          package_suffix: ${{ inputs.package_suffix }}
           packages: "iree-base-compiler"
           output_dir: "${{ github.workspace }}/bindist"
           override_python_versions: "3.11 3.12"
@@ -335,7 +357,7 @@ jobs:
         if: "matrix.build-package == 'py-compiler-pkg' && matrix.build-family == 'windows'"
         shell: powershell
         env:
-          package_suffix: ${{ github.event.inputs.package_suffix }}
+          package_suffix: ${{ inputs.package_suffix }}
           packages: "iree-base-compiler"
           output_dir: "${{ github.workspace }}/bindist"
           override_python_versions: "3.11 3.12"
@@ -360,20 +382,22 @@ jobs:
             "${MANYLINUX_X86_64_IMAGE}" \
             bash -c 'export PATH=/opt/python/cp311-cp311/bin:$PATH; python ./c/build_tools/github_actions/build_dist.py py-tf-compiler-tools-pkg'
 
+      # Attest the ./bindist files that github_release.yml uploads as release
+      # assets, so users can verify them with `gh attestation verify`.
+      - name: Attest Release Assets
+        id: attest
+        if: inputs.attest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ./bindist/iree*.*
+
+      # After the attestation, so that a build that fails to attest uploads
+      # nothing.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: wheels-${{ matrix.build-family }}-${{ matrix.build-package }}
           path: ./bindist/*
           retention-days: 5
-
-      # Attest the ./bindist files that are uploaded as release assets below,
-      # so users can verify them with `gh attestation verify`.
-      - name: Attest Release Assets
-        id: attest
-        if: github.event.inputs.release_id != ''
-        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
-        with:
-          subject-path: ./bindist/iree*.*
 
       # Publish the attestation as a Sigstore bundle next to the files it
       # covers, so that it can be verified offline with
@@ -386,7 +410,7 @@ jobs:
         shell: bash
         env:
           BUNDLE_PATH: ${{ steps.attest.outputs.bundle-path }}
-          PACKAGE_VERSION: ${{ github.event.inputs.package_version }}
+          PACKAGE_VERSION: ${{ inputs.package_version }}
           BUILD_FAMILY: ${{ matrix.build-family }}
           BUILD_PACKAGE: ${{ matrix.build-package }}
         run: |
@@ -394,29 +418,11 @@ jobs:
           cp "${BUNDLE_PATH}" \
             "${RUNNER_TEMP}/attestation/iree-${PACKAGE_VERSION}-${BUILD_FAMILY}-${BUILD_PACKAGE}.sigstore.json"
 
-      # TODO: Upload the tar.bz2 files too when ready
-      - name: Upload Release Assets
-        if: github.event.inputs.release_id != ''
-        id: upload-release-assets
-        uses: dwenegar/upload-release-assets@fe47e06814723c7b1bea3a7e46cf93d5f020d0c3 # v3
-        env:
-          GITHUB_TOKEN: ${{ secrets.WRITE_ACCESS_TOKEN }}
+      - name: Upload Attestation Bundle
+        if: steps.attest.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          release_id: ${{ github.event.inputs.release_id }}
-          # Only upload iree artifacts and their attestation bundle.
-          assets_path: |
-            ./bindist/iree*.*
-            ${{ runner.temp }}/attestation/*.sigstore.json
-
-  validate_and_publish:
-    name: "Trigger validate and publish release"
-    needs: build_packages
-    if: github.event.inputs.release_id != ''
-    runs-on: ubuntu-24.04
-    steps:
-      - name: "Invoke workflow :: Validate and Publish Release"
-        uses: benc-uk/workflow-dispatch@d004979be141727c7a17c28f603e2facc40d0855 # v1.3.3
-        with:
-          workflow: Validate and Publish Release
-          token: ${{ secrets.WRITE_ACCESS_TOKEN }}
-          inputs: '{"release_id": "${{ github.event.inputs.release_id }}", "package_version": "${{ github.event.inputs.package_version }}", "compiler_package_version": "${{ github.event.inputs.compiler_package_version }}", "runtime_package_version": "${{ github.event.inputs.runtime_package_version }}", "legacy_package_version": "${{ github.event.inputs.legacy_package_version }}", "build_run_id": "${{ github.run_id }}"}'
+          name: attestation-${{ matrix.build-family }}-${{ matrix.build-package }}
+          path: ${{ runner.temp }}/attestation/*.sigstore.json
+          if-no-files-found: error
+          retention-days: 5
