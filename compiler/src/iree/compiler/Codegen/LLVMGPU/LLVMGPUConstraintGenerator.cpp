@@ -290,6 +290,10 @@ getCompatibleMMAAttrs(linalg::LinalgOp op, IREE::GPU::TargetAttr gpuTarget,
 
   GPUMatmulShapeType problem{mSize,       nSize,       kSize,
                              lhsElemType, rhsElemType, initElemType};
+  if (auto matmulOp = dyn_cast<linalg::MatmulOp>(op)) {
+    problem.unsignedInputs =
+        matmulOp.getCast() == linalg::TypeFn::cast_unsigned;
+  }
 
   auto getIntrinsic = [](IREE::GPU::MMAAttr mma) -> GPUIntrinsicType {
     auto [mSize, nSize, kSize] = mma.getMNKShape();
@@ -311,7 +315,8 @@ getCompatibleMMAAttrs(linalg::LinalgOp op, IREE::GPU::TargetAttr gpuTarget,
     // Check if the mma intrinsic supports the problem.
     if (failed(canTargetIntrinsic(problem, getIntrinsic(mma),
                                   targetSubgroupSize, /*canUpcastAcc*/ true,
-                                  /*mustBeAligned*/ false))) {
+                                  /*mustBeAligned*/ false,
+                                  mma.supportsUnsignedI8()))) {
       continue;
     }
 

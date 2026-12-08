@@ -1277,6 +1277,17 @@ FailureOr<IREE::Codegen::InnerTiledOp> convertContractionToInnerTiledMma(
     return convertScaledContractionToInnerTiledMma(rewriter, linalgOp, kind);
   }
 
+  if (auto matmulOp = dyn_cast<linalg::MatmulOp>(linalgOp);
+      matmulOp && matmulOp.getCast() == linalg::TypeFn::cast_unsigned) {
+    auto mma = dyn_cast<IREE::GPU::MMAAttr>(kind);
+    if (!mma) {
+      return failure();
+    }
+    kind = IREE::GPU::MMAAttr::get(rewriter.getContext(), mma.getIntrinsic(),
+                                   mma.getColMajor(), /*unsignedA=*/true,
+                                   /*unsignedB=*/true);
+  }
+
   IREE::GPU::MmaInterfaceAttr mmaKind =
       dyn_cast<IREE::GPU::MmaInterfaceAttr>(kind);
   FailureOr<linalg::ContractionDimensions> maybeContractionDims =
