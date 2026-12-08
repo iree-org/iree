@@ -218,8 +218,10 @@ static iree_status_t iree_io_parse_irpa_v0_index_from_memory(
           "entry table truncated; insufficient bytes for sized header");
     }
     // TODO(benvanik): make this explicit with iree_io_stream_seek_to_alignment.
-    iree_io_physical_offset_t aligned_entry_size = iree_align_uint64(
-        entry_header->entry_size, IREE_IO_PARAMETER_ARCHIVE_ENTRY_ALIGNMENT);
+    iree_io_physical_offset_t aligned_entry_size =
+        iree_min(iree_align_uint64(entry_header->entry_size,
+                                   IREE_IO_PARAMETER_ARCHIVE_ENTRY_ALIGNMENT),
+                 entry_size_remaining);
     entry_offset += aligned_entry_size;
     entry_size_remaining -= aligned_entry_size;
 

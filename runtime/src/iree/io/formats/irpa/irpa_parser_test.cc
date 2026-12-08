@@ -390,5 +390,24 @@ TEST(IrpaFormatTest, EntryStorageWrapsAround) {
                         ParseFileContents(SerializeArchive(archive)));
 }
 
+TEST(IrpaFormatTest, EntryCountExceedsEntrySegment) {
+  // The entry segment holds one unpadded entry but the header declares two.
+  // A valid entry follows the segment where the second entry would start.
+  DataEntryArchive archive = MakeDataEntryArchive();
+  archive.header.entry_count = 2;
+  std::vector<uint8_t> file_contents = SerializeArchive(archive);
+  iree_io_parameter_archive_entry_header_t skip_entry;
+  memset(&skip_entry, 0, sizeof(skip_entry));
+  skip_entry.entry_size = sizeof(skip_entry);
+  skip_entry.type = IREE_IO_PARAMETER_ARCHIVE_ENTRY_TYPE_SKIP;
+  const iree_host_size_t skip_entry_offset = iree_host_align(
+      file_contents.size(), IREE_IO_PARAMETER_ARCHIVE_ENTRY_ALIGNMENT);
+  file_contents.resize(skip_entry_offset + sizeof(skip_entry));
+  memcpy(file_contents.data() + skip_entry_offset, &skip_entry,
+         sizeof(skip_entry));
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_OUT_OF_RANGE,
+                        ParseFileContents(file_contents));
+}
+
 }  // namespace
 }  // namespace iree
