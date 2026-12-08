@@ -40,6 +40,85 @@ static iree_host_size_t ArchiveHeaderStride() {
                          IREE_IO_PARAMETER_ARCHIVE_HEADER_ALIGNMENT);
 }
 
+static const char kEntryName[] = "key1";
+static const char kEntryMetadata[] = "meta";
+static const uint8_t kEntryData[16] = {1, 2,  3,  4,  5,  6,  7,  8,
+                                       9, 10, 11, 12, 13, 14, 15, 16};
+
+// A v0 archive with one data entry.
+struct DataEntryArchive {
+  iree_io_parameter_archive_header_v0_t header;
+  iree_io_parameter_archive_data_entry_t entry;
+};
+
+// Returns an archive laid out as header, metadata, storage and entry segment.
+// Like the archive builder it does not pad the last entry, so the entry segment
+// ends the file.
+static DataEntryArchive MakeDataEntryArchive() {
+  const iree_host_size_t name_length = sizeof(kEntryName) - 1;
+  const iree_host_size_t metadata_length = sizeof(kEntryMetadata) - 1;
+  DataEntryArchive archive;
+  memset(&archive, 0, sizeof(archive));
+
+  iree_io_parameter_archive_header_v0_t& header = archive.header;
+  header.prefix.magic = IREE_IO_PARAMETER_ARCHIVE_MAGIC;
+  header.prefix.header_size = sizeof(header);
+  header.entry_count = 1;
+  header.metadata_segment = {ArchiveHeaderStride(),
+                             name_length + metadata_length};
+  header.storage_segment = {
+      iree_align_uint64(
+          header.metadata_segment.offset + header.metadata_segment.length,
+          IREE_IO_PARAMETER_ARCHIVE_DEFAULT_DATA_ALIGNMENT),
+      sizeof(kEntryData)};
+  header.entry_segment = {
+      iree_align_uint64(
+          header.storage_segment.offset + header.storage_segment.length,
+          IREE_IO_PARAMETER_ARCHIVE_ENTRY_ALIGNMENT),
+      sizeof(archive.entry)};
+
+  iree_io_parameter_archive_data_entry_t& entry = archive.entry;
+  entry.header.entry_size = sizeof(entry);
+  entry.header.type = IREE_IO_PARAMETER_ARCHIVE_ENTRY_TYPE_DATA;
+  entry.header.name = {0, name_length};
+  entry.header.metadata = {name_length, metadata_length};
+  entry.storage = {0, sizeof(kEntryData)};
+  return archive;
+}
+
+// Returns the file contents of |archive| with the segment contents placed where
+// MakeDataEntryArchive puts them, whatever ranges |archive| declares.
+static std::vector<uint8_t> SerializeArchive(const DataEntryArchive& archive) {
+  const iree_io_parameter_archive_header_v0_t layout =
+      MakeDataEntryArchive().header;
+  std::vector<uint8_t> file_contents(
+      (iree_host_size_t)(layout.entry_segment.offset +
+                         layout.entry_segment.length));
+  memcpy(file_contents.data(), &archive.header, sizeof(archive.header));
+  uint8_t* metadata = file_contents.data() + layout.metadata_segment.offset;
+  memcpy(metadata, kEntryName, sizeof(kEntryName) - 1);
+  memcpy(metadata + sizeof(kEntryName) - 1, kEntryMetadata,
+         sizeof(kEntryMetadata) - 1);
+  memcpy(file_contents.data() + layout.storage_segment.offset, kEntryData,
+         sizeof(kEntryData));
+  memcpy(file_contents.data() + layout.entry_segment.offset, &archive.entry,
+         sizeof(archive.entry));
+  return file_contents;
+}
+
+// Returns |range| moved to start 64 bytes before the file contents and to end
+// at the same file offset as before, where |range| is relative to file offset
+// |range_base|. The unchecked sum of its offset and length wraps around to the
+// sum of the original range.
+static iree_io_parameter_archive_range_t WrapAroundFileStart(
+    iree_io_parameter_archive_range_t range, uint64_t range_base) {
+  const uint64_t underrun = 64;
+  const uint64_t end = range_base + range.offset + range.length;
+  range.offset = 0 - range_base - underrun;
+  range.length = underrun + end;
+  return range;
+}
+
 // Returns a file with two empty v0 archives where the first links to the
 // second.
 static std::vector<uint8_t> MakeLinkedArchives(
@@ -65,6 +144,19 @@ static iree_io_file_handle_t* WrapFileContents(
       iree_io_file_handle_release_callback_null(), iree_allocator_system(),
       &file_handle));
   return file_handle;
+}
+
+// Parses |file_contents| into a new index and returns the result.
+static iree_status_t ParseFileContents(std::vector<uint8_t> file_contents) {
+  iree_io_parameter_index_t* index = NULL;
+  IREE_CHECK_OK(
+      iree_io_parameter_index_create(iree_allocator_system(), &index));
+  iree_io_file_handle_t* file_handle = WrapFileContents(file_contents);
+  iree_status_t status =
+      iree_io_parse_irpa_index(file_handle, index, iree_allocator_system());
+  iree_io_file_handle_release(file_handle);
+  iree_io_parameter_index_release(index);
+  return status;
 }
 
 TEST(IrpaFormatTest, Empty) {
@@ -208,20 +300,94 @@ TEST(IrpaFormatTest, LinkedHeaders) {
 }
 
 TEST(IrpaFormatTest, LinkedHeaderOffsetWrapsAround) {
+  // Links the second header back to file offset 8, inside the first header,
+  // through unsigned wraparound.
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_OUT_OF_RANGE,
+                        ParseFileContents(MakeLinkedArchives(
+                            /*second_next_header_offset=*/UINT64_MAX -
+                            ArchiveHeaderStride() + 9)));
+}
+
+TEST(IrpaFormatTest, DataEntryWithMetadata) {
   iree_io_parameter_index_t* index = NULL;
   IREE_ASSERT_OK(
       iree_io_parameter_index_create(iree_allocator_system(), &index));
 
-  // Links the second header back to the first through unsigned wraparound.
-  std::vector<uint8_t> file_contents = MakeLinkedArchives(
-      /*second_next_header_offset=*/UINT64_MAX - ArchiveHeaderStride() + 1);
+  std::vector<uint8_t> file_contents = SerializeArchive(MakeDataEntryArchive());
   iree_io_file_handle_t* file_handle = WrapFileContents(file_contents);
-  IREE_EXPECT_STATUS_IS(
-      IREE_STATUS_OUT_OF_RANGE,
+  IREE_ASSERT_OK(
       iree_io_parse_irpa_index(file_handle, index, iree_allocator_system()));
+  EXPECT_EQ(1, iree_io_parameter_index_count(index));
   iree_io_file_handle_release(file_handle);
 
+  const iree_io_parameter_index_entry_t* entry = NULL;
+  IREE_ASSERT_OK(iree_io_parameter_index_lookup(
+      index, iree_make_cstring_view(kEntryName), &entry));
+  ASSERT_EQ(entry->metadata.data_length, sizeof(kEntryMetadata) - 1);
+  EXPECT_EQ(0, memcmp(entry->metadata.data, kEntryMetadata,
+                      sizeof(kEntryMetadata) - 1));
+  EXPECT_EQ(entry->type, IREE_IO_PARAMETER_INDEX_ENTRY_STORAGE_TYPE_FILE);
+  ASSERT_EQ(entry->length, sizeof(kEntryData));
+  ASSERT_LE(entry->storage.file.offset + entry->length, file_contents.size());
+  EXPECT_EQ(0, memcmp(file_contents.data() + entry->storage.file.offset,
+                      kEntryData, sizeof(kEntryData)));
+
   iree_io_parameter_index_release(index);
+}
+
+TEST(IrpaFormatTest, EntryStoragePastSegmentEnd) {
+  DataEntryArchive archive = MakeDataEntryArchive();
+  archive.entry.storage.offset = 1;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_OUT_OF_RANGE,
+                        ParseFileContents(SerializeArchive(archive)));
+}
+
+TEST(IrpaFormatTest, EntrySegmentLengthWrapsAround) {
+  // The entry segment starts in the file and its end wraps around to offset 0.
+  DataEntryArchive archive = MakeDataEntryArchive();
+  archive.header.entry_segment.length = 0 - archive.header.entry_segment.offset;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_OUT_OF_RANGE,
+                        ParseFileContents(SerializeArchive(archive)));
+}
+
+TEST(IrpaFormatTest, MetadataSegmentWrapsAround) {
+  DataEntryArchive archive = MakeDataEntryArchive();
+  archive.header.metadata_segment =
+      WrapAroundFileStart(archive.header.metadata_segment, /*range_base=*/0);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_OUT_OF_RANGE,
+                        ParseFileContents(SerializeArchive(archive)));
+}
+
+TEST(IrpaFormatTest, StorageSegmentWrapsAround) {
+  DataEntryArchive archive = MakeDataEntryArchive();
+  archive.header.storage_segment =
+      WrapAroundFileStart(archive.header.storage_segment, /*range_base=*/0);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_OUT_OF_RANGE,
+                        ParseFileContents(SerializeArchive(archive)));
+}
+
+TEST(IrpaFormatTest, EntryNameWrapsAround) {
+  DataEntryArchive archive = MakeDataEntryArchive();
+  archive.entry.header.name = WrapAroundFileStart(
+      archive.entry.header.name, archive.header.metadata_segment.offset);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_OUT_OF_RANGE,
+                        ParseFileContents(SerializeArchive(archive)));
+}
+
+TEST(IrpaFormatTest, EntryMetadataWrapsAround) {
+  DataEntryArchive archive = MakeDataEntryArchive();
+  archive.entry.header.metadata = WrapAroundFileStart(
+      archive.entry.header.metadata, archive.header.metadata_segment.offset);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_OUT_OF_RANGE,
+                        ParseFileContents(SerializeArchive(archive)));
+}
+
+TEST(IrpaFormatTest, EntryStorageWrapsAround) {
+  DataEntryArchive archive = MakeDataEntryArchive();
+  archive.entry.storage = WrapAroundFileStart(
+      archive.entry.storage, archive.header.storage_segment.offset);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_OUT_OF_RANGE,
+                        ParseFileContents(SerializeArchive(archive)));
 }
 
 }  // namespace

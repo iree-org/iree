@@ -8,17 +8,23 @@
 
 #include "iree/schemas/parameter_archive.h"
 
+// Returns true if |range| lies within the first |limit| bytes.
+static bool iree_io_irpa_v0_range_fits(iree_io_parameter_archive_range_t range,
+                                       iree_io_physical_size_t limit) {
+  return range.offset <= limit && range.length <= limit - range.offset;
+}
+
 static iree_status_t iree_io_verify_irpa_v0_file_range(
     iree_const_byte_span_t file_contents, iree_io_physical_offset_t base_offset,
     iree_io_parameter_archive_range_t range) {
   if (range.length == 0) return iree_ok_status();
-  if (base_offset + range.offset + range.length > file_contents.data_length) {
+  if (!iree_io_irpa_v0_range_fits(range,
+                                  file_contents.data_length - base_offset)) {
     return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
-                            "file segment out of range (%" PRIu64 " to %" PRIu64
+                            "file segment out of range (%" PRIu64 " + %" PRIu64
                             " for %" PRIu64 ", file_size=%" PRIhsz ")",
-                            base_offset + range.offset,
-                            base_offset + range.offset + range.length - 1,
-                            range.length, file_contents.data_length);
+                            base_offset, range.offset, range.length,
+                            file_contents.data_length);
   }
   return iree_ok_status();
 }
@@ -30,13 +36,12 @@ static iree_status_t iree_io_resolve_irpa_v0_string(
     iree_string_view_t* out_view) {
   *out_view = iree_string_view_empty();
   if (range.length == 0) return iree_ok_status();
-  if (range.offset + range.length > header->metadata_segment.length) {
+  if (!iree_io_irpa_v0_range_fits(range, header->metadata_segment.length)) {
     return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
                             "metadata segment reference out of range (%" PRIu64
-                            " to %" PRIu64 " for %" PRIu64
-                            ", segment_size=%" PRIu64 ")",
-                            range.offset, range.offset + range.length - 1,
-                            range.length, header->metadata_segment.length);
+                            " for %" PRIu64 ", segment_size=%" PRIu64 ")",
+                            range.offset, range.length,
+                            header->metadata_segment.length);
   }
   iree_io_physical_offset_t view_offset =
       base_offset + header->metadata_segment.offset + range.offset;
@@ -52,13 +57,12 @@ static iree_status_t iree_io_resolve_irpa_v0_metadata(
     iree_const_byte_span_t* out_span) {
   *out_span = iree_const_byte_span_empty();
   if (range.length == 0) return iree_ok_status();
-  if (range.offset + range.length > header->metadata_segment.length) {
+  if (!iree_io_irpa_v0_range_fits(range, header->metadata_segment.length)) {
     return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
                             "metadata segment reference out of range (%" PRIu64
-                            " to %" PRIu64 " for %" PRIu64
-                            ", segment_size=%" PRIu64 ")",
-                            range.offset, range.offset + range.length - 1,
-                            range.length, header->metadata_segment.length);
+                            " for %" PRIu64 ", segment_size=%" PRIu64 ")",
+                            range.offset, range.length,
+                            header->metadata_segment.length);
   }
   iree_io_physical_offset_t span_offset =
       base_offset + header->metadata_segment.offset + range.offset;
@@ -74,13 +78,12 @@ static iree_status_t iree_io_resolve_irpa_v0_storage(
     iree_io_physical_offset_t* out_offset) {
   *out_offset = 0;
   if (range.length == 0) return iree_ok_status();
-  if (range.offset + range.length > header->storage_segment.length) {
+  if (!iree_io_irpa_v0_range_fits(range, header->storage_segment.length)) {
     return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
                             "storage segment reference out of range (%" PRIu64
-                            " to %" PRIu64 " for %" PRIu64
-                            ", segment_size=%" PRIu64 ")",
-                            range.offset, range.offset + range.length - 1,
-                            range.length, header->storage_segment.length);
+                            " for %" PRIu64 ", segment_size=%" PRIu64 ")",
+                            range.offset, range.length,
+                            header->storage_segment.length);
   }
   iree_io_physical_offset_t storage_offset =
       base_offset + header->storage_segment.offset + range.offset;
@@ -293,9 +296,9 @@ static iree_status_t iree_io_parse_irpa_index_from_memory(
     return iree_make_status(
         IREE_STATUS_OUT_OF_RANGE,
         "file buffer underrun verifying linked header at offset %" PRIu64
-        " + %" PRIu64 " (only %" PRIhsz " bytes available)",
+        " + %" PRIu64 " (only %" PRIu64 " bytes available)",
         base_offset, header_prefix->next_header_offset,
-        file_contents.data_length);
+        file_contents.data_length - base_offset);
   }
 
   // Route major versions to their parsers, allowing us to change everything but
