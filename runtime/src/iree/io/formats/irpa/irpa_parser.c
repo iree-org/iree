@@ -287,14 +287,14 @@ static iree_status_t iree_io_parse_irpa_index_from_memory(
         header_prefix->header_size, file_contents.data_length);
   }
   if (header_prefix->next_header_offset != 0 &&
-      file_contents.data_length <
-          base_offset + header_prefix->next_header_offset +
+      header_prefix->next_header_offset >
+          file_contents.data_length - base_offset -
               sizeof(iree_io_parameter_archive_header_prefix_t)) {
     return iree_make_status(
         IREE_STATUS_OUT_OF_RANGE,
         "file buffer underrun verifying linked header at offset %" PRIu64
-        " (only %" PRIhsz " bytes available)",
-        base_offset + header_prefix->next_header_offset,
+        " + %" PRIu64 " (only %" PRIhsz " bytes available)",
+        base_offset, header_prefix->next_header_offset,
         file_contents.data_length);
   }
 
