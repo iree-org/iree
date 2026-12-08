@@ -139,3 +139,31 @@ func.func @vectorize_scan_maxsi(
   return %0#0, %0#1 : tensor<8xi32>, tensor<i32>
 }
 // CHECK: vector.scan <maxsi>
+
+// -----
+
+// The TransferWriteOp canonicalization SwapExtractSliceOfTransferWrite wraps
+// the moved write in vector.mask. Check that the pass lowers it even with
+// masking disabled.
+
+// CHECK-LABEL: func.func @swap_extract_slice_of_transfer_write
+// CHECK-SAME:    %[[VEC:[a-zA-Z0-9]+]]: vector<8x16xf32>
+// CHECK-SAME:    %[[DEST:[a-zA-Z0-9]+]]: tensor<27x37xf32>
+// CHECK-SAME:    %[[SZ0:[a-zA-Z0-9]+]]: index, %[[SZ1:[a-zA-Z0-9]+]]: index
+// CHECK:         %[[SLICE:.+]] = tensor.extract_slice %[[DEST]]
+// CHECK:         %[[MASK:.+]] = vector.create_mask %[[SZ0]], %[[SZ1]] : vector<8x16xi1>
+// CHECK:         %[[WRITE:.+]] = vector.transfer_write %[[VEC]], %[[SLICE]]{{.+}}, %[[MASK]] {in_bounds = [true, true]}
+// CHECK-NOT:     vector.mask
+// CHECK:         tensor.insert_slice %[[WRITE]] into %[[DEST]]
+func.func @swap_extract_slice_of_transfer_write(
+    %v: vector<8x16xf32>, %t: tensor<8x16xf32>, %dest: tensor<27x37xf32>,
+    %sz0: index, %sz1: index, %iv0: index, %iv1: index) -> tensor<27x37xf32> {
+  %c0 = arith.constant 0 : index
+  %w = vector.transfer_write %v, %t[%c0, %c0] {in_bounds = [true, true]}
+      : vector<8x16xf32>, tensor<8x16xf32>
+  %e = tensor.extract_slice %w[0, 0] [%sz0, %sz1] [1, 1]
+      : tensor<8x16xf32> to tensor<?x?xf32>
+  %r = tensor.insert_slice %e into %dest[%iv0, %iv1] [%sz0, %sz1] [1, 1]
+      : tensor<?x?xf32> into tensor<27x37xf32>
+  return %r : tensor<27x37xf32>
+}
