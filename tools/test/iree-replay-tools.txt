@@ -1,6 +1,6 @@
-// RUN: ( iree-run-replay --help || [[ $? == 1 ]] ) | FileCheck %s --check-prefix=RUN-REPLAY
-// RUN: ( iree-benchmark-replay --help || [[ $? == 1 ]] ) | FileCheck %s --check-prefix=BENCH-REPLAY
-// RUN: ( iree-dump-replay --help || [[ $? == 1 ]] ) | FileCheck %s --check-prefix=DUMP-REPLAY
+// RUN: iree-run-replay --help | FileCheck %s --check-prefix=RUN-REPLAY
+// RUN: iree-benchmark-replay --help | FileCheck %s --check-prefix=BENCH-REPLAY
+// RUN: iree-dump-replay --help | FileCheck %s --check-prefix=DUMP-REPLAY
 
 // RUN-REPLAY: IREE: iree-run-replay
 // RUN-REPLAY: Executes an IREE HAL replay file

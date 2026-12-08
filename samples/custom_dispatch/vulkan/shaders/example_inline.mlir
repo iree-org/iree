@@ -1,5 +1,5 @@
 // RUN: iree-compile %s \
-// RUN:     --iree-hal-executable-object-search-path=$IREE_BINARY_DIR | \
+// RUN:     --iree-hal-executable-object-search-path=%iree_binary_dir | \
 // RUN: iree-run-module \
 // RUN:     --device=vulkan \
 // RUN:     --module=- \
