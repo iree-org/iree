@@ -182,7 +182,7 @@ iree_bytecode_module(
     "--iree-hal-target-device=local"
     "--iree-hal-local-target-device-backends=llvm-cpu"
     "--iree-llvmcpu-target-triple=powerpc64le-pc-linux-elf"
-    "--iree-llvmcpu-target-cpu=generic"
+    "--iree-llvmcpu-target-cpu=pwr9"
     "--iree-llvmcpu-debug-symbols=false"
     "--iree-vm-bytecode-module-strip-source-map=true"
     "--iree-vm-emit-polyglot-zip=false"

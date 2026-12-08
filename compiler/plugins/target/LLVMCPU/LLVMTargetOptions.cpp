@@ -60,9 +60,9 @@ LLVMTarget::create(std::string_view triple, std::string_view cpu,
                       : triple;
   llvm::Triple targetTriple(target.triple);
   // Only little-endian PowerPC64 (ELFv2) is supported by the runtime and the
-  // embedded ELF loader; reject big-endian triples up front instead of
-  // producing executables that no IREE runtime can load.
-  if (targetTriple.getArch() == llvm::Triple::ppc64) {
+  // embedded ELF loader; reject big-endian and 32-bit PowerPC triples up front
+  // instead of producing executables that no IREE runtime can load.
+  if (targetTriple.isPPC() && targetTriple.getArch() != llvm::Triple::ppc64le) {
     status = ResolveCPUAndCPUFeaturesStatus::UnsupportedTriple;
     target.triple = targetTriple.str();
     target.cpu = cpu;
