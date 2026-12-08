@@ -177,6 +177,7 @@ declare_mlir_python_sources(IREECompilerAPIPythonTools
     tools/import_onnx/importer_externalization_overrides.py
     tools/ir_tool/__main__.py
     tools/scripts/iree_compile/__main__.py
+    tools/scripts/iree_encode_params/__main__.py
     tools/scripts/iree_link/__main__.py
     tools/scripts/iree_opt/__main__.py
 )
@@ -376,6 +377,24 @@ if(IREE_BUILD_COMPILER_PYTHON_TOOLS)
       OUTPUT_NAME iree-lld
       SRCS
         LldTool.c
+    )
+  endif()
+
+  if(TARGET iree-encode-parameters)
+    set(_encode_parameters_path
+      "${_PYTHON_BUILD_PREFIX}/iree/compiler/_mlir_libs/iree-encode-parameters${CMAKE_EXECUTABLE_SUFFIX}")
+    add_custom_command(
+      OUTPUT "${_encode_parameters_path}"
+      DEPENDS iree-encode-parameters
+      COMMAND ${CMAKE_COMMAND} -E create_symlink
+        "$<TARGET_FILE:iree-encode-parameters>" "${_encode_parameters_path}"
+    )
+    add_custom_target(IREECompilerEncodeParametersTool
+      DEPENDS "${_encode_parameters_path}"
+    )
+    add_dependencies(IREECompilerPythonModules IREECompilerEncodeParametersTool)
+    install(TARGETS iree-encode-parameters
+      DESTINATION "${_PYTHON_INSTALL_PREFIX}/iree/compiler/_mlir_libs"
     )
   endif()
 endif()

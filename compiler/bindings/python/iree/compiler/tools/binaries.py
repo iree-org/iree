@@ -30,6 +30,7 @@ __all__ = [
 
 _BUILTIN_TOOLS = [
     "iree-compile",
+    "iree-encode-parameters",
     "iree-link",
     "iree-lld",
     "iree-opt",
