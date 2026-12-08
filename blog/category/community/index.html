@@ -5818,6 +5818,17 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#iree-ecosystem-roundup-november-2026" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        IREE ecosystem roundup: November 2026
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#iree-ecosystem-roundup-october-2026" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -5969,6 +5980,17 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#iree-ecosystem-roundup-november-2026" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        IREE ecosystem roundup: November 2026
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#iree-ecosystem-roundup-october-2026" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -5993,6 +6015,139 @@
       <header class="md-typeset">
         <h1 id="community">Community<a class="headerlink" href="#community" title="Permanent link">link</a></h1>
       </header>
+      
+        <article class="md-post md-post--excerpt">
+  <header class="md-post__header">
+    
+      <nav class="md-post__authors md-typeset">
+        
+          <span class="md-author">
+            <img src="https://github.com/rodburns.png" alt="Rod Burns">
+          </span>
+        
+      </nav>
+    
+    <div class="md-post__meta md-meta">
+      <ul class="md-meta__list">
+        <li class="md-meta__item">
+          <time datetime="2026-12-01 00:00:00+00:00">December 1, 2026</time></li>
+        
+          <li class="md-meta__item">
+            in
+            
+              <a href="./" class="md-meta__link">Community</a></li>
+        
+        
+          
+          <li class="md-meta__item">
+            
+              4 min read
+            
+          </li>
+        
+        
+      </ul>
+      
+    </div>
+  </header>
+  <div class="md-post__content md-typeset">
+    <h2 id="iree-ecosystem-roundup-november-2026"><a class="toclink" href="../../2026-12-01-iree-ecosystem-roundup-november-2026/">IREE ecosystem roundup: November 2026</a></h2>
+<p><img alt="IREE newsletter, November 2026" src="../../ecosystem-roundup-2026-11-banner.png" /></p>
+<p>Welcome to the November roundup of news from across the IREE ecosystem.</p>
+<p>Maximilian Bartel set out his priorities as chair of the IREE Technical
+Steering Committee (TSC) on the LF AI &amp; Data blog, and IREE 3.14 shipped with
+work on quantization, data tiling and reproducible builds.</p>
+<p>Below, you'll find these stories alongside a proposal for encoding-aware tensor
+storage, updated guidelines for contributing with AI tools, and highlights from
+the community.</p>
+<h3 id="maximilian-bartel-sets-out-priorities-as-iree-tsc-chair"><a class="toclink" href="../../2026-12-01-iree-ecosystem-roundup-november-2026/#maximilian-bartel-sets-out-priorities-as-iree-tsc-chair">Maximilian Bartel sets out priorities as IREE TSC chair</a></h3>
+<p>In a post on the LF AI &amp; Data blog,
+<a href="https://lfaidata.foundation/blog/2026/11/25/supporting-irees-continued-development-as-tsc-chair/">Supporting IREE's continued development as TSC Chair</a>,
+Maximilian Bartel names four areas where he sees collaboration mattering most:
+maintaining and extending hardware backends, strengthening model importers and
+StableHLO integration, making IREE easier to use for both traditional inference
+and generative AI, and contributing to upstream MLIR.</p>
+<p>He also describes the goal of first-party StableHLO support as the entry point
+to IREE's main compiler, an end-to-end example for running LLMs with the IREE
+runtime, and making it easier for hardware teams to bring up and maintain NPU
+backends. Both IREE community meetings and TSC meetings are open to everyone.</p>
+<h3 id="iree-314-improves-quantization-and-data-tiling"><a class="toclink" href="../../2026-12-01-iree-ecosystem-roundup-november-2026/#iree-314-improves-quantization-and-data-tiling">IREE 3.14 improves quantization and data tiling</a></h3>
+<p><a href="https://github.com/iree-org/iree/releases/tag/v3.14.0">IREE 3.14</a> was released
+on 16 November with 109 pull requests since 3.13. Highlights include:</p>
+<ul>
+<li>Quantized convolutions now convert to integer math, and constant 4-bit and
+  2-bit quantized weights are packed into <code>i4</code>/<code>i2</code> storage.</li>
+<li>Experimental early data tiling during global optimization, enabled with
+  <code>--iree-opt-experimental-early-data-tiling</code>.</li>
+<li>New LinalgExt ops <code>group_matmul</code> and <code>group_mmt4d</code> for mixture-of-experts
+  (MoE) models, the counterpart of PyTorch's <code>grouped_mm</code>.</li>
+<li>f16 and bf16 matrix multiply support for the RISC-V vector extension, and
+  packed f32 layouts for Wasm SIMD128.</li>
+<li>Reproducible <code>.vmfb</code> files and build provenance attestations for release
+  candidates.</li>
+</ul>
+<p>The release also contains breaking changes, including a new operand form for
+<code>iree_linalg_ext.sort</code> and an update to Tracy 0.15, so check the release notes
+before upgrading. Seven people made their first contribution to IREE in this
+release.</p>
+<h3 id="proposal-encoding-aware-tensor-storage-across-compiler-boundaries"><a class="toclink" href="../../2026-12-01-iree-ecosystem-roundup-november-2026/#proposal-encoding-aware-tensor-storage-across-compiler-boundaries">Proposal: encoding-aware tensor storage across compiler boundaries</a></h3>
+<p>Jelle Schuhmacher has published a
+<a href="https://hackmd.io/kz7H6nB9QpumlKHvBwjgeg">proposal for encoding-aware tensor storage</a>.
+It addresses a class of bugs where the producers, transformations and consumers
+of a tensor disagree about how its logical values map to stored bits, which
+shows up with sub-byte types such as <code>i4</code> and with tiled or padded layouts.</p>
+<p>The proposal sets out shared contracts for storage sizes and bit-accurate
+element locations, a single source of truth for parameter ranges, a proof
+before any byte-level copy, and a general device fallback when no such proof
+exists. Feedback is welcome.</p>
+<h3 id="contributing-guidelines-allow-wider-ai-tool-use"><a class="toclink" href="../../2026-12-01-iree-ecosystem-roundup-november-2026/#contributing-guidelines-allow-wider-ai-tool-use">Contributing guidelines allow wider AI tool use</a></h3>
+<p>The TSC has updated the
+<a href="https://github.com/iree-org/iree/blob/main/CONTRIBUTING.md#ai-tool-use">AI tool use policy</a>
+in the IREE contributing guidelines. AI tools may now be used for all
+contributions, including PR descriptions, commit messages, issues and reviews,
+and noting AI assistance is now optional.</p>
+<p>In return, the policy makes human ownership explicit. The human author is fully
+responsible for every contribution, must review the complete change and be
+able to explain it before asking others to review it, must answer review
+questions themselves, and owns the change after it is merged. AI agents need a
+human to approve the final change before opening a pull request or posting an
+issue, comment or review. Reviews from automated review tools do not count
+toward merging.</p>
+<p>A new
+<a href="https://github.com/iree-org/iree/blob/main/CONTRIBUTING.md#extractive-contributions">extractive contributions</a>
+section describes how maintainers handle contributions that cost more review
+time than they are worth, with or without AI tools.</p>
+<h3 id="toradex-runs-llms-and-vlms-on-the-verdin-imx95"><a class="toclink" href="../../2026-12-01-iree-ecosystem-roundup-november-2026/#toradex-runs-llms-and-vlms-on-the-verdin-imx95">Toradex runs LLMs and VLMs on the Verdin iMX95</a></h3>
+<p>Toradex published
+<a href="https://www.toradex.com/blog/roofline-llms-vlms-verdin-imx95">a blog post on running LLMs and VLMs on the Verdin iMX95</a>
+with Roofline, in which Juan Pisula shows how to use both the CPU and the NPU
+to improve performance and efficiency.</p>
+<h3 id="iree-community-meeting"><a class="toclink" href="../../2026-12-01-iree-ecosystem-roundup-november-2026/#iree-community-meeting">IREE community meeting</a></h3>
+<p>The 25 November community meeting featured a talk on building an IREE backend
+for a custom FPGA accelerator, from LLM to hardware. Watch the recording
+<a href="https://www.youtube.com/watch?v=LddPfbArbu4">on YouTube</a>.</p>
+<h3 id="the-iree-community-took-iree-to-the-browser-and-to-bare-metal"><a class="toclink" href="../../2026-12-01-iree-ecosystem-roundup-november-2026/#the-iree-community-took-iree-to-the-browser-and-to-bare-metal">The IREE community took IREE to the browser and to bare metal</a></h3>
+<p>A few highlights from the community this month:</p>
+<ul>
+<li><strong>QuantStack:</strong> Anutosh Bhat's
+  <a href="https://notebook.link/blog/train-in-your-tab/#taking-pytorch-to-webgpu-with-iree">Train in Your Tab</a>
+  runs PyTorch training on WebGPU inside JupyterLite, with the IREE compiler and
+  runtime running in the browser too. The post includes editable notebooks for
+  MNIST training, object detection, depth estimation and speech to text.</li>
+<li><strong>Embecosm:</strong> Pietra Ferreira continued the series on bringing up IREE on a
+  bare-metal microcontroller.
+  <a href="https://embecosm.com/2026/11/04/howto-bringing-up-iree-on-a-bare-metal-microcontroller-part-4/">Part 4</a>
+  shares work across a four-core cluster with one hardware barrier, and
+  <a href="https://embecosm.com/2026/11/18/howto-bringing-up-iree-on-a-bare-metal-microcontroller-part-5/">Part 5</a>
+  builds a hand-written matrix multiplication baseline to compare IREE against.</li>
+</ul>
+<p>Building something with IREE? We'd like to hear about it. Share it on the
+<a href="https://discord.gg/wEWh6Z9nMU">IREE Discord server</a> or the
+<a href="https://lists.lfaidata.foundation/g/iree-technical-discussion">iree-technical-discussion email list</a>.</p>
+    
+    
+  </div>
+</article>
       
         <article class="md-post md-post--excerpt">
   <header class="md-post__header">
