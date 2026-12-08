@@ -120,19 +120,23 @@ static iree_io_parameter_archive_range_t WrapAroundFileStart(
   return range;
 }
 
-// Returns a file with two empty v0 archives where the first links to the
-// second.
+// Returns a file with two v0 archives where the first is empty and links to the
+// second, which is the archive of MakeDataEntryArchive.
 static std::vector<uint8_t> MakeLinkedArchives(
     iree_io_physical_offset_t second_next_header_offset) {
   iree_io_parameter_archive_header_v0_t header;
   memset(&header, 0, sizeof(header));
   header.prefix.magic = IREE_IO_PARAMETER_ARCHIVE_MAGIC;
   header.prefix.header_size = sizeof(header);
-  std::vector<uint8_t> file_contents(2 * ArchiveHeaderStride());
   header.prefix.next_header_offset = ArchiveHeaderStride();
+  DataEntryArchive second_archive = MakeDataEntryArchive();
+  second_archive.header.prefix.next_header_offset = second_next_header_offset;
+  std::vector<uint8_t> second_contents = SerializeArchive(second_archive);
+
+  std::vector<uint8_t> file_contents(ArchiveHeaderStride());
   memcpy(file_contents.data(), &header, sizeof(header));
-  header.prefix.next_header_offset = second_next_header_offset;
-  memcpy(file_contents.data() + ArchiveHeaderStride(), &header, sizeof(header));
+  file_contents.insert(file_contents.end(), second_contents.begin(),
+                       second_contents.end());
   return file_contents;
 }
 
@@ -293,11 +297,31 @@ TEST(IrpaFormatTest, LinkedHeaders) {
   std::vector<uint8_t> file_contents =
       MakeLinkedArchives(/*second_next_header_offset=*/0);
   iree_io_file_handle_t* file_handle = WrapFileContents(file_contents);
-  IREE_EXPECT_OK(
+  IREE_ASSERT_OK(
       iree_io_parse_irpa_index(file_handle, index, iree_allocator_system()));
+  EXPECT_EQ(1, iree_io_parameter_index_count(index));
   iree_io_file_handle_release(file_handle);
 
+  const iree_io_parameter_index_entry_t* entry = NULL;
+  IREE_ASSERT_OK(iree_io_parameter_index_lookup(
+      index, iree_make_cstring_view(kEntryName), &entry));
+  EXPECT_EQ(entry->type, IREE_IO_PARAMETER_INDEX_ENTRY_STORAGE_TYPE_FILE);
+  ASSERT_EQ(entry->length, sizeof(kEntryData));
+  ASSERT_LE(entry->storage.file.offset + entry->length, file_contents.size());
+  EXPECT_EQ(0, memcmp(file_contents.data() + entry->storage.file.offset,
+                      kEntryData, sizeof(kEntryData)));
+
   iree_io_parameter_index_release(index);
+}
+
+TEST(IrpaFormatTest, LinkedHeaderTruncated) {
+  // Only the prefix of the linked header fits in the file.
+  std::vector<uint8_t> file_contents =
+      MakeLinkedArchives(/*second_next_header_offset=*/0);
+  file_contents.resize(ArchiveHeaderStride() +
+                       sizeof(iree_io_parameter_archive_header_prefix_t));
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_OUT_OF_RANGE,
+                        ParseFileContents(file_contents));
 }
 
 TEST(IrpaFormatTest, LinkedHeaderOffsetWrapsAround) {

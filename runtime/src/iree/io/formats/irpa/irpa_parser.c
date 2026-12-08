@@ -181,7 +181,7 @@ static iree_status_t iree_io_parse_irpa_v0_index_from_memory(
                             header_prefix->header_size);
   }
   const iree_io_parameter_archive_header_v0_t* header =
-      (const iree_io_parameter_archive_header_v0_t*)file_contents.data;
+      (const iree_io_parameter_archive_header_v0_t*)header_prefix;
 
   // Verify the base data ranges; this lets all subsequent checks be against the
   // header instead of needing to know about the view into the file.
@@ -292,12 +292,13 @@ static iree_status_t iree_io_parse_irpa_archive_from_memory(
         "IRPA file magic missing or invalid %08X; expected %08X",
         header_prefix->magic, IREE_IO_PARAMETER_ARCHIVE_MAGIC);
   }
-  if (header_prefix->header_size > file_contents.data_length) {
+  if (header_prefix->header_size > file_contents.data_length - base_offset) {
     return iree_make_status(
         IREE_STATUS_OUT_OF_RANGE,
-        "file buffer underrun parsing header of reported size %" PRIu64
-        " (only %" PRIhsz " bytes available)",
-        header_prefix->header_size, file_contents.data_length);
+        "file buffer underrun parsing header at offset %" PRIu64
+        " of reported size %" PRIu64 " (only %" PRIu64 " bytes available)",
+        base_offset, header_prefix->header_size,
+        file_contents.data_length - base_offset);
   }
   const iree_io_physical_offset_t next_header_offset =
       header_prefix->next_header_offset;
