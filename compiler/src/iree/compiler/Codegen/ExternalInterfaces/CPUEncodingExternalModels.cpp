@@ -1762,8 +1762,7 @@ struct CPUEncodingPackedLayoutMaterializerAttr
 
     DictionaryAttr config = layoutAttr.getConfiguration();
     if (isInnerTiledEnabled(config)) {
-      return getInnerTiledEncodingInfo(type.getContext(), encoding, *cDims,
-                                       config);
+      return getInnerTiledEncodingInfo(type.getContext(), encoding, config);
     }
     return getMmt4dEncodingInfo(encoding, *cDims, config);
   }
@@ -1830,9 +1829,10 @@ private:
   /// packed-layout tile shape from it. No narrow-N transpose: unlike the
   /// legacy mmt4d path, the inner_tiled lowering handles narrow dims natively
   /// via `intrinsics_m` / `intrinsics_n`.
-  static MaterializeEncodingInfo getInnerTiledEncodingInfo(
-      MLIRContext *ctx, IREE::Encoding::EncodingAttr encoding,
-      const linalg::ContractionDimensions &cDims, DictionaryAttr config) {
+  static MaterializeEncodingInfo
+  getInnerTiledEncodingInfo(MLIRContext *ctx,
+                            IREE::Encoding::EncodingAttr encoding,
+                            DictionaryAttr config) {
     MaterializeEncodingInfo info;
     IREE::CPU::DataTiledMMAAttr mma =
         chooseCpuInnerTiledMmaForEncoding(ctx, encoding, config);
@@ -1845,21 +1845,27 @@ private:
       return info;
     }
     info = std::move(maybeEncodingInfo.value());
-    // TODO(egebeysel): this does not work. The tile shape comes from an
-    // intrinsic and is static, so marking a dim scalable makes the packed
-    // extent dynamic while the inner tile type keeps its literal size, and the
-    // `expand_shape` onto the inner tile is then rejected.
-    FailureOr<IREE::Codegen::ScalableTileFlags> scalableFlags =
-        getScalableTileFlags(cDims, encoding, config);
-    if (succeeded(scalableFlags)) {
-      info.scalableTiles = std::move(scalableFlags);
-    }
     // Attach the per-operand swizzle so the pack pipeline's
     // `getSwizzledShape` applies the `expand_shape` + `transpose` to the
     // inner tile, matching the permutation-aware tile type that
     // `DataTiledMMAAttr::getUndistributedTileTypes` returns. Mirrors GPU.
     info.swizzle =
         IREE::CPU::getSwizzle(mma, encoding.getOperandIndex().getInt());
+    // The packed tile and its expansion must agree on which dimensions are
+    // scalable. The chosen intrinsic determines this per operand, including
+    // the orientation and the scalar fallback.
+    Codegen::ScalableTileFlags scalableTiles;
+    using Dim = Codegen::TileSwizzle::Dim;
+    for (const auto &group : info.swizzle->expandShape()) {
+      scalableTiles.push_back(llvm::any_of(group, [](Dim dim) {
+        return dim.kind() == Dim::Kind::Internal &&
+               dim.symbolicMultiplier() != Dim::SymbolicMultiplier::One;
+      }));
+    }
+    if (llvm::is_contained(scalableTiles, true)) {
+      assert(scalableTiles.size() == info.innerTileSizes.size());
+      info.scalableTiles = std::move(scalableTiles);
+    }
     return info;
   }
 };

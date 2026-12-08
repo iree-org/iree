@@ -263,8 +263,7 @@ func.func @cpu_inner_tiled_tensor_avx512bf16_packed_m16(
   affine_map<(i, j, k) -> (k, j)>,
   affine_map<(i, j, k) -> (i, j)>
 ]
-// AArch64 SVE `fmla`: scalable N in the RHS/acc MMA tiles (`vector<1x[4]xf32>`)
-// pairs with dynamic (`?`) tensor inner extents on N.
+// AArch64 SVE `fmla`: the RHS and accumulator use a trailing dynamic N dimension.
 func.func @cpu_inner_tiled_tensor_arm_sve_fmla_f32(
     %lhs: tensor<2x2x1x1xf32>, %rhs: tensor<2x2x1x?xf32>, %acc: tensor<2x2x1x?xf32>)
     -> tensor<2x2x1x?xf32> {
@@ -289,17 +288,17 @@ func.func @cpu_inner_tiled_tensor_arm_sve_fmla_f32(
   affine_map<() -> ()>
 ]
 // AArch64 SVE FMLA natural orientation: tile-level test with dynamic dim for
-// the scalable SVE dimension. LHS is 1x1, RHS is ?x1, ACC is ?x1.
+// the scalable SVE dimension. LHS is 1x1, RHS and ACC are 1x?.
 func.func @cpu_arm_sve_fmla_1x4vlx1_f32_natural(
-    %lhs: tensor<1x1xf32>, %rhs: tensor<?x1xf32>, %acc: tensor<?x1xf32>)
-    -> tensor<?x1xf32> {
+    %lhs: tensor<1x1xf32>, %rhs: tensor<1x?xf32>, %acc: tensor<1x?xf32>)
+    -> tensor<1x?xf32> {
   %0 = iree_codegen.inner_tiled ins(%lhs, %rhs) outs(%acc) <
     indexing_maps = #scalar_accesses,
     iterator_types = [],
     kind = #iree_cpu.data_tiled_mma_layout<intrinsic = MMA_ARM_SVE_FMLA_1x4VLx1_F32_F32>,
     semantics = #iree_cpu.mma_semantics<>
-  > : tensor<1x1xf32>, tensor<?x1xf32> into tensor<?x1xf32>
-  return %0 : tensor<?x1xf32>
+  > : tensor<1x1xf32>, tensor<1x?xf32> into tensor<1x?xf32>
+  return %0 : tensor<1x?xf32>
 }
 // CHECK-LABEL: func @cpu_arm_sve_fmla_1x4vlx1_f32_natural
 //       CHECK:   iree_codegen.inner_tiled ins(%arg0, %arg1) outs(%arg2)
@@ -314,17 +313,17 @@ func.func @cpu_arm_sve_fmla_1x4vlx1_f32_natural(
   affine_map<() -> ()>
 ]
 // AArch64 SVE FMLA swapped orientation: tile-level test with dynamic dim for
-// the scalable SVE dimension. LHS is ?x1, RHS is 1x1, ACC is ?x1.
+// the scalable SVE dimension. LHS and ACC are 1x?, RHS is 1x1.
 func.func @cpu_arm_sve_fmla_4vlx1x1_f32_swapped(
-    %lhs: tensor<?x1xf32>, %rhs: tensor<1x1xf32>, %acc: tensor<?x1xf32>)
-    -> tensor<?x1xf32> {
+    %lhs: tensor<1x?xf32>, %rhs: tensor<1x1xf32>, %acc: tensor<1x?xf32>)
+    -> tensor<1x?xf32> {
   %0 = iree_codegen.inner_tiled ins(%lhs, %rhs) outs(%acc) <
     indexing_maps = #scalar_accesses,
     iterator_types = [],
     kind = #iree_cpu.data_tiled_mma_layout<intrinsic = MMA_ARM_SVE_FMLA_4VLx1x1_F32_F32>,
     semantics = #iree_cpu.mma_semantics<>
-  > : tensor<?x1xf32>, tensor<1x1xf32> into tensor<?x1xf32>
-  return %0 : tensor<?x1xf32>
+  > : tensor<1x?xf32>, tensor<1x1xf32> into tensor<1x?xf32>
+  return %0 : tensor<1x?xf32>
 }
 // CHECK-LABEL: func @cpu_arm_sve_fmla_4vlx1x1_f32_swapped
 //       CHECK:   iree_codegen.inner_tiled ins(%arg0, %arg1) outs(%arg2)
@@ -342,15 +341,15 @@ func.func @cpu_arm_sve_fmla_4vlx1x1_f32_swapped(
 // distribution and reassembly of scalable vector fragments across multiple
 // intrinsic invocations.
 func.func @cpu_arm_sve_fmla_1x4vlx1_f32_multi_tile(
-    %lhs: tensor<2x1x1xf32>, %rhs: tensor<1x?x1xf32>, %acc: tensor<2x?x1xf32>)
-    -> tensor<2x?x1xf32> {
+    %lhs: tensor<2x1x1xf32>, %rhs: tensor<1x1x?xf32>, %acc: tensor<2x1x?xf32>)
+    -> tensor<2x1x?xf32> {
   %0 = iree_codegen.inner_tiled ins(%lhs, %rhs) outs(%acc) <
     indexing_maps = #scalar_accesses,
     iterator_types = [],
     kind = #iree_cpu.data_tiled_mma_layout<intrinsic = MMA_ARM_SVE_FMLA_1x4VLx1_F32_F32, intrinsics_m = 2>,
     semantics = #iree_cpu.mma_semantics<>
-  > : tensor<2x1x1xf32>, tensor<1x?x1xf32> into tensor<2x?x1xf32>
-  return %0 : tensor<2x?x1xf32>
+  > : tensor<2x1x1xf32>, tensor<1x1x?xf32> into tensor<2x1x?xf32>
+  return %0 : tensor<2x1x?xf32>
 }
 // CHECK-LABEL: func @cpu_arm_sve_fmla_1x4vlx1_f32_multi_tile
 //       CHECK:   iree_codegen.inner_tiled ins(%arg0, %arg1) outs(%arg2)

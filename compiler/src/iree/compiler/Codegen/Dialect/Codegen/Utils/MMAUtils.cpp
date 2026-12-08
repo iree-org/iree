@@ -83,10 +83,8 @@ static SmallVector<int64_t> fullDistributedShape(const TileSwizzle &swizzle) {
 // in the lane id, not the per-lane vector). CPU `getDistributedTileTypes`
 // produces a 2-D (outer × inner) collapsed form while GPU produces the
 // distributed N-D form; this reshape lets the shared lowering body operate
-// uniformly. Both sides apply the swizzle's permutation (CPU's permutation is
-// always identity, see `IREECPUAttrs.cpp:getSwizzle`), so a plain `shape_cast`
-// suffices — no transpose is needed. Uses `getTileVectorType` to preserve
-// scalable dimension flags for SVE support.
+// uniformly. Both sides apply the same swizzle permutation, so a shape cast
+// suffices. Use `getTileVectorType` to preserve scalable dimension flags.
 static Value reshapeToSwizzleDistributed(OpBuilder &builder, Location loc,
                                          Value value,
                                          const TileSwizzle &swizzle) {

@@ -1179,3 +1179,28 @@ func.func @im2col_scalar_fallback_output_pad_low(
 //   CHECK-NOT:   iree_linalg_ext.im2col
 //       CHECK:   vector.transfer_read {{.*}} : tensor<2x34x34x640xf32>, vector<1xf32>
 //       CHECK:   vector.transfer_write {{.*}} : vector<1xf32>, tensor<2x2x4xf32>
+
+// -----
+
+#maps = [
+  affine_map<(m, n, k) -> (m, k)>,
+  affine_map<(m, n, k) -> (n, k)>,
+  affine_map<(m, n, k) -> (m, n)>
+]
+func.func @masked_sve_inner_tiled(%lhs: tensor<?x?x1x1xf32>, %rhs: tensor<?x?x?xf32>, %acc: tensor<?x?x1x?xf32>) -> tensor<?x?x1x?xf32> {
+  %0 = iree_codegen.inner_tiled ins(%lhs, %rhs) outs(%acc) <
+    indexing_maps = #maps,
+    iterator_types = [#linalg.iterator_type<parallel>, #linalg.iterator_type<parallel>, #linalg.iterator_type<reduction>],
+    kind = #iree_cpu.data_tiled_mma_layout<intrinsic = MMA_ARM_SVE_FMLA_1x4VLx1_F32_F32>,
+    semantics = #iree_cpu.mma_semantics<>
+  > {iree_codegen.vector_tile_sizes = array<i64: 2, 5, 3>}
+    : tensor<?x?x1x1xf32>, tensor<?x?x?xf32> into tensor<?x?x1x?xf32>
+  return %0 : tensor<?x?x1x?xf32>
+}
+
+// CHECK-LABEL: func.func @masked_sve_inner_tiled
+// CHECK:       vector.create_mask {{.*}} : vector<5x3x[4]xi1>
+// CHECK:       vector.transfer_read %arg1{{.*}} : tensor<?x?x?xf32>, vector<5x3x[4]xf32>
+// CHECK:       iree_codegen.inner_tiled
+// CHECK-SAME:  vector<2x3x1x1xf32>, vector<5x3x[4]xf32> into vector<2x5x1x[4]xf32>
+// CHECK:       vector.transfer_write {{.*}} : vector<2x5x1x[4]xf32>, tensor<?x?x1x?xf32>

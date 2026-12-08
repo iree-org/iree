@@ -482,15 +482,10 @@ getIntrinsicMNKShape(MMAIntrinsic intrinsic, int64_t vlen) {
   case MMAIntrinsic::MMA_X86_AVX512VNNI_16x16x2_I32_I8_CASTI16:
     return Tuple{16, 16, 2};
   // Base sizes, i.e. the shape at the minimum vector length.
-  case MMAIntrinsic::MMA_ARM_SVE_FMLA_1x4VLx1_F32_F32: {
-    int64_t vl = vlen / 4;
-    return Tuple{1, vl, 1};
-  }
-  case MMAIntrinsic::MMA_ARM_SVE_FMLA_4VLx1x1_F32_F32: {
-    int64_t vl = vlen / 4;
-    return Tuple{vl, 1, 1};
-  }
-
+  case MMAIntrinsic::MMA_ARM_SVE_FMLA_1x4VLx1_F32_F32:
+    return Tuple{1, 4, 1};
+  case MMAIntrinsic::MMA_ARM_SVE_FMLA_4VLx1x1_F32_F32:
+    return Tuple{4, 1, 1};
   // RVV: M or N is vlen/8. Enum bit 0 is the swapped orientation.
   case MMAIntrinsic::MMA_RISCV_V_VFMACC_1x8VLsx1_F32_F32:
   case MMAIntrinsic::MMA_RISCV_V_VFMACC_8VLsx1x1_F32_F32:
@@ -601,21 +596,17 @@ getNonRowMajorIntrinsicSwizzle(IREE::CPU::MMAIntrinsic intrinsic,
   using TileSwizzle = Codegen::TileSwizzle;
   using Dim = TileSwizzle::Dim;
 
-  // SVE has scalable dims that the row-major path can't express. The natural
-  // orientation is 1×4VL×1: 4VL lives on
-  // RHS dim 0 (N) and ACC dim 0 (the convention is `(N, M)` here). The
-  // transposed orientation 4VL×1×1 mirrors that: 4VL on LHS dim 0 (M) and
-  // ACC dim 0 (now `(M, N)`).
+  // The SVE lane dimension is N for the natural orientation and M for
+  // the swapped orientation. LHS is (M, K), RHS is (N, K), and ACC is (M, N).
   if (intrinsic == MMAIntrinsic::MMA_ARM_SVE_FMLA_1x4VLx1_F32_F32 ||
       intrinsic == MMAIntrinsic::MMA_ARM_SVE_FMLA_4VLx1x1_F32_F32) {
-    bool transposed =
-        intrinsic == MMAIntrinsic::MMA_ARM_SVE_FMLA_4VLx1x1_F32_F32;
+    bool swapped = intrinsic == MMAIntrinsic::MMA_ARM_SVE_FMLA_4VLx1x1_F32_F32;
     TileSwizzle swizzle;
     swizzle.expandShape().resize(2);
-    int operandWith4VL = transposed ? 0 : 1;
-    if (operandIdx == operandWith4VL || operandIdx == 2) {
+    if (operandIdx == (swapped ? 0 : 1) || operandIdx == 2) {
+      int scalableDim = operandIdx == 2 && !swapped ? 1 : 0;
       Codegen::expand(
-          swizzle, /*srcDim=*/0,
+          swizzle, scalableDim,
           Dim::internal(4, Dim::SymbolicMultiplier::ArmSveVLIn128bitUnits));
     }
     return fixupSwizzle(std::move(swizzle));
@@ -731,6 +722,22 @@ Codegen::TileSwizzle getSwizzle(IREE::CPU::DataTiledMMAAttr mma,
     }
     if (intrinsicsM.size() > 1) {
       Codegen::expand(swizzle, M, intrinsicsM);
+    }
+  }
+  // LLVM supports scalable vectors only in the trailing dimension. Preserve
+  // the logical grouping above and move the scalable extent in the permutation.
+  using Dim = TileSwizzle::Dim;
+  int64_t expandedDim = 0;
+  for (const auto &group : swizzle.expandShape()) {
+    for (Dim dim : group) {
+      if (dim.kind() == Dim::Kind::Internal &&
+          dim.symbolicMultiplier() != Dim::SymbolicMultiplier::One) {
+        auto &permutation = swizzle.permutation();
+        auto scalable = llvm::find(permutation, expandedDim);
+        std::rotate(scalable, std::next(scalable), permutation.end());
+        return swizzle;
+      }
+      ++expandedDim;
     }
   }
   return swizzle;
