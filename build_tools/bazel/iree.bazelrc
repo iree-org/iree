@@ -158,6 +158,7 @@ build:generic_clang --copt=-Wno-unused-lambda-capture
 build:generic_clang --copt=-Wno-unused-private-field
 build:generic_clang --copt=-Wno-pointer-sign
 build:generic_clang --copt=-Wno-char-subscripts
+build:generic_clang --copt=-Wno-pass-failed
 
 # Explicitly enable some additional warnings.
 # Some of these aren't on by default, or under -Wall, or are subsets of warnings
