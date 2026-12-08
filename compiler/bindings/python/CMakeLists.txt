@@ -320,10 +320,11 @@ add_mlir_python_modules(IREECompilerBuildPythonModules
 add_dependencies(IREECompilerPythonModules IREECompilerBuildPythonModules)
 
 ################################################################################
-# Tools linked against the shared CAPI library
+# Tools
 ################################################################################
 
 if(IREE_BUILD_COMPILER_PYTHON_TOOLS)
+  # Linked against the shared CAPI library.
   function(add_iree_compiler_busybox_tool target)
     cmake_parse_arguments(ARG
       ""
@@ -346,6 +347,31 @@ if(IREE_BUILD_COMPILER_PYTHON_TOOLS)
     mlir_python_setup_extension_rpath(${target})
     add_dependencies(IREECompilerPythonModules ${target})
     install(TARGETS ${target}
+      DESTINATION "${_PYTHON_INSTALL_PREFIX}/iree/compiler/_mlir_libs"
+    )
+  endfunction()
+
+  # Built in tools/.
+  function(add_iree_compiler_bundled_tool target)
+    cmake_parse_arguments(ARG
+      ""
+      "TOOL_TARGET"
+      ""
+      ${ARGN})
+
+    set(_tool_path
+      "${_PYTHON_BUILD_PREFIX}/iree/compiler/_mlir_libs/${ARG_TOOL_TARGET}${CMAKE_EXECUTABLE_SUFFIX}")
+    add_custom_command(
+      OUTPUT "${_tool_path}"
+      DEPENDS ${ARG_TOOL_TARGET}
+      COMMAND ${CMAKE_COMMAND} -E create_symlink
+        "$<TARGET_FILE:${ARG_TOOL_TARGET}>" "${_tool_path}"
+    )
+    add_custom_target(${target}
+      DEPENDS "${_tool_path}"
+    )
+    add_dependencies(IREECompilerPythonModules ${target})
+    install(TARGETS ${ARG_TOOL_TARGET}
       DESTINATION "${_PYTHON_INSTALL_PREFIX}/iree/compiler/_mlir_libs"
     )
   endfunction()
@@ -379,38 +405,8 @@ if(IREE_BUILD_COMPILER_PYTHON_TOOLS)
         LldTool.c
     )
   endif()
-endif()
 
-################################################################################
-# Runtime tools
-################################################################################
-
-if(IREE_BUILD_COMPILER_PYTHON_TOOLS)
-  function(add_iree_compiler_runtime_tool target)
-    cmake_parse_arguments(ARG
-      ""
-      "TOOL_TARGET"
-      ""
-      ${ARGN})
-
-    set(_tool_path
-      "${_PYTHON_BUILD_PREFIX}/iree/compiler/_mlir_libs/${ARG_TOOL_TARGET}${CMAKE_EXECUTABLE_SUFFIX}")
-    add_custom_command(
-      OUTPUT "${_tool_path}"
-      DEPENDS ${ARG_TOOL_TARGET}
-      COMMAND ${CMAKE_COMMAND} -E create_symlink
-        "$<TARGET_FILE:${ARG_TOOL_TARGET}>" "${_tool_path}"
-    )
-    add_custom_target(${target}
-      DEPENDS "${_tool_path}"
-    )
-    add_dependencies(IREECompilerPythonModules ${target})
-    install(TARGETS ${ARG_TOOL_TARGET}
-      DESTINATION "${_PYTHON_INSTALL_PREFIX}/iree/compiler/_mlir_libs"
-    )
-  endfunction()
-
-  add_iree_compiler_runtime_tool(
+  add_iree_compiler_bundled_tool(
     IREECompilerEncodeParametersTool
     TOOL_TARGET iree-encode-parameters
   )
