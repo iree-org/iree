@@ -1,9 +1,7 @@
 # Experimental Hexagon compiler target
 
 The host compiler can assign a dispatch to the Hexagon DSP and materialize its
-HAL executable variant. Translation of a dispatch to DSP code currently emits
-an unsupported-lowering diagnostic. Target selection requires only the host
-compiler.
+HAL executable variant. Target selection requires only the host compiler.
 
 The default target is v79. Use `--iree-hexagon-v` and
 `--iree-hexagon-features` to configure the CPU and features recorded on the
@@ -25,14 +23,15 @@ With CMake, add `-DIREE_TARGET_BACKEND_HEXAGON=ON` to the host build
 configuration, build `iree-compile` and `FileCheck`, and run
 `ctest --test-dir build -R Hexagon/test/target_selection`.
 
-To inspect a selected dispatch with the Bazel-built compiler:
+From the IREE root, use a Hexagon-enabled `iree-compile` to inspect the selected
+dispatch.
 
 ```sh
-bazel-bin/tools/iree-compile --iree-hal-target-device=hexagon \
+iree-compile --iree-opt-const-eval=false --iree-hal-target-device=hexagon \
   --compile-to=executable-sources \
   experimental/compiler/plugins/target/Hexagon/test/target/target_selection.mlir
 ```
 
 The `hal.executable.variant` targets backend `hexagon` and executable format
-`embedded-elf-hexagon`. Omitting `--compile-to=executable-sources` exercises
-the translation diagnostic.
+`embedded-elf-hexagon`. Without `--compile-to=executable-sources`, the compiler
+tries to generate DSP code and reports `Hexagon executable lowering is not implemented`.
