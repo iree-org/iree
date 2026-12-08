@@ -1107,7 +1107,7 @@ void ConvertToLLVMPass::runOnOperation() {
         patterns, defaultOptions.vectorContractLowering);
     vector::populateVectorMaskMaterializationPatterns(
         patterns, /*force32BitVectorIndices=*/false);
-    vector::populateVectorMaskOpLoweringPatterns(patterns);
+    vector::populateVectorCreateMaskAndConstantMaskOpLoweringPatterns(patterns);
     vector::populateVectorShapeCastLoweringPatterns(patterns);
     vector::populateVectorFromElementsUnrollPatterns(patterns);
     vector::populateVectorToElementsUnrollPatterns(patterns);
