@@ -37,8 +37,8 @@ declare -a label_exclude_args=(
   "^noppc64le$"
 )
 
-# Known ppc64le failures, see "Status and known gaps" in
-# docs/website/docs/building-from-source/ppc64le.md. These tests hard-code
+# Known ppc64le failures, tracked in
+# https://github.com/iree-org/iree/issues/25395. These tests hard-code
 # --iree-llvmcpu-target-cpu=generic, for which the PowerPC backend's f16
 # conversions are wrong (POWER9 is the supported floor), or use group_matmul,
 # which has no PowerPC data-tiling layouts yet, or use the attention op, whose

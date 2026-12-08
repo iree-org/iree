@@ -179,28 +179,13 @@ directory) carry the `noppc64le` label, like `noriscv`, and are excluded there.
 * **POWER9 is the supported floor; `generic` and `pwr8` are not supported.**
   With those CPUs the PowerPC backend lowers `f16` through soft-float
   conversion calls and the results are currently wrong; `pwr9`/`pwr10` use the
-  native conversion instructions and pass the `f16` end-to-end tests. Tests
-  that hard-code `--iree-llvmcpu-target-cpu=generic` (the generated `f16`
-  matmul/convolution suites, the `fp16` check tests and
-  `tests/e2e/regression/dynamic_gather_attention.mlir`) therefore fail on
-  ppc64le in native and cross builds alike: the cross-build test flags only
-  supply `pwr9` to tests that do not set a CPU themselves. `test_ppc64le.sh`
-  excludes these tests until they carry a `noppc64le` label.
+  native conversion instructions.
   `bf16` is emulated by the compiler (promoted to `f32`) and works on every
   supported CPU; Power10 `bf16` MMA instructions are only used once the MMA
   microkernels land.
-* **`iree_linalg_ext.group_matmul` does not compile for ppc64le**
-  (`tests/e2e/linalg_ext_ops/grouped_matmul.mlir`). The CPU encoding resolver
-  has no PowerPC tile tables, so it materializes the identity layout, and
-  `MaterializeEncodingPatterns.cpp` explicitly rejects identity layouts for
-  `group_matmul` (`matmul` falls back to the unencoded op instead). This needs
-  the same fallback upstream or PowerPC tile tables.
-* **`iree_linalg_ext.attention` with dynamic shapes does not compile for
-  ppc64le yet** (`tests/e2e/linalg_ext_ops/dynamic_attention.mlir` with the
-  `llvm-cpu` backend; `tests/e2e/regression/dynamic_gather_attention.mlir`
-  also fails to compile). The vectorization of these ops on PowerPC needs a
-  follow-up change. All other `tests/e2e` CPU suites pass natively on POWER10
-  with `pwr9`/`pwr10`.
+* **A few operations do not compile for ppc64le yet**, and the in-tree tests
+  that cover them are excluded by `test_ppc64le.sh`. The current list is kept
+  in the [tracking issue](https://github.com/iree-org/iree/issues/25395).
 * **AIX (`powerpc64-ibm-aix`) is out of scope** of this configuration: it
   differs in object format (XCOFF, not ELF), default endianness and OS/runtime
   assumptions throughout the codebase.
