@@ -379,24 +379,41 @@ if(IREE_BUILD_COMPILER_PYTHON_TOOLS)
         LldTool.c
     )
   endif()
+endif()
 
-  if(TARGET iree-encode-parameters)
-    set(_encode_parameters_path
-      "${_PYTHON_BUILD_PREFIX}/iree/compiler/_mlir_libs/iree-encode-parameters${CMAKE_EXECUTABLE_SUFFIX}")
+################################################################################
+# Runtime tools
+################################################################################
+
+if(IREE_BUILD_COMPILER_PYTHON_TOOLS)
+  function(add_iree_compiler_runtime_tool target)
+    cmake_parse_arguments(ARG
+      ""
+      "TOOL_TARGET"
+      ""
+      ${ARGN})
+
+    set(_tool_path
+      "${_PYTHON_BUILD_PREFIX}/iree/compiler/_mlir_libs/${ARG_TOOL_TARGET}${CMAKE_EXECUTABLE_SUFFIX}")
     add_custom_command(
-      OUTPUT "${_encode_parameters_path}"
-      DEPENDS iree-encode-parameters
+      OUTPUT "${_tool_path}"
+      DEPENDS ${ARG_TOOL_TARGET}
       COMMAND ${CMAKE_COMMAND} -E create_symlink
-        "$<TARGET_FILE:iree-encode-parameters>" "${_encode_parameters_path}"
+        "$<TARGET_FILE:${ARG_TOOL_TARGET}>" "${_tool_path}"
     )
-    add_custom_target(IREECompilerEncodeParametersTool
-      DEPENDS "${_encode_parameters_path}"
+    add_custom_target(${target}
+      DEPENDS "${_tool_path}"
     )
-    add_dependencies(IREECompilerPythonModules IREECompilerEncodeParametersTool)
-    install(TARGETS iree-encode-parameters
+    add_dependencies(IREECompilerPythonModules ${target})
+    install(TARGETS ${ARG_TOOL_TARGET}
       DESTINATION "${_PYTHON_INSTALL_PREFIX}/iree/compiler/_mlir_libs"
     )
-  endif()
+  endfunction()
+
+  add_iree_compiler_runtime_tool(
+    IREECompilerEncodeParametersTool
+    TOOL_TARGET iree-encode-parameters
+  )
 endif()
 
 ################################################################################

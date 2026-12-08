@@ -44,6 +44,7 @@ _TOOL_MODULE_MAP = {
     # in the external 'core' module. This is used for some outside packaging
     # options.
     "iree-compile": "iree.tools.core",
+    "iree-encode-parameters": "iree.tools.core",
     "iree-lld": "iree.tools.core",
     "iree-link": "iree.tools.core",
     "iree-import-tflite": "iree.tools.tflite",
