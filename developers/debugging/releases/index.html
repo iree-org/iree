@@ -6193,14 +6193,11 @@ build takes only ~2 minutes and the
 <a href="https://github.com/iree-org/iree/blob/392449e986493bf710e3da637ebf807715da9ffe/.github/workflows/build_package.yml#L39"><code>py-runtime-pkg</code></a>
 build takes ~5, while the others can take several hours.</p>
 <p>From your development branch, you can manually run the
-<a href="https://github.com/iree-org/iree/actions/workflows/schedule_snapshot_release.yml">Schedule Snapshot Release</a>
+<a href="https://github.com/iree-org/iree/actions/workflows/schedule_candidate_release.yml">Schedule candidate release</a>
 action, which invokes the
-<a href="https://github.com/iree-org/iree/actions/workflows/build_package.yml">Build Release Packages</a>
-action, which finally invokes the
-<a href="https://github.com/iree-org/iree/actions/workflows/validate_and_publish_release.yml">Validate and Publish Release</a>
-action.  If you already have a draft release and know the release id, package
-version, and run ID from a previous Build Release Packages run, you can
-also manually run just the Validate and Publish Release action.</p>
+<a href="https://github.com/iree-org/iree/actions/workflows/candidate_release.yml">Candidate Release</a>
+action at the new tag. It builds, tests and publishes the release in one run,
+so you can re-run its failed jobs.</p>
 
 
 
