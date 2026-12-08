@@ -1017,6 +1017,216 @@ public:
   }
 };
 
+/// Lowers `tosa.apply_scale` on <4 x i32> with a NEON rounding shift of the
+/// 64-bit products:
+///
+///   result = trunc(srshl(value * multiplier + d, -shift))
+///
+/// * value * multiplier is the full 64-bit product (smull, smull2).
+/// * srshl by a negative amount is a rounding shift right: it adds the
+///   2^(shift-1) of TOSA's rounding and shifts in one instruction per two
+///   lanes. It rounds at full precision, so the sum cannot overflow.
+/// * d is TOSA's double rounding term: +2^30 for value >= 0 and -2^30 for
+///   value < 0 in lanes with shift > 31, and 0 otherwise.
+///
+/// This gives the same result as the generic lowering for every value and
+/// multiplier and every shift up to 62, but needs fewer instructions: the
+/// generic lowering computes the rounding term and the shift as separate
+/// 64-bit operations.
+static Value buildNeonApplyScaleChunk(OpBuilder &builder, Location loc,
+                                      Value value, Value multiplier,
+                                      Value shift, bool doubleRound) {
+  auto type = cast<VectorType>(value.getType());
+  auto halfType = VectorType::get({2}, builder.getI32Type());
+  auto wideType = VectorType::get({2}, builder.getI64Type());
+  auto splat = [&](int64_t constant) -> Value {
+    return arith::ConstantOp::create(
+        builder, loc,
+        SplatElementsAttr::get(type, builder.getI32IntegerAttr(constant)));
+  };
+  // srshl takes the shift amount from the low byte of each lane.
+  Value negShift =
+      arith::SubIOp::create(builder, loc, splat(0),
+                            arith::ExtUIOp::create(builder, loc, type, shift));
+  Value doubleRoundTerm;
+  if (doubleRound) {
+    // (value & 0x80000000) | 0x40000000 is +2^30 or -2^30 with the sign of the
+    // value; the mask clears it in lanes with shift <= 31.
+    Value isLongShift = arith::CmpIOp::create(
+        builder, loc, arith::CmpIPredicate::slt, negShift, splat(-31));
+    Value term = arith::OrIOp::create(
+        builder, loc,
+        arith::AndIOp::create(builder, loc, value,
+                              splat(std::numeric_limits<int32_t>::min())),
+        splat(1 << 30));
+    doubleRoundTerm = arith::AndIOp::create(
+        builder, loc, term,
+        arith::ExtSIOp::create(builder, loc, type, isLongShift));
+  }
+  Value halves[2];
+  for (int64_t half = 0; half < 2; ++half) {
+    auto extractHalf = [&](Value vector) -> Value {
+      return arith::ExtSIOp::create(
+          builder, loc, wideType,
+          vector::ExtractStridedSliceOp::create(builder, loc, vector,
+                                                /*offsets=*/{2 * half},
+                                                /*sizes=*/{2},
+                                                /*strides=*/{1}));
+    };
+    Value product = arith::MulIOp::create(builder, loc, extractHalf(value),
+                                          extractHalf(multiplier));
+    if (doubleRoundTerm) {
+      product = arith::AddIOp::create(builder, loc, product,
+                                      extractHalf(doubleRoundTerm));
+    }
+    Value shifted = LLVM::CallIntrinsicOp::create(
+                        builder, loc, wideType,
+                        builder.getStringAttr("llvm.aarch64.neon.srshl"),
+                        ValueRange{product, extractHalf(negShift)})
+                        .getResult(0);
+    halves[half] = arith::TruncIOp::create(builder, loc, halfType, shifted);
+  }
+  return vector::ShuffleOp::create(builder, loc, halves[0], halves[1],
+                                   ArrayRef<int64_t>{0, 1, 2, 3});
+}
+
+/// Lowers `tosa.apply_scale` on <4 x i32> in 32-bit lanes. This is only exact
+/// if every shift is in [31, 62] and no multiplier is INT32_MIN, which the
+/// caller checks on constant operands:
+///
+///   q      = sqrdmulh(value, multiplier)   // round(value * multiplier / 2^31)
+///   result = srshl(q, 31 - shift)          // rounding shift right
+///
+/// In lanes with shift > 31, srshl rounds `q` a second time, so the rounding
+/// of the multiply has to match TOSA's:
+///   * SINGLE_ROUND only rounds at the final shift: q = sqdmulh(value,
+///     multiplier) truncates instead.
+///   * DOUBLE_ROUND adds 2^30 to the product, negated for negative values:
+///     sqrdmulh adds 2^30, and q += value >> 31 corrects the negative lanes.
+///
+/// The doubling multiplies only saturate for INT32_MIN * INT32_MIN. A shift
+/// below 31 would need a left shift of the value, which can overflow.
+static Value buildNeonApplyScaleChunk32(OpBuilder &builder, Location loc,
+                                        Value value, Value multiplier,
+                                        Value shift, bool doubleRound) {
+  auto type = cast<VectorType>(value.getType());
+  auto splat = [&](int64_t constant) -> Value {
+    return arith::ConstantOp::create(
+        builder, loc,
+        SplatElementsAttr::get(type, builder.getI32IntegerAttr(constant)));
+  };
+  auto callIntrinsic = [&](StringRef name, Value lhs, Value rhs) -> Value {
+    return LLVM::CallIntrinsicOp::create(builder, loc, type,
+                                         builder.getStringAttr(name),
+                                         ValueRange{lhs, rhs})
+        .getResult(0);
+  };
+  Value d =
+      arith::SubIOp::create(builder, loc, splat(31),
+                            arith::ExtUIOp::create(builder, loc, type, shift));
+  Value isLongShift = arith::CmpIOp::create(
+      builder, loc, arith::CmpIPredicate::slt, d, splat(0));
+  Value q = callIntrinsic("llvm.aarch64.neon.sqrdmulh", value, multiplier);
+  if (doubleRound) {
+    Value sign = arith::ShRSIOp::create(builder, loc, value, splat(31));
+    Value mask = arith::ExtSIOp::create(builder, loc, type, isLongShift);
+    q = arith::AddIOp::create(builder, loc, q,
+                              arith::AndIOp::create(builder, loc, sign, mask));
+  } else {
+    Value truncated =
+        callIntrinsic("llvm.aarch64.neon.sqdmulh", value, multiplier);
+    q = arith::SelectOp::create(builder, loc, isLongShift, truncated, q);
+  }
+  return callIntrinsic("llvm.aarch64.neon.srshl", q, d);
+}
+
+/// Applies buildNeonApplyScaleChunk, or buildNeonApplyScaleChunk32 if
+/// `longConstantShift` is set, to every 4-lane chunk of fixed vectors whose
+/// innermost dimension is a multiple of 4.
+static Value buildNeonApplyScale(OpBuilder &builder, Location loc, Value value,
+                                 Value multiplier, Value shift,
+                                 bool doubleRound, bool longConstantShift) {
+  auto type = cast<VectorType>(value.getType());
+  if (type.getRank() == 1 && type.getDimSize(0) == 4) {
+    return longConstantShift
+               ? buildNeonApplyScaleChunk32(builder, loc, value, multiplier,
+                                            shift, doubleRound)
+               : buildNeonApplyScaleChunk(builder, loc, value, multiplier,
+                                          shift, doubleRound);
+  }
+  Value result =
+      arith::ConstantOp::create(builder, loc, builder.getZeroAttr(type));
+  if (type.getRank() > 1) {
+    for (int64_t i = 0, e = type.getDimSize(0); i < e; ++i) {
+      Value row = buildNeonApplyScale(
+          builder, loc, vector::ExtractOp::create(builder, loc, value, i),
+          vector::ExtractOp::create(builder, loc, multiplier, i),
+          vector::ExtractOp::create(builder, loc, shift, i), doubleRound,
+          longConstantShift);
+      result = vector::InsertOp::create(builder, loc, row, result, i);
+    }
+    return result;
+  }
+  for (int64_t offset = 0, e = type.getDimSize(0); offset < e; offset += 4) {
+    auto extractChunk = [&](Value vector) -> Value {
+      return vector::ExtractStridedSliceOp::create(
+          builder, loc, vector, /*offsets=*/{offset}, /*sizes=*/{4},
+          /*strides=*/{1});
+    };
+    Value chunk = buildNeonApplyScale(
+        builder, loc, extractChunk(value), extractChunk(multiplier),
+        extractChunk(shift), doubleRound, longConstantShift);
+    result = vector::InsertStridedSliceOp::create(
+        builder, loc, chunk, result, /*offsets=*/{offset}, /*strides=*/{1});
+  }
+  return result;
+}
+
+/// Lowers `tosa.apply_scale` on fixed i32 vectors with NEON rounding shifts
+/// (see buildNeonApplyScaleChunk and buildNeonApplyScaleChunk32).
+struct LowerApplyScaleToNeon final : OpRewritePattern<tosa::ApplyScaleOp> {
+  using Base::Base;
+
+  LogicalResult matchAndRewrite(tosa::ApplyScaleOp op,
+                                PatternRewriter &rewriter) const override {
+    tosa::RoundingMode roundingMode = op.getRoundingMode();
+    if (roundingMode != tosa::RoundingMode::DOUBLE_ROUND &&
+        roundingMode != tosa::RoundingMode::SINGLE_ROUND) {
+      return rewriter.notifyMatchFailure(op, "unsupported rounding mode");
+    }
+    auto type = dyn_cast<VectorType>(op.getType());
+    if (!type || type.isScalable() || type.getRank() == 0 ||
+        type.getShape().back() % 4 != 0 ||
+        !type.getElementType().isInteger(32)) {
+      return rewriter.notifyMatchFailure(
+          op, "expected a fixed i32 vector with a multiple of 4 lanes");
+    }
+    if (op.getValue().getType() != type ||
+        op.getMultiplier().getType() != type ||
+        op.getShift().getType() != type.clone(rewriter.getI8Type())) {
+      return rewriter.notifyMatchFailure(op, "unsupported operand types");
+    }
+    // The 32-bit form needs every shift in [31, 62] and no INT32_MIN
+    // multiplier, which is only known for constant operands.
+    DenseIntElementsAttr multiplierAttr, shiftAttr;
+    bool longConstantShift =
+        matchPattern(op.getMultiplier(), m_Constant(&multiplierAttr)) &&
+        matchPattern(op.getShift(), m_Constant(&shiftAttr)) &&
+        llvm::all_of(shiftAttr.getValues<APInt>(),
+                     [](const APInt &s) {
+                       return s.getZExtValue() >= 31 && s.getZExtValue() <= 62;
+                     }) &&
+        llvm::none_of(multiplierAttr.getValues<APInt>(),
+                      [](const APInt &m) { return m.isMinSignedValue(); });
+    rewriter.replaceOp(op, buildNeonApplyScale(
+                               rewriter, op.getLoc(), op.getValue(),
+                               op.getMultiplier(), op.getShift(),
+                               roundingMode == tosa::RoundingMode::DOUBLE_ROUND,
+                               longConstantShift));
+    return success();
+  }
+};
+
 class ConvertToLLVMPass
     : public impl::ConvertToLLVMPassBase<ConvertToLLVMPass> {
 public:
@@ -1116,6 +1326,12 @@ void ConvertToLLVMPass::runOnOperation() {
     vector::populateVectorTransposeLoweringPatterns(
         patterns, defaultOptions.vectorTransposeLowering);
     populateConvertArmNeon2dToIntrPatterns(patterns);
+    // On AArch64, lower `tosa.apply_scale` on fixed i32 vectors with NEON
+    // rounding shifts. Scalars, scalable vectors and other lane counts keep the
+    // generic lowering below.
+    if (targetConfig && isAArch64(targetConfig)) {
+      patterns.add<LowerApplyScaleToNeon>(patterns.getContext());
+    }
     if (failed(applyPatternsGreedily(getOperation(), std::move(patterns)))) {
       return signalPassFailure();
     }
@@ -1150,7 +1366,7 @@ void ConvertToLLVMPass::runOnOperation() {
   //   is used to guarantee higher-order bits are not truncated during the
   //   multiply or add.
   //
-  // TODO(bjacob): Use a lowering that uses specific ARM/X86 intrinsics.
+  // TODO(bjacob): Use a lowering that uses specific X86 intrinsics.
   bool use32BitImpl = false;
   if (targetConfig && isRISCV(targetConfig)) {
     // Use the 32-bit lowering for RISC-V if 'zve32*' is specified and there is
