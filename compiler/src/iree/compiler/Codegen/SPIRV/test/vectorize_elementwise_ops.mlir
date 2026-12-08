@@ -136,3 +136,25 @@ func.func @transpose_nd(%input: tensor<2x4x2x1x1xf32>) -> tensor<2x2x1x1x4xf32> 
 // CHECK-COUNT-16:   vector.transfer_read %[[INPUT]]{{.+}} : tensor<2x4x2x1x1xf32>, vector<1xf32>
 //  CHECK-COUNT-4:   vector.from_elements {{.+}} : vector<4xf32>
 //  CHECK-COUNT-4:   vector.transfer_write {{.+}} : vector<4xf32>, tensor<2x2x1x1x4xf32>
+
+// -----
+
+func.func @apply_scale(%value: tensor<2x8xi32>, %multiplier: tensor<2x8xi32>, %shift: tensor<2x8xi8>) -> tensor<2x8xi32> {
+  %init = tensor.empty() : tensor<2x8xi32>
+  %0 = linalg.generic {
+    indexing_maps = [affine_map<(i, j) -> (i, j)>,
+                     affine_map<(i, j) -> (i, j)>,
+                     affine_map<(i, j) -> (i, j)>,
+                     affine_map<(i, j) -> (i, j)>],
+    iterator_types = ["parallel", "parallel"]
+  } ins(%value, %multiplier, %shift : tensor<2x8xi32>, tensor<2x8xi32>, tensor<2x8xi8>)
+    outs(%init : tensor<2x8xi32>) {
+        ^bb0(%v : i32, %m : i32, %s : i8, %out : i32):
+        %r = tosa.apply_scale %v, %m, %s rounding_mode<DOUBLE_ROUND> : (i32, i32, i8) -> i32
+        linalg.yield %r : i32
+  } -> tensor<2x8xi32>
+  return %0 : tensor<2x8xi32>
+}
+
+//   CHECK-LABEL: func.func @apply_scale
+// CHECK-COUNT-4:   tosa.apply_scale %{{.+}}, %{{.+}}, %{{.+}} rounding_mode<DOUBLE_ROUND> : (vector<4xi32>, vector<4xi32>, vector<4xi8>) -> vector<4xi32>

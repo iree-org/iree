@@ -75,10 +75,9 @@ void buildTOSAInputConversionPassPipeline(OpPassManager &passManager) {
       iree_compiler::createConverti48Toi64Pass());
 
   // Sometimes we generate more TOSA operations during the lowering to linalg.
-  TosaToArithPassOptions tosaToArithPassOptions;
-  tosaToArithPassOptions.includeApplyRescale = true;
-  passManager.addNestedPass<func::FuncOp>(
-      createTosaToArithPass(tosaToArithPassOptions));
+  // tosa.apply_scale is left for the backends, which pick a 32-bit or 64-bit
+  // lowering for their target.
+  passManager.addNestedPass<func::FuncOp>(createTosaToArithPass());
   passManager.addNestedPass<func::FuncOp>(createTosaToTensorPass());
 
   passManager.addNestedPass<func::FuncOp>(

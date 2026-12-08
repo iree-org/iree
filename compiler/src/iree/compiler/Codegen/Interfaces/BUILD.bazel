@@ -87,6 +87,7 @@ iree_compiler_cc_library(
         "@llvm-project//mlir:TensorDialect",
         "@llvm-project//mlir:TensorTransformOps",
         "@llvm-project//mlir:TensorTransforms",
+        "@llvm-project//mlir:TosaDialect",
         "@llvm-project//mlir:TransformLoopExtension",
         "@llvm-project//mlir:VectorDialect",
         "@llvm-project//mlir:VectorTransformOps",

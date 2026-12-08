@@ -45,6 +45,7 @@ iree_cc_library(
     MLIRTensorDialect
     MLIRTensorTransformOps
     MLIRTensorTransforms
+    MLIRTosaDialect
     MLIRTransformLoopExtension
     MLIRVectorDialect
     MLIRVectorTransformOps

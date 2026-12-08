@@ -28,6 +28,7 @@
 #include "mlir/Conversion/MathToLLVM/MathToLLVM.h"
 #include "mlir/Conversion/MathToROCDL/MathToROCDL.h"
 #include "mlir/Conversion/MemRefToLLVM/MemRefToLLVM.h"
+#include "mlir/Conversion/TosaToArith/TosaToArith.h"
 #include "mlir/Conversion/UBToLLVM/UBToLLVM.h"
 #include "mlir/Conversion/VectorToLLVM/ConvertVectorToLLVM.h"
 #include "mlir/Dialect/AMDGPU/IR/AMDGPUDialect.h"
@@ -319,6 +320,10 @@ struct ConvertToROCDLPass final
           /*allowPackedF16Rtz=*/false, supportsScaledExtTrunc,
           /*target=*/*maybeTargetInfo);
       arith::populateCeilFloorDivExpandOpsPatterns(patterns);
+      // tosa.apply_scale reaches codegen from the TOSA input pipeline.
+      // GPUs have native 64-bit integers, so use the default 64-bit
+      // lowering.
+      tosa::populateTosaRescaleToArithConversionPatterns(&patterns);
       populateSwapSetPrioWithMFMAPatterns(patterns);
       populateLowerGlobalSubgroupBarrierPatterns(patterns, *maybeTargetInfo);
       populateConvertSharedMemoryAllocOps(patterns);

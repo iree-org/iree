@@ -191,6 +191,8 @@ iree_cc_library(
     MLIRSupport
     MLIRTensorDialect
     MLIRTensorTransforms
+    MLIRTosaDialect
+    MLIRTosaToArith
     MLIRTransformDialect
     MLIRTransformUtils
     MLIRTransforms

@@ -345,3 +345,37 @@ builtin.module {
 
 // CHECK-LABEL: llvm.func @global_subgroup_barrier
 //       CHECK:   llvm.inline_asm has_side_effects convergent asm_dialect = att ";;;WARNING: BREAKS DEBUG WATCHES{{.*}}s_barrier"
+
+// -----
+
+// tosa.apply_scale reaches codegen from the TOSA input pipeline. It is lowered
+// with 64-bit arithmetic.
+#pipeline_layout = #hal.pipeline.layout<bindings = [
+  #hal.pipeline.binding<storage_buffer>,
+  #hal.pipeline.binding<storage_buffer>,
+  #hal.pipeline.binding<storage_buffer>
+]>
+builtin.module {
+  func.func @apply_scale() {
+    %0 = hal.interface.binding.subspan layout(#pipeline_layout) binding(0) : memref<16xi32>
+    %1 = hal.interface.binding.subspan layout(#pipeline_layout) binding(1) : memref<16xi32>
+    %2 = hal.interface.binding.subspan layout(#pipeline_layout) binding(2) : memref<16xi8>
+    %3 = gpu.thread_id x
+    %4 = memref.load %0[%3] : memref<16xi32>
+    %5 = memref.load %1[%3] : memref<16xi32>
+    %6 = memref.load %2[%3] : memref<16xi8>
+    %7 = tosa.apply_scale %4, %5, %6 rounding_mode<DOUBLE_ROUND> : (i32, i32, i8) -> i32
+    memref.store %7, %0[%3] : memref<16xi32>
+    return
+  }
+}
+
+// CHECK-LABEL: llvm.func @apply_scale
+//   CHECK-NOT:   tosa.apply_scale
+//       CHECK:   %[[VALUE:.+]] = llvm.load %{{.+}} : !llvm.ptr -> i32
+//       CHECK:   %[[MULTIPLIER:.+]] = llvm.load %{{.+}} : !llvm.ptr -> i32
+//       CHECK:   %[[VALUE64:.+]] = llvm.sext %[[VALUE]] : i32 to i64
+//       CHECK:   %[[MULTIPLIER64:.+]] = llvm.sext %[[MULTIPLIER]] : i32 to i64
+//       CHECK:   llvm.mul %[[VALUE64]], %[[MULTIPLIER64]] : i64
+//       CHECK:   %[[SHIFTED:.+]] = llvm.ashr %{{.+}}, %{{.+}} : i64
+//       CHECK:   llvm.trunc %[[SHIFTED]] : i64 to i32

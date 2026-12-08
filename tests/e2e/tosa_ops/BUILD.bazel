@@ -99,58 +99,9 @@ iree_check_single_backend_test_suite(
     target_backend = "metal-spirv",
 )
 
-ROCM_AND_CUDA_SRCS = enforce_glob(
-    # keep sorted
-    [
-        "abs.mlir",
-        "add.mlir",
-        "arithmetic_right_shift.mlir",
-        "bitwise_and.mlir",
-        "bitwise_or.mlir",
-        "bitwise_xor.mlir",
-        "ceil.mlir",
-        "clamp.mlir",
-        "clz.mlir",
-        "const.mlir",
-        "equal.mlir",
-        "exp.mlir",
-        "floor.mlir",
-        "gather.mlir",
-        "greater.mlir",
-        "greater_equal.mlir",
-        "if.mlir",
-        "log.mlir",
-        "logical_left_shift.mlir",
-        "logical_right_shift.mlir",
-        "logical_right_shift_16.mlir",
-        "matmul.mlir",
-        "max_pool.mlir",
-        "maximum.mlir",
-        "minimum.mlir",
-        "mul.mlir",
-        "negate.mlir",
-        "pad.mlir",
-        "reciprocal.mlir",
-        "reduce.mlir",
-        "reshape.mlir",
-        "rsqrt.mlir",
-        "select.mlir",
-        "sigmoid.mlir",
-        "sub.mlir",
-        "table.mlir",
-        "tanh.mlir",
-        "transpose.mlir",
-        "while.mlir",
-    ],
-    include = ["*.mlir"],
-    exclude = [
-        "mul_shift.mlir",  # error: cannot be converted to LLVM IR: missing `LLVMTranslationDialectInterface` registration for dialect for op: tosa.apply_scale
-    ],
-)
-
 iree_check_single_backend_test_suite(
     name = "check_cuda_graph",
-    srcs = ROCM_AND_CUDA_SRCS,
+    srcs = ALL_SRCS,
     compiler_flags = [
         # TODO(#13984): memset emulation required for graphs.
         "--iree-stream-emulate-memset",
@@ -170,7 +121,7 @@ iree_check_single_backend_test_suite(
 
 iree_check_single_backend_test_suite(
     name = "check_cuda_stream",
-    srcs = ROCM_AND_CUDA_SRCS,
+    srcs = ALL_SRCS,
     driver = "cuda",
     runner_args = ["--cuda_use_streams=true"],
     tags = [
@@ -186,7 +137,7 @@ iree_check_single_backend_test_suite(
 
 iree_check_single_backend_test_suite(
     name = "check_rocm_hip_stream",
-    srcs = ROCM_AND_CUDA_SRCS,
+    srcs = ALL_SRCS,
     driver = "hip",
     runner_args = [
         "--hip_use_streams=true",

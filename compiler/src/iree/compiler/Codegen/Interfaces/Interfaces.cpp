@@ -41,12 +41,14 @@
 #include "mlir/Dialect/Tensor/IR/ValueBoundsOpInterfaceImpl.h"
 #include "mlir/Dialect/Tensor/TransformOps/TensorTransformOps.h"
 #include "mlir/Dialect/Tensor/Transforms/SubsetOpInterfaceImpl.h"
+#include "mlir/Dialect/Tosa/IR/TosaOps.h"
 #include "mlir/Dialect/Transform/LoopExtension/LoopExtension.h"
 #include "mlir/Dialect/Vector/IR/ValueBoundsOpInterfaceImpl.h"
 #include "mlir/Dialect/Vector/TransformOps/VectorTransformOps.h"
 #include "mlir/Dialect/Vector/Transforms/IndexedAccessOpInterfaceImpl.h"
 #include "mlir/Dialect/Vector/Transforms/SubsetOpInterfaceImpl.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
+#include "mlir/Interfaces/VectorInterfaces.h"
 
 namespace mlir::iree_compiler {
 
@@ -77,6 +79,31 @@ struct LinalgGenericHoistableRegionModel final
   }
 };
 
+/// Lets vector unrolling split tosa.apply_scale like any other elementwise
+/// op. Upstream MLIR no longer declares this on the op
+/// (llvm/llvm-project#238010), and the SPIR-V backend needs it to bring the
+/// op down to native vector sizes before lowering it. The interface's
+/// default implementation (the result vector shape) is the right one.
+struct ApplyScaleVectorUnrollModel
+    : VectorUnrollOpInterface::ExternalModel<ApplyScaleVectorUnrollModel,
+                                             tosa::ApplyScaleOp> {
+  /// Same as the interface's default. That default calls
+  /// `getIterationShapeToUnroll` on the op class, which an op that gets the
+  /// interface from an external model does not have, so go through the
+  /// interface instead.
+  SmallVector<int64_t> getUnrollOrder(Operation *op, bool reverseOrder) const {
+    int64_t numLoops = cast<VectorUnrollOpInterface>(op)
+                           .getIterationShapeToUnroll()
+                           .value()
+                           .size();
+    auto order = llvm::seq<int64_t>(0, numLoops);
+    if (reverseOrder) {
+      return llvm::to_vector(llvm::reverse(order));
+    }
+    return llvm::to_vector(order);
+  }
+};
+
 } // namespace
 
 void registerCodegenInterfaces(DialectRegistry &registry) {
@@ -91,6 +118,9 @@ void registerCodegenInterfaces(DialectRegistry &registry) {
   registry.addExtensions<IREE::LinalgExt::LinalgExtTransformOpsExtension>();
   registry.addExtension(+[](MLIRContext *ctx, linalg::LinalgDialect *dialect) {
     linalg::GenericOp::attachInterface<LinalgGenericHoistableRegionModel>(*ctx);
+  });
+  registry.addExtension(+[](MLIRContext *ctx, tosa::TosaDialect *dialect) {
+    tosa::ApplyScaleOp::attachInterface<ApplyScaleVectorUnrollModel>(*ctx);
   });
   registerPartitionableLoopsInterfaceModels(registry);
   registerVectorizableOpInterfaceExternalModels(registry);
