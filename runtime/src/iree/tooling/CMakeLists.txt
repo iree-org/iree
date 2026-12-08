@@ -217,6 +217,7 @@ iree_cc_library(
     "numpy_io.c"
   DEPS
     iree::base
+    iree::base::internal
     iree::hal
     iree::io::stream
   PUBLIC
