@@ -644,6 +644,43 @@ TEST_F(NFCNormalizerTest, StateReuse) {
 }
 
 //===----------------------------------------------------------------------===//
+// Malformed UTF-8
+//===----------------------------------------------------------------------===//
+
+TEST_F(NFCNormalizerTest, MalformedSequenceKeepsFollowingBytes) {
+  // E2 starts a 3-byte sequence, but "A" and "B" are not continuation bytes.
+  // E2 becomes U+FFFD (EF BF BD) and "AB" is kept.
+  TestWithAllChunkSizes(normalizer(),
+                        "\xE2"
+                        "ABc",
+                        "\xEF\xBF\xBD"
+                        "ABc",
+                        /*expect_pending_after_process=*/true);
+}
+
+TEST_F(NFCNormalizerTest, MalformedSequenceAtEndOfInput) {
+  // E2 starts a 3-byte sequence, but only "A" follows it.
+  TestWithAllChunkSizes(normalizer(),
+                        "x\xE2"
+                        "A",
+                        "x\xEF\xBF\xBD"
+                        "A",
+                        /*expect_pending_after_process=*/true);
+
+  ScopedNormalizerState state(normalizer());
+  char output_buffer[64];
+  iree_host_size_t consumed = 0;
+  iree_host_size_t written = 0;
+  IREE_ASSERT_OK(iree_tokenizer_normalizer_state_process(
+      state.get(),
+      IREE_SV("x\xE2"
+              "A"),
+      iree_make_mutable_string_view(output_buffer, sizeof(output_buffer)),
+      IREE_TOKENIZER_NORMALIZER_FLAG_NONE, &consumed, &written));
+  EXPECT_EQ(consumed, 3u);
+}
+
+//===----------------------------------------------------------------------===//
 // Sequence Overflow
 //===----------------------------------------------------------------------===//
 
