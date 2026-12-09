@@ -9,8 +9,8 @@
 #include "iree/schemas/parameter_archive.h"
 
 // Returns true if |range| lies within the first |limit| bytes.
-static bool iree_io_irpa_v0_range_fits(iree_io_parameter_archive_range_t range,
-                                       iree_io_physical_size_t limit) {
+static bool iree_io_irpa_v0_range_in_bounds(
+    iree_io_parameter_archive_range_t range, iree_io_physical_size_t limit) {
   return range.offset <= limit && range.length <= limit - range.offset;
 }
 
@@ -18,8 +18,8 @@ static iree_status_t iree_io_verify_irpa_v0_file_range(
     iree_const_byte_span_t file_contents, iree_io_physical_offset_t base_offset,
     iree_io_parameter_archive_range_t range) {
   if (range.length == 0) return iree_ok_status();
-  if (!iree_io_irpa_v0_range_fits(range,
-                                  file_contents.data_length - base_offset)) {
+  if (!iree_io_irpa_v0_range_in_bounds(
+          range, file_contents.data_length - base_offset)) {
     return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
                             "file segment out of range (%" PRIu64 " + %" PRIu64
                             " for %" PRIu64 ", file_size=%" PRIhsz ")",
@@ -36,7 +36,8 @@ static iree_status_t iree_io_resolve_irpa_v0_string(
     iree_string_view_t* out_view) {
   *out_view = iree_string_view_empty();
   if (range.length == 0) return iree_ok_status();
-  if (!iree_io_irpa_v0_range_fits(range, header->metadata_segment.length)) {
+  if (!iree_io_irpa_v0_range_in_bounds(range,
+                                       header->metadata_segment.length)) {
     return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
                             "metadata segment reference out of range (%" PRIu64
                             " for %" PRIu64 ", segment_size=%" PRIu64 ")",
@@ -57,7 +58,8 @@ static iree_status_t iree_io_resolve_irpa_v0_metadata(
     iree_const_byte_span_t* out_span) {
   *out_span = iree_const_byte_span_empty();
   if (range.length == 0) return iree_ok_status();
-  if (!iree_io_irpa_v0_range_fits(range, header->metadata_segment.length)) {
+  if (!iree_io_irpa_v0_range_in_bounds(range,
+                                       header->metadata_segment.length)) {
     return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
                             "metadata segment reference out of range (%" PRIu64
                             " for %" PRIu64 ", segment_size=%" PRIu64 ")",
@@ -78,7 +80,7 @@ static iree_status_t iree_io_resolve_irpa_v0_storage(
     iree_io_physical_offset_t* out_offset) {
   *out_offset = 0;
   if (range.length == 0) return iree_ok_status();
-  if (!iree_io_irpa_v0_range_fits(range, header->storage_segment.length)) {
+  if (!iree_io_irpa_v0_range_in_bounds(range, header->storage_segment.length)) {
     return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
                             "storage segment reference out of range (%" PRIu64
                             " for %" PRIu64 ", segment_size=%" PRIu64 ")",
@@ -265,8 +267,9 @@ static iree_status_t iree_io_parse_irpa_v0_index_from_memory(
   return iree_ok_status();
 }
 
-// Parses the archive whose header is at |base_offset| and returns the offset of
-// the linked header relative to it, or 0 if there is none.
+// Parses the archive whose header is at |base_offset| and returns in
+// |out_next_header_offset| the offset of the linked header relative to it, or 0
+// if there is none.
 static iree_status_t iree_io_parse_irpa_archive_from_memory(
     iree_io_file_handle_t* file_handle, iree_const_byte_span_t file_contents,
     iree_io_physical_offset_t base_offset, iree_io_parameter_index_t* index,

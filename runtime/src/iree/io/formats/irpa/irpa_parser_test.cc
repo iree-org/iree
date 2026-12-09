@@ -310,7 +310,8 @@ TEST(IrpaFormatTest, LinkedHeaderOffsetWrapsAround) {
 }
 
 TEST(IrpaFormatTest, LongLinkedHeaderChain) {
-  // Enough headers to overflow the stack if each one took a stack frame.
+  // 128Ki headers need more than 8 MiB of stack at more than 64 bytes per
+  // header. Each header links to the next and the last one past the file end.
   const iree_host_size_t header_count = 128 * 1024;
   iree_io_parameter_archive_header_v0_t header;
   memset(&header, 0, sizeof(header));
@@ -319,11 +320,11 @@ TEST(IrpaFormatTest, LongLinkedHeaderChain) {
   header.prefix.next_header_offset = ArchiveHeaderStride();
   std::vector<uint8_t> file_contents(header_count * ArchiveHeaderStride());
   for (iree_host_size_t i = 0; i < header_count; ++i) {
-    if (i == header_count - 1) header.prefix.next_header_offset = 0;
     memcpy(file_contents.data() + i * ArchiveHeaderStride(), &header,
            sizeof(header));
   }
-  IREE_EXPECT_OK(ParseFileContents(std::move(file_contents)));
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_OUT_OF_RANGE,
+                        ParseFileContents(std::move(file_contents)));
 }
 
 TEST(IrpaFormatTest, DataEntryWithMetadata) {
