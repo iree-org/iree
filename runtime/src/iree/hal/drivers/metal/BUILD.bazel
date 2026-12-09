@@ -6,6 +6,7 @@
 
 # HAL implementation using Metal.
 
+load("//build_tools/bazel:build_defs.oss.bzl", "iree_runtime_cc_test")
 
 package(
     default_visibility = ["//visibility:public"],
@@ -70,5 +71,21 @@ objc_library(
         "//runtime/src/iree/hal/utils:resource_set",
         "//runtime/src/iree/schemas:executable_debug_info_c_fbs",
         "//runtime/src/iree/schemas:metal_executable_def_c_fbs",
+    ],
+)
+
+iree_runtime_cc_test(
+    name = "metal_device_test",
+    srcs = ["metal_device_test.cc"],
+    tags = ["driver=metal"],
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = [
+        ":metal",
+        "//runtime/src/iree/async/util:proactor_pool",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/base/threading",
+        "//runtime/src/iree/hal",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
     ],
 )

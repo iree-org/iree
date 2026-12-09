@@ -29,6 +29,7 @@ string_list_flag(
         "hip",
         "local-sync",
         "local-task",
+        "metal",
         "null",
         "vulkan",
     ],
@@ -89,10 +90,16 @@ config_setting(
     },
 )
 
-# Metal is available on macOS independently of the enabled_drivers build flag.
+# Like CMake, Metal is only supported on Apple silicon macOS.
 config_setting(
-    name = "metal_enabled_macos",
-    constraint_values = ["@platforms//os:macos"],
+    name = "metal_enabled",
+    constraint_values = [
+        "@platforms//cpu:arm64",
+        "@platforms//os:macos",
+    ],
+    flag_values = {
+        ":enabled_drivers": "metal",
+    },
 )
 
 iree_runtime_cc_library(
@@ -122,7 +129,7 @@ iree_runtime_cc_library(
                "//conditions:default": [],
            }) +
            select({
-               ":metal_enabled_macos": ["//runtime/src/iree/hal/drivers/metal/registration"],
+               ":metal_enabled": ["//runtime/src/iree/hal/drivers/metal/registration"],
                "//conditions:default": [],
            }) +
            select({
