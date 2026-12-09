@@ -10,14 +10,14 @@ hal.executable private @repro {
                       %acc: memref<1x16x16xf32>, %max: memref<1x16xf32>, %sum: memref<1x16xf32>)
           attributes {translation_info = #iree_codegen.translation_info<pipeline = #iree_gpu.spirv_pipeline<BaseDistribute> workgroup_size = [32, 1, 1]>} {
         %scale = arith.constant 0.25 : f32
-        iree_linalg_ext.online_attention {indexing_maps = [
+        iree_linalg_ext.online_attention <indexing_maps = [
           affine_map<(h,m,d,k,n)->(h,m,d)>,
           affine_map<(h,m,d,k,n)->(h,k,d)>,
           affine_map<(h,m,d,k,n)->(h,k,n)>,
           affine_map<(h,m,d,k,n)->()>,
           affine_map<(h,m,d,k,n)->(h,m,n)>,
           affine_map<(h,m,d,k,n)->(h,m)>,
-          affine_map<(h,m,d,k,n)->(h,m)>],
+          affine_map<(h,m,d,k,n)->(h,m)>]> {
           lowering_config = #iree_codegen.lowering_config<tile_sizes = [[1, 1, 0, 0, 16], [1, 1, 0, 0, 1], [0, 0, 16, 16, 0]]>}
           ins(%q, %k, %v, %scale : memref<1x16x16xf32>, memref<1x16x16xf32>, memref<1x16x16xf32>, f32)
           outs(%acc, %max, %sum : memref<1x16x16xf32>, memref<1x16xf32>, memref<1x16xf32>) {
