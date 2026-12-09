@@ -356,6 +356,37 @@ TEST_F(SequenceNormalizerTest, FlatteningSingleChildReturnsChildDirectly) {
                         /*expect_pending_after_process=*/false);
 }
 
+iree_status_t FailingAllocatorCtl(void*, iree_allocator_command_t, const void*,
+                                  void**) {
+  return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                          "test allocator fails every request");
+}
+
+TEST_F(SequenceNormalizerTest, FlatteningAllocationFailureKeepsChildren) {
+  std::vector<ScopedNormalizer> inner_children;
+  inner_children.push_back(CreatePassthrough());
+  inner_children.push_back(CreatePassthrough());
+  auto inner_seq = CreateSequence(std::move(inner_children));
+  ASSERT_NE(inner_seq.get(), nullptr);
+  auto passthrough = CreatePassthrough();
+  ASSERT_NE(passthrough.get(), nullptr);
+
+  // On failure the caller keeps both children and the nested sequence keeps
+  // its own children.
+  std::vector<iree_tokenizer_normalizer_t*> raw_children = {inner_seq.get(),
+                                                            passthrough.get()};
+  iree_allocator_t failing_allocator = {/*self=*/nullptr,
+                                        /*ctl=*/FailingAllocatorCtl};
+  iree_tokenizer_normalizer_t* raw_normalizer = nullptr;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED,
+                        iree_tokenizer_normalizer_sequence_allocate(
+                            raw_children.data(), raw_children.size(),
+                            failing_allocator, &raw_normalizer));
+  EXPECT_EQ(raw_normalizer, nullptr);
+  TestWithAllChunkSizes(inner_seq.get(), "hello world", "hello world",
+                        /*expect_pending_after_process=*/false);
+}
+
 //===----------------------------------------------------------------------===//
 // Buffering Normalizer Tests
 //===----------------------------------------------------------------------===//
