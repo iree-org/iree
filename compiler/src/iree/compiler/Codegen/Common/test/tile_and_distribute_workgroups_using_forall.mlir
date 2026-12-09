@@ -1525,3 +1525,30 @@ func.func @matmul_add_empty_tiles(%lhs: tensor<8x8xf32>, %rhs: tensor<8x8xf32>, 
 // CHECK-SAME: outs(%[[EMPTY]] : tensor<4x4xf32>)
 // CHECK: linalg.matmul
 // CHECK-SAME: outs(%[[ZEROS]] : tensor<4x4xf32>)
+
+// -----
+
+// The `tensor.dim` users of the fills must not make the tiled loop yield a
+// replacement for them, as that replacement would end up used as the loop's
+// own init.
+
+func.func @matmul_fill_with_dim_users(%a: tensor<?x?xf32>, %n: index, %m: index) -> tensor<?x?xf32> {
+  %one = arith.constant 1.0 : f32
+  %zero = arith.constant 0.0 : f32
+  %e = tensor.empty(%n, %m) : tensor<?x?xf32>
+  %v = linalg.fill ins(%one : f32) outs(%e : tensor<?x?xf32>) -> tensor<?x?xf32>
+  %f = linalg.fill ins(%zero : f32) outs(%v : tensor<?x?xf32>) -> tensor<?x?xf32>
+  %w = linalg.matmul {lowering_config = #iree_codegen.lowering_config<tile_sizes = [[64, 0, 0]]>}
+      ins(%v, %a : tensor<?x?xf32>, tensor<?x?xf32>) outs(%f : tensor<?x?xf32>) -> tensor<?x?xf32>
+  return %w : tensor<?x?xf32>
+}
+// CHECK-LABEL: func.func @matmul_fill_with_dim_users(
+//       CHECK:   %[[INIT:.+]] = tensor.empty
+//       CHECK:   %[[RESULT:.+]] = scf.forall
+//  CHECK-SAME:       shared_outs(%[[OUT:.+]] = %[[INIT]]) -> (tensor<?x?xf32>)
+//       CHECK:     %[[LHS:.+]] = linalg.fill
+//       CHECK:     %[[OUT_SLICE:.+]] = tensor.extract_slice %[[OUT]]
+//       CHECK:     %[[ONES:.+]] = linalg.fill {{.*}} outs(%[[OUT_SLICE]]
+//       CHECK:     %[[ZEROS:.+]] = linalg.fill {{.*}} outs(%[[ONES]]
+//       CHECK:     linalg.matmul {{.*}} ins(%[[LHS]], {{.*}} outs(%[[ZEROS]]
+//       CHECK:   return %[[RESULT]]

@@ -255,6 +255,11 @@ void TileAndDistributeToWorkgroupsUsingForallOpPass::runOnOperation() {
           if (isUsedAsInit(op, user)) {
             return false;
           }
+          // `tensor.dim` users are never replaced with the yielded value (see
+          // the replacement below), so they do not require one.
+          if (isa<tensor::DimOp>(user)) {
+            return false;
+          }
           return dominanceInfo.properlyDominates(tilableOp, user) ||
                  !tiledAndFusedOps.contains(user);
         })) {
