@@ -6510,10 +6510,10 @@ above on IREE's local-task CPU device:</p>
 <span class="normal"> 9</span>
 <span class="normal">10</span>
 <span class="normal">11</span>
-<span class="normal">12</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="c1">// RUN: (iree-compile --iree-hal-target-device=local --iree-hal-local-target-device-backends=vmvx %s | \</span>
-<span class="c1">// RUN:  iree-run-module --device=local-task --module=- --function=abs --input="2xf32=-2 3") | FileCheck %s</span>
-<span class="c1">// RUN: (iree-compile --iree-hal-target-device=local --iree-hal-local-target-device-backends=llvm-cpu %s | \</span>
-<span class="c1">// RUN:  iree-run-module --device=local-task --module=- --function=abs --input="2xf32=-2 3") | FileCheck %s</span>
+<span class="normal">12</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="c1">// RUN: iree-compile --iree-hal-target-device=local --iree-hal-local-target-device-backends=vmvx %s | \</span>
+<span class="c1">// RUN: iree-run-module --device=local-task --module=- --function=abs --input="2xf32=-2 3" | FileCheck %s</span>
+<span class="c1">// RUN: iree-compile --iree-hal-target-device=local --iree-hal-local-target-device-backends=llvm-cpu %s | \</span>
+<span class="c1">// RUN: iree-run-module --device=local-task --module=- --function=abs --input="2xf32=-2 3" | FileCheck %s</span>
 
 <span class="c1">// CHECK-LABEL: EXEC @abs</span>
 <span class="n">func</span><span class="p">.</span><span class="n">func</span><span class="w"> </span><span class="err">@</span><span class="n">abs</span><span class="p">(</span><span class="o">%</span><span class="n">input</span><span class="w"> </span><span class="o">:</span><span class="w"> </span><span class="n">tensor</span><span class="o">&lt;</span><span class="mi">2</span><span class="n">xf32</span><span class="o">&gt;</span><span class="p">)</span><span class="w"> </span><span class="o">-&gt;</span><span class="w"> </span><span class="p">(</span><span class="n">tensor</span><span class="o">&lt;</span><span class="mi">2</span><span class="n">xf32</span><span class="o">&gt;</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
@@ -6640,8 +6640,8 @@ above on IREE's local-task CPU device:</p>
 <span class="normal">112</span>
 <span class="normal">113</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="c1">// Passing no inputs is okay.</span>
 
-<span class="c1">// RUN: (iree-compile %s | \</span>
-<span class="c1">// RUN:  iree-run-module --module=- --function=no_input) | \</span>
+<span class="c1">// RUN: iree-compile %s | \</span>
+<span class="c1">// RUN: iree-run-module --module=- --function=no_input | \</span>
 <span class="c1">// RUN: FileCheck --check-prefix=NO-INPUT %s</span>
 <span class="c1">// NO-INPUT-LABEL: EXEC @no_input</span>
 <span class="n">func</span><span class="p">.</span><span class="n">func</span><span class="w"> </span><span class="err">@</span><span class="n">no_input</span><span class="p">()</span><span class="w"> </span><span class="p">{</span>
@@ -6653,13 +6653,13 @@ above on IREE's local-task CPU device:</p>
 <span class="c1">// Scalars use the form `--input=value`. Type (float/int) should be omitted.</span>
 <span class="c1">//   * The VM does not use i1/i8 types, so i32 VM types are returned instead.</span>
 
-<span class="c1">// RUN: (iree-compile %s | \</span>
-<span class="c1">// RUN:  iree-run-module --module=- \</span>
-<span class="c1">// RUN:                  --function=scalars \</span>
-<span class="c1">// RUN:                  --input=1 \</span>
-<span class="c1">// RUN:                  --input=5 \</span>
-<span class="c1">// RUN:                  --input=1234 \</span>
-<span class="c1">// RUN:                  --input=-3.14) | \</span>
+<span class="c1">// RUN: iree-compile %s | \</span>
+<span class="c1">// RUN: iree-run-module --module=- \</span>
+<span class="c1">// RUN:                 --function=scalars \</span>
+<span class="c1">// RUN:                 --input=1 \</span>
+<span class="c1">// RUN:                 --input=5 \</span>
+<span class="c1">// RUN:                 --input=1234 \</span>
+<span class="c1">// RUN:                 --input=-3.14 | \</span>
 <span class="c1">// RUN: FileCheck --check-prefix=INPUT-SCALARS %s</span>
 <span class="c1">// INPUT-SCALARS-LABEL: EXEC @scalars</span>
 <span class="n">func</span><span class="p">.</span><span class="n">func</span><span class="w"> </span><span class="err">@</span><span class="n">scalars</span><span class="p">(</span><span class="o">%</span><span class="n">arg0</span><span class="o">:</span><span class="w"> </span><span class="n">i1</span><span class="p">,</span><span class="w"> </span><span class="o">%</span><span class="n">arg1</span><span class="o">:</span><span class="w"> </span><span class="n">i64</span><span class="p">,</span><span class="w"> </span><span class="o">%</span><span class="n">arg2</span><span class="o">:</span><span class="w"> </span><span class="n">i32</span><span class="p">,</span><span class="w"> </span><span class="o">%</span><span class="n">arg3</span><span class="o">:</span><span class="w"> </span><span class="n">f32</span><span class="p">)</span><span class="w"> </span><span class="o">-&gt;</span><span class="w"> </span><span class="p">(</span><span class="n">i1</span><span class="p">,</span><span class="w"> </span><span class="n">i64</span><span class="p">,</span><span class="w"> </span><span class="n">i32</span><span class="p">,</span><span class="w"> </span><span class="n">f32</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
@@ -6677,14 +6677,14 @@ above on IREE's local-task CPU device:</p>
 <span class="c1">//   * Quotes should be used around values with spaces.</span>
 <span class="c1">//   * Brackets may also be used to separate element values.</span>
 
-<span class="c1">// RUN: (iree-compile --iree-hal-target-device=local \</span>
-<span class="c1">// RUN:               --iree-hal-local-target-device-backends=vmvx %s | \</span>
-<span class="c1">// RUN:  iree-run-module --device=local-sync \</span>
-<span class="c1">// RUN:                  --module=- \</span>
-<span class="c1">// RUN:                  --function=buffers \</span>
-<span class="c1">// RUN:                  --input=i32=5 \</span>
-<span class="c1">// RUN:                  --input=2xi32 \</span>
-<span class="c1">// RUN:                  --input="2x3xi32=1 2 3 4 5 6") | \</span>
+<span class="c1">// RUN: iree-compile --iree-hal-target-device=local \</span>
+<span class="c1">// RUN:              --iree-hal-local-target-device-backends=vmvx %s | \</span>
+<span class="c1">// RUN: iree-run-module --device=local-sync \</span>
+<span class="c1">// RUN:                 --module=- \</span>
+<span class="c1">// RUN:                 --function=buffers \</span>
+<span class="c1">// RUN:                 --input=i32=5 \</span>
+<span class="c1">// RUN:                 --input=2xi32 \</span>
+<span class="c1">// RUN:                 --input="2x3xi32=1 2 3 4 5 6" | \</span>
 <span class="c1">// RUN: FileCheck --check-prefix=INPUT-BUFFERS %s</span>
 <span class="c1">// INPUT-BUFFERS-LABEL: EXEC @buffers</span>
 <span class="n">func</span><span class="p">.</span><span class="n">func</span><span class="w"> </span><span class="err">@</span><span class="n">buffers</span><span class="p">(</span><span class="o">%</span><span class="n">arg0</span><span class="o">:</span><span class="w"> </span><span class="n">tensor</span><span class="o">&lt;</span><span class="n">i32</span><span class="o">&gt;</span><span class="p">,</span><span class="w"> </span><span class="o">%</span><span class="n">arg1</span><span class="o">:</span><span class="w"> </span><span class="n">tensor</span><span class="o">&lt;</span><span class="mi">2</span><span class="n">xi32</span><span class="o">&gt;</span><span class="p">,</span><span class="w"> </span><span class="o">%</span><span class="n">arg2</span><span class="o">:</span><span class="w"> </span><span class="n">tensor</span><span class="o">&lt;</span><span class="mi">2</span><span class="n">x3xi32</span><span class="o">&gt;</span><span class="p">)</span><span class="w"> </span><span class="o">-&gt;</span><span class="w"> </span><span class="p">(</span><span class="n">tensor</span><span class="o">&lt;</span><span class="n">i32</span><span class="o">&gt;</span><span class="p">,</span><span class="w"> </span><span class="n">tensor</span><span class="o">&lt;</span><span class="mi">2</span><span class="n">xi32</span><span class="o">&gt;</span><span class="p">,</span><span class="w"> </span><span class="n">tensor</span><span class="o">&lt;</span><span class="mi">2</span><span class="n">x3xi32</span><span class="o">&gt;</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
@@ -6704,20 +6704,20 @@ above on IREE's local-task CPU device:</p>
 <span class="c1">//     provide 1+ values.</span>
 <span class="c1">//   * Some data types may be converted (i32 -&gt; si32 here) - bug?</span>
 
-<span class="c1">// RUN: (iree-compile --iree-hal-target-device=local \</span>
-<span class="c1">// RUN:               --iree-hal-local-target-device-backends=vmvx \</span>
-<span class="c1">// RUN:               -o=%t.vmfb %s &amp;&amp; \</span>
-<span class="c1">// RUN:  iree-run-module --device=local-sync \</span>
-<span class="c1">// RUN:                  --module=%t.vmfb \</span>
-<span class="c1">// RUN:                  --function=npy_round_trip \</span>
-<span class="c1">// RUN:                  --input=2xi32=11,12 \</span>
-<span class="c1">// RUN:                  --input=3xi32=1,2,3 \</span>
-<span class="c1">// RUN:                  --output=@%t.npy \</span>
-<span class="c1">// RUN:                  --output=+%t.npy &amp;&amp; \</span>
-<span class="c1">// RUN:  iree-run-module --device=local-sync \</span>
-<span class="c1">// RUN:                  --module=%t.vmfb \</span>
-<span class="c1">// RUN:                  --function=npy_round_trip \</span>
-<span class="c1">// RUN:                  --input=*%t.npy) | \</span>
+<span class="c1">// RUN: iree-compile --iree-hal-target-device=local \</span>
+<span class="c1">// RUN:              --iree-hal-local-target-device-backends=vmvx \</span>
+<span class="c1">// RUN:              -o=%t.vmfb %s &amp;&amp; \</span>
+<span class="c1">// RUN: iree-run-module --device=local-sync \</span>
+<span class="c1">// RUN:                 --module=%t.vmfb \</span>
+<span class="c1">// RUN:                 --function=npy_round_trip \</span>
+<span class="c1">// RUN:                 --input=2xi32=11,12 \</span>
+<span class="c1">// RUN:                 --input=3xi32=1,2,3 \</span>
+<span class="c1">// RUN:                 --output=@%t.npy \</span>
+<span class="c1">// RUN:                 --output=+%t.npy &amp;&amp; \</span>
+<span class="c1">// RUN: iree-run-module --device=local-sync \</span>
+<span class="c1">// RUN:                 --module=%t.vmfb \</span>
+<span class="c1">// RUN:                 --function=npy_round_trip \</span>
+<span class="c1">// RUN:                 --input=*%t.npy | \</span>
 <span class="c1">// RUN: FileCheck --check-prefix=INPUT-NUMPY %s</span>
 
 <span class="c1">// INPUT-NUMPY-LABEL: EXEC @npy_round_trip</span>
@@ -6734,13 +6734,13 @@ above on IREE's local-task CPU device:</p>
 <span class="c1">// Verify parsing of signless small integer types passes either signed or</span>
 <span class="c1">// unsigned range checks.</span>
 
-<span class="c1">// RUN: (iree-compile --iree-hal-target-device=local \</span>
-<span class="c1">// RUN:               --iree-hal-local-target-device-backends=vmvx %s | \</span>
-<span class="c1">// RUN:  iree-run-module --device=local-sync \</span>
-<span class="c1">// RUN:                  --module=- \</span>
-<span class="c1">// RUN:                  --function=small_buffers \</span>
-<span class="c1">// RUN:                  --input="2xi16=65535 -32767" \</span>
-<span class="c1">// RUN:                  --input="3xi8=-6 250 0xFF") | \</span>
+<span class="c1">// RUN: iree-compile --iree-hal-target-device=local \</span>
+<span class="c1">// RUN:              --iree-hal-local-target-device-backends=vmvx %s | \</span>
+<span class="c1">// RUN: iree-run-module --device=local-sync \</span>
+<span class="c1">// RUN:                 --module=- \</span>
+<span class="c1">// RUN:                 --function=small_buffers \</span>
+<span class="c1">// RUN:                 --input="2xi16=65535 -32767" \</span>
+<span class="c1">// RUN:                 --input="3xi8=-6 250 0xFF" | \</span>
 <span class="c1">// RUN: FileCheck --check-prefix=INPUT-SMALL-INTEGERS %s</span>
 <span class="c1">// INPUT-SMALL-INTEGERS-LABEL: EXEC @small_buffers</span>
 <span class="n">func</span><span class="p">.</span><span class="n">func</span><span class="w"> </span><span class="err">@</span><span class="n">small_buffers</span><span class="p">(</span><span class="o">%</span><span class="n">arg0</span><span class="o">:</span><span class="w"> </span><span class="n">tensor</span><span class="o">&lt;</span><span class="mi">2</span><span class="n">xi16</span><span class="o">&gt;</span><span class="p">,</span><span class="w"> </span><span class="o">%</span><span class="n">arg1</span><span class="o">:</span><span class="w"> </span><span class="n">tensor</span><span class="o">&lt;</span><span class="mi">3</span><span class="n">xi8</span><span class="o">&gt;</span><span class="p">)</span><span class="w"> </span><span class="o">-&gt;</span><span class="w"> </span><span class="p">(</span><span class="n">tensor</span><span class="o">&lt;</span><span class="mi">2</span><span class="n">xi16</span><span class="o">&gt;</span><span class="p">,</span><span class="w"> </span><span class="n">tensor</span><span class="o">&lt;</span><span class="mi">3</span><span class="n">xi8</span><span class="o">&gt;</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
@@ -6862,9 +6862,9 @@ above on IREE's local-task CPU device:</p>
 <span class="normal">105</span>
 <span class="normal">106</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="c1">// Tests that execution providing no outputs is ok.</span>
 
-<span class="c1">// RUN: (iree-compile --iree-hal-target-device=local \</span>
-<span class="c1">// RUN:               --iree-hal-local-target-device-backends=vmvx %s | \</span>
-<span class="c1">// RUN:  iree-run-module --device=local-sync --module=- --function=no_output) | \</span>
+<span class="c1">// RUN: iree-compile --iree-hal-target-device=local \</span>
+<span class="c1">// RUN:              --iree-hal-local-target-device-backends=vmvx %s | \</span>
+<span class="c1">// RUN: iree-run-module --device=local-sync --module=- --function=no_output | \</span>
 <span class="c1">// RUN: FileCheck --check-prefix=NO-OUTPUT %s</span>
 <span class="c1">// NO-OUTPUT-LABEL: EXEC @no_output</span>
 <span class="n">func</span><span class="p">.</span><span class="n">func</span><span class="w"> </span><span class="err">@</span><span class="n">no_output</span><span class="p">()</span><span class="w"> </span><span class="p">{</span>
@@ -6875,9 +6875,9 @@ above on IREE's local-task CPU device:</p>
 
 <span class="c1">// Tests the default output printing to stdout.</span>
 
-<span class="c1">// RUN: (iree-compile --iree-hal-target-device=local \</span>
-<span class="c1">// RUN:               --iree-hal-local-target-device-backends=vmvx %s | \</span>
-<span class="c1">// RUN:  iree-run-module --device=local-sync --module=- --function=default) | \</span>
+<span class="c1">// RUN: iree-compile --iree-hal-target-device=local \</span>
+<span class="c1">// RUN:              --iree-hal-local-target-device-backends=vmvx %s | \</span>
+<span class="c1">// RUN: iree-run-module --device=local-sync --module=- --function=default | \</span>
 <span class="c1">// RUN: FileCheck --check-prefix=OUTPUT-DEFAULT %s</span>
 <span class="c1">// OUTPUT-DEFAULT-LABEL: EXEC @default</span>
 <span class="n">func</span><span class="p">.</span><span class="n">func</span><span class="w"> </span><span class="err">@</span><span class="k">default</span><span class="p">()</span><span class="w"> </span><span class="o">-&gt;</span><span class="w"> </span><span class="p">(</span><span class="n">i32</span><span class="p">,</span><span class="w"> </span><span class="n">tensor</span><span class="o">&lt;</span><span class="n">f32</span><span class="o">&gt;</span><span class="p">,</span><span class="w"> </span><span class="n">tensor</span><span class="o">&lt;?</span><span class="n">x4xi32</span><span class="o">&gt;</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
@@ -6898,12 +6898,12 @@ above on IREE's local-task CPU device:</p>
 <span class="c1">// printing the results in python. This also verifies our npy files can be</span>
 <span class="c1">// parsed by numpy.</span>
 
-<span class="c1">// RUN: (iree-compile --iree-hal-target-device=local \</span>
-<span class="c1">// RUN:               --iree-hal-local-target-device-backends=vmvx %s | \</span>
-<span class="c1">// RUN:  iree-run-module --device=local-sync --module=- --function=numpy \</span>
-<span class="c1">// RUN:                  --output= \</span>
-<span class="c1">// RUN:                  --output=@%t.npy \</span>
-<span class="c1">// RUN:                  --output=+%t.npy) &amp;&amp; \</span>
+<span class="c1">// RUN: iree-compile --iree-hal-target-device=local \</span>
+<span class="c1">// RUN:              --iree-hal-local-target-device-backends=vmvx %s | \</span>
+<span class="c1">// RUN: iree-run-module --device=local-sync --module=- --function=numpy \</span>
+<span class="c1">// RUN:                 --output= \</span>
+<span class="c1">// RUN:                 --output=@%t.npy \</span>
+<span class="c1">// RUN:                 --output=+%t.npy &amp;&amp; \</span>
 <span class="c1">// RUN:  "%PYTHON" %S/echo_npy.py %t.npy | \</span>
 <span class="c1">// RUN: FileCheck --check-prefix=OUTPUT-NUMPY %s</span>
 <span class="n">func</span><span class="p">.</span><span class="n">func</span><span class="w"> </span><span class="err">@</span><span class="n">numpy</span><span class="p">()</span><span class="w"> </span><span class="o">-&gt;</span><span class="w"> </span><span class="p">(</span><span class="n">i32</span><span class="p">,</span><span class="w"> </span><span class="n">tensor</span><span class="o">&lt;</span><span class="n">f32</span><span class="o">&gt;</span><span class="p">,</span><span class="w"> </span><span class="n">tensor</span><span class="o">&lt;?</span><span class="n">x4xi32</span><span class="o">&gt;</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
@@ -6923,37 +6923,37 @@ above on IREE's local-task CPU device:</p>
 <span class="c1">// another invocation reading from the binary files. Each output is written to</span>
 <span class="c1">// its own file (optimal for alignment/easier to inspect).</span>
 
-<span class="c1">// RUN: (iree-compile --iree-hal-target-device=local \</span>
-<span class="c1">// RUN:               --iree-hal-local-target-device-backends=vmvx %s -o=%t.vmfb &amp;&amp; \</span>
-<span class="c1">// RUN:  iree-run-module --device=local-sync \</span>
-<span class="c1">// RUN:                  --module=%t.vmfb \</span>
-<span class="c1">// RUN:                  --function=write_binary \</span>
-<span class="c1">// RUN:                  --output=@%t.0.bin \</span>
-<span class="c1">// RUN:                  --output=@%t.1.bin &amp;&amp; \</span>
-<span class="c1">// RUN:  iree-run-module --device=local-sync \</span>
-<span class="c1">// RUN:                  --module=%t.vmfb \</span>
-<span class="c1">// RUN:                  --function=echo_binary \</span>
-<span class="c1">// RUN:                  --input=f32=@%t.0.bin \</span>
-<span class="c1">// RUN:                  --input=2x4xi32=@%t.1.bin) | \</span>
+<span class="c1">// RUN: iree-compile --iree-hal-target-device=local \</span>
+<span class="c1">// RUN:              --iree-hal-local-target-device-backends=vmvx %s -o=%t.vmfb &amp;&amp; \</span>
+<span class="c1">// RUN: iree-run-module --device=local-sync \</span>
+<span class="c1">// RUN:                 --module=%t.vmfb \</span>
+<span class="c1">// RUN:                 --function=write_binary \</span>
+<span class="c1">// RUN:                 --output=@%t.0.bin \</span>
+<span class="c1">// RUN:                 --output=@%t.1.bin &amp;&amp; \</span>
+<span class="c1">// RUN: iree-run-module --device=local-sync \</span>
+<span class="c1">// RUN:                 --module=%t.vmfb \</span>
+<span class="c1">// RUN:                 --function=echo_binary \</span>
+<span class="c1">// RUN:                 --input=f32=@%t.0.bin \</span>
+<span class="c1">// RUN:                 --input=2x4xi32=@%t.1.bin | \</span>
 <span class="c1">// RUN: FileCheck --check-prefix=OUTPUT-BINARY %s</span>
 
 <span class="c1">// Tests output to binary files by round-tripping the output of a function into</span>
 <span class="c1">// another invocation reading from the binary files. The values are appended to</span>
 <span class="c1">// a single file and read from the single file.</span>
 
-<span class="c1">// RUN: (iree-compile --iree-hal-target-device=local \</span>
-<span class="c1">// RUN:               --iree-hal-local-target-device-backends=vmvx \</span>
-<span class="c1">// RUN:               -o=%t.vmfb %s &amp;&amp; \</span>
-<span class="c1">// RUN:  iree-run-module --device=local-sync \</span>
-<span class="c1">// RUN:                  --module=%t.vmfb \</span>
-<span class="c1">// RUN:                  --function=write_binary \</span>
-<span class="c1">// RUN:                  --output=@%t.bin \</span>
-<span class="c1">// RUN:                  --output=+%t.bin &amp;&amp; \</span>
-<span class="c1">// RUN:  iree-run-module --device=local-sync \</span>
-<span class="c1">// RUN:                  --module=%t.vmfb \</span>
-<span class="c1">// RUN:                  --function=echo_binary \</span>
-<span class="c1">// RUN:                  --input=f32=@%t.bin \</span>
-<span class="c1">// RUN:                  --input=2x4xi32=+%t.bin) | \</span>
+<span class="c1">// RUN: iree-compile --iree-hal-target-device=local \</span>
+<span class="c1">// RUN:              --iree-hal-local-target-device-backends=vmvx \</span>
+<span class="c1">// RUN:              -o=%t.vmfb %s &amp;&amp; \</span>
+<span class="c1">// RUN: iree-run-module --device=local-sync \</span>
+<span class="c1">// RUN:                 --module=%t.vmfb \</span>
+<span class="c1">// RUN:                 --function=write_binary \</span>
+<span class="c1">// RUN:                 --output=@%t.bin \</span>
+<span class="c1">// RUN:                 --output=+%t.bin &amp;&amp; \</span>
+<span class="c1">// RUN: iree-run-module --device=local-sync \</span>
+<span class="c1">// RUN:                 --module=%t.vmfb \</span>
+<span class="c1">// RUN:                 --function=echo_binary \</span>
+<span class="c1">// RUN:                 --input=f32=@%t.bin \</span>
+<span class="c1">// RUN:                 --input=2x4xi32=+%t.bin | \</span>
 <span class="c1">// RUN: FileCheck --check-prefix=OUTPUT-BINARY %s</span>
 
 <span class="n">func</span><span class="p">.</span><span class="n">func</span><span class="w"> </span><span class="err">@</span><span class="n">write_binary</span><span class="p">()</span><span class="w"> </span><span class="o">-&gt;</span><span class="w"> </span><span class="p">(</span><span class="n">tensor</span><span class="o">&lt;</span><span class="n">f32</span><span class="o">&gt;</span><span class="p">,</span><span class="w"> </span><span class="n">tensor</span><span class="o">&lt;?</span><span class="n">x4xi32</span><span class="o">&gt;</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
@@ -6999,23 +6999,23 @@ above on IREE's local-task CPU device:</p>
 <span class="normal">27</span>
 <span class="normal">28</span>
 <span class="normal">29</span>
-<span class="normal">30</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="c1">// RUN: (iree-compile --iree-hal-target-device=local --iree-hal-local-target-device-backends=vmvx %s | \</span>
-<span class="c1">// RUN:  iree-run-module --device=local-task --module=- --function=abs --input=f32=-2 --expected_output=f32=-2 --expected_output=f32=2.0) | \</span>
+<span class="normal">30</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="c1">// RUN: iree-compile --iree-hal-target-device=local --iree-hal-local-target-device-backends=vmvx %s | \</span>
+<span class="c1">// RUN: iree-run-module --device=local-task --module=- --function=abs --input=f32=-2 --expected_output=f32=-2 --expected_output=f32=2.0 | \</span>
 <span class="c1">// RUN:  FileCheck %s --check-prefix=SUCCESS-MATCHES</span>
-<span class="c1">// RUN: (iree-compile --iree-hal-target-device=local --iree-hal-local-target-device-backends=vmvx %s | \</span>
-<span class="c1">// RUN:  iree-run-module --device=local-task --module=- --function=abs --input=f32=-2 --expected_output=f32=-2 --expected_output="(ignored)") | \</span>
+<span class="c1">// RUN: iree-compile --iree-hal-target-device=local --iree-hal-local-target-device-backends=vmvx %s | \</span>
+<span class="c1">// RUN: iree-run-module --device=local-task --module=- --function=abs --input=f32=-2 --expected_output=f32=-2 --expected_output="(ignored)" | \</span>
 <span class="c1">// RUN:  FileCheck %s --check-prefix=SUCCESS-IGNORED</span>
-<span class="c1">// RUN: (iree-compile --iree-hal-target-device=local --iree-hal-local-target-device-backends=vmvx %s | \</span>
-<span class="c1">// RUN:  iree-run-module --device=local-task --module=- --function=abs --input=f32=-2 --expected_output=f32=-2 --expected_output=f32=2.1 --expected_f32_threshold=0.1) | \</span>
+<span class="c1">// RUN: iree-compile --iree-hal-target-device=local --iree-hal-local-target-device-backends=vmvx %s | \</span>
+<span class="c1">// RUN: iree-run-module --device=local-task --module=- --function=abs --input=f32=-2 --expected_output=f32=-2 --expected_output=f32=2.1 --expected_f32_threshold=0.1 | \</span>
 <span class="c1">// RUN:  FileCheck %s --check-prefix=SUCCESS-THRESHOLD</span>
-<span class="c1">// RUN: (iree-compile --iree-hal-target-device=local --iree-hal-local-target-device-backends=vmvx %s | \</span>
-<span class="c1">// RUN:  not iree-run-module --device=local-task --module=- --function=abs --input=f32=-2 --expected_output=f32=123 --expected_output=f32=2.0) | \</span>
+<span class="c1">// RUN: iree-compile --iree-hal-target-device=local --iree-hal-local-target-device-backends=vmvx %s | \</span>
+<span class="c1">// RUN: not iree-run-module --device=local-task --module=- --function=abs --input=f32=-2 --expected_output=f32=123 --expected_output=f32=2.0 | \</span>
 <span class="c1">// RUN:  FileCheck %s --check-prefix=FAILED-FIRST</span>
-<span class="c1">// RUN: (iree-compile --iree-hal-target-device=local --iree-hal-local-target-device-backends=vmvx %s | \</span>
-<span class="c1">// RUN:  not iree-run-module --device=local-task --module=- --function=abs --input=f32=-2 --expected_output=f32=-2 --expected_output=f32=4.5) | \</span>
+<span class="c1">// RUN: iree-compile --iree-hal-target-device=local --iree-hal-local-target-device-backends=vmvx %s | \</span>
+<span class="c1">// RUN: not iree-run-module --device=local-task --module=- --function=abs --input=f32=-2 --expected_output=f32=-2 --expected_output=f32=4.5 | \</span>
 <span class="c1">// RUN:  FileCheck %s --check-prefix=FAILED-SECOND</span>
-<span class="c1">// RUN: (iree-compile --iree-hal-target-device=local --iree-hal-local-target-device-backends=vmvx %s | \</span>
-<span class="c1">// RUN:  not iree-run-module --device=local-task --module=- --function=abs --input=f32=-2 --expected_output=f32=-2 --expected_output=4xf32=2.0) | \</span>
+<span class="c1">// RUN: iree-compile --iree-hal-target-device=local --iree-hal-local-target-device-backends=vmvx %s | \</span>
+<span class="c1">// RUN: not iree-run-module --device=local-task --module=- --function=abs --input=f32=-2 --expected_output=f32=-2 --expected_output=4xf32=2.0 | \</span>
 <span class="c1">// RUN:  FileCheck %s --check-prefix=FAILED-SHAPE</span>
 
 <span class="c1">// SUCCESS-MATCHES: [SUCCESS]</span>
