@@ -7,6 +7,7 @@
 add_subdirectory(api)
 add_subdirectory(backends)
 add_subdirectory(build_api)
+add_subdirectory(driver)
 add_subdirectory(extras)
 add_subdirectory(importer)
 add_subdirectory(ir)
