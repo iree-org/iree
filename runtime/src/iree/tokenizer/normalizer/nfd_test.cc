@@ -208,17 +208,66 @@ TEST_F(NFDNormalizerTest, MalformedSequenceKeepsFollowingBytes) {
                         "\xEF\xBF\xBD"
                         "ABc",
                         /*expect_pending_after_process=*/true);
+  TestLimitedOutputCapacity(normalizer(),
+                            "\xE2"
+                            "ABc",
+                            "\xEF\xBF\xBD"
+                            "ABc");
+}
+
+TEST_F(NFDNormalizerTest, MalformedSequenceAfterCombiningSequence) {
+  // "e" + U+0301 stays decomposed before E2 becomes U+FFFD.
+  TestWithAllChunkSizes(normalizer(),
+                        "e\xCC\x81\xE2"
+                        "A",
+                        "e\xCC\x81\xEF\xBF\xBD"
+                        "A",
+                        /*expect_pending_after_process=*/true);
+  TestLimitedOutputCapacity(normalizer(),
+                            "e\xCC\x81\xE2"
+                            "A",
+                            "e\xCC\x81\xEF\xBF\xBD"
+                            "A");
+}
+
+TEST_F(NFDNormalizerTest, InvalidSequenceWithContinuationBytes) {
+  // Overlong (E0 80 80) and surrogate (ED A0 80) encodings: each byte becomes
+  // U+FFFD.
+  TestWithAllChunkSizes(normalizer(),
+                        "\xE0\x80\x80"
+                        "a",
+                        "\xEF\xBF\xBD\xEF\xBF\xBD\xEF\xBF\xBD"
+                        "a",
+                        /*expect_pending_after_process=*/true);
+  TestWithAllChunkSizes(normalizer(),
+                        "\xED\xA0\x80"
+                        "a",
+                        "\xEF\xBF\xBD\xEF\xBF\xBD\xEF\xBF\xBD"
+                        "a",
+                        /*expect_pending_after_process=*/true);
 }
 
 TEST_F(NFDNormalizerTest, MalformedSequenceAtEndOfInput) {
-  // E2 starts a 3-byte sequence, but only "A" follows it.
+  // E2 and F0 start 3- and 4-byte sequences, but only "A" follows them.
   TestWithAllChunkSizes(normalizer(),
                         "x\xE2"
                         "A",
                         "x\xEF\xBF\xBD"
                         "A",
                         /*expect_pending_after_process=*/true);
+  TestWithAllChunkSizes(normalizer(),
+                        "x\xF0"
+                        "A",
+                        "x\xEF\xBF\xBD"
+                        "A",
+                        /*expect_pending_after_process=*/true);
+  TestLimitedOutputCapacity(normalizer(),
+                            "x\xE2"
+                            "A",
+                            "x\xEF\xBF\xBD"
+                            "A");
 
+  // Consumes exactly the input.
   ScopedNormalizerState state(normalizer());
   char output_buffer[64];
   iree_host_size_t consumed = 0;

@@ -707,6 +707,7 @@ TEST_P(MalformedUtf8NormalizerTest, MalformedSequenceAtEndOfInput) {
 }
 
 TEST_P(MalformedUtf8NormalizerTest, MalformedSequenceKeepsFollowingText) {
+  // E2 starts a 3-byte sequence, but "AA" are not continuation bytes.
   ExpectTokens(IREE_SV("\xE2"
                        "AAa"),
                {2, 3, 4, 1, 1, 0});
