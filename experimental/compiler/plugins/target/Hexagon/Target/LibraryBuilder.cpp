@@ -12,19 +12,10 @@
 #include "llvm/IR/DerivedTypes.h"
 #include "llvm/IR/IRBuilder.h"
 
-// =============================================================================
-//
-// NOTE: these structures model 1:1 those in the Hexagon executable library
-// ABI, hexagon/dsp/rt/executable_library.h
-//
-// Only the latest version is emitted; the runtime rejects any other.
-//
-// =============================================================================
-
 namespace mlir::iree_compiler::hexagon::target {
 
 //===----------------------------------------------------------------------===//
-// hexagon/dsp/rt/executable_library.h structure types
+// Hexagon executable library ABI types
 //===----------------------------------------------------------------------===//
 // %struct.hexagon_executable_import_table_t = type {
 //   i32,
@@ -52,8 +43,6 @@ static llvm::StructType* makeImportTableType(llvm::LLVMContext& context) {
 //   i64,     // threads
 //   i64,     // read_only_bindings
 // }
-// Must match hexagon/dsp/rt/executable_library.h;
-// HexagonExecutableSerialization checks the offsets at build time.
 static llvm::StructType* makeDispatchAttrsType(llvm::LLVMContext& context) {
   if (auto* existingType = llvm::StructType::getTypeByName(
           context, "hexagon_executable_dispatch_attrs_t")) {

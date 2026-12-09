@@ -8,10 +8,7 @@
 //   compiler/plugins/target/LLVMCPU/LibraryBuilder.{h,cpp}
 // IREE revision: a45adeaa6115e446c898e6eb21fb6edc0e65ddc4
 //
-// Emits the Hexagon executable library ABI defined by
-// hexagon/dsp/rt/executable_library.h. static_asserts in
-// HexagonExecutableSerialization.cpp fail the build when the version or the
-// dispatch attrs layout diverge from the header. See Target/README.md.
+// Emits the Hexagon executable library ABI described in Target/README.md.
 
 #ifndef IREE_HEXAGON_TARGET_LIBRARYBUILDER_H_
 #define IREE_HEXAGON_TARGET_LIBRARYBUILDER_H_
@@ -28,8 +25,6 @@ namespace mlir::iree_compiler::hexagon::target {
 
 // Defines an `hexagon_executable_library_t` and builds the runtime metadata
 // structures and query functions.
-//
-// See hexagon/dsp/rt/executable_library.h for more information.
 //
 // Usage:
 //  LibraryBuilder builder(&module);

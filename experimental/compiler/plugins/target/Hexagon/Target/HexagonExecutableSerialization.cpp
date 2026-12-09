@@ -6,18 +6,22 @@
 
 #include "experimental/compiler/plugins/target/Hexagon/Target/HexagonExecutableSerialization.h"
 
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <system_error>
+#include <utility>
+#include <vector>
+
 #include "experimental/compiler/plugins/target/Hexagon/CodeGen/Conversion/HexagonRuntimeLinking.h"
 #include "experimental/compiler/plugins/target/Hexagon/Target/HexagonLLVMTarget.h"
 #include "experimental/compiler/plugins/target/Hexagon/Target/LibraryBuilder.h"
 #include "experimental/compiler/plugins/target/Hexagon/Target/Linking/HexagonLinker.h"
+#include "experimental/runtime/src/iree/hal/drivers/hexagon/dsp/rt/executable_library.h"
 #include "iree/compiler/Dialect/HAL/IR/HALOps.h"
 #include "iree/compiler/Utils/OptionUtils.h"
 #include "iree/compiler/Utils/StringUtils.h"
-// Hexagon-owned copy of the executable library ABI, shared with the DSP.
-#include <memory>
-#include <string>
-
-#include "experimental/runtime/src/iree/hal/drivers/hexagon/dsp/rt/executable_library.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Bitcode/BitcodeWriter.h"
@@ -43,16 +47,12 @@ using HAL::dumpDataToPath;
 using HAL::TargetBackend;
 namespace {
 
-// LibraryBuilder emits the library tables the DSP runtime loads. The runtime
-// checks the version at load time (see dsp/executable.c); these catch a drift
-// between LibraryBuilder and the ABI header at build time instead.
 static_assert(static_cast<uint32_t>(LibraryBuilder::Version::LATEST) ==
                   HEXAGON_EXECUTABLE_LIBRARY_VERSION_LATEST,
               "Target/LibraryBuilder is out of sync with "
               "experimental/runtime/src/iree/hal/drivers/hexagon/dsp/rt/"
               "executable_library.h");
 
-// guard against struct layout changes
 static_assert(
     sizeof(hexagon_executable_dispatch_attrs_t) == 32 &&
         offsetof(hexagon_executable_dispatch_attrs_t, hexagon_flags) == 0 &&
@@ -73,10 +73,6 @@ static_assert(
 // Temporary files handed to the linker. Each one is deleted when its remover is
 // destroyed at the end of serialization.
 using TemporaryFiles = llvm::SmallVector<std::unique_ptr<llvm::FileRemover>>;
-
-// The DSP runtime looks the query function up by this name.
-static constexpr char kQueryFunctionName[] =
-    HEXAGON_EXECUTABLE_LIBRARY_EXPORT_NAME;
 
 static void dumpMLIRModuleToPath(llvm::StringRef path, llvm::StringRef baseName,
                                  llvm::StringRef suffix,
@@ -216,8 +212,8 @@ static void buildExecutableMetadata(llvm::Module& llvmModule,
     libraryBuilder.addExport(exportOp.getName(), dispatchAttrs, llvmFunc);
   }
 
-  auto queryFunctionName = std::string(kQueryFunctionName);
-  auto* queryLibraryFunc = libraryBuilder.build(queryFunctionName);
+  auto* queryLibraryFunc =
+      libraryBuilder.build(HEXAGON_EXECUTABLE_LIBRARY_EXPORT_NAME);
 
   // The query function must be exported for dynamic libraries.
   queryLibraryFunc->setDSOLocal(false);

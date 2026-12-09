@@ -18,5 +18,5 @@ the raw ELF in a `hal.executable.binary` with MIME type `application/x-elf`.
 Use `--iree-hal-dump-executable-intermediates-to` to inspect the LLVM dialect
 module, LLVM IR and bitcode. Use `--iree-hal-dump-executable-binaries-to`
 to keep the generated assembly, relocatable object and linked shared library.
-See the [handwritten dispatch](../README.md#compile-and-run-a-handwritten-dispatch)
-for a runnable example.
+See the [handwritten dispatch](../README.md#compile-a-handwritten-dispatch)
+for an example.

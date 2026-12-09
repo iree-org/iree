@@ -36,7 +36,7 @@ The `hal.executable.variant` targets backend `hexagon` and executable format
 `embedded-elf-hexagon`. Without `--compile-to=executable-sources`, the compiler
 tries to generate DSP code and reports `Hexagon executable lowering is not implemented`.
 
-## Compile and run a handwritten dispatch
+## Compile a handwritten dispatch
 
 The serialization test has a host entry point `run` and one LLVM dialect
 dispatch. The dispatch writes 42 to binding zero. Starting at the
@@ -60,13 +60,4 @@ iree-compile --compile-from=executable-targets \
 llvm-readobj --file-headers --dyn-symbols artifacts/handwritten_kernels_hexagon.so
 ```
 
-With the VMFB on a v79 device running the staging Hexagon HAL driver:
-
-```sh
-iree-run-module --device=hexagon --module=write42.vmfb --function=run \
-  --expected_output=1xi32=42
-```
-
-The upstream experimental runtime still needs executable loading and dispatch
-support to run this example. The compiler tests run on the host. The staging ELF inspection tests use
-GNU `readelf`.
+The host tests use GNU `readelf` to inspect the generated ELF.
