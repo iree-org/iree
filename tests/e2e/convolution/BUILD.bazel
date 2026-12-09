@@ -53,6 +53,53 @@ py_binary(
     "large",
 ]]
 
+# LLVMCPU, data-tiling, data-tiling + ukernels. Convolutions are not data-tiled
+# by default; like check_llvm-cpu_early_dt_conv_local-task in tests/e2e/linalg,
+# these suites data-tile them with early data tiling. Shapes with N = 1 are not
+# data-tiled, as the unit batch dimension is folded away first.
+[iree_generated_e2e_runner_test(
+    name = "e2e_conv2d_cpu_dt%s_i8_i8_i32_%s%s" % (
+        ("_uk" if use_uk else ""),
+        size,
+        ("_stride%d" % stride if stride != 1 else ""),
+    ),
+    compiler_flags = [
+        "--iree-opt-experimental-early-data-tiling",
+        "--iree-dispatch-creation-experimental-set-data-tiling-ops=convolution",
+        "--iree-global-opt-use-im2col-for-convs=false",
+        "--iree-llvmcpu-enable-ukernels=%s" % ("all" if use_uk else "none"),
+    ],
+    generator = ":generate_e2e_conv2d_tests",
+    generator_args = [
+        "--input_type=i8",
+        "--kernel_type=i8",
+        "--acc_type=i32",
+        "--shapes=%s" % size,
+    ] + (["--stride=%d,%d" % (stride, stride)] if stride != 1 else []),
+    tags = [
+        "hostonly",
+        "local",
+    ],
+    target_backends_and_drivers = [
+        ("llvm-cpu", "local-task"),
+    ],
+    target_cpu_features_variants = [
+        "generic",
+        "arm_64:dotprod:+dotprod",
+    ],
+    test_runner = "//tools/testing/e2e:iree-e2e-conv2d-test",
+    test_type = "conv2d",
+) for use_uk in [
+    False,
+    True,
+] for (size, stride) in [
+    ("small", 1),
+    ("medium", 1),
+    ("large", 1),
+    ("edge_cases", 1),
+    ("edge_cases", 2),
+]]
+
 # Default CPU backend + winograd.
 [iree_generated_e2e_runner_test(
     name = "e2e_winograd_conv2d_cpu_%s_%s_%s_%s" % (dtype, dtype, dtype, size),
