@@ -64,6 +64,7 @@ iree_lit_test_suite(
     "pipeline_reduction_subgroup.mlir"
     "pipeline_sub_byte_dequant.mlir"
     "tile_and_distribute.mlir"
+    "tile_and_distribute_online_attention.mlir"
     "tile_and_distribute_scatter.mlir"
     "tile_and_distribute_sort.mlir"
     "tile_and_promote_cooperative_matrix.mlir"
