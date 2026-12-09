@@ -1562,7 +1562,13 @@ OpFoldResult TruncI64I32Op::fold(FoldAdaptor operands) {
 OpFoldResult TruncF64F32Op::fold(FoldAdaptor operands) {
   return constFoldConversionOp<FloatAttr>(
       Float32Type::get(getContext()), operands.getOperand(),
-      [&](const APFloat &a) { return APFloat(a.convertToFloat()); });
+      [&](const APFloat &a) {
+        APFloat b = a;
+        bool losesInfo = false;
+        b.convert(APFloat::IEEEsingle(), APFloat::rmNearestTiesToEven,
+                  &losesInfo);
+        return b;
+      });
 }
 
 OpFoldResult ExtI8I32SOp::fold(FoldAdaptor operands) {

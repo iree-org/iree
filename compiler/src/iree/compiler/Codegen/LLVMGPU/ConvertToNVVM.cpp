@@ -119,7 +119,8 @@ struct ConvertToNVVMPass final
       populateConvertSharedMemoryAllocOps(patterns);
       populateLowerGlobalSubgroupBarrierPatterns(patterns);
       vector::populateVectorToVectorCanonicalizationPatterns(patterns);
-      vector::populateVectorMaskOpLoweringPatterns(patterns);
+      vector::populateVectorCreateMaskAndConstantMaskOpLoweringPatterns(
+          patterns);
       // We need to keep this one here in case of source materialization.
       vector::populateVectorFromElementsUnrollPatterns(patterns);
       // We currently always use 64 bit indices, thus ensure the bit width of

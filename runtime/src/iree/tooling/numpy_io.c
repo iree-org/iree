@@ -6,6 +6,10 @@
 
 #include "iree/tooling/numpy_io.h"
 
+#include <string.h>
+
+#include "iree/base/internal/math.h"
+
 //===----------------------------------------------------------------------===//
 // .npy (multiple values concatenated)
 //===----------------------------------------------------------------------===//
@@ -375,11 +379,62 @@ IREE_API_EXPORT iree_status_t iree_numpy_npy_load_ndarray(
   return status;
 }
 
-// Builds a dtype string from |buffer_view|.
+// Converts the element at |src| to a 32-bit float.
+typedef float (*iree_numpy_npy_element_to_f32_fn_t)(const uint8_t* src);
+
+static float iree_numpy_npy_bf16_to_f32(const uint8_t* src) {
+  uint16_t value = 0;
+  memcpy(&value, src, sizeof(value));
+  return iree_math_bf16_to_f32(value);
+}
+
+static float iree_numpy_npy_f8e5m2_to_f32(const uint8_t* src) {
+  return iree_math_f8e5m2_to_f32(*src);
+}
+
+static float iree_numpy_npy_f8e4m3fn_to_f32(const uint8_t* src) {
+  return iree_math_f8e4m3fn_to_f32(*src);
+}
+
+static float iree_numpy_npy_f8e5m2fnuz_to_f32(const uint8_t* src) {
+  return iree_math_f8e5m2fnuz_to_f32(*src);
+}
+
+static float iree_numpy_npy_f8e4m3fnuz_to_f32(const uint8_t* src) {
+  return iree_math_f8e4m3fnuz_to_f32(*src);
+}
+
+static float iree_numpy_npy_f8e8m0fnu_to_f32(const uint8_t* src) {
+  return iree_math_f8e8m0fnu_to_f32(*src);
+}
+
+// Returns the function converting elements of |element_type| to float32 if
+// numpy has no dtype for |element_type|, or NULL if the type is saved as-is.
+// Every value of these types is exactly representable in float32 so the
+// conversion is lossless.
+static iree_numpy_npy_element_to_f32_fn_t iree_numpy_npy_select_upcast(
+    iree_hal_element_type_t element_type) {
+  switch (element_type) {
+    case IREE_HAL_ELEMENT_TYPE_BFLOAT_16:
+      return iree_numpy_npy_bf16_to_f32;
+    case IREE_HAL_ELEMENT_TYPE_FLOAT_8_E5M2:
+      return iree_numpy_npy_f8e5m2_to_f32;
+    case IREE_HAL_ELEMENT_TYPE_FLOAT_8_E4M3_FN:
+      return iree_numpy_npy_f8e4m3fn_to_f32;
+    case IREE_HAL_ELEMENT_TYPE_FLOAT_8_E5M2_FNUZ:
+      return iree_numpy_npy_f8e5m2fnuz_to_f32;
+    case IREE_HAL_ELEMENT_TYPE_FLOAT_8_E4M3_FNUZ:
+      return iree_numpy_npy_f8e4m3fnuz_to_f32;
+    case IREE_HAL_ELEMENT_TYPE_FLOAT_8_E8M0_FNU:
+      return iree_numpy_npy_f8e8m0fnu_to_f32;
+    default:
+      return NULL;
+  }
+}
+
+// Builds a dtype string for |element_type|.
 static iree_status_t iree_numpy_npy_build_dtype(
-    iree_hal_buffer_view_t* buffer_view, iree_string_builder_t* builder) {
-  iree_hal_element_type_t element_type =
-      iree_hal_buffer_view_element_type(buffer_view);
+    iree_hal_element_type_t element_type, iree_string_builder_t* builder) {
   iree_hal_numerical_type_t numerical_type =
       iree_hal_element_numerical_type(element_type);
   iree_host_size_t byte_count = iree_hal_element_dense_byte_count(element_type);
@@ -417,7 +472,9 @@ static iree_status_t iree_numpy_npy_build_dtype(
     }
     default:
       return iree_make_status(IREE_STATUS_UNIMPLEMENTED,
-                              "unsupported data encoding");
+                              "unsupported data encoding for element type "
+                              "0x%08X",
+                              element_type);
   }
 
   // Width in bytes.
@@ -454,16 +511,17 @@ static iree_status_t iree_numpy_npy_build_shape(
   return iree_ok_status();
 }
 
-// Builds a header dict string in |builder| for the given |buffer_view|.
+// Builds a header dict string in |builder| for the given |buffer_view| whose
+// elements are stored as |element_type|.
 static iree_status_t iree_numpy_npy_build_header(
     iree_numpy_npy_save_options_t options, iree_hal_buffer_view_t* buffer_view,
-    iree_string_builder_t* builder) {
+    iree_hal_element_type_t element_type, iree_string_builder_t* builder) {
   IREE_RETURN_IF_ERROR(iree_string_builder_append_cstring(builder, "{"));
 
   // 'descr': '{type}'
   IREE_RETURN_IF_ERROR(
       iree_string_builder_append_cstring(builder, "'descr': '"));
-  IREE_RETURN_IF_ERROR(iree_numpy_npy_build_dtype(buffer_view, builder));
+  IREE_RETURN_IF_ERROR(iree_numpy_npy_build_dtype(element_type, builder));
   IREE_RETURN_IF_ERROR(iree_string_builder_append_cstring(builder, "', "));
 
   // 'fortran_order': False
@@ -571,6 +629,44 @@ static iree_status_t iree_numpy_npy_write_bytes(
   return status;
 }
 
+// Writes |buffer_view| contents to |stream| as little-endian float32 values
+// produced by |convert_fn| from each source element.
+static iree_status_t iree_numpy_npy_write_upcast_bytes(
+    iree_io_stream_t* stream, iree_hal_buffer_view_t* buffer_view,
+    iree_numpy_npy_element_to_f32_fn_t convert_fn) {
+  iree_hal_buffer_t* buffer = iree_hal_buffer_view_buffer(buffer_view);
+  iree_device_size_t read_length =
+      iree_hal_buffer_view_byte_length(buffer_view);
+  iree_host_size_t src_stride = iree_hal_element_dense_byte_count(
+      iree_hal_buffer_view_element_type(buffer_view));
+
+  iree_hal_buffer_mapping_t mapping;
+  IREE_RETURN_IF_ERROR(iree_hal_buffer_map_range(
+      buffer, IREE_HAL_MAPPING_MODE_SCOPED, IREE_HAL_MEMORY_ACCESS_READ, 0,
+      read_length, &mapping));
+
+  // Convert in fixed-size chunks so large tensors need no full-size copy.
+  float chunk[1024];
+  const uint8_t* src = mapping.contents.data;
+  iree_host_size_t remaining = (iree_host_size_t)read_length / src_stride;
+  iree_status_t status = iree_ok_status();
+  while (remaining > 0 && iree_status_is_ok(status)) {
+    iree_host_size_t chunk_count = iree_min(remaining, IREE_ARRAYSIZE(chunk));
+    for (iree_host_size_t i = 0; i < chunk_count; ++i) {
+      chunk[i] = convert_fn(src);
+      src += src_stride;
+    }
+    status =
+        iree_io_stream_write(stream, chunk_count * sizeof(chunk[0]), chunk);
+    remaining -= chunk_count;
+  }
+  status =
+      iree_status_annotate(status, IREE_SV("failed to write buffer contents"));
+
+  IREE_IGNORE_ERROR(iree_hal_buffer_unmap_range(&mapping));
+  return status;
+}
+
 IREE_API_EXPORT iree_status_t iree_numpy_npy_save_ndarray(
     iree_io_stream_t* stream, iree_numpy_npy_save_options_t options,
     iree_hal_buffer_view_t* buffer_view, iree_allocator_t host_allocator) {
@@ -578,11 +674,19 @@ IREE_API_EXPORT iree_status_t iree_numpy_npy_save_ndarray(
   IREE_ASSERT_ARGUMENT(buffer_view);
   IREE_TRACE_ZONE_BEGIN(z0);
 
+  // Element types without a numpy dtype are saved upcast to float32.
+  iree_hal_element_type_t element_type =
+      iree_hal_buffer_view_element_type(buffer_view);
+  iree_numpy_npy_element_to_f32_fn_t upcast_fn =
+      iree_numpy_npy_select_upcast(element_type);
+  iree_hal_element_type_t saved_element_type =
+      upcast_fn ? IREE_HAL_ELEMENT_TYPE_FLOAT_32 : element_type;
+
   // Build header dict string.
   iree_string_builder_t builder;
   iree_string_builder_initialize(host_allocator, &builder);
-  iree_status_t status =
-      iree_numpy_npy_build_header(options, buffer_view, &builder);
+  iree_status_t status = iree_numpy_npy_build_header(
+      options, buffer_view, saved_element_type, &builder);
 
   // Write header magic and dict, padded to 64 bytes.
   if (iree_status_is_ok(status)) {
@@ -592,7 +696,9 @@ IREE_API_EXPORT iree_status_t iree_numpy_npy_save_ndarray(
 
   // Write buffer contents.
   if (iree_status_is_ok(status)) {
-    status = iree_numpy_npy_write_bytes(stream, buffer_view);
+    status = upcast_fn ? iree_numpy_npy_write_upcast_bytes(stream, buffer_view,
+                                                           upcast_fn)
+                       : iree_numpy_npy_write_bytes(stream, buffer_view);
   }
 
   iree_string_builder_deinitialize(&builder);

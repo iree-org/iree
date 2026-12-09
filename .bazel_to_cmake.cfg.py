@@ -10,6 +10,7 @@ import bazel_to_cmake_targets
 DEFAULT_ROOT_DIRS = [
     "compiler",
     "core",
+    "experimental/compiler",
     "experimental/runtime",
     "runtime",
     "samples",

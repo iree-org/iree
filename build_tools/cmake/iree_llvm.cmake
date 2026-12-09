@@ -220,6 +220,9 @@ macro(iree_llvm_set_bundled_cmake_options)
 
   # Configure LLVM based on enabled IREE target backends.
   message(STATUS "IREE compiler target backends:")
+  if(IREE_TARGET_BACKEND_HEXAGON)
+    message(STATUS "  - hexagon (experimental)")
+  endif()
   if(IREE_TARGET_BACKEND_CUDA)
     message(STATUS "  - cuda")
     list(APPEND LLVM_TARGETS_TO_BUILD NVPTX)

@@ -544,6 +544,19 @@ module @extf_f32_f64 {
 
 // -----
 
+// CHECK-LABEL: @truncf_f64_f32
+module @truncf_f64_f32 {
+  // CHECK: vm.func private @fn(%[[ARG0:.+]]: f64)
+  func.func @fn(%arg0: f64) -> f32 {
+    // CHECK: %[[TRUNC:.+]] = vm.trunc.f64.f32 %[[ARG0]] : f64 -> f32
+    // CHECK: vm.return %[[TRUNC]]
+    %0 = arith.truncf %arg0 : f64 to f32
+    return %0 : f32
+  }
+}
+
+// -----
+
 // CHECK-LABEL: @bitcast_i32_f32
 module @bitcast_i32_f32 {
   // CHECK: vm.func private @fn(%[[ARG0:.+]]: i32)

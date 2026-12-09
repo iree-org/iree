@@ -39,6 +39,7 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 endif()
 
 include(CMakeDependentOption)
+include(GNUInstallDirs)
 
 #-------------------------------------------------------------------------------
 # Project component configuration
@@ -493,6 +494,9 @@ option(IREE_TARGET_BACKEND_DEFAULTS "Sets the default value for all compiler tar
 
 # The VMVX backend is always enabled.
 cmake_dependent_option(IREE_TARGET_BACKEND_VMVX "Enables the 'vmvx' compiler target backend" ON ${IREE_BUILD_COMPILER} OFF)
+
+# Experimental host compiler target for the Hexagon DSP.
+cmake_dependent_option(IREE_TARGET_BACKEND_HEXAGON "Enables the experimental Hexagon compiler target" OFF "IREE_BUILD_COMPILER" OFF)
 
 # Supported default target backends.
 cmake_dependent_option(IREE_TARGET_BACKEND_LLVM_CPU "Enables the 'llvm-cpu' compiler target backend" ${IREE_TARGET_BACKEND_DEFAULTS} ${IREE_BUILD_COMPILER} OFF)
