@@ -12,16 +12,16 @@
 // CHECK-IR-NOT: stream.resource.alloca
 // CHECK-IR-NOT: stream.resource.dealloca
 
-// RUN: (iree-compile %s \
-// RUN:    --iree-hal-target-device=local \
-// RUN:    --iree-hal-local-target-device-backends=vmvx | \
-// RUN:  iree-run-module \
-// RUN:    --device=local-task \
-// RUN:    --module=- \
-// RUN:    --function=in_place_computation \
-// RUN:    --input="64xf32=1.0" \
-// RUN:    --input="64xf32=0" \
-// RUN:    --input="&512xi8=0") | \
+// RUN: iree-compile %s \
+// RUN:   --iree-hal-target-device=local \
+// RUN:   --iree-hal-local-target-device-backends=vmvx | \
+// RUN: iree-run-module \
+// RUN:   --device=local-task \
+// RUN:   --module=- \
+// RUN:   --function=in_place_computation \
+// RUN:   --input="64xf32=1.0" \
+// RUN:   --input="64xf32=0" \
+// RUN:   --input="&512xi8=0" | \
 // RUN:  FileCheck %s --check-prefix=CHECK-EXEC
 
 // Ensure we produce the right value (the returned buffer view is aliasing the

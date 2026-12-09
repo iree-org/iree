@@ -17,9 +17,7 @@ import lit.formats
 
 config.name = "IREE"
 config.suffixes = [".mlir", ".txt"]
-config.test_format = lit.formats.ShTest(
-    execute_external=True, force_execute_external=True
-)
+config.test_format = lit.formats.ShTest()
 # Forward all IREE environment variables
 passthrough_env_vars = ["VK_ICD_FILENAMES"]
 config.environment.update(
@@ -29,6 +27,12 @@ config.environment.update(
         if k.startswith("IREE_") or k in passthrough_env_vars
     }
 )
+
+# lit's internal shell does not expand $VAR: expose the paths that RUN lines
+# need as substitutions instead.
+for _key in ("IREE_BINARY_DIR", "IREE_DYLIB_EXT"):
+    if _key in config.environment:
+        config.substitutions.append(("%" + _key.lower(), config.environment[_key]))
 
 # Bazel passes plugin paths relative to the runfiles root, CMake absolute.
 _test_srcdir = os.environ.get("TEST_SRCDIR", "")

@@ -1,13 +1,13 @@
-// RUN: (iree-compile \
-// RUN:    --iree-hal-target-device=local \
-// RUN:    --iree-hal-local-target-device-backends=vmvx %s | \
-// RUN:  iree-run-module --device=local-sync --module=- --function=echo \
-// RUN:    --parameters=%p/parameters_a.safetensors \
-// RUN:    --parameters=%p/parameters_b.safetensors \
-// RUN:    --expected_output=4xi64=0,1,2,3 \
-// RUN:    --expected_output=4xi64=4,5,6,7 \
-// RUN:    --expected_output=8xi64=8,9,10,11,12,13,14,15 \
-// RUN:    --expected_output=8xi64=16,17,18,19,20,21,22,23) | \
+// RUN: iree-compile \
+// RUN:   --iree-hal-target-device=local \
+// RUN:   --iree-hal-local-target-device-backends=vmvx %s | \
+// RUN: iree-run-module --device=local-sync --module=- --function=echo \
+// RUN:   --parameters=%p/parameters_a.safetensors \
+// RUN:   --parameters=%p/parameters_b.safetensors \
+// RUN:   --expected_output=4xi64=0,1,2,3 \
+// RUN:   --expected_output=4xi64=4,5,6,7 \
+// RUN:   --expected_output=8xi64=8,9,10,11,12,13,14,15 \
+// RUN:   --expected_output=8xi64=16,17,18,19,20,21,22,23 | \
 // RUN:  FileCheck %s
 // CHECK: [SUCCESS]
 
