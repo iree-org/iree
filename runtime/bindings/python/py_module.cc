@@ -332,6 +332,14 @@ class PyModuleInterface {
     }
   };
 
+  // Aligns |p| up to |alignment|. The packed VM ABI places i64/f64 values on
+  // 8-byte boundaries and refs on iree_alignof(iree_vm_ref_t) boundaries (see
+  // iree_vm_function_call_compute_cconv_fragment_size).
+  static uint8_t* AlignPtr(uint8_t* p, iree_host_size_t alignment) {
+    return reinterpret_cast<uint8_t*>(
+        iree_host_align(reinterpret_cast<uintptr_t>(p), alignment));
+  }
+
   iree_status_t Invoke(PyFunction& f, py::handle state_object,
                        iree_vm_stack_t* stack, iree_vm_function_call_t call) {
     py::gil_scoped_acquire acquire;
@@ -367,6 +375,7 @@ class PyModuleInterface {
           packed_arguments += sizeof(float);
           break;
         case IREE_VM_CCONV_TYPE_I64: {
+          packed_arguments = AlignPtr(packed_arguments, sizeof(int64_t));
           int64_t arg = 0;
           memcpy(&arg, packed_arguments, sizeof(arg));
           arguments.append(py::cast(arg));
@@ -374,6 +383,7 @@ class PyModuleInterface {
           break;
         }
         case IREE_VM_CCONV_TYPE_F64: {
+          packed_arguments = AlignPtr(packed_arguments, sizeof(double));
           double arg = 0;
           memcpy(&arg, packed_arguments, sizeof(arg));
           arguments.append(py::cast(arg));
@@ -381,6 +391,8 @@ class PyModuleInterface {
           break;
         }
         case IREE_VM_CCONV_TYPE_REF: {
+          packed_arguments =
+              AlignPtr(packed_arguments, iree_alignof(iree_vm_ref_t));
           iree_vm_ref_t ref;
           memcpy(&ref, packed_arguments, sizeof(ref));
           // Since the Python level VmRef can escape, it needs its own ref
@@ -423,17 +435,21 @@ class PyModuleInterface {
           break;
         case IREE_VM_CCONV_TYPE_I64: {
           int64_t result = py::cast<int64_t>(value);
+          packed_results = AlignPtr(packed_results, sizeof(int64_t));
           memcpy(packed_results, &result, sizeof(result));
           packed_results += sizeof(result);
           break;
         }
         case IREE_VM_CCONV_TYPE_F64: {
           double result = py::cast<double>(value);
+          packed_results = AlignPtr(packed_results, sizeof(double));
           memcpy(packed_results, &result, sizeof(result));
           packed_results += sizeof(result);
           break;
         }
         case IREE_VM_CCONV_TYPE_REF: {
+          packed_results =
+              AlignPtr(packed_results, iree_alignof(iree_vm_ref_t));
           iree_vm_ref_t* result_ref =
               reinterpret_cast<iree_vm_ref_t*>(packed_results);
           if (value.is_none()) {
@@ -442,7 +458,7 @@ class PyModuleInterface {
                 "expected ref returned from Python function but got None");
           }
           VmRef* py_ref = py::cast<VmRef*>(value);
-          iree_vm_ref_retain(&py_ref->ref(), result_ref);  // safe unaligned
+          iree_vm_ref_retain(&py_ref->ref(), result_ref);
           packed_results += sizeof(iree_vm_ref_t);
           break;
         }
