@@ -109,33 +109,36 @@ build:generic_gcc --copt=-Wno-attributes
 ###############################################################################
 # Options for "generic_clang" builds: these options should generally apply to
 # either clang or gcc and are curated based on need.
+# Compiler options live in "clang_common", which "macos_clang" shares.
 ###############################################################################
 
+build:generic_clang --config=clang_common
+
 # C++17 standard version is required.
-build:generic_clang --cxxopt=-std=c++17 --host_cxxopt=-std=c++17
+build:clang_common --cxxopt=-std=c++17 --host_cxxopt=-std=c++17
 
 # TODO: OSS assert builds of TF became non functional around 1/27/2022. RIP.
 # Default to adding back asserts in optimized builds.
 # This is a good compromise between runtime and debugability.
-#build:generic_clang --copt=-UNDEBUG
+#build:clang_common --copt=-UNDEBUG
 
 # Treat warnings as errors...
-build:generic_clang --copt=-Werror --host_copt=-Werror
+build:clang_common --copt=-Werror --host_copt=-Werror
 # ...except for unused command-line arguments, which fire spuriously during
 # LTO backend compilation when Bazel passes linkopts to the compiler.
-build:generic_clang --copt=-Wno-error=unused-command-line-argument
+build:clang_common --copt=-Wno-error=unused-command-line-argument
 # ...and silence them outside of the workspace.
-build:generic_clang --per_file_copt=external/.*@-w
+build:clang_common --per_file_copt=external/.*@-w
 # ...and silence them on host builds. There is no host_per_file_copt and
 # everything we build in the host configuration we either also build in the
 # target configuration or is external, so we can't control it.
 # If/when Bazel supports --host_per_file_copt, we could use that instead:
 # https://github.com/bazelbuild/bazel/issues/12406.
 # Would need to then make all the --copt below duplicated with --host_copt.
-build:generic_clang --host_copt=-w
+build:clang_common --host_copt=-w
 
 # This is currently flagging the status macros (https://github.com/iree-org/iree/issues/16946)
-build:generic_clang --copt=-Wno-c++20-extensions --host_copt=-Wno-c++20-extensions
+build:clang_common --copt=-Wno-c++20-extensions --host_copt=-Wno-c++20-extensions
 
 # Set clang diagnostics. These largely match the set of warnings used within
 # Google. They have not been audited super carefully by the IREE team but are
@@ -145,49 +148,50 @@ build:generic_clang --copt=-Wno-c++20-extensions --host_copt=-Wno-c++20-extensio
 
 # Please keep these in sync with build_tools/cmake/iree_copts.cmake
 
-build:generic_clang --copt=-Wall
+build:clang_common --copt=-Wall
 
 # Disable warnings we don't care about or that generally have a low signal/noise
 # ratio.
-build:generic_clang --copt=-Wno-ambiguous-member-template
-build:generic_clang --copt=-Wno-extern-c-compat # Matches upstream. Cannot impact due to extern C inclusion method.
-build:generic_clang --copt=-Wno-invalid-offsetof # Technically UB but needed for intrusive ptrs
-build:generic_clang --copt=-Wno-unused-const-variable
-build:generic_clang --copt=-Wno-unused-function
-build:generic_clang --copt=-Wno-unused-lambda-capture
-build:generic_clang --copt=-Wno-unused-private-field
-build:generic_clang --copt=-Wno-pointer-sign
-build:generic_clang --copt=-Wno-char-subscripts
-build:generic_clang --copt=-Wno-pass-failed
+build:clang_common --copt=-Wno-ambiguous-member-template
+build:clang_common --copt=-Wno-extern-c-compat # Matches upstream. Cannot impact due to extern C inclusion method.
+build:clang_common --copt=-Wno-invalid-offsetof # Technically UB but needed for intrusive ptrs
+build:clang_common --copt=-Wno-unused-const-variable
+build:clang_common --copt=-Wno-unused-function
+build:clang_common --copt=-Wno-unused-lambda-capture
+build:clang_common --copt=-Wno-unused-private-field
+build:clang_common --copt=-Wno-pointer-sign
+build:clang_common --copt=-Wno-char-subscripts
+build:clang_common --copt=-Wno-pass-failed
 
 # Explicitly enable some additional warnings.
 # Some of these aren't on by default, or under -Wall, or are subsets of warnings
 # turned off above.
-# build:generic_clang --copt=-Wc++20-extensions  # See above.
-build:generic_clang --copt=-Wctad-maybe-unsupported
-build:generic_clang --copt=-Wfloat-overflow-conversion
-build:generic_clang --copt=-Wfloat-zero-conversion
-build:generic_clang --copt=-Wfor-loop-analysis
-build:generic_clang --copt=-Wformat-security
-build:generic_clang --copt=-Wgnu-redeclared-enum
-build:generic_clang --copt=-Wimplicit-fallthrough
-build:generic_clang --copt=-Winfinite-recursion
-build:generic_clang --copt=-Wliteral-conversion
-build:generic_clang --copt=-Wnon-virtual-dtor
-build:generic_clang --copt=-Woverloaded-virtual
-build:generic_clang --copt=-Wself-assign
-build:generic_clang --copt=-Wstring-conversion
-build:generic_clang --copt=-Wtautological-overlap-compare
-build:generic_clang --copt=-Wthread-safety
-build:generic_clang --copt=-Wthread-safety-beta
-build:generic_clang --copt=-Wunused-comparison
-build:generic_clang --copt=-Wvla
+# build:clang_common --copt=-Wc++20-extensions  # See above.
+build:clang_common --copt=-Wctad-maybe-unsupported
+build:clang_common --copt=-Wfloat-overflow-conversion
+build:clang_common --copt=-Wfloat-zero-conversion
+build:clang_common --copt=-Wfor-loop-analysis
+build:clang_common --copt=-Wformat-security
+build:clang_common --copt=-Wgnu-redeclared-enum
+build:clang_common --copt=-Wimplicit-fallthrough
+build:clang_common --copt=-Winfinite-recursion
+build:clang_common --copt=-Wliteral-conversion
+build:clang_common --copt=-Wnon-virtual-dtor
+build:clang_common --copt=-Woverloaded-virtual
+build:clang_common --copt=-Wself-assign
+build:clang_common --copt=-Wstring-conversion
+build:clang_common --copt=-Wtautological-overlap-compare
+build:clang_common --copt=-Wthread-safety
+build:clang_common --copt=-Wthread-safety-beta
+build:clang_common --copt=-Wunused-comparison
+build:clang_common --copt=-Wvla
 
 ###############################################################################
 # Linker options.
 ###############################################################################
 
-# Treat linker warnings as errors (supported by all linkers).
+# Treat linker warnings as errors. Apple ld spells this -fatal_warnings, see
+# macos_clang.
 build:generic_clang --linkopt=-Wl,--fatal-warnings
 
 # Mold linker (faster linking for local development).
@@ -208,7 +212,11 @@ build:generic_clang_ci --linkopt=-Wl,--warn-backrefs
 # fixing issues local to the project.
 ###############################################################################
 
-build:macos_clang --config=generic_clang
+build:macos_clang --config=clang_common
+build:macos_clang --linkopt=-Wl,-fatal_warnings
+# Match the macOS release packages (build_macos_packages.sh). Without it the
+# host SDK version is targeted and its deprecations fail -Werror.
+build:macos_clang --macos_minimum_os=13.0
 build:macos_clang --per_file_copt=utils@-Wno-range-loop-analysis
 
 build:macos_clang_release --config=macos_clang
