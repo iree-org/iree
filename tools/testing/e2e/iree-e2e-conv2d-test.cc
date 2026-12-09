@@ -93,6 +93,36 @@ static void reference_conv2d_f32_f32_f32_f32(
   }
 }
 
+// [i32 <= i8 * i8 + i32]
+static void reference_conv2d_i8_i8_i32_i32(
+    iree_hal_dim_t n_size, iree_hal_dim_t c_size, iree_hal_dim_t h_size,
+    iree_hal_dim_t w_size, iree_hal_dim_t f_size, iree_hal_dim_t kh_size,
+    iree_hal_dim_t kw_size, iree_hal_dim_t sh_size, iree_hal_dim_t sw_size,
+    iree_hal_dim_t dh_size, iree_hal_dim_t dw_size, iree_hal_dim_t oh_size,
+    iree_hal_dim_t ow_size, const int8_t* input_data, const int8_t* kernel_data,
+    const int32_t* acc_data, int32_t* result_data, iree_hal_dim_t n,
+    iree_hal_dim_t oc, iree_hal_dim_t oh, iree_hal_dim_t ow) {
+  iree_hal_dim_t out_idx =
+      convert_to_1d_index(f_size, oh_size, ow_size, n, oc, oh, ow);
+
+  int32_t acc = acc_data ? acc_data[out_idx] : 0;
+
+  for (iree_hal_dim_t ic = 0; ic < c_size; ++ic) {
+    for (iree_hal_dim_t kh = 0; kh < kh_size; ++kh) {
+      for (iree_hal_dim_t kw = 0; kw < kw_size; ++kw) {
+        iree_hal_dim_t inp_idx = convert_to_1d_index(
+            c_size, h_size, w_size, n, ic, (oh * sh_size + kh * dh_size),
+            (ow * sw_size + kw * dw_size));
+        iree_hal_dim_t krnl_idx =
+            convert_to_1d_index(c_size, kh_size, kw_size, oc, ic, kh, kw);
+
+        acc += (int32_t)input_data[inp_idx] * (int32_t)kernel_data[krnl_idx];
+      }
+    }
+  }
+  result_data[out_idx] = acc;
+}
+
 // Helper for reference_conv2d.
 static iree_status_t reference_conv2d_element(
     iree_hal_dim_t n_size, iree_hal_dim_t c_size, iree_hal_dim_t h_size,
@@ -119,6 +149,14 @@ static iree_status_t reference_conv2d_element(
         sw_size, dh_size, dw_size, oh_size, ow_size,
         (const uint16_t*)input_data, (const uint16_t*)kernel_data,
         (const uint16_t*)acc_data, (uint16_t*)result_data, n, oc, oh, ow);
+  } else if (iree_hal_element_type_is_integer(input_type, 8) &&
+             iree_hal_element_type_is_integer(kernel_type, 8) &&
+             iree_hal_element_type_is_integer(acc_type, 32)) {
+    reference_conv2d_i8_i8_i32_i32(
+        n_size, c_size, h_size, w_size, f_size, kh_size, kw_size, sh_size,
+        sw_size, dh_size, dw_size, oh_size, ow_size, (const int8_t*)input_data,
+        (const int8_t*)kernel_data, (const int32_t*)acc_data,
+        (int32_t*)result_data, n, oc, oh, ow);
   } else {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "unhandled combination of element types in conv2d");
@@ -233,7 +271,8 @@ static iree_status_t conv2d_results_initialize(
 
   out_results->input_type = iree_hal_buffer_view_element_type(input);
   out_results->kernel_type = iree_hal_buffer_view_element_type(kernel);
-  out_results->acc_type = iree_hal_buffer_view_element_type(acc);
+  // The accumulator is null when the conv2d does not accumulate.
+  out_results->acc_type = iree_hal_buffer_view_element_type(result);
   out_results->result_type = iree_hal_buffer_view_element_type(result);
 
   iree_hal_buffer_t* input_buffer = iree_hal_buffer_view_buffer(input);
@@ -343,8 +382,8 @@ static iree_status_t check_conv2d_results_impl(FILE* file,
       z0, reference_conv2d(results->n, results->c, results->h, results->w,
                            results->f, results->kh, results->kw, results->sh,
                            results->sw, results->dh, results->dw,
-                           results->input_type, results->acc_type,
-                           results->kernel_type, results->input_contents,
+                           results->input_type, results->kernel_type,
+                           results->acc_type, results->input_contents,
                            results->kernel_contents, results->acc_contents,
                            results->expected_contents, check_every));
 

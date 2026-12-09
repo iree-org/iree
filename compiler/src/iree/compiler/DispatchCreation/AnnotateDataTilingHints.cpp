@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 #include "iree/compiler/Codegen/Dialect/Codegen/IR/IREECodegenAttrs.h"
+#include "iree/compiler/Codegen/Dialect/Codegen/Utils/Utils.h"
 #include "iree/compiler/Dialect/Encoding/IR/EncodingTypes.h"
 #include "iree/compiler/Dialect/Encoding/Utils/Utils.h"
 #include "iree/compiler/Dialect/Flow/IR/FlowOps.h"
@@ -152,6 +153,12 @@ static bool isSupportedConvolutionOp(linalg::LinalgOp linalgOp) {
 
   auto cDims = linalg::inferConvolutionDims(linalgOp);
   if (failed(cDims)) {
+    return false;
+  }
+
+  if (!IREE::Codegen::isMultiplyAccumulateBody(
+          *linalgOp.getBlock(),
+          [](Operation *op) { return isa<CastOpInterface>(op); })) {
     return false;
   }
 
