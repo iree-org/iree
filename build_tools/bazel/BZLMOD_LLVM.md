@@ -213,8 +213,8 @@ use_repo(
     # ... other IREE repos you need
 )
 
-# Configure LLVM for calls from your project's BUILD files. IREE configures
-# its own llvm-project repository from the same injected llvm-raw sources.
+# Configure LLVM for calls from your project's BUILD files, then share this
+# repository with IREE so plugins use the same configured LLVM/MLIR libraries.
 llvm_configure = use_repo_rule(
     "@llvm-raw//utils/bazel:configure.bzl",
     "llvm_configure",
@@ -231,6 +231,14 @@ torch_mlir_configure(
     name = "torch-mlir",
     src_workspace = "@torch-mlir-raw//:CMakeLists.txt",
 )
+
+# Override configured repositories as well as injecting the raw sources.
+# Without these overrides, IREE and the consumer build separate copies.
+iree_compiler_deps = use_extension(
+    "@iree_core//build_tools/bazel:compiler_dependencies.bzl",
+    "iree_compiler_dependencies",
+)
+override_repo(iree_compiler_deps, "llvm-project", "torch-mlir")
 ```
 
 ## Custom Compiler Plugin Registry
@@ -239,7 +247,7 @@ IREE's `//compiler/plugins` package loads the plugin registry from the root
 workspace:
 
 ```python
-load("@//build_tools/bazel:default_compiler_plugins.bzl", ...)
+load("@@//build_tools/bazel:default_compiler_plugins.bzl", ...)
 ```
 
 When IREE is the root module, this resolves to IREE's default registry. A

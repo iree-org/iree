@@ -122,31 +122,9 @@ iree_ext.external_hal_driver(
 # overlay extension to satisfy its use_repo("llvm-raw").
 inject_repo(llvm_repos_ext, "llvm-raw")
 
-# Configure LLVM using the llvm-raw repo (creates llvm-project)
-llvm_configure = use_repo_rule("@llvm-raw//utils/bazel:configure.bzl", "llvm_configure")
-
-llvm_configure(
-    name = "llvm-project",
-    targets = [
-        "AArch64",
-        "AMDGPU",
-        "ARM",
-        "NVPTX",
-        "RISCV",
-        "SPIRV",
-        "WebAssembly",
-        "X86",
-    ],
-)
-
-# Configure torch-mlir using its upstream Bazel overlay. The configured
-# repository is only needed when the Torch input plugin is selected.
-torch_mlir_configure = use_repo_rule("@torch-mlir-raw//utils/bazel:configure.bzl", "torch_mlir_configure")
-
-torch_mlir_configure(
-    name = "torch-mlir",
-    src_workspace = "@torch-mlir-raw//:CMakeLists.txt",
-)
+# Named extension lets consumers share their configured companion repositories.
+compiler_deps = use_extension("//build_tools/bazel:compiler_dependencies.bzl", "iree_compiler_dependencies")
+use_repo(compiler_deps, "llvm-project", "torch-mlir")
 
 # Android aarch64 cross-compilation toolchain using the Android NDK. Only
 # selected when building for the android_arm64 platform (--config=android_arm64).
