@@ -265,9 +265,14 @@ static iree_status_t iree_io_parse_irpa_v0_index_from_memory(
   return iree_ok_status();
 }
 
-static iree_status_t iree_io_parse_irpa_index_from_memory(
+// Parses the archive whose header is at |base_offset| and returns the offset of
+// the linked header relative to it, or 0 if there is none.
+static iree_status_t iree_io_parse_irpa_archive_from_memory(
     iree_io_file_handle_t* file_handle, iree_const_byte_span_t file_contents,
-    iree_io_physical_offset_t base_offset, iree_io_parameter_index_t* index) {
+    iree_io_physical_offset_t base_offset, iree_io_parameter_index_t* index,
+    iree_io_physical_offset_t* out_next_header_offset) {
+  *out_next_header_offset = 0;
+
   // Check the basic header information is something we can process.
   if (file_contents.data_length <
       base_offset + sizeof(iree_io_parameter_archive_header_prefix_t)) {
@@ -291,15 +296,17 @@ static iree_status_t iree_io_parse_irpa_index_from_memory(
         " (only %" PRIhsz " bytes available)",
         header_prefix->header_size, file_contents.data_length);
   }
-  if (header_prefix->next_header_offset != 0 &&
-      header_prefix->next_header_offset >
+  const iree_io_physical_offset_t next_header_offset =
+      header_prefix->next_header_offset;
+  if (next_header_offset != 0 &&
+      next_header_offset >
           file_contents.data_length - base_offset -
               sizeof(iree_io_parameter_archive_header_prefix_t)) {
     return iree_make_status(
         IREE_STATUS_OUT_OF_RANGE,
         "file buffer underrun verifying linked header at offset %" PRIu64
         " + %" PRIu64 " (only %" PRIu64 " bytes available)",
-        base_offset, header_prefix->next_header_offset,
+        base_offset, next_header_offset,
         file_contents.data_length - base_offset);
   }
 
@@ -319,11 +326,21 @@ static iree_status_t iree_io_parse_irpa_index_from_memory(
     }
   }
 
-  // If there's a linked header then tail-call process it.
-  if (header_prefix->next_header_offset == 0) return iree_ok_status();
-  return iree_io_parse_irpa_index_from_memory(
-      file_handle, file_contents,
-      base_offset + header_prefix->next_header_offset, index);
+  *out_next_header_offset = next_header_offset;
+  return iree_ok_status();
+}
+
+static iree_status_t iree_io_parse_irpa_index_from_memory(
+    iree_io_file_handle_t* file_handle, iree_const_byte_span_t file_contents,
+    iree_io_parameter_index_t* index) {
+  iree_io_physical_offset_t base_offset = 0;
+  iree_io_physical_offset_t next_header_offset = 0;
+  do {
+    IREE_RETURN_IF_ERROR(iree_io_parse_irpa_archive_from_memory(
+        file_handle, file_contents, base_offset, index, &next_header_offset));
+    base_offset += next_header_offset;
+  } while (next_header_offset != 0);
+  return iree_ok_status();
 }
 
 IREE_API_EXPORT iree_status_t iree_io_parse_irpa_index(
@@ -342,8 +359,7 @@ IREE_API_EXPORT iree_status_t iree_io_parse_irpa_index(
                                 host_allocator, &file_mapping));
 
   iree_status_t status = iree_io_parse_irpa_index_from_memory(
-      file_handle, iree_io_file_mapping_contents_ro(file_mapping),
-      /*base_offset=*/0, index);
+      file_handle, iree_io_file_mapping_contents_ro(file_mapping), index);
 
   iree_io_file_mapping_release(file_mapping);
 

@@ -6,6 +6,7 @@
 
 #include "iree/io/formats/irpa/irpa_parser.h"
 
+#include <utility>
 #include <vector>
 
 #include "iree/io/formats/irpa/testdata/irpa_files.h"
@@ -306,6 +307,23 @@ TEST(IrpaFormatTest, LinkedHeaderOffsetWrapsAround) {
                         ParseFileContents(MakeLinkedArchives(
                             /*second_next_header_offset=*/UINT64_MAX -
                             ArchiveHeaderStride() + 9)));
+}
+
+TEST(IrpaFormatTest, LongLinkedHeaderChain) {
+  // Enough headers to overflow the stack if each one took a stack frame.
+  const iree_host_size_t header_count = 128 * 1024;
+  iree_io_parameter_archive_header_v0_t header;
+  memset(&header, 0, sizeof(header));
+  header.prefix.magic = IREE_IO_PARAMETER_ARCHIVE_MAGIC;
+  header.prefix.header_size = sizeof(header);
+  header.prefix.next_header_offset = ArchiveHeaderStride();
+  std::vector<uint8_t> file_contents(header_count * ArchiveHeaderStride());
+  for (iree_host_size_t i = 0; i < header_count; ++i) {
+    if (i == header_count - 1) header.prefix.next_header_offset = 0;
+    memcpy(file_contents.data() + i * ArchiveHeaderStride(), &header,
+           sizeof(header));
+  }
+  IREE_EXPECT_OK(ParseFileContents(std::move(file_contents)));
 }
 
 TEST(IrpaFormatTest, DataEntryWithMetadata) {
