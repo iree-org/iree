@@ -553,7 +553,7 @@ setup(
         ],
     },
     install_requires=[
-        f"iree-base-core>={CORE_MIN_VERSION}",
+        f"iree-base-core~={CORE_MIN_VERSION}",
         "numpy",
         "sympy",
     ],
