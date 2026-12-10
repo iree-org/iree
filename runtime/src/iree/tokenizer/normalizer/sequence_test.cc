@@ -12,6 +12,7 @@
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
 #include "iree/tokenizer/normalizer/deferred.h"
+#include "iree/tokenizer/normalizer/nfc.h"
 #include "iree/tokenizer/normalizer/normalizer_test_util.h"
 #include "iree/tokenizer/normalizer/passthrough.h"
 #include "iree/tokenizer/normalizer/prepend.h"
@@ -57,6 +58,17 @@ class SequenceNormalizerTest : public ::testing::Test {
     iree_tokenizer_normalizer_t* raw = nullptr;
     iree_status_t status = iree_tokenizer_normalizer_passthrough_allocate(
         iree_allocator_system(), &raw);
+    if (!iree_status_is_ok(status)) {
+      return ScopedNormalizer(nullptr);
+    }
+    return ScopedNormalizer(raw);
+  }
+
+  // Creates an NFC normalizer.
+  ScopedNormalizer CreateNFC() {
+    iree_tokenizer_normalizer_t* raw = nullptr;
+    iree_status_t status =
+        iree_tokenizer_normalizer_nfc_allocate(iree_allocator_system(), &raw);
     if (!iree_status_is_ok(status)) {
       return ScopedNormalizer(nullptr);
     }
@@ -354,6 +366,52 @@ TEST_F(SequenceNormalizerTest, FlatteningSingleChildReturnsChildDirectly) {
 
   TestWithAllChunkSizes(normalizer.get(), "hello world", "hello world",
                         /*expect_pending_after_process=*/false);
+}
+
+//===----------------------------------------------------------------------===//
+// Tile Boundaries
+//===----------------------------------------------------------------------===//
+
+TEST_F(SequenceNormalizerTest, TileBoundaryInsideCharacter) {
+  // 22 x U+65E5 (E6 97 A5) is 66 bytes, so the 64-byte tile boundary falls
+  // inside the last character.
+  std::string input;
+  for (int i = 0; i < 22; ++i) {
+    input += "\xE6\x97\xA5";
+  }
+
+  std::vector<ScopedNormalizer> nfc_first;
+  nfc_first.push_back(CreateNFC());
+  nfc_first.push_back(CreateSpaceToMetaspace());
+  auto normalizer = CreateSequence(std::move(nfc_first));
+  ASSERT_NE(normalizer.get(), nullptr);
+  TestWithAllChunkSizes(normalizer.get(), input, input,
+                        /*expect_pending_after_process=*/true);
+
+  std::vector<ScopedNormalizer> nfc_last;
+  nfc_last.push_back(CreateSpaceToMetaspace());
+  nfc_last.push_back(CreateNFC());
+  normalizer = CreateSequence(std::move(nfc_last));
+  ASSERT_NE(normalizer.get(), nullptr);
+  TestWithAllChunkSizes(normalizer.get(), input, input,
+                        /*expect_pending_after_process=*/true);
+}
+
+TEST_F(SequenceNormalizerTest, FinalizeBoundaryInsideCharacter) {
+  // Deferred emits all 300 bytes on finalize, and the sequence passes them on
+  // in 256-byte pieces; byte 256 falls inside the 86th character.
+  std::string input;
+  for (int i = 0; i < 100; ++i) {
+    input += "\xE6\x97\xA5";
+  }
+
+  std::vector<ScopedNormalizer> children;
+  children.push_back(CreateDeferred());
+  children.push_back(CreateNFC());
+  auto normalizer = CreateSequence(std::move(children));
+  ASSERT_NE(normalizer.get(), nullptr);
+  TestWithAllChunkSizes(normalizer.get(), input, input,
+                        /*expect_pending_after_process=*/true);
 }
 
 //===----------------------------------------------------------------------===//

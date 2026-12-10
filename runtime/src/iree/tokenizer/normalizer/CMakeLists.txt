@@ -319,6 +319,7 @@ iree_cc_library(
     "sequence.c"
   DEPS
     iree::base
+    iree::base::internal::unicode
     iree::tokenizer::normalizer
   PUBLIC
 )
@@ -330,6 +331,7 @@ iree_cc_test(
     "sequence_test.cc"
   DEPS
     ::deferred
+    ::nfc
     ::normalizer_test_util
     ::passthrough
     ::prepend

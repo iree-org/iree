@@ -8,6 +8,8 @@
 
 #include <string.h>
 
+#include "iree/base/internal/unicode.h"
+
 //===----------------------------------------------------------------------===//
 // Sequence Normalizer Implementation
 //===----------------------------------------------------------------------===//
@@ -564,8 +566,11 @@ static iree_status_t iree_tokenizer_normalizer_sequence_state_process(
     // caller provides a tiny output buffer.
     iree_host_size_t tile_size = remaining_input.size;
     if (tile_size > IREE_TOKENIZER_NORMALIZER_SEQUENCE_MIN_BATCH) {
-      // Limit tile to what we can handle in scratch.
+      // Limit tile to what we can handle in scratch, ending on a codepoint
+      // boundary.
       tile_size = IREE_TOKENIZER_NORMALIZER_SEQUENCE_MIN_BATCH;
+      tile_size -= iree_unicode_utf8_incomplete_tail_length(
+          remaining_input.data, tile_size);
     }
 
     // Process one tile through all children.
@@ -627,7 +632,11 @@ static iree_status_t iree_tokenizer_normalizer_sequence_finalize_pipe(
   uint8_t* buffer_b = scratch + half;
 
   // Copy input to buffer_a to start ping-pong.
-  iree_host_size_t to_process = input_length < half ? input_length : half;
+  iree_host_size_t to_process = input_length;
+  if (to_process > half) {
+    to_process = half - iree_unicode_utf8_incomplete_tail_length(
+                            (const char*)input_data, half);
+  }
   memcpy(buffer_a, input_data, to_process);
   uint8_t* read_buf = buffer_a;
   iree_host_size_t read_count = to_process;
