@@ -1074,10 +1074,17 @@ struct ConvertChooseQParams final : OpConversionPattern<OpTy> {
     if (failed(params)) {
       return failure();
     }
-    // PyTorch clamps the scale to a negative eps, but LinalgExt
+    // PyTorch clamps the scale to a negative or NaN eps, but LinalgExt
     // requires a non-negative one.
-    if (params->eps < 0.0) {
+    if (!(params->eps >= 0.0)) {
       return rewriter.notifyMatchFailure(op, "expected a non-negative eps");
+    }
+    bool zeroPointUnsigned = isUnsignedZeroPoint(op.getZeroPoint().getType());
+    if (!IREE::LinalgExt::isRepresentableQuantizationRange(
+            zeroPointType.getElementType(), params->quantMin, params->quantMax,
+            zeroPointUnsigned)) {
+      return rewriter.notifyMatchFailure(
+          op, "expected a zero point dtype that holds the quantization range");
     }
 
     ArrayRef<unsigned> parameterDims = params->parameterDims;
@@ -1119,9 +1126,7 @@ struct ConvertChooseQParams final : OpConversionPattern<OpTy> {
         rewriter.getI64IntegerAttr(params->quantMin),
         rewriter.getI64IntegerAttr(params->quantMax),
         rewriter.getF64FloatAttr(params->eps),
-        isUnsignedZeroPoint(op.getZeroPoint().getType())
-            ? rewriter.getUnitAttr()
-            : nullptr,
+        zeroPointUnsigned ? rewriter.getUnitAttr() : nullptr,
         allowNonFinites ? nullptr : rewriter.getUnitAttr());
 
     SmallVector<Value> results;

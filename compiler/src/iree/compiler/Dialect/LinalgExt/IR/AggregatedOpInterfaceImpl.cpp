@@ -1477,6 +1477,10 @@ ChooseQParamsAffineOp::decomposeOperation(OpBuilder &b) {
         auto getQMax = [&]() -> Value {
           return qmax ? qmax : (qmax = constant(quantMax));
         };
+        // The unordered ULT sends a NaN zero point to quant_min, to avoid
+        // converting NaN to an integer. `maxnumf`/`minnumf` would do
+        // the same, but they become `fmaxf`/`fminf` libcalls on f16 without
+        // native support.
         auto clamp = [&](Value value) -> Value {
           Value belowMin = arith::CmpFOp::create(
               nested, nestedLoc, arith::CmpFPredicate::ULT, value, getQMin());
