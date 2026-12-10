@@ -2090,9 +2090,6 @@ def IREELinalgExt_ChooseQParamsAffineOp
 
     `zero_point` is optional, since the symmetric mappings may not need it.
     `zp_unsigned` declares that its signless elements are unsigned.
-    `finite_init` starts the reduction to the range of each block from the
-    largest finite values instead of infinities, for backends that do not
-    support non-finite constants.
 
     Example:
 
@@ -2118,8 +2115,7 @@ def IREELinalgExt_ChooseQParamsAffineOp
       IREELinalgExt_QuantizationBoundAttr:$quant_min,
       IREELinalgExt_QuantizationBoundAttr:$quant_max,
       F64Attr:$eps,
-      UnitAttr:$zp_unsigned,
-      UnitAttr:$finite_init
+      UnitAttr:$zp_unsigned
   );
   let results = (outs Variadic<AnyRankedTensor>:$results);
 

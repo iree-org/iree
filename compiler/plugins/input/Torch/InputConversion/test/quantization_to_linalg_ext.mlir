@@ -1132,6 +1132,63 @@ func.func @choose_qparams_tensor_dynamic_eps(
 
 // -----
 
+// LinalgExt requires a non-negative eps, which a NaN one is not.
+// CHECK-LABEL: func.func @choose_qparams_tensor_nan_eps(
+// CHECK: torch.quantized_decomposed.choose_qparams.tensor
+// CHECK-NOT: iree_linalg_ext.choose_qparams_affine
+func.func @choose_qparams_tensor_nan_eps(%input: !torch.vtensor<[4,8],f32>)
+    -> (!torch.vtensor<[1],f64>, !torch.vtensor<[1],si64>) {
+  %minimum = torch.constant.int -128
+  %maximum = torch.constant.int 127
+  %eps = torch.constant.float 0x7FF8000000000000
+  %dtype = torch.constant.int 1
+  %scale, %zero_point = torch.quantized_decomposed.choose_qparams.tensor
+      %input, %minimum, %maximum, %eps, %dtype
+      : !torch.vtensor<[4,8],f32>, !torch.int, !torch.int, !torch.float,
+        !torch.int
+        -> !torch.vtensor<[1],f64>, !torch.vtensor<[1],si64>
+  return %scale, %zero_point
+      : !torch.vtensor<[1],f64>, !torch.vtensor<[1],si64>
+}
+
+// -----
+
+// An si8 zero point cannot hold the bounds [0, 255], which LinalgExt requires.
+// CHECK-LABEL: func.func @choose_qparams_tensor_unrepresentable_zero_point(
+// CHECK: torch.quantized_decomposed.choose_qparams.tensor
+// CHECK-NOT: iree_linalg_ext.choose_qparams_affine
+func.func @choose_qparams_tensor_unrepresentable_zero_point(%input: !torch.vtensor<[4,8],f32>)
+    -> (!torch.vtensor<[1],f64>, !torch.vtensor<[1],si8>) {
+  %minimum = torch.constant.int 0
+  %maximum = torch.constant.int 255
+  %eps = torch.constant.float 1.000000e-08
+  %dtype = torch.constant.int 0
+  %scale, %zero_point = torch.quantized_decomposed.choose_qparams.tensor
+      %input, %minimum, %maximum, %eps, %dtype
+      : !torch.vtensor<[4,8],f32>, !torch.int, !torch.int, !torch.float,
+        !torch.int
+        -> !torch.vtensor<[1],f64>, !torch.vtensor<[1],si8>
+  return %scale, %zero_point
+      : !torch.vtensor<[1],f64>, !torch.vtensor<[1],si8>
+}
+
+// -----
+
+// A ui8 zero point cannot hold the int8 bounds of the per-token ops.
+// CHECK-LABEL: func.func @choose_qparams_per_token_unrepresentable_zero_point(
+// CHECK: torch.quantized_decomposed.choose_qparams_per_token_asymmetric
+// CHECK-NOT: iree_linalg_ext.choose_qparams_affine
+func.func @choose_qparams_per_token_unrepresentable_zero_point(%input: !torch.vtensor<[4,8],f32>)
+    -> (!torch.vtensor<[4,1],f64>, !torch.vtensor<[4,1],ui8>) {
+  %dtype = torch.constant.int 1
+  %scale, %zero_point = torch.quantized_decomposed.choose_qparams_per_token_asymmetric
+      %input, %dtype
+      : !torch.vtensor<[4,8],f32>, !torch.int
+        -> !torch.vtensor<[4,1],f64>, !torch.vtensor<[4,1],ui8>
+  return %scale, %zero_point
+      : !torch.vtensor<[4,1],f64>, !torch.vtensor<[4,1],ui8>
+}
+
 // A rank-0 input has no token dimension.
 // CHECK-LABEL: func.func @choose_qparams_per_token_rank0(
 // CHECK: torch.quantized_decomposed.choose_qparams_per_token

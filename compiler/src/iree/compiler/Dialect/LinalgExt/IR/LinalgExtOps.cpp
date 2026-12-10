@@ -2866,17 +2866,8 @@ static LogicalResult verifyQuantizationRange(Operation *op, Type storageType,
     return op->emitOpError("expected quant_min to not exceed quant_max, got [")
            << quantMin << ", " << quantMax << "]";
   }
-  auto integerType = dyn_cast<IntegerType>(storageType);
-  // Ranges of 64 bit (and wider) storage types cannot overflow anything we can
-  // express in the attribute, so there is nothing to check.
-  if (!integerType || integerType.getWidth() >= 64) {
-    return success();
-  }
-  unsigned width = integerType.getWidth();
-  int64_t typeMin = isUnsigned ? 0 : llvm::minIntN(width);
-  int64_t typeMax = isUnsigned ? static_cast<int64_t>(llvm::maxUIntN(width))
-                               : llvm::maxIntN(width);
-  if (quantMin < typeMin || quantMax > typeMax) {
+  if (!isRepresentableQuantizationRange(storageType, quantMin, quantMax,
+                                        isUnsigned)) {
     return op->emitOpError("quantization range [")
            << quantMin << ", " << quantMax << "] is not representable in "
            << (isUnsigned ? "unsigned " : "signed ") << storageType;

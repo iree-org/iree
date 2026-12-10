@@ -18,10 +18,10 @@ func.func @choose_qparams_affine_asymmetric(%input: tensor<4x8xf32>,
 //   CHECK-DAG: #[[$SCALAR:.+]] = affine_map<(d0, d1) -> ()>
 //   CHECK-DAG: #[[$PARAMS:.+]] = affine_map<() -> ()>
 // CHECK-LABEL: func.func @choose_qparams_affine_asymmetric(
-//       CHECK:   %[[POS_INF:.+]] = arith.constant 0x7F800000 : f32
-//       CHECK:   %[[MIN_INIT:.+]] = linalg.fill ins(%[[POS_INF]] : f32)
-//       CHECK:   %[[NEG_INF:.+]] = arith.constant 0xFF800000 : f32
-//       CHECK:   %[[MAX_INIT:.+]] = linalg.fill ins(%[[NEG_INF]] : f32)
+//       CHECK:   %[[FLT_MAX:.+]] = arith.constant 3.40282347E+38 : f32
+//       CHECK:   %[[MIN_INIT:.+]] = linalg.fill ins(%[[FLT_MAX]] : f32)
+//       CHECK:   %[[NEG_FLT_MAX:.+]] = arith.constant -3.40282347E+38 : f32
+//       CHECK:   %[[MAX_INIT:.+]] = linalg.fill ins(%[[NEG_FLT_MAX]] : f32)
 //       CHECK:   %[[RANGE:.+]]:2 = linalg.generic
 //  CHECK-SAME:     indexing_maps = [#[[$IDENTITY]], #[[$SCALAR]], #[[$SCALAR]]]
 //  CHECK-SAME:     iterator_types = ["reduction", "reduction"]
@@ -210,25 +210,3 @@ func.func @choose_qparams_affine_bf16(%input: tensor<4x8xbf16>,
 //       CHECK:     arith.divf %{{.+}}, %[[SCALE]] : bf16
 //       CHECK:     arith.extf %{{.+}} : bf16 to f32
 //       CHECK:     arith.fptosi %{{.+}} : bf16 to i8
-
-// -----
-
-// finite_init starts the range reduction from the largest finite values.
-func.func @choose_qparams_affine_finite_init(%input: tensor<4x8xf32>,
-    %scale: tensor<4xf32>) -> tensor<4xf32> {
-  %0 = iree_linalg_ext.choose_qparams_affine
-      <indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>,
-                        affine_map<(d0, d1) -> (d0)>],
-       mapping = symmetric_qmax, quant_min = -128, quant_max = 127,
-       eps = 1.0e-05, finite_init>
-      ins(%input : tensor<4x8xf32>)
-      outs(%scale : tensor<4xf32>) -> tensor<4xf32>
-  return %0 : tensor<4xf32>
-}
-// CHECK-LABEL: func.func @choose_qparams_affine_finite_init(
-//   CHECK-NOT:   0x7F800000
-//   CHECK-NOT:   0xFF800000
-//       CHECK:   %[[FLT_MAX:.+]] = arith.constant 3.40282347E+38 : f32
-//       CHECK:   linalg.fill ins(%[[FLT_MAX]] : f32)
-//       CHECK:   %[[NEG_FLT_MAX:.+]] = arith.constant -3.40282347E+38 : f32
-//       CHECK:   linalg.fill ins(%[[NEG_FLT_MAX]] : f32)

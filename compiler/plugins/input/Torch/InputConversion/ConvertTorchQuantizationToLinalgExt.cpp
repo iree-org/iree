@@ -1036,12 +1036,8 @@ static bool computesInInputType(Type inputType) {
 // expanded.
 template <typename OpTy>
 struct ConvertChooseQParams final : OpConversionPattern<OpTy> {
+  using OpConversionPattern<OpTy>::OpConversionPattern;
   using OpAdaptor = typename OpTy::Adaptor;
-
-  ConvertChooseQParams(const TypeConverter &typeConverter, MLIRContext *context,
-                       bool allowNonFinites)
-      : OpConversionPattern<OpTy>(typeConverter, context),
-        allowNonFinites(allowNonFinites) {}
 
   LogicalResult
   matchAndRewrite(OpTy op, OpAdaptor adaptor,
@@ -1074,10 +1070,17 @@ struct ConvertChooseQParams final : OpConversionPattern<OpTy> {
     if (failed(params)) {
       return failure();
     }
-    // PyTorch clamps the scale to a negative eps, but LinalgExt
+    // PyTorch clamps the scale to a negative or NaN eps, but LinalgExt
     // requires a non-negative one.
-    if (params->eps < 0.0) {
+    if (!(params->eps >= 0.0)) {
       return rewriter.notifyMatchFailure(op, "expected a non-negative eps");
+    }
+    bool zeroPointUnsigned = isUnsignedZeroPoint(op.getZeroPoint().getType());
+    if (!IREE::LinalgExt::isRepresentableQuantizationRange(
+            zeroPointType.getElementType(), params->quantMin, params->quantMax,
+            zeroPointUnsigned)) {
+      return rewriter.notifyMatchFailure(
+          op, "expected a zero point dtype that holds the quantization range");
     }
 
     ArrayRef<unsigned> parameterDims = params->parameterDims;
@@ -1119,10 +1122,7 @@ struct ConvertChooseQParams final : OpConversionPattern<OpTy> {
         rewriter.getI64IntegerAttr(params->quantMin),
         rewriter.getI64IntegerAttr(params->quantMax),
         rewriter.getF64FloatAttr(params->eps),
-        isUnsignedZeroPoint(op.getZeroPoint().getType())
-            ? rewriter.getUnitAttr()
-            : nullptr,
-        allowNonFinites ? nullptr : rewriter.getUnitAttr());
+        zeroPointUnsigned ? rewriter.getUnitAttr() : nullptr);
 
     SmallVector<Value> results;
     SmallVector<RankedTensorType> resultTypes = {scaleType, zeroPointType};
@@ -1134,9 +1134,6 @@ struct ConvertChooseQParams final : OpConversionPattern<OpTy> {
     rewriter.replaceOp(op, results);
     return success();
   }
-
-private:
-  bool allowNonFinites;
 };
 
 class ConvertTorchQuantizationToLinalgExtPass final
@@ -1183,8 +1180,8 @@ class ConvertTorchQuantizationToLinalgExtPass final
         ConvertChooseQParams<
             Torch::QuantizedDecomposedChooseQparamsPerTokenAsymmetricOp>,
         ConvertChooseQParams<
-            Torch::QuantizedDecomposedChooseQparamsPerTokenOp>>(
-        typeConverter, context, allowNonFinites);
+            Torch::QuantizedDecomposedChooseQparamsPerTokenOp>>(typeConverter,
+                                                                context);
     // These ops are deliberately not marked illegal: ops whose metadata
     // LinalgExt cannot represent remain for the Torch-to-Linalg lowering.
     if (failed(applyPartialConversion(getOperation(), target,

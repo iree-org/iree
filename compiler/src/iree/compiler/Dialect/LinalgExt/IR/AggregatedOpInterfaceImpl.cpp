@@ -1420,13 +1420,12 @@ ChooseQParamsAffineOp::decomposeOperation(OpBuilder &b) {
       tensor::getMixedSizes(b, loc, getScale());
   auto createFilledInit = [&](bool negative) -> Value {
     Value empty = tensor::EmptyOp::create(b, loc, parameterSizes, computeType);
-    // Types without infinities start from their largest finite values.
-    bool finite = getFiniteInit() ||
-                  !APFloat::semanticsHasInf(computeType.getFloatSemantics());
+    // Starting from the largest finite values instead of infinities gives the
+    // same minNeg, maxPos and isEmpty below, and works on every backend.
     Value identity = arith::getIdentityValue(
         negative ? arith::AtomicRMWKind::maximumf
                  : arith::AtomicRMWKind::minimumf,
-        computeType, b, loc, /*useOnlyFiniteValue=*/finite);
+        computeType, b, loc, /*useOnlyFiniteValue=*/true);
     return linalg::FillOp::create(b, loc, identity, empty).getResult(0);
   };
   Value minInit = createFilledInit(/*negative=*/false);
@@ -1477,6 +1476,10 @@ ChooseQParamsAffineOp::decomposeOperation(OpBuilder &b) {
         auto getQMax = [&]() -> Value {
           return qmax ? qmax : (qmax = constant(quantMax));
         };
+        // The unordered ULT sends a NaN zero point to quant_min, to avoid
+        // converting NaN to an integer. `maxnumf`/`minnumf` would do
+        // the same, but they become `fmaxf`/`fminf` libcalls on f16 without
+        // native support.
         auto clamp = [&](Value value) -> Value {
           Value belowMin = arith::CmpFOp::create(
               nested, nestedLoc, arith::CmpFPredicate::ULT, value, getQMin());
