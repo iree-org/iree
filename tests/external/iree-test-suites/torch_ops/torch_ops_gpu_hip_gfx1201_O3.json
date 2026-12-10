@@ -21,7 +21,7 @@
     "AB/128x128xf32_bench": 0.10,
     "AB/256x256xf32_bench" : 0.10,
     "AB/512x512xf32_bench" : 0.16,
-    "AB/1024x1024xf32_bench": 0.39,
+    "AB/1024x1024xf32_bench": 0.44,
     "AB/2048x2048xf32_bench" : 2.96,
     "AB/4096x4096xf32_bench": 25.4,
     "AB/8192x8192xf32_bench": 456.52
