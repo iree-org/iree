@@ -13,5 +13,6 @@ bash "$(dirname "$0")/download_github_release.sh" \
     ccache/ccache 411999996 \
     3d7cebb05850ad704e197b3f1d3f0f924ab6c9fdfc561578e146184fe9d89380 \
     "${directory}/ccache.zip"
-unzip -q "${directory}/ccache.zip" "${package}/ccache.exe" -d "${directory}"
+"$(cygpath -S)/tar.exe" -xf "${directory}/ccache.zip" -C "${directory}" \
+    "${package}/ccache.exe"
 cygpath -aw "${directory}/${package}" >> "${GITHUB_PATH}"
