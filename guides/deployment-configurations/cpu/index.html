@@ -469,6 +469,8 @@
       
         
       
+        
+      
     
     
     
@@ -632,6 +634,36 @@
     
   
     RISC-V cross-compilation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../building-from-source/ppc64le/" class="md-nav__link">
+        
+  
+  
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M6.5.75V2h3V.75a.75.75 0 0 1 1.5 0V2h1.25c.966 0 1.75.784 1.75 1.75V5h1.25a.75.75 0 0 1 0 1.5H14v3h1.25a.75.75 0 0 1 0 1.5H14v1.25A1.75 1.75 0 0 1 12.25 14H11v1.25a.75.75 0 0 1-1.5 0V14h-3v1.25a.75.75 0 0 1-1.5 0V14H3.75A1.75 1.75 0 0 1 2 12.25V11H.75a.75.75 0 0 1 0-1.5H2v-3H.75a.75.75 0 0 1 0-1.5H2V3.75C2 2.784 2.784 2 3.75 2H5V.75a.75.75 0 0 1 1.5 0m5.75 11.75a.25.25 0 0 0 .25-.25v-8.5a.25.25 0 0 0-.25-.25h-8.5a.25.25 0 0 0-.25.25v8.5c0 .138.112.25.25.25ZM5.75 5h4.5a.75.75 0 0 1 .75.75v4.5a.75.75 0 0 1-.75.75h-4.5a.75.75 0 0 1-.75-.75v-4.5A.75.75 0 0 1 5.75 5m.75 4.5h3v-3h-3Z"/></svg>
+  
+  <span class="md-ellipsis">
+    
+  
+    PowerPC64 little-endian (ppc64le) cross-compilation
   
 
     
@@ -6344,6 +6376,7 @@ IREE's deployable formats.</p>
 <li>ARM</li>
 <li>AArch64</li>
 <li>RISCV</li>
+<li>PowerPC (64-bit little-endian only)</li>
 </ul>
 <p>Other targets may work, but in-tree test coverage and performance work is
 focused on that list.</p>
@@ -6578,6 +6611,10 @@ for a specific type of CPU. You can see the list of supported targets with
     arm64      - ARM64 (little endian)
     arm64_32   - ARM64 (little endian ILP32)
     armeb      - ARM (big endian)
+    ppc32      - PowerPC 32
+    ppc32le    - PowerPC 32 LE
+    ppc64      - PowerPC 64
+    ppc64le    - PowerPC 64 LE
     riscv32    - 32-bit RISC-V
     riscv64    - 64-bit RISC-V
     wasm32     - WebAssembly 32-bit
