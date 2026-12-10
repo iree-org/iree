@@ -97,7 +97,7 @@ jobs:
           pip install -e iree-test-suites
           python -m pip install -r iree-test-suites/torch_ops/requirements.txt
       - name: Log GPU state
-        if: ${{ matrix.name == 'amdgpu_hip_gfx1201_O3' }}
+        if: ${{ startsWith(matrix.name, 'amdgpu_') }}
         continue-on-error: true
         run: |
           uname -r
