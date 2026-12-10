@@ -102,11 +102,12 @@ jobs:
     name: Test RISC-V 64
     needs: [setup, build_packages]
     if: contains(fromJson(needs.setup.outputs.enabled-jobs), 'test_riscv64')
-    uses: $/.github/workflows/pkgci_test_riscv64.yml
+    uses: $/.github/workflows/pkgci_test_riscv.yml
     permissions:
       contents: read
       actions: read
     with:
+      bits: "64"
       write-caches: ${{ needs.setup.outputs.write-caches }}
 
   ################################# Frameworks ################################
