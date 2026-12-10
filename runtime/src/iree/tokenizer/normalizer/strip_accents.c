@@ -117,7 +117,6 @@ static iree_status_t iree_tokenizer_normalizer_strip_accents_state_process(
     }
 
     // Non-ASCII byte encountered - decode codepoint and check if it's a mark.
-    // Decode the codepoint.
     iree_string_view_t remaining = {
         (const char*)in_ptr,
         (iree_host_size_t)(in_end - in_ptr),

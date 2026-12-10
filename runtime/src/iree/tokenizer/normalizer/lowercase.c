@@ -184,7 +184,6 @@ static iree_status_t iree_tokenizer_normalizer_lowercase_state_process(
     }
 
     // Non-ASCII byte encountered - use full Unicode path.
-    // Decode the codepoint.
     iree_string_view_t remaining = {
         (const char*)in_ptr,
         (iree_host_size_t)(in_end - in_ptr),
