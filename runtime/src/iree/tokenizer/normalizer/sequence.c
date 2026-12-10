@@ -541,6 +541,13 @@ static iree_status_t iree_tokenizer_normalizer_sequence_state_process(
     }
 
     // Spillover fully drained. Commit the deferred input consumption.
+    if (state->deferred_consumed > input.size) {
+      return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
+                              "sequence normalizer deferred %" PRIhsz
+                              " consumed bytes but the input holds %" PRIhsz
+                              "; pass the unconsumed input again",
+                              state->deferred_consumed, input.size);
+    }
     *out_consumed = state->deferred_consumed;
     state->deferred_consumed = 0;
     state->spillover_length = 0;

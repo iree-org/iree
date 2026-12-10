@@ -415,6 +415,110 @@ TEST_F(SequenceNormalizerTest, FinalizeBoundaryInsideCharacter) {
 }
 
 //===----------------------------------------------------------------------===//
+// Consumed Count Check
+//===----------------------------------------------------------------------===//
+
+// Normalizer that reports consuming one byte more than its input.
+void OverConsumingDestroy(iree_tokenizer_normalizer_t* normalizer) {
+  iree_allocator_free(iree_allocator_system(), normalizer);
+}
+iree_status_t OverConsumingStateInitialize(
+    const iree_tokenizer_normalizer_t* normalizer, void* storage,
+    iree_tokenizer_normalizer_state_t** out_state) {
+  auto* state = static_cast<iree_tokenizer_normalizer_state_t*>(storage);
+  state->normalizer = normalizer;
+  *out_state = state;
+  return iree_ok_status();
+}
+void OverConsumingStateDeinitialize(iree_tokenizer_normalizer_state_t*) {}
+iree_status_t OverConsumingStateProcess(iree_tokenizer_normalizer_state_t*,
+                                        iree_string_view_t input,
+                                        iree_mutable_string_view_t,
+                                        iree_tokenizer_normalizer_flags_t,
+                                        iree_host_size_t* out_consumed,
+                                        iree_host_size_t* out_written) {
+  *out_consumed = input.size + 1;
+  *out_written = 0;
+  return iree_ok_status();
+}
+iree_status_t OverConsumingStateFinalize(iree_tokenizer_normalizer_state_t*,
+                                         iree_mutable_string_view_t,
+                                         iree_host_size_t* out_written) {
+  *out_written = 0;
+  return iree_ok_status();
+}
+bool OverConsumingStateHasPending(const iree_tokenizer_normalizer_state_t*) {
+  return false;
+}
+const iree_tokenizer_normalizer_vtable_t kOverConsumingVTable = {
+    OverConsumingDestroy,           OverConsumingStateInitialize,
+    OverConsumingStateDeinitialize, OverConsumingStateProcess,
+    OverConsumingStateFinalize,     OverConsumingStateHasPending,
+};
+
+TEST_F(SequenceNormalizerTest, OverReportedConsumptionIsAnError) {
+  iree_tokenizer_normalizer_t* raw = nullptr;
+  IREE_ASSERT_OK(iree_allocator_malloc(iree_allocator_system(), sizeof(*raw),
+                                       (void**)&raw));
+  iree_tokenizer_normalizer_initialize(
+      raw, &kOverConsumingVTable, sizeof(iree_tokenizer_normalizer_state_t));
+  ScopedNormalizer over_consuming(raw);
+
+  char output[16];
+  iree_host_size_t consumed = 0;
+  iree_host_size_t written = 0;
+  {
+    ScopedNormalizerState state(over_consuming.get());
+    IREE_EXPECT_STATUS_IS(
+        IREE_STATUS_INTERNAL,
+        iree_tokenizer_normalizer_state_process(
+            state.get(), IREE_SV("abc"),
+            iree_make_mutable_string_view(output, sizeof(output)),
+            IREE_TOKENIZER_NORMALIZER_FLAG_NONE, &consumed, &written));
+  }
+
+  // The sequence returns the error of a later child.
+  std::vector<ScopedNormalizer> children;
+  children.push_back(CreatePassthrough());
+  children.push_back(std::move(over_consuming));
+  auto normalizer = CreateSequence(std::move(children));
+  ASSERT_NE(normalizer.get(), nullptr);
+  ScopedNormalizerState state(normalizer.get());
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INTERNAL,
+      iree_tokenizer_normalizer_state_process(
+          state.get(), IREE_SV("abc"),
+          iree_make_mutable_string_view(output, sizeof(output)),
+          IREE_TOKENIZER_NORMALIZER_FLAG_NONE, &consumed, &written));
+}
+
+TEST_F(SequenceNormalizerTest, DeferredConsumptionNeedsInputAgain) {
+  std::vector<ScopedNormalizer> children;
+  children.push_back(CreatePassthrough());
+  children.push_back(CreatePassthrough());
+  auto normalizer = CreateSequence(std::move(children));
+  ASSERT_NE(normalizer.get(), nullptr);
+  ScopedNormalizerState state(normalizer.get());
+
+  // A one-byte output keeps "ello" in spillover and defers the consumption.
+  char output[16];
+  iree_host_size_t consumed = 0;
+  iree_host_size_t written = 0;
+  IREE_ASSERT_OK(iree_tokenizer_normalizer_state_process(
+      state.get(), IREE_SV("hello"), iree_make_mutable_string_view(output, 1),
+      IREE_TOKENIZER_NORMALIZER_FLAG_NONE, &consumed, &written));
+  EXPECT_EQ(consumed, 0u);
+
+  // Draining the spillover without passing the input again is rejected.
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_FAILED_PRECONDITION,
+      iree_tokenizer_normalizer_state_process(
+          state.get(), iree_make_string_view(nullptr, 0),
+          iree_make_mutable_string_view(output, sizeof(output)),
+          IREE_TOKENIZER_NORMALIZER_FLAG_NONE, &consumed, &written));
+}
+
+//===----------------------------------------------------------------------===//
 // Buffering Normalizer Tests
 //===----------------------------------------------------------------------===//
 // These tests verify correct handling of buffering normalizers (like Deferred
@@ -732,7 +836,7 @@ TEST_F(SequenceNormalizerTest, HasPendingWithIntermediateBuffer) {
 
   while (iree_tokenizer_normalizer_state_has_pending(state.get())) {
     IREE_ASSERT_OK(iree_tokenizer_normalizer_state_process(
-        state.get(), iree_make_string_view(nullptr, 0),
+        state.get(), iree_make_string_view(input.data(), input.size()),
         iree_make_mutable_string_view(&output_char, 1),
         IREE_TOKENIZER_NORMALIZER_FLAG_NONE, &consumed, &written));
     if (written > 0) {
