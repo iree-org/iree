@@ -12,7 +12,7 @@ if(IREE_BUILD_TESTS)
     ERROR_STRIP_TRAILING_WHITESPACE
   )
   if(_core_requirements_result EQUAL 0)
-    set(_driver_tests backend_encoding parameter_archive workdir)
+    set(_driver_tests backend_encoding parameter_archive profiling workdir)
     if(IREE_BUILD_COMPILER_PYTHON_TOOLS)
       # The argument propagation tests invoke iree-opt to dump the input IR.
       list(APPEND _driver_tests compile_args)

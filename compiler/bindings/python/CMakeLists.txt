@@ -155,6 +155,7 @@ declare_mlir_python_sources(IREECompilerAPIPythonCore
     _env.py
     driver.py
     exceptions.py
+    profiling/__init__.py
     api/__init__.py
     api/ctypes_dl.py
 )
