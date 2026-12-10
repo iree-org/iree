@@ -680,5 +680,20 @@ TEST_F(StripNormalizerTest, SegmentEndWithUnicodeWhitespace) {
   EXPECT_EQ(output[0], 'A');
 }
 
+//===----------------------------------------------------------------------===//
+// Malformed UTF-8
+//===----------------------------------------------------------------------===//
+
+TEST_F(StripNormalizerTest, MalformedSequenceAtEndOfInput) {
+  // E2 starts a 3-byte sequence, but only "b" follows it.
+  auto normalizer = CreateStrip(/*strip_left=*/true, /*strip_right=*/true);
+  TestWithAllChunkSizes(normalizer.get(),
+                        "a\xE2"
+                        "b",
+                        "a\xE2"
+                        "b",
+                        /*expect_pending_after_process=*/false);
+}
+
 }  // namespace
 }  // namespace iree::tokenizer

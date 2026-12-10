@@ -238,5 +238,19 @@ TEST_F(LowercaseNormalizerTest, Capacity1WithExpansion) {
   EXPECT_EQ(result, "i\xCC\x87");
 }
 
+//===----------------------------------------------------------------------===//
+// Malformed UTF-8
+//===----------------------------------------------------------------------===//
+
+TEST_F(LowercaseNormalizerTest, MalformedSequenceAtEndOfInput) {
+  // E2 starts a 3-byte sequence, but only "B" follows it.
+  TestWithAllChunkSizes(normalizer(),
+                        "A\xE2"
+                        "B",
+                        "a\xEF\xBF\xBD"
+                        "b",
+                        /*expect_pending_after_process=*/false);
+}
+
 }  // namespace
 }  // namespace iree::tokenizer
