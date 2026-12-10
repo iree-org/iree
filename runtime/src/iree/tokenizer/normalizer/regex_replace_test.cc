@@ -7,11 +7,14 @@
 #include "iree/tokenizer/normalizer/regex_replace.h"
 
 #include <string>
+#include <vector>
 
 #include "iree/base/api.h"
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
 #include "iree/tokenizer/normalizer/normalizer_test_util.h"
+#include "iree/tokenizer/normalizer/passthrough.h"
+#include "iree/tokenizer/normalizer/sequence.h"
 
 namespace iree::tokenizer {
 namespace {
@@ -383,6 +386,92 @@ TEST_F(RegexReplaceNormalizerTest, TrailingPassthrough_WordCharsAtEnd) {
       ProcessAndFinalize(normalizer.get(), "abc",
                          /*expect_pending_after_process=*/true);
   EXPECT_EQ(result, "X");
+}
+
+// Inputs in separate buffers.
+
+// Feeds each of |chunks| from its own heap buffer, passing unconsumed bytes
+// again, with |output_capacity| bytes of output per call, then finalizes.
+std::string ProcessSeparateBuffers(iree_tokenizer_normalizer_t* normalizer,
+                                   const std::vector<std::string>& chunks,
+                                   size_t output_capacity) {
+  ScopedNormalizerState state(normalizer);
+  std::vector<char> output(output_capacity);
+  std::string result;
+  for (const std::string& chunk : chunks) {
+    std::vector<char> buffer(chunk.begin(), chunk.end());
+    size_t position = 0;
+    while (position < buffer.size()) {
+      iree_host_size_t consumed = 0;
+      iree_host_size_t written = 0;
+      IREE_EXPECT_OK(iree_tokenizer_normalizer_state_process(
+          state.get(),
+          iree_make_string_view(buffer.data() + position,
+                                buffer.size() - position),
+          iree_make_mutable_string_view(output.data(), output.size()),
+          IREE_TOKENIZER_NORMALIZER_FLAG_NONE, &consumed, &written));
+      result.append(output.data(), written);
+      if (consumed == 0 && written == 0) break;
+      position += consumed;
+    }
+  }
+  iree_host_size_t written = 0;
+  do {
+    IREE_EXPECT_OK(iree_tokenizer_normalizer_state_finalize(
+        state.get(),
+        iree_make_mutable_string_view(output.data(), output.size()), &written));
+    result.append(output.data(), written);
+  } while (written > 0);
+  return result;
+}
+
+TEST_F(RegexReplaceNormalizerTest, PartialMatchAcrossSeparateBuffers) {
+  // The space ending the first buffer starts a possible match.
+  auto normalizer = CreateRegexReplace(IREE_SV(" {2,}"), IREE_SV(" "));
+  for (size_t output_capacity : {1, 64}) {
+    SCOPED_TRACE(::testing::Message() << "output_capacity=" << output_capacity);
+    EXPECT_EQ(
+        ProcessSeparateBuffers(normalizer.get(), {"a ", "b"}, output_capacity),
+        "a b");
+    EXPECT_EQ(
+        ProcessSeparateBuffers(normalizer.get(), {"a ", " b"}, output_capacity),
+        "a b");
+    EXPECT_EQ(ProcessSeparateBuffers(normalizer.get(), {"a", " ", "b"},
+                                     output_capacity),
+              "a b");
+  }
+}
+
+TEST_F(RegexReplaceNormalizerTest, LongPartialMatchAcrossSeparateBuffers) {
+  // Two spaces end the first buffer; with a one-byte output the passthrough
+  // of the failed match stops before the second buffer.
+  auto normalizer = CreateRegexReplace(IREE_SV(" {3,}"), IREE_SV(" "));
+  for (size_t output_capacity : {1, 2, 64}) {
+    SCOPED_TRACE(::testing::Message() << "output_capacity=" << output_capacity);
+    EXPECT_EQ(
+        ProcessSeparateBuffers(normalizer.get(), {"a  ", "b"}, output_capacity),
+        "a  b");
+    EXPECT_EQ(ProcessSeparateBuffers(normalizer.get(), {"a  ", " b"},
+                                     output_capacity),
+              "a b");
+  }
+}
+
+TEST_F(RegexReplaceNormalizerTest, PartialMatchAcrossSequenceTiles) {
+  // As a later child of a sequence, the space ends the first 64-byte tile.
+  iree_tokenizer_normalizer_t* children[2] = {nullptr, nullptr};
+  IREE_ASSERT_OK(iree_tokenizer_normalizer_passthrough_allocate(
+      iree_allocator_system(), &children[0]));
+  IREE_ASSERT_OK(iree_tokenizer_normalizer_regex_replace_allocate(
+      IREE_SV(" {2,}"), IREE_SV(" "), iree_allocator_system(), &children[1]));
+  iree_tokenizer_normalizer_t* raw_sequence = nullptr;
+  IREE_ASSERT_OK(iree_tokenizer_normalizer_sequence_allocate(
+      children, 2, iree_allocator_system(), &raw_sequence));
+  ScopedNormalizer sequence(raw_sequence);
+  std::string input = std::string(63, 'a') + " b";
+  EXPECT_EQ(ProcessAndFinalize(sequence.get(), input,
+                               /*expect_pending_after_process=*/false),
+            input);
 }
 
 }  // namespace

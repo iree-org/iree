@@ -27,10 +27,18 @@ typedef struct iree_tokenizer_normalizer_regex_replace_state_t {
   iree_tokenizer_normalizer_state_t base;
 
   // Position tracking (all absolute byte offsets).
-  // Total bytes fed to regex.
+  // Total bytes consumed from the caller.
   iree_host_size_t bytes_processed;
   // Bytes committed to output stream.
   iree_host_size_t output_position;
+  // Total bytes fed to regex. Below bytes_processed after the regex was reset
+  // to resume inside the held bytes, which are fed again before more input.
+  iree_host_size_t scan_position;
+
+  // Consumed bytes that are not emitted yet: held[0] is at held_start and the
+  // last byte at bytes_processed - 1.
+  uint8_t held[IREE_TOKENIZER_UTIL_REGEX_REWIND_BUFFER_SIZE];
+  iree_host_size_t held_start;
 
   // Pending match: when we've consumed a match's input but haven't finished
   // emitting its replacement content. This happens when output buffer fills
@@ -183,9 +191,12 @@ static void iree_tokenizer_normalizer_regex_replace_state_deinitialize(
 
 // Callback context for inline match processing.
 typedef struct iree_tokenizer_regex_replace_context_t {
-  // Input/output pointers.
+  // Input/output pointers. Bytes before chunk_base come from held, which
+  // starts at held_start.
   const uint8_t* input_base;
   iree_host_size_t chunk_base;
+  const uint8_t* held;
+  iree_host_size_t held_start;
   uint8_t** out_ptr;
   uint8_t* out_end;
 
@@ -203,27 +214,37 @@ typedef struct iree_tokenizer_regex_replace_context_t {
   uint8_t content_length;
 } iree_tokenizer_regex_replace_context_t;
 
-// Emits bytes from input that aren't part of a match (passthrough).
-// Returns the number of bytes written.
-static iree_host_size_t iree_tokenizer_regex_replace_emit_passthrough(
+// Emits bytes that aren't part of a match (passthrough) up to
+// |target_position| or until the output is full.
+static iree_status_t iree_tokenizer_regex_replace_emit_passthrough(
     iree_tokenizer_regex_replace_context_t* context,
     iree_host_size_t target_position) {
-  if (target_position <= context->output_position) {
-    return 0;
-  }
-  iree_host_size_t to_copy = target_position - context->output_position;
-  iree_host_size_t output_available =
-      (iree_host_size_t)(context->out_end - *context->out_ptr);
-  iree_host_size_t to_write =
-      to_copy < output_available ? to_copy : output_available;
-  if (to_write > 0) {
-    iree_host_size_t input_offset =
-        context->output_position - context->chunk_base;
-    memcpy(*context->out_ptr, context->input_base + input_offset, to_write);
+  while (context->output_position < target_position &&
+         *context->out_ptr < context->out_end) {
+    const uint8_t* source = NULL;
+    iree_host_size_t source_end = target_position;
+    if (context->output_position < context->chunk_base) {
+      if (context->output_position < context->held_start) {
+        return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                                "regex replace passthrough at %" PRIhsz
+                                " precedes the held bytes at %" PRIhsz,
+                                context->output_position, context->held_start);
+      }
+      source = context->held + (context->output_position - context->held_start);
+      if (source_end > context->chunk_base) source_end = context->chunk_base;
+    } else {
+      source = context->input_base +
+               (context->output_position - context->chunk_base);
+    }
+    iree_host_size_t to_write = source_end - context->output_position;
+    iree_host_size_t output_available =
+        (iree_host_size_t)(context->out_end - *context->out_ptr);
+    if (to_write > output_available) to_write = output_available;
+    memcpy(*context->out_ptr, source, to_write);
     *context->out_ptr += to_write;
     context->output_position += to_write;
   }
-  return to_write;
+  return iree_ok_status();
 }
 
 // Emits replacement content. Returns true if all content was emitted.
@@ -260,7 +281,8 @@ static iree_status_t iree_tokenizer_regex_replace_match_callback(
       (iree_tokenizer_regex_replace_context_t*)user_data;
 
   // Emit passthrough bytes from output_position to match.start.
-  iree_tokenizer_regex_replace_emit_passthrough(context, match.start);
+  IREE_RETURN_IF_ERROR(
+      iree_tokenizer_regex_replace_emit_passthrough(context, match.start));
   if (context->output_position < match.start) {
     return iree_status_from_code(IREE_STATUS_RESOURCE_EXHAUSTED);
   }
@@ -279,6 +301,30 @@ static iree_status_t iree_tokenizer_regex_replace_match_callback(
   // Advance past matched region.
   context->output_position = match.end;
   return iree_ok_status();
+}
+
+// Keeps the consumed bytes from |hold_from| on in |state|->held, at most the
+// last IREE_TOKENIZER_UTIL_REGEX_REWIND_BUFFER_SIZE of them. |consumed| are the
+// bytes consumed from the input at |chunk_base|; earlier bytes come from the
+// held bytes.
+static void iree_tokenizer_regex_replace_hold(
+    iree_tokenizer_normalizer_regex_replace_state_t* state,
+    iree_host_size_t chunk_base, iree_string_view_t consumed,
+    iree_host_size_t hold_from) {
+  iree_host_size_t end = chunk_base + consumed.size;
+  iree_host_size_t start =
+      hold_from > state->held_start ? hold_from : state->held_start;
+  if (end - start > sizeof(state->held)) start = end - sizeof(state->held);
+  if (start < chunk_base) {
+    iree_host_size_t from_held = chunk_base - start;
+    memmove(state->held, state->held + (start - state->held_start), from_held);
+    if (consumed.size > 0) {
+      memcpy(state->held + from_held, consumed.data, consumed.size);
+    }
+  } else if (end > start) {
+    memcpy(state->held, consumed.data + (start - chunk_base), end - start);
+  }
+  state->held_start = start;
 }
 
 static iree_status_t iree_tokenizer_normalizer_regex_replace_state_process(
@@ -332,6 +378,8 @@ static iree_status_t iree_tokenizer_normalizer_regex_replace_state_process(
   iree_tokenizer_regex_replace_context_t context = {
       .input_base = (const uint8_t*)input.data,
       .chunk_base = chunk_base,
+      .held = state->held,
+      .held_start = state->held_start,
       .out_ptr = &out_ptr,
       .out_end = out_end,
       .output_position = state->output_position,
@@ -342,11 +390,24 @@ static iree_status_t iree_tokenizer_normalizer_regex_replace_state_process(
       .content_length = state->content_length,
   };
 
-  // Feed regex; matches are processed inline via callback.
-  iree_status_t feed_status = iree_tokenizer_regex_exec_feed(
-      &normalizer->dfa, &state->regex_state, input, chunk_base,
-      normalizer->stride, iree_tokenizer_regex_replace_match_callback,
-      &context);
+  // Feed held bytes the regex was reset over, then the input; matches are
+  // processed inline via callback.
+  iree_status_t feed_status = iree_ok_status();
+  if (state->scan_position < chunk_base) {
+    feed_status = iree_tokenizer_regex_exec_feed(
+        &normalizer->dfa, &state->regex_state,
+        iree_make_string_view((const char*)state->held +
+                                  (state->scan_position - state->held_start),
+                              chunk_base - state->scan_position),
+        state->scan_position, normalizer->stride,
+        iree_tokenizer_regex_replace_match_callback, &context);
+  }
+  if (iree_status_is_ok(feed_status)) {
+    feed_status = iree_tokenizer_regex_exec_feed(
+        &normalizer->dfa, &state->regex_state, input, chunk_base,
+        normalizer->stride, iree_tokenizer_regex_replace_match_callback,
+        &context);
+  }
 
   // Handle feed result.
   if (!iree_status_is_ok(feed_status) &&
@@ -356,49 +417,50 @@ static iree_status_t iree_tokenizer_normalizer_regex_replace_state_process(
   bool output_full = iree_status_is_resource_exhausted(feed_status);
   iree_status_ignore(feed_status);
 
-  iree_host_size_t input_end = chunk_base + input.size;
-
   if (output_full) {
     // Output filled mid-chunk. Save state for resume.
-    state->output_position = context.output_position;
     state->content_emitted = context.content_emitted;
     state->has_pending_match = context.has_pending_match;
     state->pending_match_end = context.pending_match_end;
-
-    // Reset regex for re-entry. If we have a pending match, the match's input
-    // has been consumed but content emission was interrupted. Regex resumes
-    // from pending_match_end (after the match). Otherwise, resume from
-    // output_position.
-    iree_host_size_t resume_position = context.has_pending_match
-                                           ? context.pending_match_end
-                                           : context.output_position;
-    state->bytes_processed = resume_position;
-    iree_tokenizer_regex_exec_initialize(&state->regex_state, &normalizer->dfa);
-    *out_consumed = resume_position - chunk_base;
   } else {
     // Normal case: all input was scanned. Emit passthrough up to confirmed end.
     // If regex is tracking a partial match, only emit up to match_start.
     iree_host_size_t confirmed_end = state->regex_state.in_match
                                          ? state->regex_state.match_start
-                                         : input_end;
-    iree_tokenizer_regex_replace_emit_passthrough(&context, confirmed_end);
-
-    // Only consume up to what we actually emitted. If output was full during
-    // passthrough, output_position will be less than confirmed_end, and we
-    // need to re-process the remaining bytes next call.
-    state->output_position = context.output_position;
-    if (context.output_position < confirmed_end) {
-      // Output filled during final passthrough. Re-feed from output_position.
-      state->bytes_processed = context.output_position;
-      iree_tokenizer_regex_exec_initialize(&state->regex_state,
-                                           &normalizer->dfa);
-      *out_consumed = context.output_position - chunk_base;
-    } else {
-      // All confirmed bytes emitted. Consume all input.
-      state->bytes_processed = input_end;
-      *out_consumed = input.size;
-    }
+                                         : chunk_base + input.size;
+    IREE_RETURN_IF_ERROR(
+        iree_tokenizer_regex_replace_emit_passthrough(&context, confirmed_end));
+    // Output filled during final passthrough: re-feed from output_position.
+    output_full = context.output_position < confirmed_end;
   }
+  state->output_position = context.output_position;
+
+  // First byte that is neither emitted nor replaced by pending content.
+  iree_host_size_t emit_start = state->has_pending_match
+                                    ? state->pending_match_end
+                                    : state->output_position;
+  if (output_full) {
+    // Reset regex for re-entry at emit_start. If a pending match's input has
+    // been consumed but content emission was interrupted, this is after the
+    // match. Bytes before this input are fed again from the held bytes.
+    if (emit_start < state->held_start) {
+      return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                              "regex replace resume position %" PRIhsz
+                              " precedes the held bytes at %" PRIhsz,
+                              emit_start, state->held_start);
+    }
+    iree_tokenizer_regex_exec_initialize(&state->regex_state, &normalizer->dfa);
+    state->scan_position = emit_start;
+    *out_consumed = emit_start > chunk_base ? emit_start - chunk_base : 0;
+  } else {
+    // All confirmed bytes emitted. Consume all input.
+    state->scan_position = chunk_base + input.size;
+    *out_consumed = input.size;
+  }
+  iree_tokenizer_regex_replace_hold(
+      state, chunk_base, iree_make_string_view(input.data, *out_consumed),
+      emit_start);
+  state->bytes_processed = chunk_base + *out_consumed;
 
   *out_written = (iree_host_size_t)(out_ptr - (uint8_t*)output.data);
   return iree_ok_status();
@@ -438,24 +500,42 @@ static iree_status_t iree_tokenizer_normalizer_regex_replace_state_finalize(
     state->has_pending_match = false;
   }
 
-  if (!state->finalize_done) {
-    iree_tokenizer_regex_replace_context_t context = {
-        .input_base = NULL,  // No input for passthrough in callback.
-        .chunk_base = state->bytes_processed,
-        .out_ptr = &out_ptr,
-        .out_end = out_end,
-        .output_position = state->output_position,
-        .content_emitted = 0,
-        .pending_match_end = 0,
-        .has_pending_match = false,
-        .content = state->content,
-        .content_length = state->content_length,
-    };
+  // Passthrough in finalize comes from the held bytes only.
+  iree_tokenizer_regex_replace_context_t context = {
+      .input_base = NULL,
+      .chunk_base = state->bytes_processed,
+      .held = state->held,
+      .held_start = state->held_start,
+      .out_ptr = &out_ptr,
+      .out_end = out_end,
+      .output_position = state->output_position,
+      .content_emitted = 0,
+      .pending_match_end = 0,
+      .has_pending_match = false,
+      .content = state->content,
+      .content_length = state->content_length,
+  };
 
-    // Finalize regex (may produce one final match at end-of-input).
-    iree_status_t finalize_status = iree_tokenizer_regex_exec_finalize(
-        &normalizer->dfa, &state->regex_state, state->bytes_processed,
-        iree_tokenizer_regex_replace_match_callback, &context);
+  if (!state->finalize_done) {
+    // Feed held bytes the regex was reset over, then finalize regex (may
+    // produce one final match at end-of-input).
+    iree_status_t finalize_status = iree_ok_status();
+    bool rescanning = state->scan_position < state->bytes_processed;
+    if (rescanning) {
+      finalize_status = iree_tokenizer_regex_exec_feed(
+          &normalizer->dfa, &state->regex_state,
+          iree_make_string_view((const char*)state->held +
+                                    (state->scan_position - state->held_start),
+                                state->bytes_processed - state->scan_position),
+          state->scan_position, normalizer->stride,
+          iree_tokenizer_regex_replace_match_callback, &context);
+    }
+    if (iree_status_is_ok(finalize_status)) {
+      rescanning = false;
+      finalize_status = iree_tokenizer_regex_exec_finalize(
+          &normalizer->dfa, &state->regex_state, state->bytes_processed,
+          iree_tokenizer_regex_replace_match_callback, &context);
+    }
 
     if (iree_status_is_ok(finalize_status)) {
       state->finalize_done = true;
@@ -465,15 +545,32 @@ static iree_status_t iree_tokenizer_normalizer_regex_replace_state_finalize(
       state->pending_match_end = context.pending_match_end;
     } else if (iree_status_is_resource_exhausted(finalize_status)) {
       // Output full. Commit what we have and return for re-entry.
-      // Mark finalize_done so re-entry skips exec_finalize and resumes content
-      // emission. Without this, exec_finalize would be called again,
-      // potentially double-emitting matches.
-      state->finalize_done = true;
       state->output_position = context.output_position;
       state->content_emitted = context.content_emitted;
       state->has_pending_match = context.has_pending_match;
       state->pending_match_end = context.pending_match_end;
       iree_status_ignore(finalize_status);
+      if (rescanning) {
+        // Re-entry feeds the held bytes again from the first byte that is
+        // neither emitted nor replaced by pending content.
+        iree_host_size_t emit_start = state->has_pending_match
+                                          ? state->pending_match_end
+                                          : state->output_position;
+        if (emit_start < state->held_start) {
+          return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                                  "regex replace resume position %" PRIhsz
+                                  " precedes the held bytes at %" PRIhsz,
+                                  emit_start, state->held_start);
+        }
+        iree_tokenizer_regex_exec_initialize(&state->regex_state,
+                                             &normalizer->dfa);
+        state->scan_position = emit_start;
+      } else {
+        // Mark finalize_done so re-entry skips exec_finalize and resumes
+        // content emission. Without this, exec_finalize would be called again,
+        // potentially double-emitting matches.
+        state->finalize_done = true;
+      }
       *out_written = (iree_host_size_t)(out_ptr - (uint8_t*)output.data);
       return iree_ok_status();
     } else {
@@ -481,37 +578,14 @@ static iree_status_t iree_tokenizer_normalizer_regex_replace_state_finalize(
     }
   }
 
-  // Emit trailing passthrough bytes that process() couldn't emit because the
-  // regex DFA was evaluating a partial match. The gap between output_position
-  // and bytes_processed represents bytes consumed by process() but held by the
-  // DFA. After exec_finalize resolves the partial match (as non-matching), the
-  // bytes must be emitted as passthrough. The data is in the regex exec state's
-  // rewind buffer, which exec_feed populates for partial matches and
-  // exec_finalize does not modify.
+  // Emit trailing passthrough bytes that process() consumed while the regex
+  // was evaluating a partial match that exec_finalize resolved as
+  // non-matching.
   if (state->output_position < state->bytes_processed) {
-    iree_host_size_t gap = state->bytes_processed - state->output_position;
-    if (state->output_position < state->regex_state.rewind_buffer_start ||
-        state->output_position - state->regex_state.rewind_buffer_start + gap >
-            state->regex_state.rewind_buffer_length) {
-      return iree_make_status(
-          IREE_STATUS_OUT_OF_RANGE,
-          "regex replace finalize: trailing passthrough [%" PRIhsz ", %" PRIhsz
-          ") not in rewind buffer [%" PRIhsz ", %" PRIhsz ")",
-          state->output_position, state->bytes_processed,
-          state->regex_state.rewind_buffer_start,
-          state->regex_state.rewind_buffer_start +
-              state->regex_state.rewind_buffer_length);
-    }
-    iree_host_size_t rewind_offset =
-        state->output_position - state->regex_state.rewind_buffer_start;
-    iree_host_size_t output_available = (iree_host_size_t)(out_end - out_ptr);
-    iree_host_size_t to_write = gap < output_available ? gap : output_available;
-    if (to_write > 0) {
-      memcpy(out_ptr, state->regex_state.rewind_buffer + rewind_offset,
-             to_write);
-      out_ptr += to_write;
-      state->output_position += to_write;
-    }
+    context.output_position = state->output_position;
+    IREE_RETURN_IF_ERROR(iree_tokenizer_regex_replace_emit_passthrough(
+        &context, state->bytes_processed));
+    state->output_position = context.output_position;
   }
 
   *out_written = (iree_host_size_t)(out_ptr - (uint8_t*)output.data);

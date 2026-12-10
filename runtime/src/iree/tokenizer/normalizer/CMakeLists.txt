@@ -304,7 +304,9 @@ iree_cc_test(
     "regex_replace_test.cc"
   DEPS
     ::normalizer_test_util
+    ::passthrough
     ::regex_replace
+    ::sequence
     iree::base
     iree::testing::gtest
     iree::testing::gtest_main
