@@ -168,6 +168,8 @@ void LLVMCPULowerExecutableTargetPass::runOnOperation() {
       isAArch64(targetConfig) && hasSMEFeature(targetConfig);
   pipelineOpts.enableAArch64I8mm =
       isAArch64(targetConfig) && hasI8mmFeature(targetConfig);
+  pipelineOpts.enableAArch64Bf16 =
+      isAArch64(targetConfig) && hasFeature(targetConfig, "+bf16");
   pipelineOpts.enableNativeBf16Converts = isRISCV(targetConfig) &&
                                           hasZfbfminFeature(targetConfig) &&
                                           hasZvfbfminFeature(targetConfig);
