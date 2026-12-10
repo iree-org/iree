@@ -414,6 +414,21 @@ TEST_F(SequenceNormalizerTest, FinalizeBoundaryInsideCharacter) {
                         /*expect_pending_after_process=*/true);
 }
 
+TEST_F(SequenceNormalizerTest, FinalizeSpilloverAfterCharacterCut) {
+  // Deferred emits all 512 bytes on finalize; the first piece ends before the
+  // 4-byte U+1F600 at byte 253, and a one-byte output keeps the rest of the
+  // middle stage's output and the leftover input in spillover.
+  std::string input =
+      std::string(253, 'a') + "\xF0\x9F\x98\x80" + std::string(255, 'b');
+  std::vector<ScopedNormalizer> children;
+  children.push_back(CreateDeferred());
+  children.push_back(CreatePrependMetaspace(/*skip_if_prefix_matches=*/true));
+  children.push_back(CreatePassthrough());
+  auto normalizer = CreateSequence(std::move(children));
+  ASSERT_NE(normalizer.get(), nullptr);
+  TestLimitedOutputCapacity(normalizer.get(), input, "\xE2\x96\x81" + input);
+}
+
 //===----------------------------------------------------------------------===//
 // Consumed Count Check
 //===----------------------------------------------------------------------===//

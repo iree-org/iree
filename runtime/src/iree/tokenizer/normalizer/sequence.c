@@ -29,13 +29,14 @@
 
 // Spillover buffer size for when processing produces more output than the
 // caller can accept. During finalize_pipe, we may need to save both:
-//   - Unconsumed data from current scratch half (up to half-1 bytes)
-//   - Leftover input that didn't fit in scratch (up to half bytes)
-// Total worst case is ~2*half - 1, so we size spillover to match scratch_size.
-// With MIN_BATCH=64 and SCRATCH_MULTIPLIER=8, this is 512 bytes.
-#define IREE_TOKENIZER_NORMALIZER_SEQUENCE_SPILLOVER_SIZE \
-  (IREE_TOKENIZER_NORMALIZER_SEQUENCE_MIN_BATCH *         \
-   IREE_TOKENIZER_NORMALIZER_SEQUENCE_SCRATCH_MULTIPLIER)
+//   - Unconsumed data from current scratch half (up to half bytes)
+//   - Leftover input that didn't fit in scratch (up to half bytes, plus the
+//     start of a character cut off at the scratch boundary)
+// With MIN_BATCH=64 and SCRATCH_MULTIPLIER=8, this is 515 bytes.
+#define IREE_TOKENIZER_NORMALIZER_SEQUENCE_SPILLOVER_SIZE      \
+  (IREE_TOKENIZER_NORMALIZER_SEQUENCE_MIN_BATCH *              \
+       IREE_TOKENIZER_NORMALIZER_SEQUENCE_SCRATCH_MULTIPLIER + \
+   IREE_UNICODE_UTF8_MAX_BYTE_LENGTH - 1)
 
 typedef struct iree_tokenizer_normalizer_sequence_t {
   iree_tokenizer_normalizer_t base;
