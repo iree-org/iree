@@ -18,6 +18,7 @@ def _iree_compiler_dependencies_impl(_module_ctx):
             "ARM",
             "Hexagon",
             "NVPTX",
+            "PowerPC",
             "RISCV",
             "SPIRV",
             "WebAssembly",

@@ -78,6 +78,12 @@ elseif(_IREE_UNNORMALIZED_ARCH_LOWERCASE STREQUAL "riscv64")
   set(IREE_ARCH "riscv_64")
 elseif(_IREE_UNNORMALIZED_ARCH_LOWERCASE STREQUAL "riscv32")
   set(IREE_ARCH "riscv_32")
+elseif(_IREE_UNNORMALIZED_ARCH_LOWERCASE STREQUAL "ppc64le" OR
+       _IREE_UNNORMALIZED_ARCH_LOWERCASE STREQUAL "powerpc64le")
+  # Kept consistent with the IREE_ARCH_PPC_64LE C preprocessor token defined in
+  # target_platform.h: only little-endian (ELFv2) is supported and big-endian
+  # builds are rejected there.
+  set(IREE_ARCH "ppc_64le")
 elseif(_IREE_UNNORMALIZED_ARCH_LOWERCASE STREQUAL "")
   set(IREE_ARCH "")
   message(WARNING "Performance advisory: architecture-specific code paths "
@@ -114,6 +120,10 @@ function(iree_arch_to_llvm_arch DST_LLVM_ARCH_VARIABLE SRC_ARCH)
     set(${DST_LLVM_ARCH_VARIABLE} "wasm64" PARENT_SCOPE)
   elseif("${SRC_ARCH}" STREQUAL "wasm_32")
     set(${DST_LLVM_ARCH_VARIABLE} "wasm32" PARENT_SCOPE)
+  elseif("${SRC_ARCH}" STREQUAL "ppc_64le")
+    # Little-endian only (see target_platform.h); the big-endian triple
+    # component would be "powerpc64".
+    set(${DST_LLVM_ARCH_VARIABLE} "powerpc64le" PARENT_SCOPE)
   else()
     message(SEND_ERROR "What is the LLVM name of the architecture that we call ${SRC_ARCH} ?")
     set(${DST_LLVM_ARCH_VARIABLE} "unknown" PARENT_SCOPE)
@@ -135,6 +145,8 @@ function(iree_arch_to_llvm_target DST_LLVM_TARGET_VARIABLE SRC_ARCH)
     set(${DST_LLVM_TARGET_VARIABLE} "RISCV" PARENT_SCOPE)
   elseif("${SRC_ARCH}" MATCHES "^wasm_")
     set(${DST_LLVM_TARGET_VARIABLE} "WebAssembly" PARENT_SCOPE)
+  elseif("${SRC_ARCH}" STREQUAL "ppc_64le")
+    set(${DST_LLVM_TARGET_VARIABLE} "PowerPC" PARENT_SCOPE)
   else()
     message(SEND_ERROR "What is the LLVM target handling of the architecture that we call ${SRC_ARCH} ?")
     set(${DST_LLVM_TARGET_VARIABLE} "" PARENT_SCOPE)
@@ -709,6 +721,17 @@ function(iree_compile_flags_for_platform OUT_FLAGS IN_FLAGS)
     list(APPEND _FLAGS ${RISCV32_TEST_DEFAULT_ABI_FLAGS})
     if(NOT IN_FLAGS MATCHES "--iree-llvmcpu-target-cpu-features=")
       list(APPEND _FLAGS ${RISCV32_TEST_DEFAULT_FEAT_FLAGS})
+    endif()
+  elseif(IREE_ARCH STREQUAL "ppc_64le" AND
+         CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
+         NOT IN_FLAGS MATCHES "iree-llvmcpu-target-triple")
+    # ppc64le Linux crosscompile toolchain can support iree-compile with
+    # specific CPU flags. Add the llvm flags to target ppc64le codegen if
+    # llvm-target-triple is not specified. Skip the default CPU flag when the
+    # test already set one, so it cannot replace the test's CPU.
+    list(APPEND _FLAGS ${PPC64LE_TEST_DEFAULT_ABI_FLAGS})
+    if(NOT IN_FLAGS MATCHES "--iree-llvmcpu-target-cpu=")
+      list(APPEND _FLAGS ${PPC64LE_TEST_DEFAULT_CPU_FLAGS})
     endif()
   endif()
 

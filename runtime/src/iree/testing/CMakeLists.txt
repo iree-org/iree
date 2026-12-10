@@ -130,5 +130,6 @@ iree_cc_test(
     ::coordinated_test_main
     ::gtest
   LABELS
+    "noppc64le"
     "noriscv"
 )

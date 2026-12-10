@@ -378,6 +378,7 @@ iree_local_py_test(
     "--fixture-generator=$<TARGET_FILE:iree_tooling_profile_test_fixture_generator>"
     "--iree-profile=$<TARGET_FILE:iree-profile>"
   LABELS
+    "noppc64le"
     "noriscv"
   PACKAGE_DIRS
     "${CMAKE_CURRENT_SOURCE_DIR}"

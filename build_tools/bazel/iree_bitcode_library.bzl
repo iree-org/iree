@@ -37,6 +37,8 @@ def iree_arch_to_llvm_arch(
         return "wasm64"
     if iree_arch == "wasm_32":
         return "wasm32"
+    if iree_arch == "ppc_64le":
+        return "powerpc64le"
     fail("Unhandled IREE_ARCH value %s" % iree_arch)
 
 def iree_bitcode_library(
