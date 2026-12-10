@@ -964,6 +964,70 @@ util.func public @tensor_update_reencode(%arg0: !stream.resource<*>, %arg1: !str
 
 // -----
 
+// Two equal-size shards of one parameter, as SplitLargeConstants emits them:
+// same scope and key, different offset and length. Each shard is its own
+// source, so its encoded globals store its own data, not the first shard's.
+
+#executable_target_vmvx_bytecode_fb = #hal.executable.target<"vmvx", "vmvx-bytecode-fb", {iree.encoding.resolver = #iree_encoding.identity_resolver}>
+#device_target_local = #hal.device.target<"local", {ordinal = 0 : index}, [#executable_target_vmvx_bytecode_fb]> : !hal.device
+#prefill = #iree_encoding.testing<layouts = [#iree_encoding.specialized<123>]>
+#decode = #iree_encoding.testing<layouts = [#iree_encoding.specialized<456>]>
+
+// CHECK-LABEL: module @parameter_shards
+//       CHECK:   util.initializer
+//       CHECK:   util.initializer
+//       CHECK:   %[[SHARD0:[a-z0-9_]+]] = util.global.load immutable @shard0
+//       CHECK:   %[[SHARD1:[a-z0-9_]+]] = util.global.load immutable @shard1
+//       CHECK:   %[[SHARD0_ENC:[a-z0-9_]+]] = stream.tensor.encode {{.*}} %[[SHARD0]] :
+//       CHECK:   %[[SHARD0_CST:[a-z0-9_]+]] = stream.async.clone {{.*}} %[[SHARD0_ENC]] :
+//       CHECK:   util.global.store %[[SHARD0_CST]], @shard0_prefill
+//       CHECK:   util.global.store %[[SHARD0_CST]], @shard0_decode
+//       CHECK:   %[[SHARD1_ENC:[a-z0-9_]+]] = stream.tensor.encode {{.*}} %[[SHARD1]] :
+//       CHECK:   %[[SHARD1_CST:[a-z0-9_]+]] = stream.async.clone {{.*}} %[[SHARD1_ENC]] :
+//       CHECK:   util.global.store %[[SHARD1_CST]], @shard1_prefill
+//       CHECK:   util.global.store %[[SHARD1_CST]], @shard1_decode
+module @parameter_shards {
+  util.global private @device_a = #device_target_local
+  util.global private @shard0 : !stream.resource<constant>
+  util.global private @shard1 : !stream.resource<constant>
+  util.global private @shard0_prefill : !stream.resource<constant>
+  util.global private @shard0_decode : !stream.resource<constant>
+  util.global private @shard1_prefill : !stream.resource<constant>
+  util.global private @shard1_decode : !stream.resource<constant>
+  util.initializer {
+    %cst0 = stream.tensor.constant on(#hal.device.affinity<@device_a>) : tensor<512x1024xi8> in !stream.resource<constant> = #stream.parameter.named<"model"::"weight", {length = 524288 : i64, offset = 0 : i64}> : tensor<512x1024xi8>
+    util.global.store %cst0, @shard0 : !stream.resource<constant>
+    %cst1 = stream.tensor.constant on(#hal.device.affinity<@device_a>) : tensor<512x1024xi8> in !stream.resource<constant> = #stream.parameter.named<"model"::"weight", {length = 524288 : i64, offset = 524288 : i64}> : tensor<512x1024xi8>
+    util.global.store %cst1, @shard1 : !stream.resource<constant>
+    util.return
+  }
+  util.initializer {
+    %shard0 = util.global.load immutable @shard0 : !stream.resource<constant>
+    %shard0_size = stream.resource.size %shard0 : !stream.resource<constant>
+    %shard1 = util.global.load immutable @shard1 : !stream.resource<constant>
+    %shard1_size = stream.resource.size %shard1 : !stream.resource<constant>
+    %size0 = stream.tensor.sizeof on(#hal.device.affinity<@device_a>) tensor<512x1024xi8, #prefill> : index
+    %encoded0 = stream.tensor.encode on(#hal.device.affinity<@device_a>) %shard0 : tensor<512x1024xi8> in !stream.resource<constant>{%shard0_size} -> tensor<512x1024xi8, #prefill> in !stream.resource<*>{%size0}
+    %constant0 = stream.async.clone on(#hal.device.affinity<@device_a>) %encoded0 : !stream.resource<*>{%size0} -> !stream.resource<constant>{%size0}
+    util.global.store %constant0, @shard0_prefill : !stream.resource<constant>
+    %size1 = stream.tensor.sizeof on(#hal.device.affinity<@device_a>) tensor<512x1024xi8, #decode> : index
+    %encoded1 = stream.tensor.encode on(#hal.device.affinity<@device_a>) %shard0 : tensor<512x1024xi8> in !stream.resource<constant>{%shard0_size} -> tensor<512x1024xi8, #decode> in !stream.resource<*>{%size1}
+    %constant1 = stream.async.clone on(#hal.device.affinity<@device_a>) %encoded1 : !stream.resource<*>{%size1} -> !stream.resource<constant>{%size1}
+    util.global.store %constant1, @shard0_decode : !stream.resource<constant>
+    %size2 = stream.tensor.sizeof on(#hal.device.affinity<@device_a>) tensor<512x1024xi8, #prefill> : index
+    %encoded2 = stream.tensor.encode on(#hal.device.affinity<@device_a>) %shard1 : tensor<512x1024xi8> in !stream.resource<constant>{%shard1_size} -> tensor<512x1024xi8, #prefill> in !stream.resource<*>{%size2}
+    %constant2 = stream.async.clone on(#hal.device.affinity<@device_a>) %encoded2 : !stream.resource<*>{%size2} -> !stream.resource<constant>{%size2}
+    util.global.store %constant2, @shard1_prefill : !stream.resource<constant>
+    %size3 = stream.tensor.sizeof on(#hal.device.affinity<@device_a>) tensor<512x1024xi8, #decode> : index
+    %encoded3 = stream.tensor.encode on(#hal.device.affinity<@device_a>) %shard1 : tensor<512x1024xi8> in !stream.resource<constant>{%shard1_size} -> tensor<512x1024xi8, #decode> in !stream.resource<*>{%size3}
+    %constant3 = stream.async.clone on(#hal.device.affinity<@device_a>) %encoded3 : !stream.resource<*>{%size3} -> !stream.resource<constant>{%size3}
+    util.global.store %constant3, @shard1_decode : !stream.resource<constant>
+    util.return
+  }
+}
+
+// -----
+
 // CPU: prefill and decode encodings of a weight differ only in the M iteration
 // size and resolve to the same layout. They are unified and both globals store
 // one encoded copy.
@@ -1016,12 +1080,15 @@ module @cpu_same_layout {
 #wide = #iree_encoding.encoding<operand_index = 0 : index, op_type = matmul, element_types = [i8, i8, i32], user_indexing_maps = [#map_lhs, #map_rhs, #map_out], iteration_sizes = [?, 1024, 1024]>
 #narrow = #iree_encoding.encoding<operand_index = 0 : index, op_type = matmul, element_types = [i8, i8, i32], user_indexing_maps = [#map_lhs, #map_rhs, #map_out], iteration_sizes = [1, 1024, 1024]>
 
+//   CHECK-DAG: #[[$WIDE:encoding[0-9]*]] = #iree_encoding.encoding<operand_index = 0 : index, {{.+}}, iteration_sizes = [?, 1024, 1024]>
+//   CHECK-DAG: #[[$NARROW:encoding[0-9]*]] = #iree_encoding.encoding<operand_index = 0 : index, {{.+}}, iteration_sizes = [1, 1024, 1024]>
 // CHECK-LABEL: module @cpu_different_layouts
-//       CHECK:   stream.tensor.encode {{.*}} -> tensor<1024x1024xi8, #encoding{{[0-9]*}}> in
-//       CHECK:   util.global.store %[[WIDE:.+]], @wide_weight
-//       CHECK:   stream.tensor.encode {{.*}} -> tensor<1024x1024xi8, #encoding{{[0-9]*}}> in
-//   CHECK-NOT:   util.global.store %[[WIDE]], @narrow_weight
-//       CHECK:   util.global.store %{{.+}}, @narrow_weight
+//       CHECK:   %[[WIDE_ENC:[a-z0-9_]+]] = stream.tensor.encode {{.*}} -> tensor<1024x1024xi8, #[[$WIDE]]> in
+//       CHECK:   %[[WIDE_CST:[a-z0-9_]+]] = stream.async.clone {{.*}} %[[WIDE_ENC]] :
+//       CHECK:   util.global.store %[[WIDE_CST]], @wide_weight
+//       CHECK:   %[[NARROW_ENC:[a-z0-9_]+]] = stream.tensor.encode {{.*}} -> tensor<1024x1024xi8, #[[$NARROW]]> in
+//       CHECK:   %[[NARROW_CST:[a-z0-9_]+]] = stream.async.clone {{.*}} %[[NARROW_ENC]] :
+//       CHECK:   util.global.store %[[NARROW_CST]], @narrow_weight
 module @cpu_different_layouts {
   util.global private @device_a = #device_target_cpu
   util.global private @source = #stream.parameter.named<"model"::"weight"> : !stream.resource<constant>
@@ -1057,12 +1124,15 @@ module @cpu_different_layouts {
 #prefill = #iree_encoding.encoding<operand_index = 1 : index, op_type = matmul, element_types = [i8, i8, i32]>
 #decode = #iree_encoding.encoding<operand_index = 0 : index, op_type = matmul, element_types = [i8, i8, i32]>
 
+//   CHECK-DAG: #[[$PREFILL:encoding[0-9]*]] = #iree_encoding.encoding<operand_index = 1 : index, {{.+}}>
+//   CHECK-DAG: #[[$DECODE:encoding[0-9]*]] = #iree_encoding.encoding<operand_index = 0 : index, {{.+}}>
 // CHECK-LABEL: module @cpu_no_indexing_maps
-//       CHECK:   stream.tensor.encode {{.*}} -> tensor<1024x1024xi8, #encoding> in
-//       CHECK:   util.global.store %[[FIRST:[a-z0-9_]+]], @prefill_weight
-//       CHECK:   stream.tensor.encode {{.*}} -> tensor<1024x1024xi8, #encoding1> in
-//   CHECK-NOT:   util.global.store %[[FIRST]], @decode_weight
-//       CHECK:   util.global.store %{{.+}}, @decode_weight
+//       CHECK:   %[[PREFILL_ENC:[a-z0-9_]+]] = stream.tensor.encode {{.*}} -> tensor<1024x1024xi8, #[[$PREFILL]]> in
+//       CHECK:   %[[PREFILL_CST:[a-z0-9_]+]] = stream.async.clone {{.*}} %[[PREFILL_ENC]] :
+//       CHECK:   util.global.store %[[PREFILL_CST]], @prefill_weight
+//       CHECK:   %[[DECODE_ENC:[a-z0-9_]+]] = stream.tensor.encode {{.*}} -> tensor<1024x1024xi8, #[[$DECODE]]> in
+//       CHECK:   %[[DECODE_CST:[a-z0-9_]+]] = stream.async.clone {{.*}} %[[DECODE_ENC]] :
+//       CHECK:   util.global.store %[[DECODE_CST]], @decode_weight
 module @cpu_no_indexing_maps {
   util.global private @device_a = #device_target_cpu
   util.global private @source = #stream.parameter.named<"model"::"weight"> : !stream.resource<constant>
@@ -1099,12 +1169,15 @@ module @cpu_no_indexing_maps {
 #prefill = #iree_encoding.encoding<operand_index = 1 : index, op_type = matmul, element_types = [i8, i8, i32], original_element_type = i8, user_indexing_maps = [#map_lhs, #map_rhs, #map_out], iteration_sizes = [?, 1024, 1024]>
 #decode = #iree_encoding.encoding<operand_index = 1 : index, op_type = matmul, element_types = [i8, i8, i32], user_indexing_maps = [#map_lhs, #map_rhs, #map_out], iteration_sizes = [1, 1024, 1024]>
 
+//   CHECK-DAG: #[[$PREFILL:encoding[0-9]*]] = #iree_encoding.encoding<operand_index = 1 : index, {{.+}}, iteration_sizes = [?, 1024, 1024]>
+//   CHECK-DAG: #[[$DECODE:encoding[0-9]*]] = #iree_encoding.encoding<operand_index = 1 : index, {{.+}}, iteration_sizes = [1, 1024, 1024]>
 // CHECK-LABEL: module @cpu_original_element_type_mismatch
-//       CHECK:   stream.tensor.encode {{.*}} -> tensor<1024x1024xi8, #encoding> in
-//       CHECK:   util.global.store %[[FIRST:[a-z0-9_]+]], @prefill_weight
-//       CHECK:   stream.tensor.encode {{.*}} -> tensor<1024x1024xi8, #encoding1> in
-//   CHECK-NOT:   util.global.store %[[FIRST]], @decode_weight
-//       CHECK:   util.global.store %{{.+}}, @decode_weight
+//       CHECK:   %[[PREFILL_ENC:[a-z0-9_]+]] = stream.tensor.encode {{.*}} -> tensor<1024x1024xi8, #[[$PREFILL]]> in
+//       CHECK:   %[[PREFILL_CST:[a-z0-9_]+]] = stream.async.clone {{.*}} %[[PREFILL_ENC]] :
+//       CHECK:   util.global.store %[[PREFILL_CST]], @prefill_weight
+//       CHECK:   %[[DECODE_ENC:[a-z0-9_]+]] = stream.tensor.encode {{.*}} -> tensor<1024x1024xi8, #[[$DECODE]]> in
+//       CHECK:   %[[DECODE_CST:[a-z0-9_]+]] = stream.async.clone {{.*}} %[[DECODE_ENC]] :
+//       CHECK:   util.global.store %[[DECODE_CST]], @decode_weight
 module @cpu_original_element_type_mismatch {
   util.global private @device_a = #device_target_cpu
   util.global private @source = #stream.parameter.named<"model"::"weight"> : !stream.resource<constant>
@@ -1141,11 +1214,12 @@ module @cpu_original_element_type_mismatch {
 #decode = #iree_encoding.encoding<operand_index = 1 : index, op_type = matmul, element_types = [i8, i8, i32], user_indexing_maps = [#map_lhs, #map_rhs, #map_out], iteration_sizes = [1, 1024, 1024]>
 
 // CHECK-LABEL: module @cpu_store_type_mismatch
-//       CHECK:   stream.tensor.encode {{.*}} -> tensor<1024x1024xi8, #[[UNIFIED:encoding[0-9]*]]> in
-//       CHECK:   util.global.store %[[FIRST:[a-z0-9_]+]], @prefill_weight
-//       CHECK:   stream.tensor.encode {{.*}} -> tensor<1024x1024xi8, #[[UNIFIED]]> in
-//   CHECK-NOT:   util.global.store %[[FIRST]], @decode_weight
-//       CHECK:   util.global.store %{{.+}}, @decode_weight : !stream.resource<variable>
+//       CHECK:   %[[PREFILL_ENC:[a-z0-9_]+]] = stream.tensor.encode {{.*}} -> tensor<1024x1024xi8, #[[UNIFIED:encoding[0-9]*]]> in
+//       CHECK:   %[[PREFILL_CST:[a-z0-9_]+]] = stream.async.clone {{.*}} %[[PREFILL_ENC]] :
+//       CHECK:   util.global.store %[[PREFILL_CST]], @prefill_weight
+//       CHECK:   %[[DECODE_ENC:[a-z0-9_]+]] = stream.tensor.encode {{.*}} -> tensor<1024x1024xi8, #[[UNIFIED]]> in
+//       CHECK:   %[[DECODE_CST:[a-z0-9_]+]] = stream.async.clone {{.*}} %[[DECODE_ENC]] :
+//       CHECK:   util.global.store %[[DECODE_CST]], @decode_weight : !stream.resource<variable>
 module @cpu_store_type_mismatch {
   util.global private @device_a = #device_target_cpu
   util.global private @source = #stream.parameter.named<"model"::"weight"> : !stream.resource<constant>
@@ -1206,6 +1280,52 @@ module @cpu_store_other_device {
     %clone1 = stream.async.clone on(#hal.device.affinity<@device_a>) %source : !stream.resource<constant>{%source_size} -> !stream.resource<*>{%source_size}
     %encoded1 = stream.tensor.encode on(#hal.device.affinity<@device_a>) %clone1 : tensor<1024x1024xi8> in !stream.resource<*>{%source_size} -> tensor<1024x1024xi8, #decode> in !stream.resource<*>{%size1}
     %constant1 = stream.async.clone on(#hal.device.affinity<@device_b>) %encoded1 : !stream.resource<*>{%size1} -> !stream.resource<constant>{%size1}
+    util.global.store %constant1, @decode_weight : !stream.resource<constant>
+    util.return
+  }
+}
+
+// -----
+
+// CPU: with a dynamic M and a static N, the prefill matmul is narrow-N, so its
+// tile is chosen as for narrow-M and transposed. On riscv64 this gives the
+// weight a different RHS tile than decode, so each use keeps its own encoding
+// and its own copy.
+
+#executable_target_riscv64 = #hal.executable.target<"llvm-cpu", "xyz", {iree.encoding.resolver = #iree_cpu.cpu_encoding_resolver<>, target_triple = "riscv64-xyz-xyz", cpu_features = "+m,+a,+f,+d,+c,+v,+zvl256b"}>
+#device_target_cpu = #hal.device.target<"local", {ordinal = 0 : index}, [#executable_target_riscv64]> : !hal.device
+#map_lhs = affine_map<(d0, d1, d2) -> (d0, d2)>
+#map_rhs = affine_map<(d0, d1, d2) -> (d1, d2)>
+#map_out = affine_map<(d0, d1, d2) -> (d0, d1)>
+#prefill = #iree_encoding.encoding<operand_index = 1 : index, op_type = matmul, element_types = [f32, f32, f32], user_indexing_maps = [#map_lhs, #map_rhs, #map_out], iteration_sizes = [?, 1024, 1024]>
+#decode = #iree_encoding.encoding<operand_index = 1 : index, op_type = matmul, element_types = [f32, f32, f32], user_indexing_maps = [#map_lhs, #map_rhs, #map_out], iteration_sizes = [1, 1024, 1024]>
+
+//   CHECK-DAG: #[[$PREFILL:encoding[0-9]*]] = #iree_encoding.encoding<operand_index = 1 : index, {{.+}}, iteration_sizes = [?, 1024, 1024]>
+//   CHECK-DAG: #[[$DECODE:encoding[0-9]*]] = #iree_encoding.encoding<operand_index = 1 : index, {{.+}}, iteration_sizes = [1, 1024, 1024]>
+// CHECK-LABEL: module @cpu_riscv64_narrow_n
+//       CHECK:   %[[PREFILL_ENC:[a-z0-9_]+]] = stream.tensor.encode {{.*}} -> tensor<1024x1024xf32, #[[$PREFILL]]> in
+//       CHECK:   %[[PREFILL_CST:[a-z0-9_]+]] = stream.async.clone {{.*}} %[[PREFILL_ENC]] :
+//       CHECK:   util.global.store %[[PREFILL_CST]], @prefill_weight
+//       CHECK:   %[[DECODE_ENC:[a-z0-9_]+]] = stream.tensor.encode {{.*}} -> tensor<1024x1024xf32, #[[$DECODE]]> in
+//       CHECK:   %[[DECODE_CST:[a-z0-9_]+]] = stream.async.clone {{.*}} %[[DECODE_ENC]] :
+//       CHECK:   util.global.store %[[DECODE_CST]], @decode_weight
+module @cpu_riscv64_narrow_n {
+  util.global private @device_a = #device_target_cpu
+  util.global private @source = #stream.parameter.named<"model"::"weight"> : !stream.resource<constant>
+  util.global private @prefill_weight : !stream.resource<constant>
+  util.global private @decode_weight : !stream.resource<constant>
+  util.initializer {
+    %source = util.global.load immutable @source : !stream.resource<constant>
+    %source_size = stream.resource.size %source : !stream.resource<constant>
+    %size0 = stream.tensor.sizeof on(#hal.device.affinity<@device_a>) tensor<1024x1024xf32, #prefill> : index
+    %clone0 = stream.async.clone on(#hal.device.affinity<@device_a>) %source : !stream.resource<constant>{%source_size} -> !stream.resource<*>{%source_size}
+    %encoded0 = stream.tensor.encode on(#hal.device.affinity<@device_a>) %clone0 : tensor<1024x1024xf32> in !stream.resource<*>{%source_size} -> tensor<1024x1024xf32, #prefill> in !stream.resource<*>{%size0}
+    %constant0 = stream.async.clone on(#hal.device.affinity<@device_a>) %encoded0 : !stream.resource<*>{%size0} -> !stream.resource<constant>{%size0}
+    util.global.store %constant0, @prefill_weight : !stream.resource<constant>
+    %size1 = stream.tensor.sizeof on(#hal.device.affinity<@device_a>) tensor<1024x1024xf32, #decode> : index
+    %clone1 = stream.async.clone on(#hal.device.affinity<@device_a>) %source : !stream.resource<constant>{%source_size} -> !stream.resource<*>{%source_size}
+    %encoded1 = stream.tensor.encode on(#hal.device.affinity<@device_a>) %clone1 : tensor<1024x1024xf32> in !stream.resource<*>{%source_size} -> tensor<1024x1024xf32, #decode> in !stream.resource<*>{%size1}
+    %constant1 = stream.async.clone on(#hal.device.affinity<@device_a>) %encoded1 : !stream.resource<*>{%size1} -> !stream.resource<constant>{%size1}
     util.global.store %constant1, @decode_weight : !stream.resource<constant>
     util.return
   }
