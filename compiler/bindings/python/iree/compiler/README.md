@@ -65,3 +65,15 @@ Environment overrides take precedence over the corresponding Python options:
 `IREE_COMPILER_DUMP_PASS_PIPELINE`. For boolean overrides, use `1` or `0`,
 `true` or `false`, `yes` or `no`, or `on` or `off` (case-insensitive). Other values raise
 `ValueError`.
+
+### Profile a compilation
+
+Pass `profile=ProfileLevel.PHASES` to `driver.compile()` or `driver.import_model()`
+to record wall-clock times for compilation phases. Use `ProfileLevel.PASSES` to
+include individual MLIR passes. Import `ProfileLevel` from `iree.compiler.profiling`
+or set `IREE_COMPILER_PROFILE` to `0` (off, the default), `1` (phases), or `2`
+(passes).
+
+Supply a persistent directory with `workdir=` or `IREE_COMPILER_WORKDIR`. The
+driver writes the timing tree to `iree_compiler_profile.json` in that directory.
+With a temporary workdir, the driver logs a warning and skips profiling.

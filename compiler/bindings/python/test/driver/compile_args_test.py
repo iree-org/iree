@@ -4,6 +4,7 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+import json
 from pathlib import Path
 from unittest import mock
 
@@ -11,6 +12,7 @@ import pytest
 from iree.compiler import driver
 from iree.compiler.backends import DefaultBackends
 from iree.compiler.driver import _CompileArgs
+from iree.compiler.profiling import ProfileLevel
 from iree.core.config import ImportConfig
 from iree.core.result import CompileResult, ImportResult
 
@@ -418,3 +420,74 @@ def test_invalid_boolean_override_raises(run, variable, value, monkeypatch, tmp_
     with pytest.raises(ValueError) as raised:
         run(object(), output_dir=tmp_path)
     assert str(raised.value) == f"Invalid boolean value for {variable}: {value!r}"
+
+
+def test_compile_args_profile_level_from_env() -> None:
+    args = _CompileArgs()
+    args.update_from_env()
+    assert args.profile is ProfileLevel.OFF
+
+    with pytest.MonkeyPatch.context() as m:
+        m.setenv("IREE_COMPILER_PROFILE", "2")
+        args = _CompileArgs()
+        args.update_from_env()
+        assert args.profile is ProfileLevel.PASSES
+
+    with pytest.MonkeyPatch.context() as m:
+        m.setenv("IREE_COMPILER_PROFILE", "3")
+        args = _CompileArgs()
+        args.update_from_env()
+        assert args.profile is ProfileLevel.OFF
+
+    with pytest.MonkeyPatch.context() as m:
+        m.setenv("IREE_COMPILER_PROFILE", "not_an_int")
+        args = _CompileArgs(profile=ProfileLevel.PHASES)
+        args.update_from_env()
+        assert args.profile is ProfileLevel.PHASES
+
+    # Deliberately out of range, which is why the type has to be ignored: the
+    # point is that a caller bypassing the enum still gets a valid level back.
+    args = _CompileArgs(profile=3)  # type: ignore
+    args.update_from_env()
+    assert args.profile is ProfileLevel.OFF
+
+
+def test_profiling_writes_the_report_into_the_workdir(dummy_plugin_manager, tmp_path):
+    """The report is workdir scratch and stays out of the artifact dir."""
+    output_dir = tmp_path / "out"
+    workdir = tmp_path / "work"
+
+    driver.import_model(
+        Path("dummy_model"),
+        framework=DummyImporter.FRAMEWORK,
+        pm=dummy_plugin_manager,
+        output_dir=output_dir,
+        workdir=workdir,
+        profile=ProfileLevel.PHASES,
+    )
+
+    report = json.loads((workdir / "iree_compiler_profile.json").read_text())
+    assert report["name"] == "iree.compiler.driver.import_model"
+    assert [child["name"] for child in report["children"]] == [
+        "import [driver-test]",
+        "save import artifact",
+    ]
+    assert not (output_dir / "iree_compiler_profile.json").exists()
+
+
+def test_profiling_without_a_persistent_workdir_warns_and_keeps_going(
+    dummy_plugin_manager, tmp_path, caplog
+):
+    """IREE_COMPILER_PROFILE is process-wide, so it must not break workdir-less callers."""
+    output_dir = tmp_path / "out"
+    result = driver.import_model(
+        Path("dummy_model"),
+        framework=DummyImporter.FRAMEWORK,
+        pm=dummy_plugin_manager,
+        output_dir=output_dir,
+        profile=ProfileLevel.PHASES,
+    )
+
+    assert result.imported_model.read_bytes() == b"dummy-ir"
+    assert "no persistent workdir" in caplog.text
+    assert not (output_dir / "iree_compiler_profile.json").exists()

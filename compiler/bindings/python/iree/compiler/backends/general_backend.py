@@ -9,6 +9,11 @@ import logging
 from pathlib import Path
 
 import iree.compiler
+from iree.compiler.profiling import (
+    capture_mlir_timing,
+    mlir_timing_flags,
+    profiling_region,
+)
 from iree.compiler.tools.binaries import CompilerToolError
 from iree.compiler.tools.cpu_utils import get_target_triple
 from iree.compiler.tools.encode_parameters import encode_parameters
@@ -66,12 +71,16 @@ class BackendFactory(abc.ABC):
             extra_args: Extra flags to pass to iree-compile.
         """
         try:
-            iree.compiler.compile_file(
-                input_file=str(input_file),
-                output_file=str(output_file),
-                extra_args=extra_args,
-                output_mlir_debuginfo=self._print_debug_info,
-            )
+            with (
+                profiling_region(f"iree-compile: {output_file.name}") as node,
+                capture_mlir_timing(node),
+            ):
+                iree.compiler.compile_file(
+                    input_file=str(input_file),
+                    output_file=str(output_file),
+                    extra_args=extra_args + mlir_timing_flags(),
+                    output_mlir_debuginfo=self._print_debug_info,
+                )
         except CompilerToolError as exc:
             logger.error("iree-compile failed for %s: %s", input_file, exc)
             raise
@@ -158,11 +167,12 @@ class BackendFactory(abc.ABC):
         logger.info("Running iree-encode-parameters")
         # The encoder module holds the constants it hoisted, so it only needs
         # the archive when the IR references parameters it does not contain.
-        self.run_encode_parameters(
-            encoder_vmfb_path=encoder_vmfb_path,
-            encoded_irpa_path=encoded_irpa_path,
-            input_irpa=input_irpa,
-        )
+        with profiling_region("iree-encode-parameters"):
+            self.run_encode_parameters(
+                encoder_vmfb_path=encoder_vmfb_path,
+                encoded_irpa_path=encoded_irpa_path,
+                input_irpa=input_irpa,
+            )
         # no longer needed
         encoder_vmfb_path.unlink()
         return encoded_irpa_path
