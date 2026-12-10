@@ -540,18 +540,19 @@ static iree_status_t iree_tokenizer_normalizer_sequence_state_process(
       return iree_ok_status();
     }
 
-    // Spillover fully drained. Commit the deferred input consumption.
-    if (state->deferred_consumed > input.size) {
-      return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
-                              "sequence normalizer deferred %" PRIhsz
-                              " consumed bytes but the input holds %" PRIhsz
-                              "; pass the unconsumed input again",
-                              state->deferred_consumed, input.size);
-    }
-    *out_consumed = state->deferred_consumed;
-    state->deferred_consumed = 0;
     state->spillover_length = 0;
     state->spillover_offset = 0;
+  }
+
+  // Spillover fully drained. Commit the deferred input consumption, which the
+  // caller may pass again over several calls.
+  if (state->deferred_consumed > 0) {
+    *out_consumed = iree_min(state->deferred_consumed, input.size);
+    state->deferred_consumed -= *out_consumed;
+    if (state->deferred_consumed > 0) {
+      *out_written = total_written;
+      return iree_ok_status();
+    }
   }
 
   // Phase 2: Process new input through the child chain.

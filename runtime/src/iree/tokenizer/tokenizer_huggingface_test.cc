@@ -724,6 +724,47 @@ INSTANTIATE_TEST_SUITE_P(NFCAndNFD, MalformedUtf8NormalizerTest,
                          ::testing::Values("NFC", "NFD"));
 
 //===----------------------------------------------------------------------===//
+// Expanding Sequence Normalizer With Small Transform Buffers
+//===----------------------------------------------------------------------===//
+
+TEST(ExpandingSequenceNormalizerTest, SmallTransformBuffers) {
+  // The normalizer triples every "a", so its output spills when the transform
+  // buffer is small, and the next call gets less input than it consumed.
+  const char* json = R"({
+    "normalizer": {"type": "Sequence", "normalizers": [
+      {"type": "Replace", "pattern": {"String": "a"}, "content": "aaa"},
+      {"type": "Lowercase"}]},
+    "pre_tokenizer": {"type": "Whitespace"},
+    "model": {"type": "BPE", "vocab": {"a": 0, "b": 1}, "merges": []}
+  })";
+  iree_tokenizer_t* raw_tokenizer = nullptr;
+  IREE_ASSERT_OK(iree_tokenizer_from_huggingface_json(
+      iree_make_string_view(json, strlen(json)), iree_allocator_system(),
+      &raw_tokenizer));
+  ScopedTokenizer tokenizer(raw_tokenizer);
+
+  std::string text;
+  for (int i = 0; i < 128; ++i) {
+    text += "aa ab ba aaa b ";
+  }
+  iree_string_view_t input = iree_make_string_view(text.data(), text.size());
+  std::vector<iree_tokenizer_token_id_t> expected(8192);
+  iree_host_size_t expected_count = 0;
+  IREE_ASSERT_OK(iree_tokenizer_encode(
+      tokenizer.get(), input, IREE_TOKENIZER_ENCODE_FLAG_NONE,
+      iree_tokenizer_make_token_output(expected.data(), nullptr, nullptr,
+                                       expected.size()),
+      iree_allocator_system(), &expected_count));
+  expected.resize(expected_count);
+  for (iree_host_size_t buffer_size : {32, 64, 128, 256}) {
+    SCOPED_TRACE(::testing::Message() << "buffer_size=" << buffer_size);
+    IREE_ASSERT_OK_AND_ASSIGN(
+        auto actual, EncodeStreaming(tokenizer.get(), input, buffer_size));
+    EXPECT_EQ(actual, expected);
+  }
+}
+
+//===----------------------------------------------------------------------===//
 // HuggingFace Ground Truth Validation Tests
 //===----------------------------------------------------------------------===//
 // These tests verify that IREE's tokenizer produces IDENTICAL output to

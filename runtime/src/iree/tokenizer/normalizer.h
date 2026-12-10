@@ -157,8 +157,9 @@ static inline void iree_tokenizer_normalizer_state_deinitialize(
 //
 // Reads up to |input.size| bytes and writes up to |output.size| bytes.
 // |flags| communicates segment boundary information from the tokenizer.
-// Returns bytes consumed in |out_consumed| and bytes written in |out_written|,
-// and IREE_STATUS_INTERNAL if a normalizer reports more than that.
+// Returns bytes consumed in |out_consumed| and bytes written in |out_written|.
+// Returns IREE_STATUS_INTERNAL if the normalizer reports consuming more than
+// |input.size| or writing more than |output.size| bytes.
 //
 // May consume less than the full input if the output buffer is full or if the
 // normalizer is waiting for more input to complete a normalization unit (e.g.,

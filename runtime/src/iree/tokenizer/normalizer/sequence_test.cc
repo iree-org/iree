@@ -492,7 +492,7 @@ TEST_F(SequenceNormalizerTest, OverReportedConsumptionIsAnError) {
           IREE_TOKENIZER_NORMALIZER_FLAG_NONE, &consumed, &written));
 }
 
-TEST_F(SequenceNormalizerTest, DeferredConsumptionNeedsInputAgain) {
+TEST_F(SequenceNormalizerTest, DeferredConsumptionOverShorterInputs) {
   std::vector<ScopedNormalizer> children;
   children.push_back(CreatePassthrough());
   children.push_back(CreatePassthrough());
@@ -500,7 +500,8 @@ TEST_F(SequenceNormalizerTest, DeferredConsumptionNeedsInputAgain) {
   ASSERT_NE(normalizer.get(), nullptr);
   ScopedNormalizerState state(normalizer.get());
 
-  // A one-byte output keeps "ello" in spillover and defers the consumption.
+  // A one-byte output keeps "ello" in spillover and defers the consumption of
+  // all five bytes.
   char output[16];
   iree_host_size_t consumed = 0;
   iree_host_size_t written = 0;
@@ -508,14 +509,23 @@ TEST_F(SequenceNormalizerTest, DeferredConsumptionNeedsInputAgain) {
       state.get(), IREE_SV("hello"), iree_make_mutable_string_view(output, 1),
       IREE_TOKENIZER_NORMALIZER_FLAG_NONE, &consumed, &written));
   EXPECT_EQ(consumed, 0u);
+  std::string result(output, written);
 
-  // Draining the spillover without passing the input again is rejected.
-  IREE_EXPECT_STATUS_IS(
-      IREE_STATUS_FAILED_PRECONDITION,
-      iree_tokenizer_normalizer_state_process(
-          state.get(), iree_make_string_view(nullptr, 0),
-          iree_make_mutable_string_view(output, sizeof(output)),
-          IREE_TOKENIZER_NORMALIZER_FLAG_NONE, &consumed, &written));
+  // Passed again in two pieces, the five bytes are consumed once.
+  IREE_ASSERT_OK(iree_tokenizer_normalizer_state_process(
+      state.get(), IREE_SV("he"),
+      iree_make_mutable_string_view(output, sizeof(output)),
+      IREE_TOKENIZER_NORMALIZER_FLAG_NONE, &consumed, &written));
+  EXPECT_EQ(consumed, 2u);
+  result.append(output, written);
+  IREE_ASSERT_OK(iree_tokenizer_normalizer_state_process(
+      state.get(), IREE_SV("llo"),
+      iree_make_mutable_string_view(output, sizeof(output)),
+      IREE_TOKENIZER_NORMALIZER_FLAG_NONE, &consumed, &written));
+  EXPECT_EQ(consumed, 3u);
+  result.append(output, written);
+  EXPECT_EQ(result, "hello");
+  EXPECT_FALSE(iree_tokenizer_normalizer_state_has_pending(state.get()));
 }
 
 //===----------------------------------------------------------------------===//
@@ -836,7 +846,7 @@ TEST_F(SequenceNormalizerTest, HasPendingWithIntermediateBuffer) {
 
   while (iree_tokenizer_normalizer_state_has_pending(state.get())) {
     IREE_ASSERT_OK(iree_tokenizer_normalizer_state_process(
-        state.get(), iree_make_string_view(input.data(), input.size()),
+        state.get(), iree_make_string_view(nullptr, 0),
         iree_make_mutable_string_view(&output_char, 1),
         IREE_TOKENIZER_NORMALIZER_FLAG_NONE, &consumed, &written));
     if (written > 0) {
