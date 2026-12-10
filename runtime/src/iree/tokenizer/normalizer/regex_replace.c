@@ -539,6 +539,7 @@ static iree_status_t iree_tokenizer_normalizer_regex_replace_state_finalize(
 
     if (iree_status_is_ok(finalize_status)) {
       state->finalize_done = true;
+      state->scan_position = state->bytes_processed;
       state->output_position = context.output_position;
       state->content_emitted = context.content_emitted;
       state->has_pending_match = context.has_pending_match;
@@ -550,7 +551,7 @@ static iree_status_t iree_tokenizer_normalizer_regex_replace_state_finalize(
       state->has_pending_match = context.has_pending_match;
       state->pending_match_end = context.pending_match_end;
       iree_status_ignore(finalize_status);
-      if (rescanning) {
+      if (rescanning || !state->has_pending_match) {
         // Re-entry feeds the held bytes again from the first byte that is
         // neither emitted nor replaced by pending content.
         iree_host_size_t emit_start = state->has_pending_match
@@ -566,9 +567,8 @@ static iree_status_t iree_tokenizer_normalizer_regex_replace_state_finalize(
                                              &normalizer->dfa);
         state->scan_position = emit_start;
       } else {
-        // Mark finalize_done so re-entry skips exec_finalize and resumes
-        // content emission. Without this, exec_finalize would be called again,
-        // potentially double-emitting matches.
+        // Re-entry resumes content emission and skips exec_finalize, which
+        // would emit the match again.
         state->finalize_done = true;
       }
       *out_written = (iree_host_size_t)(out_ptr - (uint8_t*)output.data);
@@ -578,9 +578,7 @@ static iree_status_t iree_tokenizer_normalizer_regex_replace_state_finalize(
     }
   }
 
-  // Emit trailing passthrough bytes that process() consumed while the regex
-  // was evaluating a partial match that exec_finalize resolved as
-  // non-matching.
+  // Emit trailing passthrough bytes that process() consumed but did not emit.
   if (state->output_position < state->bytes_processed) {
     context.output_position = state->output_position;
     IREE_RETURN_IF_ERROR(iree_tokenizer_regex_replace_emit_passthrough(
@@ -599,7 +597,7 @@ static bool iree_tokenizer_normalizer_regex_replace_state_has_pending(
   if (state->has_pending_match || state->content_emitted > 0) return true;
   // Trailing passthrough gap: process() consumed bytes the regex DFA was
   // evaluating but couldn't emit. After finalize resolves the partial match,
-  // the gap bytes are emitted from the rewind buffer.
+  // the gap bytes are emitted from the held bytes.
   if (state->output_position < state->bytes_processed) return true;
   return false;
 }
