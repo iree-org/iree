@@ -96,6 +96,20 @@ jobs:
           source ${VENV_DIR}/bin/activate
           pip install -e iree-test-suites
           python -m pip install -r iree-test-suites/torch_ops/requirements.txt
+      - name: Log GPU state
+        if: ${{ startsWith(matrix.name, 'amdgpu_') }}
+        continue-on-error: true
+        run: |
+          uname -r
+          if command -v amd-smi; then
+            for subcommand in version static firmware metric process; do
+              amd-smi "${subcommand}" || true
+            done
+          elif command -v rocm-smi; then
+            rocm-smi --showallinfo
+          else
+            echo "Neither amd-smi nor rocm-smi is on PATH."
+          fi
       - name: Run Torch ops test suite
         env:
           # Enable hip logging on errors.
