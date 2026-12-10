@@ -60,6 +60,7 @@ iree_lit_test_suite(
     lit_riscv64
   SRCS
     "roundeven_native_riscv64.mlir"
+    "rvv_i8_matmul_widening_riscv64.mlir"
   TOOLS
     ${IREE_LLD_TARGET}
     FileCheck

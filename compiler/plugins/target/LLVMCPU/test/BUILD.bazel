@@ -37,6 +37,7 @@ iree_lit_test_suite(
             "early_data_tiling_dynamic_aarch64.mlir",
             "roundeven_native_aarch64.mlir",
             "roundeven_native_riscv64.mlir",
+            "rvv_i8_matmul_widening_riscv64.mlir",
         ],
     ),
     cfg = "//compiler:lit.cfg.py",
@@ -94,7 +95,10 @@ if(_IREE_COMPILER_TARGETING_RISCV_64)
 
 iree_lit_test_suite(
     name = "lit_riscv64",
-    srcs = ["roundeven_native_riscv64.mlir"],
+    srcs = [
+        "roundeven_native_riscv64.mlir",
+        "rvv_i8_matmul_widening_riscv64.mlir",
+    ],
     cfg = "//compiler:lit.cfg.py",
     tools = [
         "//tools:iree-compile",
