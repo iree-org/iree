@@ -16,6 +16,7 @@ namespace mlir::iree_compiler::hexagon::target {
 struct HexagonOptions {
   std::string version = "79";
   std::string features = "";
+  std::string linker = "";
 
   void bindOptions(mlir::iree_compiler::OptionsBinder& binder);
 };

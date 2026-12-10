@@ -20,8 +20,8 @@ also supports target selection. Pass `--iree-opt-const-eval=false` when
 compiling with it because IREE's constant-evaluation JIT uses a local backend.
 
 With CMake, add `-DIREE_TARGET_BACKEND_HEXAGON=ON` to the host build
-configuration, build `iree-compile` and `FileCheck`, and run
-`ctest --test-dir build -R Hexagon/test/target_selection`.
+configuration, build `iree-compile`, `iree-opt`, `iree-lld`, `llvm-readobj`, and
+`FileCheck`, and run `ctest --test-dir build -R Hexagon/test/`.
 
 From the IREE root, use a Hexagon-enabled `iree-compile` to inspect the selected
 dispatch.
@@ -35,3 +35,29 @@ iree-compile --iree-opt-const-eval=false --iree-hal-target-device=hexagon \
 The `hal.executable.variant` targets backend `hexagon` and executable format
 `embedded-elf-hexagon`. Without `--compile-to=executable-sources`, the compiler
 tries to generate DSP code and reports `Hexagon executable lowering is not implemented`.
+
+## Compile a handwritten dispatch
+
+The serialization test has a host entry point `run` and one LLVM dialect
+dispatch. The dispatch writes 42 to binding zero. Starting at the
+`executable-targets` phase supplies the IR that a future lowering pipeline
+will produce. The compiler builds the staging DSP library query and export
+table, emits a position-independent Hexagon object, and embeds the linked
+ELF in the VMFB. The fixture supplies the CPU, features and LLVM data
+layout normally written by target selection and lowering.
+
+`Target/Linking/HexagonLinker.cpp` selects the native linker. Set
+`--iree-hexagon-linker-path` or `IREE_HEXAGON_LINKER_PATH` to choose one
+explicitly. Automatic discovery supports the SDK's `hexagon-clang` and
+the SDK-free LLD path (`lld` or `ld.lld`). For an IREE installation that
+ships the linker as `iree-lld`, pass `--iree-hexagon-linker-path=iree-lld`
+with that binary on PATH, or supply its absolute path.
+
+```sh
+iree-compile --compile-from=executable-targets \
+  experimental/compiler/plugins/target/Hexagon/test/target/serialization.mlir \
+  --iree-hal-dump-executable-binaries-to=artifacts -o write42.vmfb
+llvm-readobj --file-headers --dyn-symbols artifacts/handwritten_kernels_hexagon.so
+```
+
+The host tests use GNU `readelf` to inspect the generated ELF.

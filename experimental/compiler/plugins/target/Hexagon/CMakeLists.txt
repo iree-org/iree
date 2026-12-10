@@ -22,28 +22,10 @@ iree_cc_library(
   NAME
     Hexagon
   SRCS
-    "CodeGen/TargetConfig.h"
     "PluginRegistration.cpp"
-    "Target/HexagonLLVMTarget.cpp"
-    "Target/HexagonLLVMTarget.h"
-    "Target/HexagonOptions.cpp"
-    "Target/HexagonOptions.h"
-    "Target/HexagonSession.cpp"
-    "Target/HexagonSession.h"
-    "Target/HexagonTargetBackend.cpp"
-    "Target/HexagonTargetBackend.h"
-    "Target/HexagonTargetDevice.cpp"
-    "Target/HexagonTargetDevice.h"
   DEPS
-    LLVMSupport
-    MLIRIR
-    MLIRPass
-    MLIRSupport
-    iree::compiler::Codegen::Utils
-    iree::compiler::Dialect::HAL::IR
-    iree::compiler::Dialect::HAL::Target
     iree::compiler::PluginAPI
-    iree::compiler::Utils
+    iree::experimental::compiler::plugins::target::Hexagon::Target::HexagonSession
   PUBLIC
 )
 endif()

@@ -8,7 +8,16 @@ load("//build_tools/bazel:iree_lit_test.bzl", "iree_lit_test_suite")
 
 iree_lit_test_suite(
     name = "lit",
-    srcs = ["target/target_selection.mlir"],
+    srcs = [
+        "target/executable_generation_and_dumping.mlir",
+        "target/native_runtime_linking_keeps_undefined_symbols.mlir",
+        "target/query_function_generation_and_visibility.mlir",
+        "target/serialization.mlir",
+        "target/serialization_invalid.mlir",
+        "target/shared_objects_have_correct_type.mlir",
+        "target/target_attribute_embedding.mlir",
+        "target/target_selection.mlir",
+    ],
     cfg = "lit.cfg.py",
     target_compatible_with = select({
         "//compiler/plugins:hal_target_hexagon_enabled": [],
@@ -16,6 +25,9 @@ iree_lit_test_suite(
     }),
     tools = [
         "//tools:iree-compile",
+        "//tools:iree-opt",
+        "@llvm-project//lld",
         "@llvm-project//llvm:FileCheck",
+        "@llvm-project//llvm:llvm-readobj",
     ],
 )

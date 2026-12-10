@@ -15,10 +15,20 @@ iree_lit_test_suite(
   NAME
     lit
   SRCS
+    "target/executable_generation_and_dumping.mlir"
+    "target/native_runtime_linking_keeps_undefined_symbols.mlir"
+    "target/query_function_generation_and_visibility.mlir"
+    "target/serialization.mlir"
+    "target/serialization_invalid.mlir"
+    "target/shared_objects_have_correct_type.mlir"
+    "target/target_attribute_embedding.mlir"
     "target/target_selection.mlir"
   TOOLS
+    ${IREE_LLD_TARGET}
     FileCheck
     iree-compile
+    iree-opt
+    llvm-readobj
 )
 endif()
 

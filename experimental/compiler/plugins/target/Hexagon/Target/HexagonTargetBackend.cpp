@@ -8,10 +8,15 @@
 
 #include <string>
 
+#include "experimental/compiler/plugins/target/Hexagon/Target/HexagonExecutableSerialization.h"
 #include "experimental/compiler/plugins/target/Hexagon/Target/HexagonLLVMTarget.h"
+#include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinAttributes.h"
+#include "mlir/IR/DialectRegistry.h"
 #include "mlir/Pass/Pass.h"
+#include "mlir/Target/LLVMIR/Dialect/Builtin/BuiltinToLLVMIRTranslation.h"
+#include "mlir/Target/LLVMIR/Dialect/LLVMIR/LLVMToLLVMIRTranslation.h"
 
 namespace mlir::iree_compiler::hexagon::target {
 namespace IREE = mlir::iree_compiler::IREE;
@@ -64,6 +69,12 @@ class HexagonTargetBackend final : public HAL::TargetBackend {
         builder.getDictionaryAttr(configItems));
   }
 
+  void getDependentDialects(mlir::DialectRegistry& registry) const override {
+    registry.insert<LLVM::LLVMDialect>();
+    registerBuiltinDialectTranslation(registry);
+    registerLLVMDialectTranslation(registry);
+  }
+
   void buildTranslationPassPipeline(HAL::ExecutableTargetAttr targetAttr,
                                     mlir::OpPassManager& passManager) override {
     passManager.addPass(std::make_unique<UnsupportedTranslationPass>());
@@ -72,12 +83,12 @@ class HexagonTargetBackend final : public HAL::TargetBackend {
   mlir::LogicalResult serializeExecutable(
       const SerializationOptions& options, HAL::ExecutableVariantOp variantOp,
       mlir::OpBuilder& executableBuilder) override {
-    return variantOp.emitOpError(
-        "Hexagon executable serialization is not implemented");
+    return serializeHexagonExecutable(hexagonOptions, options, variantOp,
+                                      executableBuilder);
   }
 
  private:
-  HexagonOptions hexagonOptions;
+  const HexagonOptions& hexagonOptions;
 };
 
 std::shared_ptr<HAL::TargetBackend> createHexagonTargetBackend(
