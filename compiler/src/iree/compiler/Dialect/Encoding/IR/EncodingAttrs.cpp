@@ -111,15 +111,30 @@ Value LayoutAttr::calculateStorageSizeInBytes(Location loc, OpBuilder &builder,
                                               RankedTensorType type,
                                               ValueRange dynamicDims) const {
   ArrayAttr layoutsAttr = getLayouts();
+  // The maximum can only be determined if every layout supplies a size. A
+  // layout returns a null size when its size is unknown, possibly after it, or
+  // an earlier layout, created ops. Build the sizes in a detached block and
+  // move the ops to the insertion point only if all layouts succeed, so that a
+  // failure leaves the caller's IR unchanged.
+  Block staging;
+  OpBuilder stagingBuilder(builder.getContext());
+  stagingBuilder.setInsertionPointToEnd(&staging);
   Value res;
   for (auto attr : layoutsAttr.getAsRange<SerializableAttr>()) {
-    Value requestedSize =
-        attr.calculateStorageSizeInBytes(loc, builder, type, dynamicDims);
+    Value requestedSize = attr.calculateStorageSizeInBytes(loc, stagingBuilder,
+                                                           type, dynamicDims);
+    if (!requestedSize) {
+      return Value();
+    }
     if (!res) {
       res = requestedSize;
       continue;
     }
-    res = arith::MaxUIOp::create(builder, loc, res, requestedSize);
+    res = arith::MaxUIOp::create(stagingBuilder, loc, res, requestedSize);
+  }
+  for (Operation &op : llvm::make_early_inc_range(staging)) {
+    op.remove();
+    builder.insert(&op);
   }
   return res;
 }

@@ -41,6 +41,7 @@ iree_lit_test_suite(
     "encode_device_tensors_packing.mlir"
     "encode_host_tensors.mlir"
     "encode_host_tensors_encoding.mlir"
+    "encode_host_tensors_encoding_vscale_errors.mlir"
     "encode_host_tensors_packing.mlir"
     "encode_host_tensors_parameters.mlir"
     "fold_globals.mlir"

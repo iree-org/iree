@@ -340,6 +340,18 @@ LLVMTarget::loadFromConfigAttr(Location loc, DictionaryAttr config,
                      << "] must consist of powers of two";
       return {};
     }
+    // Host-side code (storage sizes, workgroup counts) is computed with the
+    // user-provided vscale, so it has to be a vscale the device code supports.
+    // Every vscale in a `vscale_range` is a power of two (LLVM LangRef).
+    std::optional<unsigned> hostVscale = getUserVscaleValue();
+    if (hostVscale && (*hostVscale < vscaleMin || *hostVscale > vscaleMax ||
+                       !llvm::isPowerOf2_32(*hostVscale))) {
+      emitError(loc) << "--iree-experimental-vscale-value=" << *hostVscale
+                     << " is not a vscale of the target's 'vscale_range' ["
+                     << vscaleMin << ", " << vscaleMax
+                     << "], which contains only powers of two";
+      return {};
+    }
   }
 
   target.debugSymbols = getBool("debug_symbols", DEFAULT_DEBUG_SYMBOLS);

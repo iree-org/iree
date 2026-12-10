@@ -44,11 +44,20 @@ bool isScalableVectorizationEnabled();
 /// `--iree-llvmcpu-force-arm-streaming`.
 bool isArmStreamingForced();
 
-/// Returns the runtime value of vscale specified by the user. This is not meant
-/// to be used for codegen and is meant to circumvent the current limitation on
-/// host-side querying of this value at runtime. This is temporary until #21317
-/// is resolved.
-unsigned getUserVscaleValue();
+/// Returns the runtime value of vscale specified by the user with
+/// `--iree-experimental-vscale-value`, or std::nullopt if it is not set. This
+/// is not meant to be used for codegen and is meant to circumvent the current
+/// limitation on host-side querying of this value at runtime. This is temporary
+/// until #21317 is resolved.
+std::optional<unsigned> getUserVscaleValue();
+
+/// Diagnostic for host-side code that needs vscale when
+/// `--iree-experimental-vscale-value` is not set.
+inline constexpr llvm::StringLiteral kMissingUserVscaleValueMessage =
+    "host-side code needs the runtime value of vscale; set "
+    "--iree-experimental-vscale-value to the vscale of the target device, "
+    "which must equal the runtime vscale (VLEN/64 on RISC-V, SVE vector "
+    "length in bits/128 on AArch64)";
 
 /// Returns true if `op` is a direct producer of `rootOp`, i.e., at least one
 /// of `op`'s results is used as an operand of `rootOp`.
