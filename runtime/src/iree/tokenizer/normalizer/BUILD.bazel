@@ -301,6 +301,7 @@ iree_runtime_cc_test(
     srcs = ["sequence_test.cc"],
     deps = [
         ":deferred",
+        ":lowercase",
         ":nfc",
         ":normalizer_test_util",
         ":passthrough",

@@ -83,7 +83,10 @@ typedef struct iree_tokenizer_normalizer_sequence_state_t {
   // track which child to resume piping from.
   // - finalize_pipe_stage == 0: spillover is final output (just drain)
   // - finalize_pipe_stage > 0: spillover needs piping from child[stage] onward
+  //   after its first finalize_last_length bytes, which are input the last
+  //   child did not take yet.
   iree_host_size_t finalize_pipe_stage;
+  iree_host_size_t finalize_last_length;
   // Flags to use when resuming spillover piping (SEGMENT_END or NONE).
   iree_tokenizer_normalizer_flags_t finalize_pipe_flags;
 
@@ -617,8 +620,11 @@ static iree_status_t iree_tokenizer_normalizer_sequence_state_process(
 // Finalization
 //===----------------------------------------------------------------------===//
 
-// Helper to pipe data through children[start_stage..N-1] during finalize.
-// Uses spillover for data that can't fit in output.
+// Pipes |input_data| through children[start_stage..N-1] during finalize, in
+// pieces that end on character boundaries. When the last child cannot take all
+// of a piece because the output is full, spillover keeps its unconsumed input
+// (finalize_last_length bytes) followed by the input not piped yet, which
+// resumes at |start_stage|. |input_data| may point into spillover.
 // |flags| are passed to children during process - caller determines whether
 // SEGMENT_END should be set based on whether more data will follow.
 static iree_status_t iree_tokenizer_normalizer_sequence_finalize_pipe(
@@ -634,88 +640,100 @@ static iree_status_t iree_tokenizer_normalizer_sequence_finalize_pipe(
   iree_host_size_t half = scratch_size / 2;
   uint8_t* buffer_a = scratch;
   uint8_t* buffer_b = scratch + half;
+  iree_host_size_t last_stage = state->child_count - 1;
 
-  // Copy input to buffer_a to start ping-pong.
-  iree_host_size_t to_process = input_length;
-  if (to_process > half) {
-    to_process = half - iree_unicode_utf8_incomplete_tail_length(
-                            (const char*)input_data, half);
-  }
-  memcpy(buffer_a, input_data, to_process);
-  uint8_t* read_buf = buffer_a;
-  iree_host_size_t read_count = to_process;
+  iree_host_size_t input_offset = 0;
+  while (input_offset < input_length) {
+    // Copy the next piece to buffer_a to start ping-pong.
+    iree_host_size_t to_process = input_length - input_offset;
+    if (to_process > half) {
+      to_process = half - iree_unicode_utf8_incomplete_tail_length(
+                              (const char*)input_data + input_offset, half);
+    }
+    memcpy(buffer_a, input_data + input_offset, to_process);
+    input_offset += to_process;
+    uint8_t* read_buf = buffer_a;
+    iree_host_size_t read_count = to_process;
 
-  // Track if we have leftover input that didn't fit in scratch.
-  const uint8_t* leftover = input_data + to_process;
-  iree_host_size_t leftover_count = input_length - to_process;
-
-  // Process through children [start_stage..N-1] with ping-pong.
-  // Some normalizers (e.g., Precompiled) may not consume all input in a single
-  // call, so we loop until each non-final stage fully processes its input.
-  for (iree_host_size_t j = start_stage; j < state->child_count; ++j) {
-    bool j_is_last = (j == state->child_count - 1);
-    iree_mutable_string_view_t stage_output;
-    uint8_t* write_buf;
-
-    if (j_is_last) {
-      stage_output = *remaining_output;
-      write_buf = NULL;
-
-      iree_string_view_t stage_input =
-          iree_make_string_view((const char*)read_buf, read_count);
-      iree_host_size_t stage_consumed = 0;
-      iree_host_size_t stage_written = 0;
-      IREE_RETURN_IF_ERROR(iree_tokenizer_normalizer_state_process(
-          state->child_states[j], stage_input, stage_output, flags,
-          &stage_consumed, &stage_written));
-
-      *out_written += stage_written;
-      remaining_output->data += stage_written;
-      remaining_output->size -= stage_written;
-
-      // Check if we have unconsumed data or leftover to save for next call.
-      iree_host_size_t unconsumed =
-          (stage_consumed < read_count) ? (read_count - stage_consumed) : 0;
-      iree_host_size_t total_remaining = unconsumed + leftover_count;
-
-      if (total_remaining > 0) {
-        // Save remaining data to spillover for next call.
-        IREE_ASSERT(total_remaining <=
-                    IREE_TOKENIZER_NORMALIZER_SEQUENCE_SPILLOVER_SIZE);
-        if (unconsumed > 0) {
-          memcpy(state->spillover, read_buf + stage_consumed, unconsumed);
-        }
-        if (leftover_count > 0) {
-          // Use memmove because leftover may point into spillover
-          // (overlapping).
-          memmove(state->spillover + unconsumed, leftover, leftover_count);
-        }
-        state->spillover_length = total_remaining;
-        state->spillover_offset = 0;
-        state->finalize_pipe_stage = j;      // Resume from last stage.
-        state->finalize_pipe_flags = flags;  // Use same flags on resume.
-      } else {
-        // All data processed - clear spillover state.
-        state->spillover_length = 0;
-        state->spillover_offset = 0;
-        state->finalize_pipe_stage = 0;
-        state->finalize_pipe_flags = IREE_TOKENIZER_NORMALIZER_FLAG_NONE;
-      }
-    } else {
-      // Non-final stage: drain all input through this child.
-      write_buf = (read_buf == buffer_a) ? buffer_b : buffer_a;
-
+    // Non-final stages: drain all input through each child. Some normalizers
+    // (e.g., Precompiled) may not consume all input in a single call.
+    for (iree_host_size_t j = start_stage; j < last_stage; ++j) {
+      uint8_t* write_buf = (read_buf == buffer_a) ? buffer_b : buffer_a;
       iree_host_size_t stage_written = 0;
       IREE_RETURN_IF_ERROR(iree_tokenizer_normalizer_sequence_drain_child(
           state->child_states[j], (const char*)read_buf, read_count,
           (char*)write_buf, half, flags, &stage_written));
-
       read_buf = write_buf;
       read_count = stage_written;
     }
+
+    // Final stage writes to the output.
+    iree_host_size_t stage_consumed = 0;
+    iree_host_size_t stage_written = 0;
+    IREE_RETURN_IF_ERROR(iree_tokenizer_normalizer_state_process(
+        state->child_states[last_stage],
+        iree_make_string_view((const char*)read_buf, read_count),
+        *remaining_output, flags, &stage_consumed, &stage_written));
+    *out_written += stage_written;
+    remaining_output->data += stage_written;
+    remaining_output->size -= stage_written;
+
+    iree_host_size_t unconsumed = read_count - stage_consumed;
+    if (unconsumed > 0) {
+      // Save the rest for the next call. Use memmove because the input not
+      // piped yet may point into spillover (overlapping).
+      iree_host_size_t leftover_count = input_length - input_offset;
+      IREE_ASSERT(unconsumed + leftover_count <=
+                  IREE_TOKENIZER_NORMALIZER_SEQUENCE_SPILLOVER_SIZE);
+      memmove(state->spillover + unconsumed, input_data + input_offset,
+              leftover_count);
+      memcpy(state->spillover, read_buf + stage_consumed, unconsumed);
+      state->spillover_length = unconsumed + leftover_count;
+      state->spillover_offset = 0;
+      state->finalize_last_length = unconsumed;
+      state->finalize_pipe_stage = start_stage;
+      state->finalize_pipe_flags = flags;  // Use same flags on resume.
+      return iree_ok_status();
+    }
   }
 
+  // All data processed - clear spillover state.
+  state->spillover_length = 0;
+  state->spillover_offset = 0;
+  state->finalize_last_length = 0;
+  state->finalize_pipe_stage = 0;
+  state->finalize_pipe_flags = IREE_TOKENIZER_NORMALIZER_FLAG_NONE;
   return iree_ok_status();
+}
+
+// Resumes piping the spillover saved by finalize_pipe: first the input the
+// last child did not take, then the rest from finalize_pipe_stage.
+static iree_status_t iree_tokenizer_normalizer_sequence_finalize_resume(
+    iree_tokenizer_normalizer_sequence_state_t* state,
+    iree_mutable_string_view_t* remaining_output,
+    iree_host_size_t* IREE_RESTRICT out_written) {
+  if (state->finalize_last_length > 0) {
+    iree_host_size_t stage_consumed = 0;
+    iree_host_size_t stage_written = 0;
+    IREE_RETURN_IF_ERROR(iree_tokenizer_normalizer_state_process(
+        state->child_states[state->child_count - 1],
+        iree_make_string_view(
+            (const char*)state->spillover + state->spillover_offset,
+            state->finalize_last_length),
+        *remaining_output, state->finalize_pipe_flags, &stage_consumed,
+        &stage_written));
+    *out_written += stage_written;
+    remaining_output->data += stage_written;
+    remaining_output->size -= stage_written;
+    state->spillover_offset += stage_consumed;
+    state->finalize_last_length -= stage_consumed;
+    if (state->finalize_last_length > 0) return iree_ok_status();
+  }
+  return iree_tokenizer_normalizer_sequence_finalize_pipe(
+      state, state->spillover + state->spillover_offset,
+      state->spillover_length - state->spillover_offset,
+      state->finalize_pipe_stage, state->finalize_pipe_flags, remaining_output,
+      out_written);
 }
 
 static iree_status_t iree_tokenizer_normalizer_sequence_state_finalize(
@@ -750,17 +768,14 @@ static iree_status_t iree_tokenizer_normalizer_sequence_state_finalize(
     if (state->finalize_pipe_stage > 0) {
       // Spillover contains intermediate data - pipe through remaining children.
       // Use the flags that were saved when this spillover was created.
-      IREE_RETURN_IF_ERROR(iree_tokenizer_normalizer_sequence_finalize_pipe(
-          state, state->spillover + state->spillover_offset,
-          spillover_remaining, state->finalize_pipe_stage,
-          state->finalize_pipe_flags, &remaining_output, &total_written));
+      IREE_RETURN_IF_ERROR(iree_tokenizer_normalizer_sequence_finalize_resume(
+          state, &remaining_output, &total_written));
 
       if (state->spillover_length > 0) {
         // Still have data to pipe.
         *out_written = total_written;
         return iree_ok_status();
       }
-      state->finalize_pipe_stage = 0;
     } else {
       // Spillover contains final output - just drain to caller.
       iree_host_size_t to_copy = spillover_remaining < remaining_output.size
@@ -842,14 +857,15 @@ static iree_status_t iree_tokenizer_normalizer_sequence_state_finalize(
       // If spillover was used, try to drain it while output has capacity.
       // Spillover contains intermediate data - use same flags as original pipe.
       while (state->spillover_length > 0 && remaining_output.size > 0) {
-        iree_host_size_t spillover_remaining =
-            state->spillover_length - state->spillover_offset;
         iree_host_size_t drain_written = 0;
-        IREE_RETURN_IF_ERROR(iree_tokenizer_normalizer_sequence_finalize_pipe(
-            state, state->spillover + state->spillover_offset,
-            spillover_remaining, state->finalize_pipe_stage, pipe_flags,
-            &remaining_output, &drain_written));
+        iree_host_size_t spillover_offset = state->spillover_offset;
+        IREE_RETURN_IF_ERROR(iree_tokenizer_normalizer_sequence_finalize_resume(
+            state, &remaining_output, &drain_written));
         total_written += drain_written;
+        if (drain_written == 0 && state->spillover_length > 0 &&
+            state->spillover_offset == spillover_offset) {
+          break;  // No progress.
+        }
       }
 
       // If spillover still has data and output is full, return.

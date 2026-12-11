@@ -334,6 +334,7 @@ iree_cc_test(
     "sequence_test.cc"
   DEPS
     ::deferred
+    ::lowercase
     ::nfc
     ::normalizer_test_util
     ::passthrough

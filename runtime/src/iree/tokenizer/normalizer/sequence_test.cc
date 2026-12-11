@@ -12,6 +12,7 @@
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
 #include "iree/tokenizer/normalizer/deferred.h"
+#include "iree/tokenizer/normalizer/lowercase.h"
 #include "iree/tokenizer/normalizer/nfc.h"
 #include "iree/tokenizer/normalizer/normalizer_test_util.h"
 #include "iree/tokenizer/normalizer/passthrough.h"
@@ -79,6 +80,17 @@ class SequenceNormalizerTest : public ::testing::Test {
   ScopedNormalizer CreateDeferred() {
     iree_tokenizer_normalizer_t* raw = nullptr;
     iree_status_t status = iree_tokenizer_normalizer_deferred_allocate(
+        iree_allocator_system(), &raw);
+    if (!iree_status_is_ok(status)) {
+      return ScopedNormalizer(nullptr);
+    }
+    return ScopedNormalizer(raw);
+  }
+
+  // Creates a lowercase normalizer.
+  ScopedNormalizer CreateLowercase() {
+    iree_tokenizer_normalizer_t* raw = nullptr;
+    iree_status_t status = iree_tokenizer_normalizer_lowercase_allocate(
         iree_allocator_system(), &raw);
     if (!iree_status_is_ok(status)) {
       return ScopedNormalizer(nullptr);
@@ -1183,6 +1195,22 @@ TEST_F(SequenceNormalizerTest, FinalizeMiddleChildExceedsIntermediateBuffer) {
   // The middle child buffers all input, then emits 300 bytes on finalize.
   TestWithAllChunkSizes(normalizer.get(), input, input,
                         /*expect_pending_after_process=*/true);
+}
+
+TEST_F(SequenceNormalizerTest, FinalizeLeftoverPassesMiddleChild) {
+  // Deferred emits all 300 bytes on finalize; the bytes after the first
+  // 256-byte piece must also pass through Lowercase.
+  std::vector<ScopedNormalizer> children;
+  children.push_back(CreateDeferred());
+  children.push_back(CreateLowercase());
+  children.push_back(CreatePassthrough());
+  auto normalizer = CreateSequence(std::move(children));
+  ASSERT_NE(normalizer.get(), nullptr);
+  std::string input(300, 'A');
+  std::string expected(300, 'a');
+  TestWithAllChunkSizes(normalizer.get(), input, expected,
+                        /*expect_pending_after_process=*/true);
+  TestLimitedOutputCapacity(normalizer.get(), input, expected);
 }
 
 //===----------------------------------------------------------------------===//
