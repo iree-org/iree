@@ -57,15 +57,14 @@ struct SourceTraceResult {
   // Returns true if we found a valid source (either global or parameter).
   explicit operator bool() const { return sourceGlobal || parameterAttr; }
 
-  // Returns a unique key identifying this source. Prioritizes parameter name
-  // over global name since parameters represent the actual data identity.
+  // Returns a unique key identifying this source. Prioritizes the parameter
+  // over the global name since parameters represent the actual data identity.
   std::string getSourceKey() {
     if (parameterAttr) {
+      // The whole attribute, as shards of one parameter share its scope and key
+      // and differ only in the offset and length of their config.
       std::string key;
-      if (StringAttr scope = parameterAttr.getScope()) {
-        key = scope.str() + "::";
-      }
-      key += parameterAttr.getKey().str();
+      llvm::raw_string_ostream(key) << parameterAttr;
       return key;
     }
     if (sourceGlobal) {
@@ -132,9 +131,10 @@ public:
     return sourceGlobals.at(key);
   }
 
-  // Returns the unified encoding for the given source key.
+  // Returns the unified encoding for the given source key, or nullptr if its
+  // encodings are kept as they are.
   Attribute getUnifiedEncoding(StringRef key) const {
-    return unifiedEncodings.at(key);
+    return unifiedEncodings.lookup(key);
   }
 
 private:
@@ -251,10 +251,12 @@ LogicalResult GlobalEncodingAnalyzer::computeUnifiedEncodings() {
       encodingAttrVersions.push_back(encodedInfo.encodingAttr);
     }
 
+    // Policy: without a single layout resolver there is nothing to ask, so all
+    // uses fall back to the identity encoding and share one copy. A resolver
+    // that declines to unify keeps each use's encoding and copy, see below.
     // TODO: It is not clear which encoding to pick when there are multiple
-    // layout resolvers. For now, just fallback to identity encoding for safety.
-    // A minor improvement can be checking if all the resolvers return the
-    // identical unified encoding and use that.
+    // layout resolvers. A minor improvement can be checking if all the
+    // resolvers return the identical unified encoding and use that.
     if (layoutResolvers.size() != 1) {
       unifiedEncodings[sourceName] = IREE::Encoding::IdentityAttr::get(ctx);
       continue;
@@ -270,11 +272,13 @@ LogicalResult GlobalEncodingAnalyzer::computeUnifiedEncodings() {
 
     LDBG() << "Use encoding resolver " << layoutResolver
            << " to unify encodings for source global: " << sourceName;
-    unifiedEncodings[sourceName] =
-        layoutResolver.getUnifiedEncoding(encodingAttrVersions);
-    // Fallback to identity encoding on failure.
-    if (!unifiedEncodings[sourceName]) {
-      unifiedEncodings[sourceName] = IREE::Encoding::IdentityAttr::get(ctx);
+    // A resolver that cannot unify keeps every use's own encoding: falling back
+    // to the identity encoding would give up data tiling for all of them.
+    if (Attribute unifiedEncoding =
+            layoutResolver.getUnifiedEncoding(encodingAttrVersions)) {
+      unifiedEncodings[sourceName] = unifiedEncoding;
+    } else {
+      LDBG() << "  Skipping: resolver keeps the encodings of " << sourceName;
     }
   }
 
@@ -739,6 +743,71 @@ static void collectUpdatesForStreamTensorOps(Explorer &explorer,
   }
 }
 
+// Returns true if |lhs| and |rhs| encode the same data the same way, given that
+// they encode the same source.
+static bool isSameEncode(TensorEncodeOp lhs, TensorEncodeOp rhs) {
+  return lhs.getAffinityAttr() == rhs.getAffinityAttr() &&
+         lhs.getSourceEncoding() == rhs.getSourceEncoding() &&
+         lhs.getResultEncoding() == rhs.getResultEncoding() &&
+         lhs.getSourceEncodingDims().empty() &&
+         rhs.getSourceEncodingDims().empty() &&
+         lhs.getResultEncodingDims().empty() &&
+         rhs.getResultEncodingDims().empty();
+}
+
+// Makes every encoded global of |sourceInfo| that is encoded like the first one
+// in its block store the first one's value, so FuseGlobals keeps one copy.
+static void storeFirstEncodedVersion(StringRef sourceName,
+                                     SourceGlobalInfo sourceInfo) {
+  SmallVector<std::pair<IREE::Util::GlobalStoreOpInterface, TensorEncodeOp>>
+      versions;
+  for (EncodedGlobalInfo &encodedInfo : sourceInfo.encodedVersions) {
+    IREE::Util::GlobalStoreOpInterface storeOp =
+        findStoreOp(encodedInfo.encodeOp.getResult());
+    if (!storeOp) {
+      LDBG() << "Skipping store merge for " << sourceName
+             << ": no store found for " << encodedInfo.encodeOp;
+      return;
+    }
+    versions.push_back({storeOp, encodedInfo.encodeOp});
+  }
+  // The first value dominates the later stores only within one block.
+  Block *block = versions.front().first->getBlock();
+  if (llvm::any_of(versions, [&](auto version) {
+        return version.first->getBlock() != block;
+      })) {
+    LDBG() << "Skipping store merge for " << sourceName
+           << ": stores are in different blocks";
+    return;
+  }
+  llvm::sort(versions, [](auto lhs, auto rhs) {
+    return lhs.first->isBeforeInBlock(rhs.first);
+  });
+  auto [firstStoreOp, firstEncodeOp] = versions.front();
+  Value firstValue = firstStoreOp.getStoredGlobalValue();
+  // The stored value may be a clone of the encoded result placed elsewhere.
+  auto getPlacement = [](Value value) -> Attribute {
+    auto affinityOp = value.getDefiningOp<IREE::Stream::AffinityOpInterface>();
+    return affinityOp ? affinityOp.getAffinityAttr() : Attribute();
+  };
+  for (auto [storeOp, encodeOp] : llvm::drop_begin(versions)) {
+    Value value = storeOp.getStoredGlobalValue();
+    if (!isSameEncode(encodeOp, firstEncodeOp)) {
+      LDBG() << "Keeping the value of @" << storeOp.getGlobalName()
+             << ": encoded differently than @" << firstStoreOp.getGlobalName();
+      continue;
+    }
+    if (value.getType() != firstValue.getType() ||
+        getPlacement(value) != getPlacement(firstValue)) {
+      LDBG() << "Keeping the value of @" << storeOp.getGlobalName()
+             << ": stored type or placement differs from @"
+             << firstStoreOp.getGlobalName();
+      continue;
+    }
+    storeOp.setStoredGlobalValue(firstValue);
+  }
+}
+
 struct UnifyEncodingForGlobalsPass
     : impl::UnifyEncodingForGlobalsPassBase<UnifyEncodingForGlobalsPass> {
   void runOnOperation() override {
@@ -765,6 +834,9 @@ struct UnifyEncodingForGlobalsPass
       SourceGlobalInfo sourceInfo = analyzer.getSourceInfo(sourceName);
       // Update each encode op to use the unified encoding.
       Attribute unifiedEncoding = analyzer.getUnifiedEncoding(sourceName);
+      if (!unifiedEncoding) {
+        continue;
+      }
       LDBG() << "Unifying encodings for source global: " << sourceName << " to "
              << unifiedEncoding;
       for (EncodedGlobalInfo &encodedInfo : sourceInfo.encodedVersions) {
@@ -784,6 +856,14 @@ struct UnifyEncodingForGlobalsPass
 
     // Apply all tensor encoding updates in one shot.
     applyTensorEncodingUpdates(tensorEncodingUpdates);
+
+    // The encoded versions of a source now hold the same contents; keep one.
+    for (StringRef sourceName : candidates) {
+      if (analyzer.getUnifiedEncoding(sourceName)) {
+        storeFirstEncodedVersion(sourceName,
+                                 analyzer.getSourceInfo(sourceName));
+      }
+    }
 
     // Collect dispatch ops that need executable updates. Only include those
     // with recognizable entry points (executable exists with proper binding
