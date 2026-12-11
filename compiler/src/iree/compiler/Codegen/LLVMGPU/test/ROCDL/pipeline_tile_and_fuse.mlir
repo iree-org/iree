@@ -561,7 +561,7 @@ func.func @matmul_fused_multi_result() attributes {hal.executable.target = #exec
   %11 = tensor.empty() : tensor<256x3136xi8>
   %12 = tensor.empty() : tensor<3136x256xi32>
   %13 = linalg.fill ins(%c0_i32 : i32) outs(%12 : tensor<3136x256xi32>) -> tensor<3136x256xi32>
-  %14 = linalg.matmul {lowering_config = #lowering_config} ins(%6, %7 : tensor<3136x64xi8>, tensor<64x256xi8>) outs(%13 : tensor<3136x256xi32>) -> tensor<3136x256xi32>
+  %14 = linalg.matmul {cast = #linalg.type_fn<cast_unsigned>, lowering_config = #lowering_config} ins(%6, %7 : tensor<3136x64xi8>, tensor<64x256xi8>) outs(%13 : tensor<3136x256xi32>) -> tensor<3136x256xi32>
   %15:2 = linalg.generic {indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d1)>, affine_map<(d0, d1) -> (d1, d0)>, affine_map<(d0, d1) -> (d1, d0)>, affine_map<(d0, d1) -> (d0, d1)>], iterator_types = ["parallel", "parallel"]} ins(%14, %8, %9 : tensor<3136x256xi32>, tensor<256xi32>, tensor<256x3136xi8>) outs(%11, %10 : tensor<256x3136xi8>, tensor<3136x256xi8>) {
   ^bb0(%in: i32, %in_4: i32, %in_5: i8, %out: i8, %out_6: i8):
     %16 = arith.addi %in, %in_4 : i32
@@ -580,7 +580,7 @@ func.func @matmul_fused_multi_result() attributes {hal.executable.target = #exec
 // CHECK-LABEL: func @matmul_fused_multi_result
 // CHECK-DAG:      memref.alloc() : memref<64x72xi8, #gpu.address_space<workgroup>>
 // CHECK-DAG:      memref.alloc() : memref<64x136xi8, #gpu.address_space<workgroup>>
-// CHECK-COUNT-32: amdgpu.wmma {{.*}} : vector<16xi8>, vector<16xi8>, vector<8xi32>
+// CHECK-COUNT-32: amdgpu.wmma {{.*}} unsignedA unsignedB : vector<16xi8>, vector<16xi8>, vector<8xi32>
 // CHECK:          vector.transfer_write {{.*}} : vector<4x1x2x8x1xi8>, memref<16x16x196x8x2xi8, #amdgpu.address_space<fat_raw_buffer>>
 // CHECK:          vector.transfer_write {{.*}} : vector<2x8x1x4x1xi8>, memref<196x8x2x16x16xi8, #amdgpu.address_space<fat_raw_buffer>>
 // CHECK:          iree_codegen.dispatch_config @matmul_fused_multi_result workgroup_size = [64, 2, 1] subgroup_size = 32
