@@ -265,3 +265,30 @@ util.func public @split_reduction_bitext_producer(%arg0: tensor<?x?xf32>) -> ten
 // CHECK:     arith.addf
 // CHECK:   }
 // CHECK: }
+
+// -----
+
+util.func public @split_reduction_single_tile(%input: tensor<17xf64>, %init: tensor<f64>) -> tensor<f64> {
+  %sum = linalg.generic {
+      indexing_maps = [affine_map<(i) -> (i)>, affine_map<(i) -> ()>],
+      iterator_types = ["reduction"]}
+      ins(%input : tensor<17xf64>) outs(%init : tensor<f64>)
+      attrs = {iree_linalg_ext.split_reduction = [17 : index]} {
+  ^bb0(%value: f64, %accumulator: f64):
+    %added = arith.addf %value, %accumulator : f64
+    linalg.yield %added : f64
+  } -> tensor<f64>
+  util.return %sum : tensor<f64>
+}
+// CHECK-LABEL: util.func public @split_reduction_single_tile(
+// CHECK-SAME:    %[[INIT:[a-zA-Z0-9_]+]]: tensor<f64>
+// CHECK:       flow.dispatch.region
+// CHECK:         scf.forall
+// CHECK:           %[[PARTIAL:[a-zA-Z0-9_]+]] = linalg.generic
+// CHECK:           %[[VALUE:[a-zA-Z0-9_]+]] = tensor.extract %[[PARTIAL]][]
+// CHECK:           %[[ACC:[a-zA-Z0-9_]+]] = tensor.extract %[[INIT]][]
+// CHECK:           %[[SUM:[a-zA-Z0-9_]+]] = arith.addf %[[VALUE]], %[[ACC]]
+// CHECK:           %[[RESULT:[a-zA-Z0-9_]+]] = tensor.from_elements %[[SUM]]
+// CHECK:           tensor.parallel_insert_slice %[[RESULT]]
+// CHECK-NOT:   linalg.reduce
+// CHECK:       util.return
