@@ -280,7 +280,9 @@ matchDAGForUKernel(RewriterBase &rewriter, linalg::GenericOp op,
   if (!targetAttr || !hasUkernel(targetAttr.getConfiguration(), ukernelName)) {
     return failure();
   }
-  if (!IREE::Codegen::isDataTiledConvGeneric(op)) {
+  std::optional<IREE::Codegen::ConvFilterInnerBlock> filterInnerBlock =
+      IREE::Codegen::getDataTiledConvFilterInnerBlock(op);
+  if (!filterInnerBlock) {
     return rewriter.notifyMatchFailure(op, "not a data-tiled conv generic");
   }
   Value input = op.getDpsInputOperand(0)->get();
@@ -293,12 +295,25 @@ matchDAGForUKernel(RewriterBase &rewriter, linalg::GenericOp op,
   Type inElem = inputType.getElementType();
   Type filterElem = filterType.getElementType();
   Type outElem = outputType.getElementType();
+  // Each ukernel type reads the filter with one inner block order (see
+  // conv_nchwc_internal.h).
   uint32_t flags = 0;
+  IREE::Codegen::ConvFilterInnerBlock ukernelFilterInnerBlock;
   if (inElem.isF32() && filterElem.isF32() && outElem.isF32()) {
     flags = IREE_UK_FLAG_CONV_NCHWC_TYPE_F32F32F32;
+    ukernelFilterInnerBlock = IREE::Codegen::ConvFilterInnerBlock::C0K0;
+  } else if (inElem.isSignlessInteger(8) && filterElem.isSignlessInteger(8) &&
+             outElem.isSignlessInteger(32)) {
+    // The data-tiled conv generic matcher guarantees a sign-extending body.
+    flags = IREE_UK_FLAG_CONV_NCHWC_TYPE_S8S8S32;
+    ukernelFilterInnerBlock = IREE::Codegen::ConvFilterInnerBlock::K0C0;
   } else {
     return rewriter.notifyMatchFailure(op,
                                        "unsupported conv_nchwc element types");
+  }
+  if (*filterInnerBlock != ukernelFilterInnerBlock) {
+    return rewriter.notifyMatchFailure(
+        op, "filter inner block does not match the conv_nchwc ukernel");
   }
 
   auto cDims = linalg::inferConvolutionDims(op);
@@ -333,16 +348,18 @@ matchDAGForUKernel(RewriterBase &rewriter, linalg::GenericOp op,
     return tensor::DimOp::create(rewriter, loc, v, d);
   };
 
-  // isDataTiledConvGeneric() guarantees the canonical operand layouts.
+  // The data-tiled conv generic matcher guarantees the canonical operand
+  // layouts. k0 and c0 are read from the output and the input, where their
+  // position does not depend on the filter inner block.
   Value n = dimAsIndex(input, 0);
   Value icOuter = dimAsIndex(input, 1);
   Value ocOuter = dimAsIndex(filter, 0);
   Value fh = dimAsIndex(filter, 2);
   Value fw = dimAsIndex(filter, 3);
   Value k0 = arith::IndexCastOp::create(rewriter, loc, rewriter.getI32Type(),
-                                        dimAsIndex(filter, 5));
+                                        dimAsIndex(output, 4));
   Value c0 = arith::IndexCastOp::create(rewriter, loc, rewriter.getI32Type(),
-                                        dimAsIndex(filter, 4));
+                                        dimAsIndex(input, 4));
   Value oh = dimAsIndex(output, 2);
   Value ow = dimAsIndex(output, 3);
 
@@ -370,7 +387,7 @@ matchDAGForUKernel(RewriterBase &rewriter, linalg::GenericOp op,
   // they don't require runtime strides; the remaining iterated dims need one.
   //   input  [N, IC/c0, H, W, c0]:                 strides of dims 0, 1, 2 ->
   //     (input_stride_n, input_stride_ic_outer, input_stride_h)
-  //   filter [OC/k0, IC/c0, FH, FW, c0, k0]:       strides of dims 0, 1, 2 ->
+  //   filter [OC/k0, IC/c0, FH, FW, inner block]:  strides of dims 0, 1, 2 ->
   //     (filter_stride_oc_outer, filter_stride_ic_outer, filter_stride_fh)
   //   output [N, OC/k0, OH, OW, k0]:               strides of dims 0, 1, 2 ->
   //     (output_stride_n, output_stride_oc_outer, output_stride_oh)

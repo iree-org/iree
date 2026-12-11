@@ -1,5 +1,5 @@
 // RUN: iree-opt --split-input-file \
-// RUN:   --pass-pipeline="builtin.module(util.func(iree-dispatch-creation-annotate-data-tiling-hints,iree-dispatch-creation-set-encoding))" %s | FileCheck %s --check-prefixes=CHECK-ALL,CHECK
+// RUN:   --pass-pipeline="builtin.module(util.func(iree-dispatch-creation-annotate-data-tiling-hints,iree-dispatch-creation-set-encoding))" %s | FileCheck %s --check-prefixes=CHECK-ALL,CHECK,CHECK-NOCONV
 // RUN: iree-opt --split-input-file \
 // RUN:   --pass-pipeline="builtin.module(util.func(iree-dispatch-creation-annotate-data-tiling-hints{data-tiling-op-types=matmul,scaled_matmul,convolution},iree-dispatch-creation-set-encoding))" %s | FileCheck %s --check-prefixes=CHECK-ALL,CHECK,CHECK-CONV
 // Test with `iree-dispatch-creation-annotate-data-tiling-hints` that adds the
@@ -1531,3 +1531,174 @@ util.func public @conv2d_nhwc_fhwc_f32(
 //      CHECK-CONV:    iree_encoding.set_encoding
 //      CHECK-CONV:    linalg.conv_2d_nhwc_fhwc
 //      CHECK-CONV:    iree_encoding.unset_encoding
+
+// -----
+
+// i8 x i8 -> i32 convolutions get conv encodings too. The element types let
+// the layout resolver pick the integer filter layout.
+util.func public @conv2d_nhwc_hwcf_i8(
+    %input  : tensor<1x16x16x4xi8>,
+    %filter : tensor<3x3x4x8xi8>,
+    %output : tensor<1x14x14x8xi32>) -> tensor<1x14x14x8xi32> {
+  %0 = linalg.conv_2d_nhwc_hwcf
+         ins(%input, %filter : tensor<1x16x16x4xi8>, tensor<3x3x4x8xi8>)
+         outs(%output : tensor<1x14x14x8xi32>) -> tensor<1x14x14x8xi32>
+  util.return %0 : tensor<1x14x14x8xi32>
+}
+//  CHECK-CONV-DAG: #[[CMAP0:.+]] = affine_map<(d0, d1, d2, d3, d4, d5, d6) -> (d0, d1 + d4, d2 + d5, d6)>
+//  CHECK-CONV-DAG: #[[CMAP1:.+]] = affine_map<(d0, d1, d2, d3, d4, d5, d6) -> (d4, d5, d6, d3)>
+//  CHECK-CONV-DAG: #[[CMAP2:.+]] = affine_map<(d0, d1, d2, d3, d4, d5, d6) -> (d0, d1, d2, d3)>
+//  CHECK-CONV-DAG: #[[INP_ENC:.+]] = #iree_encoding.encoding<operand_index = 0 : index, op_type = conv, element_types = [i8, i8, i32], user_indexing_maps = [#[[CMAP0]], #[[CMAP1]], #[[CMAP2]]], iteration_sizes = [1, 14, 14, 8, 3, 3, 4]>
+//  CHECK-CONV-DAG: #[[FLT_ENC:.+]] = #iree_encoding.encoding<operand_index = 1 : index, op_type = conv, element_types = [i8, i8, i32], user_indexing_maps = [#[[CMAP0]], #[[CMAP1]], #[[CMAP2]]], iteration_sizes = [1, 14, 14, 8, 3, 3, 4]>
+//  CHECK-CONV-DAG: #[[OUT_ENC:.+]] = #iree_encoding.encoding<operand_index = 2 : index, op_type = conv, element_types = [i8, i8, i32], user_indexing_maps = [#[[CMAP0]], #[[CMAP1]], #[[CMAP2]]], iteration_sizes = [1, 14, 14, 8, 3, 3, 4]>
+// CHECK-CONV-LABEL: util.func public @conv2d_nhwc_hwcf_i8
+//      CHECK-CONV:    iree_encoding.set_encoding %{{.+}} : tensor<1x16x16x4xi8> -> tensor<1x16x16x4xi8, #[[INP_ENC]]>
+//      CHECK-CONV:    iree_encoding.set_encoding %{{.+}} : tensor<3x3x4x8xi8> -> tensor<3x3x4x8xi8, #[[FLT_ENC]]>
+//      CHECK-CONV:    iree_encoding.set_encoding %{{.+}} : tensor<1x14x14x8xi32> -> tensor<1x14x14x8xi32, #[[OUT_ENC]]>
+//      CHECK-CONV:    linalg.conv_2d_nhwc_hwcf
+//      CHECK-CONV:    iree_encoding.unset_encoding
+// Without convolution data tiling, the convolution is not encoded.
+// CHECK-NOCONV-LABEL: util.func public @conv2d_nhwc_hwcf_i8
+//   CHECK-NOCONV-NOT:   iree_encoding
+//       CHECK-NOCONV:   linalg.conv_2d_nhwc_hwcf
+//   CHECK-NOCONV-NOT:   iree_encoding
+//       CHECK-NOCONV:   util.return
+
+// -----
+
+// Convolutions that zero-extend their inputs record unsigned element types,
+// so that layout resolvers do not treat them as signed convolutions.
+#map_in = affine_map<(d0, d1, d2, d3, d4, d5, d6) -> (d0, d1 + d4, d2 + d5, d6)>
+#map_filter = affine_map<(d0, d1, d2, d3, d4, d5, d6) -> (d4, d5, d6, d3)>
+#map_out = affine_map<(d0, d1, d2, d3, d4, d5, d6) -> (d0, d1, d2, d3)>
+util.func public @conv2d_nhwc_hwcf_u8(
+    %input  : tensor<1x16x16x4xi8>,
+    %filter : tensor<3x3x4x8xi8>,
+    %output : tensor<1x14x14x8xi32>) -> tensor<1x14x14x8xi32> {
+  %0 = linalg.generic {
+         indexing_maps = [#map_in, #map_filter, #map_out],
+         iterator_types = ["parallel", "parallel", "parallel", "parallel",
+                           "reduction", "reduction", "reduction"]}
+         ins(%input, %filter : tensor<1x16x16x4xi8>, tensor<3x3x4x8xi8>)
+         outs(%output : tensor<1x14x14x8xi32>) {
+  ^bb0(%in: i8, %in_0: i8, %out: i32):
+    %1 = arith.extui %in : i8 to i32
+    %2 = arith.extui %in_0 : i8 to i32
+    %3 = arith.muli %1, %2 : i32
+    %4 = arith.addi %3, %out : i32
+    linalg.yield %4 : i32
+  } -> tensor<1x14x14x8xi32>
+  util.return %0 : tensor<1x14x14x8xi32>
+}
+//  CHECK-CONV-DAG: #[[INP_ENC:.+]] = #iree_encoding.encoding<operand_index = 0 : index, op_type = conv, element_types = [ui8, ui8, i32]
+// CHECK-CONV-LABEL: util.func public @conv2d_nhwc_hwcf_u8
+//      CHECK-CONV:    iree_encoding.set_encoding %{{.+}} : tensor<1x16x16x4xi8> -> tensor<1x16x16x4xi8, #[[INP_ENC]]>
+//      CHECK-CONV:    linalg.generic
+//      CHECK-CONV:    iree_encoding.unset_encoding
+
+// -----
+
+// Quantized convolutions are not data-tiled: with the zero points they have
+// four inputs, and inferConvolutionDims only accepts two. (GlobalOpt normally
+// rewrites them to plain convolutions before data tiling.)
+util.func public @conv2d_nhwc_hwcf_q(
+    %input  : tensor<1x16x16x4xi8>,
+    %filter : tensor<3x3x4x8xi8>,
+    %input_zp : i32,
+    %filter_zp : i32,
+    %output : tensor<1x14x14x8xi32>) -> tensor<1x14x14x8xi32> {
+  %0 = linalg.conv_2d_nhwc_hwcf_q
+         ins(%input, %filter, %input_zp, %filter_zp
+           : tensor<1x16x16x4xi8>, tensor<3x3x4x8xi8>, i32, i32)
+         outs(%output : tensor<1x14x14x8xi32>) -> tensor<1x14x14x8xi32>
+  util.return %0 : tensor<1x14x14x8xi32>
+}
+// CHECK-ALL-LABEL: util.func public @conv2d_nhwc_hwcf_q
+//   CHECK-ALL-NOT:   iree_encoding
+//       CHECK-ALL:   linalg.conv_2d_nhwc_hwcf_q
+//   CHECK-ALL-NOT:   iree_encoding
+//       CHECK-ALL:   util.return
+
+// -----
+
+// Pooling ops implement the convolution interface, but data tiling rebuilds
+// the body as a multiply-accumulate, so they are not data-tiled.
+util.func public @pooling_nhwc_sum_f32(
+    %input  : tensor<1x16x16x8xf32>,
+    %window : tensor<3x3xf32>,
+    %output : tensor<1x14x14x8xf32>) -> tensor<1x14x14x8xf32> {
+  %0 = linalg.pooling_nhwc_sum
+         ins(%input, %window : tensor<1x16x16x8xf32>, tensor<3x3xf32>)
+         outs(%output : tensor<1x14x14x8xf32>) -> tensor<1x14x14x8xf32>
+  util.return %0 : tensor<1x14x14x8xf32>
+}
+// CHECK-ALL-LABEL: util.func public @pooling_nhwc_sum_f32
+//   CHECK-ALL-NOT:   iree_encoding
+//       CHECK-ALL:   linalg.pooling_nhwc_sum
+//   CHECK-ALL-NOT:   iree_encoding
+//       CHECK-ALL:   util.return
+
+// -----
+
+// A convolution that multiplies in i8 and then extends the product is not
+// data-tiled: the data-tiled convolution multiplies the extended inputs.
+#map_in = affine_map<(d0, d1, d2, d3, d4, d5, d6) -> (d0, d1 + d4, d2 + d5, d6)>
+#map_filter = affine_map<(d0, d1, d2, d3, d4, d5, d6) -> (d4, d5, d6, d3)>
+#map_out = affine_map<(d0, d1, d2, d3, d4, d5, d6) -> (d0, d1, d2, d3)>
+util.func public @conv2d_nhwc_hwcf_i8_narrow_mul(
+    %input  : tensor<1x16x16x4xi8>,
+    %filter : tensor<3x3x4x8xi8>,
+    %output : tensor<1x14x14x8xi32>) -> tensor<1x14x14x8xi32> {
+  %0 = linalg.generic {
+         indexing_maps = [#map_in, #map_filter, #map_out],
+         iterator_types = ["parallel", "parallel", "parallel", "parallel",
+                           "reduction", "reduction", "reduction"]}
+         ins(%input, %filter : tensor<1x16x16x4xi8>, tensor<3x3x4x8xi8>)
+         outs(%output : tensor<1x14x14x8xi32>) {
+  ^bb0(%in: i8, %in_0: i8, %out: i32):
+    %1 = arith.muli %in, %in_0 : i8
+    %2 = arith.extsi %1 : i8 to i32
+    %3 = arith.addi %2, %out : i32
+    linalg.yield %3 : i32
+  } -> tensor<1x14x14x8xi32>
+  util.return %0 : tensor<1x14x14x8xi32>
+}
+// CHECK-ALL-LABEL: util.func public @conv2d_nhwc_hwcf_i8_narrow_mul
+//   CHECK-ALL-NOT:   iree_encoding
+//       CHECK-ALL:   linalg.generic
+//   CHECK-ALL-NOT:   iree_encoding
+//       CHECK-ALL:   util.return
+
+// -----
+
+// A convolution that negates its input before the multiply is not data-tiled:
+// the data-tiled convolution multiplies the inputs as they are.
+#map_in = affine_map<(d0, d1, d2, d3, d4, d5, d6) -> (d0, d1 + d4, d2 + d5, d6)>
+#map_filter = affine_map<(d0, d1, d2, d3, d4, d5, d6) -> (d4, d5, d6, d3)>
+#map_out = affine_map<(d0, d1, d2, d3, d4, d5, d6) -> (d0, d1, d2, d3)>
+util.func public @conv2d_nhwc_hwcf_i8_negated_input(
+    %input  : tensor<1x16x16x4xi8>,
+    %filter : tensor<3x3x4x8xi8>,
+    %output : tensor<1x14x14x8xi32>) -> tensor<1x14x14x8xi32> {
+  %0 = linalg.generic {
+         indexing_maps = [#map_in, #map_filter, #map_out],
+         iterator_types = ["parallel", "parallel", "parallel", "parallel",
+                           "reduction", "reduction", "reduction"]}
+         ins(%input, %filter : tensor<1x16x16x4xi8>, tensor<3x3x4x8xi8>)
+         outs(%output : tensor<1x14x14x8xi32>) {
+  ^bb0(%in: i8, %in_0: i8, %out: i32):
+    %c0 = arith.constant 0 : i32
+    %1 = arith.extsi %in : i8 to i32
+    %2 = arith.extsi %in_0 : i8 to i32
+    %3 = arith.subi %c0, %1 : i32
+    %4 = arith.muli %3, %2 : i32
+    %5 = arith.addi %4, %out : i32
+    linalg.yield %5 : i32
+  } -> tensor<1x14x14x8xi32>
+  util.return %0 : tensor<1x14x14x8xi32>
+}
+// CHECK-ALL-LABEL: util.func public @conv2d_nhwc_hwcf_i8_negated_input
+//   CHECK-ALL-NOT:   iree_encoding
+//       CHECK-ALL:   linalg.generic
+//   CHECK-ALL-NOT:   iree_encoding
+//       CHECK-ALL:   util.return
