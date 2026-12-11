@@ -48,6 +48,18 @@ iree_runtime_cc_library(
     ],
 )
 
+iree_runtime_cc_test(
+    name = "caching_allocator_test",
+    srcs = ["caching_allocator_test.cc"],
+    deps = [
+        ":caching_allocator",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/hal",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)
+
 iree_runtime_cc_library(
     name = "debug_allocator",
     srcs = ["debug_allocator.c"],
