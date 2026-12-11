@@ -28,7 +28,7 @@ permissions:
 jobs:
   setup:
     name: Compute versions
-    # Only for a candidate tag.
+    # Only for a candidate tag. Stable releases go through publish_pypi.yml.
     if: startsWith(github.ref, 'refs/tags/iree-')
     runs-on: ubuntu-24.04
     outputs:

@@ -274,77 +274,64 @@ module version, and whether they changed since the previous release:
 
 ### :octicons-package-dependents-16: Promoting a candidate to stable
 
-1. (Authorized users only) Push to PyPI using
-    [pypi_deploy.sh](https://github.com/iree-org/iree/blob/main//build_tools/python_deploy/pypi_deploy.sh).
-    The script is a dry run by default. Check its output, then pass
-    `--publish` to upload. Keep the whl folder for upload to GitHub.
+1. Push the stable tag `vX.Y.Z` at the candidate's commit. Only release
+    maintainers can create `v*` tags. Pushing the tag starts the
+    [Publish to PyPI](https://github.com/iree-org/iree/actions/workflows/publish_pypi.yml)
+    workflow, which builds the release from that commit and publishes it to
+    PyPI.
 
-2. Create a new release on GitHub:
+    ```bash
+    git fetch upstream main tag iree-3.1.0rc20241119
+    git tag -a v3.1.0 iree-3.1.0rc20241119 -m "Version 3.1.0 release."
+    git rev-parse 'v3.1.0^{commit}'  # Check that this is the candidate's commit.
+    git merge-base --is-ancestor 'v3.1.0^{commit}' upstream/main  # Fails if the commit is not on main.
+    git push upstream refs/tags/v3.1.0  # Pushes only the tag.
+    ```
 
-    * Create a new GitHub draft release (via the WebUI or CLI). Set the tag to
-        be created and select a target commit. For example, if the candidate
-        release was tagged `iree-3.1.0rc20241119` at commit `3ed07da`, set the
-        new release tag `v3.1.0` and use the same commit. GitHub creates the
-        tag when the release is published, so nothing needs to be pushed
-        beforehand.
+    Release tags (`iree-*` and `v*`) cannot be moved or deleted after they
+    are created, because a
+    [tag ruleset](https://github.com/iree-org/iree/rules) blocks both.
+    Check the commit before you push the tag. Anyone with write access can
+    create an `iree-*` tag at any commit, so only the `merge-base` check
+    shows that the release builds a reviewed commit from `main`.
 
-        ![rename_tag](./release-tag.png)
+    The workflow builds and attests all packages at the tagged commit with the
+    stable version, in the same way as the candidates. This takes about four
+    hours. It then runs the same package tests as for a candidate, and creates
+    the draft GitHub release `v3.1.0` with the files and their attestation
+    bundles. A patch release only gets the packages that changed. The
+    `publish` jobs, one for each PyPI package, then wait until a release
+    maintainer approves the `pypi` environment. The maintainer who pushed the
+    tag cannot approve it. Check the run before approving. Each job checks the
+    attestations of its wheels and uploads them with
+    [trusted publishing](https://docs.pypi.org/trusted-publishers/), which
+    needs no PyPI credentials and attaches an attestation to every file.
 
-        The target picker only lists recent commits. If the candidate's commit
-        does not appear there, create and push the tag yourself, then select it
-        as an existing tag:
+    If the run fails, re-run only the failed jobs. If the release job then
+    reports that the release exists already, delete the draft release that the
+    earlier attempt left behind and re-run the release job. The build artifacts
+    are kept for five days, so approve the `pypi` environment within that time.
 
-        ```bash
-        git tag -a v3.1.0 iree-3.1.0rc20241119 -m "Version 3.1.0 release."
-        git rev-parse 'v3.1.0^{commit}'  # Check that this is the candidate's commit.
-        git push upstream refs/tags/v3.1.0  # Pushes only the tag.
-        ```
+    The workflow runs as it is at the tagged commit, so it cannot release a
+    commit from before the workflow existed.
 
-        The release can also be created from the command line. `gh` creates
-        the tag on publish, the same way the web UI does. The command also sets
-        the title and release notes from the next two steps. The assets are
-        uploaded to the draft later. You can extract the release notes
-        `notes.md` from the release tracking issue.
+2. Finish the draft release `v3.1.0` that the workflow created, after the
+    packages are on PyPI:
+
+    * Paste the release notes from the release tracking issue. You can also
+        extract them to `notes.md` and set them from the command line:
 
         ```bash
         gh issue view <issue number> --repo iree-org/iree --json body --jq .body \
           | tr -d '\r' \
           | awk 'started { print; next } prev == "---" && $0 == "---" { started = 1 } { prev = $0 }' \
           > notes.md
-        gh release create v3.1.0 --repo iree-org/iree \
-          --target "$(git rev-parse 'iree-3.1.0rc20241119^{commit}')" \
-          --draft --title "Release v3.1.0" --notes-file notes.md
-        ```
-
-    * Set the title to `Release vX.Y.Z`.
-
-    * Paste the release notes from the release tracking issue.
-
-    * Upload the `iree-dist-*.tar.xz` files of the release candidate and
-        `.whl` files of `pypi_deploy.sh` to the release draft.
-
-        Download the `iree-dist-*.tar.xz` files from the candidate release.
-
-        ```bash
-        WHEEL_DIR=/tmp/iree_pypi_wheels.XXXXX
-        gh release download iree-3.1.0rc20241119 --repo iree-org/iree \
-          --pattern 'iree-dist-*' --dir "${WHEEL_DIR}"
-        gh release upload v3.1.0 --repo iree-org/iree \
-          "${WHEEL_DIR}"/*.whl "${WHEEL_DIR}"/iree-dist-*.tar.xz
-        ```
-
-    * Upload the candidate's attestation bundles for the `iree-dist-*.tar.xz`
-        files
-
-        ```bash
-        gh release download iree-3.1.0rc20241119 --repo iree-org/iree \
-          --pattern '*-main-dist-linux.sigstore.json' --dir "${WHEEL_DIR}"
-        gh release upload v3.1.0 --repo iree-org/iree \
-          "${WHEEL_DIR}"/*-main-dist-linux.sigstore.json
+        gh release edit v3.1.0 --repo iree-org/iree --notes-file notes.md
         ```
 
     * Publish the release. Uncheck the option for "pre-release", and check the
-        option for "latest" and hit publish.
+        option for "latest" and hit publish. Releases are immutable: after
+        publishing, files cannot be added, replaced or deleted.
 
         ![promote_release](./release-latest.png)
 
@@ -369,13 +356,15 @@ module version, and whether they changed since the previous release:
 1. Create a new branch.
 
     Checkout the corresponding stable release and create a branch
-    for the patch release:
+    for the patch release. Do not name the branch like the stable tag
+    `vX.Y.Z`, which the release needs. Only release maintainers can create
+    and push to `release/*` branches.
 
     <!-- TODO(scotttodd): Does this need a branch, or would just a tag work? -->
 
     ```shell
     git checkout v3.12.0
-    git checkout -b v3.12.1
+    git checkout -b release/3.12.1
     ```
 
 2. Apply and commit the patches.
@@ -393,16 +382,25 @@ module version, and whether they changed since the previous release:
 
 5. Trigger the
     [_Oneshot candidate release_ workflow](https://github.com/iree-org/iree/actions/workflows/oneshot_candidate_release.yml)
-    to create a release.
+    to create a candidate release `iree-X.Y.ZrcYYYYMMDD` for testing.
 
     * Select to run the workflow from the patch branch.
 
-    * Set the type of build version to produce to "stable".
+    * Keep the type of build version to produce at "rc".
 
-        ![one_shot_patch](./one-shot-patch.png)
+6. Release the candidate as in
+    [Promoting a candidate to stable](#promoting-a-candidate-to-stable),
+    but check that the commit is on the patch branch instead of `main`:
 
-6. Follow the documentation above to promote to stable.
-   The step to create a new tag can be skipped.
+    ```bash
+    git merge-base --is-ancestor 'v3.12.1^{commit}' upstream/release/3.12.1
+    ```
+
+    The workflow publishes only the packages at version `X.Y.Z`. The other
+    packages did not change.
+
+    When you publish the GitHub release, check "latest" only if no newer
+    minor version is released, e.g. not for 3.12.1 after 3.13.0.
 
 ## :octicons-cross-reference-16: Useful references
 

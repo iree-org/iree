@@ -1,0 +1,179 @@
+# Copyright 2026 The IREE Authors
+#
+# Licensed under the Apache License v2.0 with LLVM Exceptions.
+# See https://llvm.org/LICENSE.txt for license information.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+# Builds a stable release and publishes its Python packages to PyPI with
+# trusted publishing (https://docs.pypi.org/trusted-publishers/). No PyPI
+# credentials are stored in GitHub: PyPI exchanges the job's OIDC token for a
+# short-lived upload token and attaches a PEP 740 attestation to every uploaded
+# file.
+#
+# Pushing a stable tag `vX.Y.Z` starts this workflow. Like candidate_release.yml,
+# it builds and attests the packages at the tag's commit (build_package.yml),
+# runs the package tests (validate_packages.yml) and creates the GitHub release
+# with the files and their attestation bundles (github_release.yml), here with
+# the stable version and as a draft. It then publishes the wheels to PyPI.
+# Nothing is taken from a candidate release.
+#
+# The workflow runs as it is at the tagged commit, so only commits that contain
+# this file can be released this way.
+#
+# Setup outside this file:
+#   * Each PyPI project in the publish matrix lists this repository, this
+#     workflow (publish_pypi.yml) and the `pypi` environment as a trusted
+#     publisher.
+#   * The `pypi` environment only allows deployments from `v*` tags, and
+#     requires approval by a release maintainer other than the one who pushed
+#     the tag.
+#   * A tag ruleset lets only release maintainers create `v*` tags, so that
+#     nobody else can start this workflow.
+#   * A tag ruleset blocks updates and deletions of release tags (`iree-*` and
+#     `v*`), so that the tag that a release and its attestations name cannot be
+#     moved to another commit.
+#   * A branch ruleset lets only release maintainers create, update and delete
+#     `release/*` patch branches, so that a commit on a patch branch was pushed
+#     by a release maintainer.
+
+name: Publish to PyPI
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  setup:
+    name: Compute versions
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.versions.outputs.version }}
+      compiler-version: ${{ steps.versions.outputs.compiler-version }}
+      runtime-version: ${{ steps.versions.outputs.runtime-version }}
+      core-version: ${{ steps.versions.outputs.core-version }}
+      legacy-version: ${{ steps.versions.outputs.legacy-version }}
+      release-packages: ${{ steps.versions.outputs.release-packages }}
+      pypi-packages: ${{ steps.versions.outputs.pypi-packages }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: false
+
+      - name: Compute versions
+        id: versions
+        # Unlike the default shell, `bash` sets pipefail, so that the step fails
+        # when the script fails.
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          python3 build_tools/python_deploy/compute_release_versions.py "${TAG}" \
+            --legacy-build-number "${GITHUB_RUN_NUMBER}" | tee -a "${GITHUB_OUTPUT}"
+
+  build:
+    name: Build
+    needs: setup
+    permissions:
+      contents: read
+      # Required by build_package.yml to attest the built files. PyPI only
+      # accepts this workflow's OIDC tokens from jobs in the `pypi`
+      # environment, so the build jobs cannot publish.
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    uses: $/.github/workflows/build_package.yml
+    with:
+      legacy_package_version: ${{ needs.setup.outputs.legacy-version }}
+      package_version: ${{ needs.setup.outputs.version }}
+      compiler_package_version: ${{ needs.setup.outputs.compiler-version }}
+      runtime_package_version: ${{ needs.setup.outputs.runtime-version }}
+      core_package_version: ${{ needs.setup.outputs.core-version }}
+      attest: true
+      # A release must not lose a platform because its build failed.
+      require_all_builds: true
+
+  validate:
+    name: Validate
+    needs: [setup, build]
+    permissions:
+      contents: read
+    uses: $/.github/workflows/validate_packages.yml
+    with:
+      package_version: ${{ needs.setup.outputs.version }}
+      compiler_package_version: ${{ needs.setup.outputs.compiler-version }}
+      runtime_package_version: ${{ needs.setup.outputs.runtime-version }}
+      core_package_version: ${{ needs.setup.outputs.core-version }}
+      legacy_package_version: ${{ needs.setup.outputs.legacy-version }}
+
+  # Creates the draft GitHub release. A release maintainer adds the release
+  # notes and publishes it after the packages are on PyPI.
+  release:
+    name: Release
+    needs: [setup, validate]
+    permissions:
+      contents: write # Create the release and upload its files.
+      attestations: read # Verify the attestations of the build jobs.
+    uses: $/.github/workflows/github_release.yml
+    with:
+      title: Release ${{ github.ref_name }}
+      draft: true
+      packages: ${{ needs.setup.outputs.release-packages }}
+
+  # Publishes each PyPI package that the release contains in its own job, so
+  # that a package whose PyPI project rejects the upload, for example for a
+  # missing trusted publisher, does not block the others. A re-run skips the
+  # files that PyPI has already.
+  publish:
+    name: "Publish ${{ matrix.package }}"
+    needs: [setup, validate, release]
+    runs-on: ubuntu-24.04
+    environment:
+      name: pypi
+      url: https://pypi.org/project/${{ matrix.package }}/
+    permissions:
+      # Required for trusted publishing and PEP 740 attestations.
+      id-token: write
+      attestations: read # Verify the attestations of the build jobs.
+    strategy:
+      fail-fast: false
+      matrix:
+        package: ${{ fromJSON(needs.setup.outputs.pypi-packages) }}
+    steps:
+      # Puts each artifact in a directory of its name.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: wheels-*
+          path: build
+
+      # Each wheel must have an attestation from build_package.yml for the tag.
+      - name: Select ${{ matrix.package }} wheels
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACKAGE: ${{ matrix.package }}
+        run: |
+          shopt -s nullglob
+          wheels=( build/wheels-*/"${PACKAGE}"-*.whl )
+          if (( ${#wheels[@]} == 0 )); then
+            echo "No ${PACKAGE} wheels were built."
+            exit 1
+          fi
+          for wheel in "${wheels[@]}"; do
+            gh attestation verify "${wheel}" --repo "${GITHUB_REPOSITORY}" \
+              --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/build_package.yml" \
+              --source-ref "${GITHUB_REF}"
+          done
+          mkdir dist
+          mv "${wheels[@]}" dist/
+          ls dist
+
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: dist/
+          skip-existing: true
