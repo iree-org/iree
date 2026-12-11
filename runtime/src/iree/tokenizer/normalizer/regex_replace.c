@@ -8,6 +8,7 @@
 
 #include <string.h>
 
+#include "iree/base/internal/unicode.h"
 #include "iree/tokenizer/regex/compile.h"
 #include "iree/tokenizer/regex/exec.h"
 
@@ -327,6 +328,34 @@ static void iree_tokenizer_regex_replace_hold(
   state->held_start = start;
 }
 
+// Returns the start of the character that contains |position|, so that the
+// regex resumes on a character boundary when the output filled inside one.
+// Bytes before |chunk_base| come from |state|->held, later ones up to |end|
+// from |input|.
+static iree_host_size_t iree_tokenizer_regex_replace_character_start(
+    const iree_tokenizer_normalizer_regex_replace_state_t* state,
+    const uint8_t* input, iree_host_size_t chunk_base, iree_host_size_t end,
+    iree_host_size_t position) {
+  for (iree_host_size_t start = position;
+       start > state->held_start && position - start < 3;) {
+    --start;
+    uint8_t bytes[4] = {0};
+    iree_host_size_t length = 0;
+    for (; length < sizeof(bytes) && start + length < end; ++length) {
+      iree_host_size_t offset = start + length;
+      bytes[length] = offset < chunk_base
+                          ? state->held[offset - state->held_start]
+                          : input[offset - chunk_base];
+    }
+    if ((bytes[0] & 0xC0) == 0x80) continue;
+    iree_host_size_t decoded = 0;
+    iree_unicode_utf8_decode(iree_make_string_view((const char*)bytes, length),
+                             &decoded);
+    return start + decoded > position ? start : position;
+  }
+  return position;
+}
+
 static iree_status_t iree_tokenizer_normalizer_regex_replace_state_process(
     iree_tokenizer_normalizer_state_t* base_state, iree_string_view_t input,
     iree_mutable_string_view_t output, iree_tokenizer_normalizer_flags_t flags,
@@ -436,9 +465,12 @@ static iree_status_t iree_tokenizer_normalizer_regex_replace_state_process(
   state->output_position = context.output_position;
 
   // First byte that is neither emitted nor replaced by pending content.
-  iree_host_size_t emit_start = state->has_pending_match
-                                    ? state->pending_match_end
-                                    : state->output_position;
+  iree_host_size_t emit_start =
+      state->has_pending_match
+          ? state->pending_match_end
+          : iree_tokenizer_regex_replace_character_start(
+                state, (const uint8_t*)input.data, chunk_base,
+                chunk_base + input.size, state->output_position);
   if (output_full) {
     // Reset regex for re-entry at emit_start. If a pending match's input has
     // been consumed but content emission was interrupted, this is after the
@@ -554,9 +586,12 @@ static iree_status_t iree_tokenizer_normalizer_regex_replace_state_finalize(
       if (rescanning || !state->has_pending_match) {
         // Re-entry feeds the held bytes again from the first byte that is
         // neither emitted nor replaced by pending content.
-        iree_host_size_t emit_start = state->has_pending_match
-                                          ? state->pending_match_end
-                                          : state->output_position;
+        iree_host_size_t emit_start =
+            state->has_pending_match
+                ? state->pending_match_end
+                : iree_tokenizer_regex_replace_character_start(
+                      state, NULL, state->bytes_processed,
+                      state->bytes_processed, state->output_position);
         if (emit_start < state->held_start) {
           return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
                                   "regex replace resume position %" PRIhsz

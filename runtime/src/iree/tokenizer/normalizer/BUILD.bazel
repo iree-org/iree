@@ -264,6 +264,7 @@ iree_runtime_cc_library(
     hdrs = ["regex_replace.h"],
     deps = [
         "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal:unicode",
         "//runtime/src/iree/tokenizer:normalizer",
         "//runtime/src/iree/tokenizer/regex:compile",
         "//runtime/src/iree/tokenizer/regex:exec",

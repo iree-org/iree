@@ -518,5 +518,20 @@ TEST_F(RegexReplaceNormalizerTest, FinalizeAfterHeldBytesWithFullOutput) {
   EXPECT_EQ(result, "zaxx_");
 }
 
+TEST_F(RegexReplaceNormalizerTest, FullOutputInsideCharacter) {
+  // A one-byte output fills inside "é"; scanning resumes at its first byte, so
+  // its second byte is not seen as a separate non-letter.
+  auto normalizer = CreateRegexReplace(IREE_SV("[^\\p{L}]"), IREE_SV("_"));
+  for (size_t output_capacity : {1, 2, 3, 64}) {
+    SCOPED_TRACE(::testing::Message() << "output_capacity=" << output_capacity);
+    EXPECT_EQ(ProcessSeparateBuffers(normalizer.get(), {"\xC3\xA9!"},
+                                     output_capacity),
+              "\xC3\xA9_");
+    EXPECT_EQ(ProcessSeparateBuffers(
+                  normalizer.get(), {"a\xE2\x82\xAC\xC3\xA9"}, output_capacity),
+              "a_\xC3\xA9");
+  }
+}
+
 }  // namespace
 }  // namespace iree::tokenizer
