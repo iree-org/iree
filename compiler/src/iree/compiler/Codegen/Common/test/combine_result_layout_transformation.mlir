@@ -542,6 +542,29 @@ func.func @pack_dynamic_dim_tile_size_1_no_pad_loop(%source : tensor<16x?x128xf1
 
 // -----
 
+// The source and padded sizes are distinct values that are equal only through
+// the expand_shape output shape, so the zero high padding must be proven by
+// value-bounds analysis rather than by SSA equality.
+
+func.func @pack_expanded_dynamic_dim_tile_size_1_no_pad_loop(%source : tensor<16x?xf16>, %n : index, %result : memref<16x8x?x16x1xf16>) {
+  %cst = arith.constant 0.000000e+00 : f16
+  %expanded = tensor.expand_shape %source [[0], [1, 2]] output_shape [16, %n, 128] : tensor<16x?xf16> into tensor<16x?x128xf16>
+  %dest = tensor.empty(%n) : tensor<16x8x?x16x1xf16>
+  %pack = linalg.pack %expanded padding_value(%cst : f16)
+    outer_dims_perm = [0, 2, 1]
+    inner_dims_pos = [2, 1]
+    inner_tiles = [16, 1]
+    into %dest : tensor<16x?x128xf16> -> tensor<16x8x?x16x1xf16>
+  iree_codegen.store_to_buffer %pack, %result : tensor<16x8x?x16x1xf16> into memref<16x8x?x16x1xf16>
+  return
+}
+// DISPATCH-SCOPE-LABEL: @pack_expanded_dynamic_dim_tile_size_1_no_pad_loop
+//       DISPATCH-SCOPE:   iree_linalg_ext.map_store
+//   DISPATCH-SCOPE-NOT:   scf.forall
+//       DISPATCH-SCOPE:   iree_codegen.store_to_buffer
+
+// -----
+
 func.func @pack_divisible_static_dim_tile_size_8_no_pad_loop(%source : tensor<16x?xf16>, %result : memref<2x?x8x1xf16>) {
   %cst = arith.constant 0.000000e+00 : f16
   %cst_1 = arith.constant 1 : index
