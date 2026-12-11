@@ -499,3 +499,109 @@ func.func @simplify_linearize_delinearize_pair_dynamic(
 //       PREPROCESSING:       %[[LIN_0:.+]] = affine.linearize_index disjoint [%[[IDX0]], %[[IDX1]]] by (%[[DIM_CEILDIV_128]], 128)
 //       PREPROCESSING:       %[[LIN_1:.+]] = affine.linearize_index disjoint [%[[IDX3]], %[[IDX4]], %[[IDX5]]] by (2, 8, 16)
 //       PREPROCESSING:       iree_linalg_ext.yield %[[LIN_0]], %[[IDX2]], %[[LIN_1]], %[[TRUE]]
+
+// -----
+
+// A scalable input whose innermost index maps to a non-innermost output dim
+// (as in the write-back of a matmul tile into a data-tiled layout): the whole
+// tile is stored by one scatter of the flattened `vector<[64]xf32>`.
+func.func @map_store_scalable_to_scatter(
+    %input: vector<1x1x8x[8]xf32>, %output: memref<25x300x8x1xf32>,
+    %off0: index, %off1: index
+) {
+  %c0 = arith.constant 0 : index
+  %c300 = arith.constant 300 : index
+  iree_linalg_ext.map_store %input into %output {
+    ^bb0(%idx0: index, %idx1: index, %idx2: index, %idx3: index):
+      %0 = arith.addi %idx0, %off0 : index
+      %1 = arith.addi %idx3, %off1 : index
+      %mask = arith.cmpi ult, %1, %c300 : index
+      iree_linalg_ext.yield %0, %1, %idx2, %c0, %mask : index, index, index, index, i1
+  } : vector<1x1x8x[8]xf32> into memref<25x300x8x1xf32>
+  return
+}
+// CHECK-LABEL: func.func @map_store_scalable_to_scatter(
+//  CHECK-SAME:     %[[INPUT:[a-zA-Z0-9_]+]]
+//  CHECK-SAME:     %[[OUTPUT:[a-zA-Z0-9_]+]]
+//  CHECK-SAME:     %[[OFF0:[a-zA-Z0-9_]+]]
+//  CHECK-SAME:     %[[OFF1:[a-zA-Z0-9_]+]]
+//   CHECK-DAG:   %[[C300:.+]] = arith.constant dense<300> : vector<[8]xindex>
+//       CHECK:   %[[FLAT_OUTPUT:.+]] = memref.collapse_shape %[[OUTPUT]] {{.*}} : memref<25x300x8x1xf32> into memref<60000xf32>
+//       CHECK:   %[[STEP_8:.+]] = vector.step : vector<8xindex>
+//       CHECK:   %[[BCAST:.+]] = vector.broadcast %[[STEP_8]] : vector<8xindex> to vector<1x1x[8]x8xindex>
+//       CHECK:   vector.transpose %[[BCAST]], [0, 1, 3, 2] : vector<1x1x[8]x8xindex> to vector<1x1x8x[8]xindex>
+//       CHECK:   %[[LANE:.+]] = vector.step : vector<[8]xindex>
+//       CHECK:   %[[OFF1_VEC:.+]] = vector.broadcast %[[OFF1]] : index to vector<[8]xindex>
+//       CHECK:   %[[COL:.+]] = arith.addi %[[LANE]], %[[OFF1_VEC]] : vector<[8]xindex>
+//       CHECK:   %[[PRED:.+]] = arith.cmpi ult, %[[COL]], %[[C300]] : vector<[8]xindex>
+//       CHECK:   %[[PRED_BCAST:.+]] = vector.broadcast %[[PRED]] : vector<[8]xi1> to vector<1x1x8x[8]xi1>
+//       CHECK:   %[[IDX:.+]] = vector.shape_cast %{{.+}} : vector<1x1x8x[8]xindex> to vector<[64]xindex>
+//       CHECK:   %[[MASK:.+]] = vector.shape_cast %[[PRED_BCAST]] : vector<1x1x8x[8]xi1> to vector<[64]xi1>
+//       CHECK:   %[[FLAT_INPUT:.+]] = vector.shape_cast %[[INPUT]] : vector<1x1x8x[8]xf32> to vector<[64]xf32>
+//       CHECK:   vector.scatter %[[FLAT_OUTPUT]][%{{.+}}] [%[[IDX]]], %[[MASK]], %[[FLAT_INPUT]]
+//  CHECK-SAME:     : memref<60000xf32>, vector<[64]xindex>, vector<[64]xi1>, vector<[64]xf32>
+//   CHECK-NOT:   vector.scatter
+
+// -----
+
+// A scalable input with an identity inner mapping and a mask that does not
+// depend on the innermost index: each row is stored as a `vector<[8]xf32>`.
+// The 128-column output holds a full row for every vscale up to 16.
+func.func @map_store_scalable_rows(
+    %input: vector<2x[8]xf32>, %output: memref<4x128xf32>, %rows: index
+) {
+  iree_linalg_ext.map_store %input into %output {
+    ^bb0(%idx0: index, %idx1: index):
+      %mask = arith.cmpi ult, %idx0, %rows : index
+      iree_linalg_ext.yield %idx0, %idx1, %mask : index, index, i1
+  } : vector<2x[8]xf32> into memref<4x128xf32>
+  return
+}
+// CHECK-LABEL: func.func @map_store_scalable_rows(
+//  CHECK-SAME:     %[[INPUT:[a-zA-Z0-9_]+]]
+//  CHECK-SAME:     %[[OUTPUT:[a-zA-Z0-9_]+]]
+//       CHECK:   %[[FLAT_OUTPUT:.+]] = memref.collapse_shape %[[OUTPUT]] {{.*}} : memref<4x128xf32> into memref<512xf32>
+//       CHECK:   %[[MASK_0:.+]] = vector.extract %{{.+}}[0, 0] : i1 from vector<2x1xi1>
+//       CHECK:   %[[IDX_0:.+]] = vector.extract %{{.+}}[0, 0] : index from vector<2x1xindex>
+//       CHECK:   %[[ROW_0:.+]] = vector.extract %[[INPUT]][0] : vector<[8]xf32> from vector<2x[8]xf32>
+//       CHECK:   scf.if %[[MASK_0]] {
+//       CHECK:     vector.store %[[ROW_0]], %[[FLAT_OUTPUT]][%[[IDX_0]]] : memref<512xf32>, vector<[8]xf32>
+//       CHECK:   }
+//       CHECK:   %[[MASK_1:.+]] = vector.extract %{{.+}}[1, 0] : i1 from vector<2x1xi1>
+//       CHECK:   %[[IDX_1:.+]] = vector.extract %{{.+}}[1, 0] : index from vector<2x1xindex>
+//       CHECK:   %[[ROW_1:.+]] = vector.extract %[[INPUT]][1] : vector<[8]xf32> from vector<2x[8]xf32>
+//       CHECK:   scf.if %[[MASK_1]] {
+//       CHECK:     vector.store %[[ROW_1]], %[[FLAT_OUTPUT]][%[[IDX_1]]] : memref<512xf32>, vector<[8]xf32>
+//       CHECK:   }
+
+// -----
+
+func.func @map_store_non_trailing_scalable(
+    %input: vector<[2]x8xf32>, %output: memref<64x8xf32>
+) {
+  // expected-error@+1 {{with a scalable input dim that is not the innermost one can't be decomposed}}
+  iree_linalg_ext.map_store %input into %output {
+    ^bb0(%idx0: index, %idx1: index):
+      %mask = arith.constant true
+      iree_linalg_ext.yield %idx0, %idx1, %mask : index, index, i1
+  } : vector<[2]x8xf32> into memref<64x8xf32>
+  return
+}
+
+// -----
+
+// A multi-dimensional input whose scalable innermost dim has base size 1 would
+// need a broadcast of the outer indices from `vector<8x1xindex>` to
+// `vector<8x[1]xindex>` for the scatter, which the vector canonicalizations
+// can't handle.
+func.func @map_store_scalable_unit_inner_dim_scatter(
+    %input: vector<8x[1]xf32>, %output: memref<64x8xf32>
+) {
+  // expected-error@+1 {{with a multi-dimensional input whose scalable innermost dim has base size 1 can't be decomposed into a scatter}}
+  iree_linalg_ext.map_store %input into %output {
+    ^bb0(%idx0: index, %idx1: index):
+      %mask = arith.constant true
+      iree_linalg_ext.yield %idx1, %idx0, %mask : index, index, i1
+  } : vector<8x[1]xf32> into memref<64x8xf32>
+  return
+}

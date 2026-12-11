@@ -79,6 +79,7 @@ iree_lit_test_suite(
     "iree_expand_strided_metadata_with_subview_expansion.mlir"
     "iree_inject_assume_alignment.mlir"
     "iree_loop_invariant_code_motion.mlir"
+    "legalize_scalable_broadcast_transpose.mlir"
     "link_tuning_specs.mlir"
     "lower_ukernel_bitcode_descriptor.mlir"
     "lower_ukernel_memref_descriptor.mlir"

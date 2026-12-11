@@ -686,8 +686,9 @@ def GenericVectorizationPass :
       "Enable vectorization of iree_linalg_ext.map_store operations via VectorizableOpInterface.">,
     Option<"vectorizeDynamicMapStore", "vectorize-dynamic-map-store", "bool", /*default=*/"false",
       "With vectorize-map-store, also vectorize map_store ops with dynamically "
-      "shaped tensor inputs whose dims are bounded by fixed vector sizes, using "
-      "a masked read and a masked store. The vector sizes are only computed "
+      "shaped tensor inputs whose dims are bounded by their vector sizes "
+      "(fixed, or a scalable innermost size bounded using the target's vscale "
+      "range), using a masked read and a masked store. The vector sizes are only computed "
       "with enable-vector-masking, so both options are needed. The sizes come "
       "from the map_store's own lowering config (with "
       "use-configured-vector-sizes) or from its input's producer (regardless "

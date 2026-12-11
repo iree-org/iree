@@ -532,12 +532,13 @@ func.func @map_store_transposed_producer_config(
 
 // -----
 
-// The producer's vector sizes are scalable, which is not supported yet: the
+// The producer's vector sizes are scalable, but there is no target to give a
+// vscale range, so the input can't be proven to fit in the scalable vector: the
 // map_store keeps its tensor input. The input is capped at 8 independently of
 // vscale, so it would fit a fixed width of 8: only the scalable flag keeps it
 // scalar.
 #config = #iree_cpu.lowering_config<vector_common_parallel = [[8]]>
-func.func @map_store_scalable_producer_stays_scalar(
+func.func @map_store_scalable_without_vscale_range_stays_scalar(
     %src: tensor<100xf32>, %output: tensor<100xf32>, %iv: index
 ) -> tensor<100xf32> {
   %size = affine.min affine_map<(d0) -> (-d0 + 100, 8)>(%iv)
@@ -561,10 +562,183 @@ func.func @map_store_scalable_producer_stays_scalar(
   return %0 : tensor<100xf32>
 }
 // The first RUN line (no masking) leaves it scalar.
-// CHECK-LABEL: @map_store_scalable_producer_stays_scalar
+// CHECK-LABEL: @map_store_scalable_without_vscale_range_stays_scalar
 //   CHECK-NOT:   vector.transfer_read
 
-// MASK-LABEL: @map_store_scalable_producer_stays_scalar
+// MASK-LABEL: @map_store_scalable_without_vscale_range_stays_scalar
 //       MASK:   %[[INPUT:.+]] = vector.transfer_write {{.+}} : vector<[8]xf32>, tensor<?xf32>
 //       MASK:   iree_linalg_ext.map_store %[[INPUT]] into
 //       MASK:   } : tensor<?xf32> into tensor<100xf32> -> tensor<100xf32>
+
+// -----
+
+// The producer's vector sizes are scalable, and the target's vscale range
+// bounds the input by its scalable vector size: masked read into a scalable
+// vector, and "index < dim" in the yielded mask (MASK, with
+// `vectorize-dynamic-map-store`).
+#config = #iree_cpu.lowering_config<vector_common_parallel = [1, 1, 8, [8]]>
+#aarch64_sve = #hal.executable.target<"llvm-cpu", "embedded-elf-arm_64", {cpu_features = "+sve", target_triple = "aarch64-none-elf"}>
+func.func @map_store_scalable_producer(
+    %src: tensor<1x1x8x300xf32>, %output: tensor<8x300xf32>, %iv: index
+) -> tensor<8x300xf32> attributes {hal.executable.target = #aarch64_sve} {
+  %vscale = vector.vscale
+  %c8 = arith.constant 8 : index
+  %c8_vscale = arith.muli %vscale, %c8 : index
+  %size = affine.min affine_map<(d0)[s0] -> (-d0 + 300, s0)>(%iv)[%c8_vscale]
+  %in = tensor.extract_slice %src[0, 0, 0, %iv] [1, 1, 8, %size] [1, 1, 1, 1] : tensor<1x1x8x300xf32> to tensor<1x1x8x?xf32>
+  %empty = tensor.empty(%size) : tensor<1x1x8x?xf32>
+  %input = linalg.generic {
+      indexing_maps = [affine_map<(d0, d1, d2, d3) -> (d0, d1, d2, d3)>, affine_map<(d0, d1, d2, d3) -> (d0, d1, d2, d3)>],
+      iterator_types = ["parallel", "parallel", "parallel", "parallel"]}
+      ins(%in : tensor<1x1x8x?xf32>) outs(%empty : tensor<1x1x8x?xf32>)
+      attrs = {lowering_config = #config} {
+  ^bb0(%a: f32, %b: f32):
+    %1 = arith.negf %a : f32
+    linalg.yield %1 : f32
+  } -> tensor<1x1x8x?xf32>
+  %0 = iree_linalg_ext.map_store %input into %output {
+    ^bb0(%idx0: index, %idx1: index, %idx2: index, %idx3: index):
+      %mask = arith.constant true
+      %1 = affine.apply affine_map<(d0)[s0] -> (d0 + s0)>(%idx3)[%iv]
+      iree_linalg_ext.yield %idx2, %1, %mask : index, index, i1
+  } : tensor<1x1x8x?xf32> into tensor<8x300xf32> -> tensor<8x300xf32>
+  return %0 : tensor<8x300xf32>
+}
+// The first RUN line (no masking) leaves it scalar.
+// CHECK-LABEL: @map_store_scalable_producer
+//   CHECK-NOT:   vector.transfer_read %{{.+}} : tensor<1x1x8x?xf32>, vector<1x1x8x[8]xf32>
+
+// MASK-LABEL: @map_store_scalable_producer
+//       MASK:   %[[INPUT:.+]] = vector.transfer_write {{.+}} : vector<1x1x8x[8]xf32>, tensor<1x1x8x?xf32>
+//       MASK:   %[[SIZE:.+]] = tensor.dim %[[INPUT]], %{{.+}} : tensor<1x1x8x?xf32>
+//       MASK:   %[[READ_MASK:.+]] = vector.create_mask %{{.+}}, %{{.+}}, %{{.+}}, %[[SIZE]] : vector<1x1x8x[8]xi1>
+//       MASK:   %[[READ:.+]] = vector.transfer_read %[[INPUT]]{{.+}}, %[[READ_MASK]] {in_bounds = [true, true, true, true]} : tensor<1x1x8x?xf32>, vector<1x1x8x[8]xf32>
+//       MASK:   iree_linalg_ext.map_store %[[READ]] into
+//       MASK:   ^bb0(%{{.+}}: index, %{{.+}}: index, %[[IDX2:.+]]: index, %[[IDX3:.+]]: index):
+//       MASK:     %[[IN_BOUNDS:.+]] = arith.cmpi ult, %[[IDX3]], %[[SIZE]] : index
+//       MASK:     iree_linalg_ext.yield %[[IDX2]], %{{.+}}, %[[IN_BOUNDS]] : index, index, i1
+//       MASK:   } : vector<1x1x8x[8]xf32> into tensor<8x300xf32> -> tensor<8x300xf32>
+
+// Without `vectorize-dynamic-map-store`, the scalable map_store stays scalar.
+// NODYN-LABEL: @map_store_scalable_producer
+//       NODYN:   %[[INPUT:.+]] = vector.transfer_write {{.+}} : vector<1x1x8x[8]xf32>, tensor<1x1x8x?xf32>
+//   NODYN-NOT:   vector.transfer_read
+//       NODYN:   iree_linalg_ext.map_store %[[INPUT]] into
+//       NODYN:   } : tensor<1x1x8x?xf32> into tensor<8x300xf32> -> tensor<8x300xf32>
+
+// -----
+
+// A direct scalable width `[8]` with a target vscale range of [2, 4]: an
+// extent capped at 16 fits in `8 * vscale` for every vscale of the range
+// (16 <= 8 * 2), so the map_store is vectorized.
+#config = #iree_cpu.lowering_config<vector_common_parallel = [[8]]>
+#sve_2_4 = #hal.executable.target<"llvm-cpu", "embedded-elf-arm_64", {cpu_features = "+sve", target_triple = "aarch64-none-elf", vscale_range = [2, 4]}>
+func.func @map_store_scalable_constant_bound_fits(
+    %src: tensor<100xf32>, %output: tensor<100xf32>, %iv: index
+) -> tensor<100xf32> attributes {hal.executable.target = #sve_2_4} {
+  %size = affine.min affine_map<(d0) -> (-d0 + 100, 16)>(%iv)
+  %input = tensor.extract_slice %src[%iv] [%size] [1] : tensor<100xf32> to tensor<?xf32>
+  %0 = iree_linalg_ext.map_store {lowering_config = #config} %input into %output {
+    ^bb0(%idx0: index):
+      %mask = arith.constant true
+      iree_linalg_ext.yield %idx0, %mask : index, i1
+  } : tensor<?xf32> into tensor<100xf32> -> tensor<100xf32>
+  return %0 : tensor<100xf32>
+}
+// MASK-LABEL: @map_store_scalable_constant_bound_fits
+//       MASK:   vector.transfer_read {{.+}} : tensor<?xf32>, vector<[8]xf32>
+//       MASK:   } : vector<[8]xf32> into tensor<100xf32> -> tensor<100xf32>
+
+// -----
+
+// As above, but the extent is capped at 17, which exceeds `8 * vscale` at the
+// minimum vscale 2: the map_store keeps its tensor input.
+#config = #iree_cpu.lowering_config<vector_common_parallel = [[8]]>
+#sve_2_4 = #hal.executable.target<"llvm-cpu", "embedded-elf-arm_64", {cpu_features = "+sve", target_triple = "aarch64-none-elf", vscale_range = [2, 4]}>
+func.func @map_store_scalable_constant_bound_exceeds(
+    %src: tensor<100xf32>, %output: tensor<100xf32>, %iv: index
+) -> tensor<100xf32> attributes {hal.executable.target = #sve_2_4} {
+  %size = affine.min affine_map<(d0) -> (-d0 + 100, 17)>(%iv)
+  %input = tensor.extract_slice %src[%iv] [%size] [1] : tensor<100xf32> to tensor<?xf32>
+  %0 = iree_linalg_ext.map_store {lowering_config = #config} %input into %output {
+    ^bb0(%idx0: index):
+      %mask = arith.constant true
+      iree_linalg_ext.yield %idx0, %mask : index, i1
+  } : tensor<?xf32> into tensor<100xf32> -> tensor<100xf32>
+  return %0 : tensor<100xf32>
+}
+// MASK-LABEL: @map_store_scalable_constant_bound_exceeds
+//   MASK-NOT:   vector
+//       MASK:   } : tensor<?xf32> into tensor<100xf32> -> tensor<100xf32>
+
+// -----
+
+// As above, but the extent is capped at `9 * vscale`, which exceeds
+// `8 * vscale`: the map_store keeps its tensor input.
+#config = #iree_cpu.lowering_config<vector_common_parallel = [[8]]>
+#sve_2_4 = #hal.executable.target<"llvm-cpu", "embedded-elf-arm_64", {cpu_features = "+sve", target_triple = "aarch64-none-elf", vscale_range = [2, 4]}>
+func.func @map_store_scalable_bound_exceeds(
+    %src: tensor<100xf32>, %output: tensor<100xf32>, %iv: index
+) -> tensor<100xf32> attributes {hal.executable.target = #sve_2_4} {
+  %vscale = vector.vscale
+  %c9 = arith.constant 9 : index
+  %c9_vscale = arith.muli %vscale, %c9 : index
+  %size = affine.min affine_map<(d0)[s0] -> (-d0 + 100, s0)>(%iv)[%c9_vscale]
+  %input = tensor.extract_slice %src[%iv] [%size] [1] : tensor<100xf32> to tensor<?xf32>
+  %0 = iree_linalg_ext.map_store {lowering_config = #config} %input into %output {
+    ^bb0(%idx0: index):
+      %mask = arith.constant true
+      iree_linalg_ext.yield %idx0, %mask : index, i1
+  } : tensor<?xf32> into tensor<100xf32> -> tensor<100xf32>
+  return %0 : tensor<100xf32>
+}
+// MASK-LABEL: @map_store_scalable_bound_exceeds
+//   MASK-NOT:   vector.transfer_read
+//       MASK:   } : tensor<?xf32> into tensor<100xf32> -> tensor<100xf32>
+
+// -----
+
+// A non-innermost scalable size is not supported, even with a vscale range
+// and a trailing scalable size (which keeps the range lookup active): the
+// map_store keeps its tensor input.
+#config = #iree_cpu.lowering_config<vector_common_parallel = [[4], [8]]>
+#sve_2_4 = #hal.executable.target<"llvm-cpu", "embedded-elf-arm_64", {cpu_features = "+sve", target_triple = "aarch64-none-elf", vscale_range = [2, 4]}>
+func.func @map_store_non_trailing_scalable_stays_scalar(
+    %src: tensor<100x100xf32>, %output: tensor<100x100xf32>, %iv0: index, %iv1: index
+) -> tensor<100x100xf32> attributes {hal.executable.target = #sve_2_4} {
+  %size0 = affine.min affine_map<(d0) -> (-d0 + 100, 4)>(%iv0)
+  %size1 = affine.min affine_map<(d0) -> (-d0 + 100, 8)>(%iv1)
+  %input = tensor.extract_slice %src[%iv0, %iv1] [%size0, %size1] [1, 1] : tensor<100x100xf32> to tensor<?x?xf32>
+  %0 = iree_linalg_ext.map_store {lowering_config = #config} %input into %output {
+    ^bb0(%idx0: index, %idx1: index):
+      %mask = arith.constant true
+      iree_linalg_ext.yield %idx0, %idx1, %mask : index, index, i1
+  } : tensor<?x?xf32> into tensor<100x100xf32> -> tensor<100x100xf32>
+  return %0 : tensor<100x100xf32>
+}
+// MASK-LABEL: @map_store_non_trailing_scalable_stays_scalar
+//   MASK-NOT:   vector
+//       MASK:   } : tensor<?x?xf32> into tensor<100x100xf32> -> tensor<100x100xf32>
+
+// -----
+
+// A multi-dimensional input with a scalable innermost size of base 1 would
+// decompose into index vectors such as `vector<8x[1]xindex>` that the vector
+// canonicalizations can't handle: the map_store keeps its tensor input.
+#config = #iree_cpu.lowering_config<vector_common_parallel = [8, [1]]>
+#sve_2_4 = #hal.executable.target<"llvm-cpu", "embedded-elf-arm_64", {cpu_features = "+sve", target_triple = "aarch64-none-elf", vscale_range = [2, 4]}>
+func.func @map_store_scalable_unit_inner_size_stays_scalar(
+    %src: tensor<8x100xf32>, %output: tensor<100x8xf32>, %iv: index
+) -> tensor<100x8xf32> attributes {hal.executable.target = #sve_2_4} {
+  %size = affine.min affine_map<(d0) -> (-d0 + 100, 2)>(%iv)
+  %input = tensor.extract_slice %src[0, %iv] [8, %size] [1, 1] : tensor<8x100xf32> to tensor<8x?xf32>
+  %0 = iree_linalg_ext.map_store {lowering_config = #config} %input into %output {
+    ^bb0(%idx0: index, %idx1: index):
+      %mask = arith.constant true
+      iree_linalg_ext.yield %idx1, %idx0, %mask : index, index, i1
+  } : tensor<8x?xf32> into tensor<100x8xf32> -> tensor<100x8xf32>
+  return %0 : tensor<100x8xf32>
+}
+// MASK-LABEL: @map_store_scalable_unit_inner_size_stays_scalar
+//   MASK-NOT:   vector
+//       MASK:   } : tensor<8x?xf32> into tensor<100x8xf32> -> tensor<100x8xf32>
