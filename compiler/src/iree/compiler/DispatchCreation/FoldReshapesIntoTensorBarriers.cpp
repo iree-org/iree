@@ -4,6 +4,7 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+#include "iree/compiler/Dialect/Flow/Transforms/RegionOpUtils.h"
 #include "iree/compiler/Dialect/TensorExt/IR/TensorExtOps.h"
 #include "iree/compiler/DispatchCreation/Passes.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
@@ -26,6 +27,10 @@ struct MoveReshapeAboveBarrierStart : RewritePattern {
   LogicalResult matchAndRewrite(Operation *op,
                                 PatternRewriter &rewriter) const override {
     if (!isa<tensor::ExpandShapeOp, tensor::CollapseShapeOp>(op)) {
+      return failure();
+    }
+    // The barriers stay outside a dispatch region that exists already.
+    if (!IREE::Flow::isNonNullAndOutsideDispatch(op)) {
       return failure();
     }
 

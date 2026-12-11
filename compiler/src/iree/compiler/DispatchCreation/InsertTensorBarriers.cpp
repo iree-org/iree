@@ -4,6 +4,8 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+#include "iree/compiler/Dialect/Flow/IR/FlowOps.h"
+#include "iree/compiler/Dialect/Flow/Transforms/RegionOpUtils.h"
 #include "iree/compiler/Dialect/LinalgExt/IR/LinalgExtOps.h"
 #include "iree/compiler/Dialect/TensorExt/IR/TensorExtOps.h"
 #include "iree/compiler/DispatchCreation/Passes.h"
@@ -21,11 +23,22 @@ namespace mlir::iree_compiler::DispatchCreation {
 
 namespace {
 
+/// Check if an operation is a dispatch region that exists already, or is in
+/// one. Such a region is one unit of compute, and the barriers stay outside
+/// it.
+static bool isPartOfDispatchRegion(Operation *op) {
+  return isa<IREE::Flow::DispatchRegionOp>(op) ||
+         !IREE::Flow::isNonNullAndOutsideDispatch(op);
+}
+
 /// Check if an operation is a compute operation
-/// (linalg/linalgext/tensor/tensor_ext).
+/// (linalg/linalgext/tensor/tensor_ext), or a part of a dispatch region.
 static bool isComputeOp(Operation *op) {
   if (!op) {
     return false;
+  }
+  if (isPartOfDispatchRegion(op)) {
+    return true;
   }
   auto *dialect = op->getDialect();
   if (!dialect) {
