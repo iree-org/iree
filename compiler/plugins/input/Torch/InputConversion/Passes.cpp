@@ -70,7 +70,8 @@ void createTorchToIREEPipeline(
   pm.addNestedPass<func::FuncOp>(
       TorchInput::createConvertTorchUnstructuredToLinalgExtPass());
   pm.addNestedPass<func::FuncOp>(
-      TorchInput::createConvertTorchQuantizationToLinalgExtPass());
+      TorchInput::createConvertTorchQuantizationToLinalgExtPass(
+          {options.allowNonFinites}));
   pm.addNestedPass<func::FuncOp>(
       torch::createConvertTorchToLinalgPass(options.allowNonFinites));
   pm.addNestedPass<func::FuncOp>(createCSEPass());

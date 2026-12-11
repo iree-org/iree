@@ -706,3 +706,53 @@ func.func @finite_scale_dequantization_nan_rewritten() {
   check.expect_eq_const(%result, dense<0.0> : tensor<1x1xf32>) : tensor<1x1xf32>
   return
 }
+
+// Dynamic per-token quantization of the activations of a linear layer with
+// per-channel int8 weights. The parameters are only known at runtime, and the
+// integer rewrite still applies to the contraction.
+func.func @dynamic_per_token_linear() {
+  %x = util.unfoldable_constant dense<[[-1.5, 0.25, 2.0, 3.5], [0.1, 0.2, 0.3, 0.4], [-4.0, -2.0, -1.0, -0.5], [0.0, 0.0, 0.0, 0.0]]> : tensor<4x4xf32>
+  %wq = util.unfoldable_constant dense<[[1, -2, 3], [4, 5, -6], [-7, 8, 9], [10, -11, 12]]> : tensor<4x3xi8>
+  %ws = util.unfoldable_constant dense<[0.5, 0.25, 0.125]> : tensor<3xf32>
+  %si = tensor.empty() : tensor<4xf32>
+  %zi = tensor.empty() : tensor<4xi8>
+  %p:2 = iree_linalg_ext.choose_qparams_affine
+      <indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>,
+                        affine_map<(d0, d1) -> (d0)>,
+                        affine_map<(d0, d1) -> (d0)>],
+       mapping = asymmetric_min_error, quant_min = -128, quant_max = 127,
+       eps = 1.1920928955078125e-07>
+      ins(%x : tensor<4x4xf32>)
+      outs(%si, %zi : tensor<4xf32>, tensor<4xi8>) -> tensor<4xf32>, tensor<4xi8>
+  %qi = tensor.empty() : tensor<4x4xi8>
+  %q = iree_linalg_ext.quantize_affine
+      <indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>,
+                        affine_map<(d0, d1) -> (d0)>,
+                        affine_map<(d0, d1) -> (d0)>,
+                        affine_map<(d0, d1) -> (d0, d1)>],
+       quant_min = -128, quant_max = 127>
+      ins(%x, %p#0, %p#1 : tensor<4x4xf32>, tensor<4xf32>, tensor<4xi8>)
+      outs(%qi : tensor<4x4xi8>) -> tensor<4x4xi8>
+  %ai = tensor.empty() : tensor<4x4xf32>
+  %a = iree_linalg_ext.dequantize_affine
+      <indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>,
+                        affine_map<(d0, d1) -> (d0)>,
+                        affine_map<(d0, d1) -> (d0)>,
+                        affine_map<(d0, d1) -> (d0, d1)>]>
+      ins(%q, %p#0, %p#1 : tensor<4x4xi8>, tensor<4xf32>, tensor<4xi8>)
+      outs(%ai : tensor<4x4xf32>) -> tensor<4x4xf32>
+  %bi = tensor.empty() : tensor<4x3xf32>
+  %b = iree_linalg_ext.dequantize_affine
+      <indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>,
+                        affine_map<(d0, d1) -> (d1)>,
+                        affine_map<(d0, d1) -> (d0, d1)>]>
+      ins(%wq, %ws : tensor<4x3xi8>, tensor<3xf32>)
+      outs(%bi : tensor<4x3xf32>) -> tensor<4x3xf32>
+  %zero = arith.constant 0.0 : f32
+  %empty = tensor.empty() : tensor<4x3xf32>
+  %init = linalg.fill ins(%zero : f32) outs(%empty : tensor<4x3xf32>) -> tensor<4x3xf32>
+  %r = linalg.matmul ins(%a, %b : tensor<4x4xf32>, tensor<4x3xf32>)
+      outs(%init : tensor<4x3xf32>) -> tensor<4x3xf32>
+  check.expect_almost_eq_const(%r, dense<[[10.215687, -4.534314, 6.7352943], [1.4031372, -0.30000007, 0.82411766], [-4.9803925, -1.1176473, -1.8882353], [0.0, 0.0, 0.0]]> : tensor<4x3xf32>, atol 1.0e-5, rtol 1.0e-5) : tensor<4x3xf32>
+  return
+}
