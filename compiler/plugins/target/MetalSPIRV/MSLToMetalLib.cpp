@@ -39,9 +39,11 @@ static std::string getMetalCompileCommand(MetalTargetPlatform platform,
   // Metal shader offline compilation involves two steps:
   // 1. Compile the MSL source code into an Apple IR (AIR) file,
   // 2. Compile the AIR file into a Metal library.
+  // Metal enables fast math by default, which may reassociate floating-point
+  // math and change results. Turn it off to keep the source semantics.
   return llvm::Twine("xcrun -sdk ")
       .concat(sdk)
-      .concat(" metal -c ")
+      .concat(" metal -c -fno-fast-math ")
       .concat(mslFile)
       .concat(" -o - | xcrun -sdk ")
       .concat(sdk)

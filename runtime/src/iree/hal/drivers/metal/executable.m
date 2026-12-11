@@ -200,6 +200,17 @@ static iree_status_t iree_hal_metal_compile_source(id<MTLDevice> device,
       compile_options.languageVersion =
           (MTLLanguageVersion)iree_hal_metal_MSLSourceDef_version_get(source_def);
     }
+    // Metal enables fast math by default, which may reassociate floating-point
+    // math and change results. Turn it off to keep the source semantics.
+    if (@available(macOS 15.0, iOS 18.0, tvOS 18.0, visionOS 2.0, *)) {
+      compile_options.mathMode = MTLMathModeSafe;
+      compile_options.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsPrecise;
+    } else {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+      compile_options.fastMathEnabled = NO;
+#pragma clang diagnostic pop
+    }
 
     flatbuffers_string_t code = iree_hal_metal_MSLSourceDef_code_get(source_def);
     NSString* code_str =
