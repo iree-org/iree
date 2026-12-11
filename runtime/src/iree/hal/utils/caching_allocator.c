@@ -178,6 +178,8 @@ static iree_hal_buffer_t* iree_hal_caching_allocator_pool_find_and_take_buffer(
     if (iree_all_bits_set(iree_hal_buffer_memory_type(buffer), params->type) &&
         iree_all_bits_set(iree_hal_buffer_allowed_usage(buffer),
                           params->usage) &&
+        iree_all_bits_set(iree_hal_buffer_allowed_access(buffer),
+                          params->access) &&
         iree_hal_buffer_allocation_size(buffer) == allocation_size) {
       return iree_hal_caching_allocator_pool_take_buffer_at(pool, i);
     }
