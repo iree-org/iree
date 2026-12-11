@@ -64,6 +64,11 @@ typedef uint32_t iree_numpy_npy_load_options_t;
 // Options controlling npy save behavior.
 enum iree_numpy_npy_save_options_bits_t {
   IREE_NUMPY_NPY_SAVE_OPTION_DEFAULT = 0u,
+
+  // Preserves bfloat16 and float8 element types and raw bytes using registered
+  // ml_dtypes names in the header. Python readers must import ml_dtypes before
+  // calling numpy.load. Built-in numpy types are unaffected.
+  IREE_NUMPY_NPY_SAVE_OPTION_USE_ML_DTYPES = 1u << 0,
 };
 typedef uint32_t iree_numpy_npy_save_options_t;
 
@@ -80,6 +85,12 @@ typedef uint32_t iree_numpy_npy_save_options_t;
 // Fails if the contents of the npy cannot be mapped to IREE HAL types or is
 // not an ndarray.
 //
+// Recognizes bfloat16 and supported float8 ml_dtypes names in the header's
+// 'descr' field. numpy.save does not reliably preserve these dtype names.
+// To preserve the type, use numpy.lib.format.write_array_header_1_0
+// with dtype.name as 'descr', then append the array's C-order bytes. Void
+// descriptors (V1/V2) remain untyped and are not inferred to be BF16 or FP8.
+//
 // See `numpy.load`:
 // https://numpy.org/doc/stable/reference/generated/numpy.load.html
 IREE_API_EXPORT iree_status_t iree_numpy_npy_load_ndarray(
@@ -93,7 +104,9 @@ IREE_API_EXPORT iree_status_t iree_numpy_npy_load_ndarray(
 //
 // Element types without a numpy dtype (bfloat16 and the float8 variants) are
 // saved as float32, which represents all of their values exactly. Loading such
-// a file therefore produces a float32 buffer view.
+// a file therefore produces a float32 buffer view. Set
+// IREE_NUMPY_NPY_SAVE_OPTION_USE_ML_DTYPES to preserve their type and raw bytes
+// instead; loading such files in Python requires ml_dtypes.
 //
 // See `numpy.save`:
 // https://numpy.org/doc/stable/reference/generated/numpy.save.html

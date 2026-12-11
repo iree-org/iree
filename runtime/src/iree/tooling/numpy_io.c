@@ -188,11 +188,43 @@ static bool iree_numpy_consume_descr_byte_order(iree_string_view_t* descr) {
   }
 }
 
+// Registered ml_dtypes names accepted by numpy.dtype after importing ml_dtypes.
+// Unlike void descriptors (V1/V2), these preserve the element type on load.
+static const struct {
+  const char* name;
+  iree_hal_element_type_t element_type;
+} iree_numpy_ml_dtypes[] = {
+    {"bfloat16", IREE_HAL_ELEMENT_TYPE_BFLOAT_16},
+    {"float8_e5m2", IREE_HAL_ELEMENT_TYPE_FLOAT_8_E5M2},
+    {"float8_e4m3fn", IREE_HAL_ELEMENT_TYPE_FLOAT_8_E4M3_FN},
+    {"float8_e5m2fnuz", IREE_HAL_ELEMENT_TYPE_FLOAT_8_E5M2_FNUZ},
+    {"float8_e4m3fnuz", IREE_HAL_ELEMENT_TYPE_FLOAT_8_E4M3_FNUZ},
+    {"float8_e8m0fnu", IREE_HAL_ELEMENT_TYPE_FLOAT_8_E8M0_FNU},
+};
+
+static const char* iree_numpy_ml_dtype_name(
+    iree_hal_element_type_t element_type) {
+  for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(iree_numpy_ml_dtypes); ++i) {
+    if (iree_numpy_ml_dtypes[i].element_type == element_type) {
+      return iree_numpy_ml_dtypes[i].name;
+    }
+  }
+  return NULL;
+}
+
 // Parses the |descr| string into an |out_element_type|.
 // Returns failure if the descr is not supported.
 // https://numpy.org/doc/stable/reference/arrays.dtypes.html
 static iree_status_t iree_numpy_descr_to_element_type(
     iree_string_view_t descr, iree_hal_element_type_t* out_element_type) {
+  for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(iree_numpy_ml_dtypes); ++i) {
+    if (iree_string_view_equal(
+            descr, iree_make_cstring_view(iree_numpy_ml_dtypes[i].name))) {
+      *out_element_type = iree_numpy_ml_dtypes[i].element_type;
+      return iree_ok_status();
+    }
+  }
+
   // Check endianness prefix indicates little-endian (or default).
   if (!iree_numpy_consume_descr_byte_order(&descr)) {
     return iree_make_status(IREE_STATUS_UNIMPLEMENTED,
@@ -434,7 +466,13 @@ static iree_numpy_npy_element_to_f32_fn_t iree_numpy_npy_select_upcast(
 
 // Builds a dtype string for |element_type|.
 static iree_status_t iree_numpy_npy_build_dtype(
-    iree_hal_element_type_t element_type, iree_string_builder_t* builder) {
+    iree_numpy_npy_save_options_t options, iree_hal_element_type_t element_type,
+    iree_string_builder_t* builder) {
+  if (iree_any_bit_set(options, IREE_NUMPY_NPY_SAVE_OPTION_USE_ML_DTYPES)) {
+    const char* name = iree_numpy_ml_dtype_name(element_type);
+    if (name) return iree_string_builder_append_cstring(builder, name);
+  }
+
   iree_hal_numerical_type_t numerical_type =
       iree_hal_element_numerical_type(element_type);
   iree_host_size_t byte_count = iree_hal_element_dense_byte_count(element_type);
@@ -521,7 +559,8 @@ static iree_status_t iree_numpy_npy_build_header(
   // 'descr': '{type}'
   IREE_RETURN_IF_ERROR(
       iree_string_builder_append_cstring(builder, "'descr': '"));
-  IREE_RETURN_IF_ERROR(iree_numpy_npy_build_dtype(element_type, builder));
+  IREE_RETURN_IF_ERROR(
+      iree_numpy_npy_build_dtype(options, element_type, builder));
   IREE_RETURN_IF_ERROR(iree_string_builder_append_cstring(builder, "', "));
 
   // 'fortran_order': False
@@ -674,11 +713,15 @@ IREE_API_EXPORT iree_status_t iree_numpy_npy_save_ndarray(
   IREE_ASSERT_ARGUMENT(buffer_view);
   IREE_TRACE_ZONE_BEGIN(z0);
 
-  // Element types without a numpy dtype are saved upcast to float32.
+  // By default, element types without a numpy dtype are upcast to float32.
   iree_hal_element_type_t element_type =
       iree_hal_buffer_view_element_type(buffer_view);
   iree_numpy_npy_element_to_f32_fn_t upcast_fn =
       iree_numpy_npy_select_upcast(element_type);
+  if (iree_any_bit_set(options, IREE_NUMPY_NPY_SAVE_OPTION_USE_ML_DTYPES) &&
+      iree_numpy_ml_dtype_name(element_type)) {
+    upcast_fn = NULL;
+  }
   iree_hal_element_type_t saved_element_type =
       upcast_fn ? IREE_HAL_ELEMENT_TYPE_FLOAT_32 : element_type;
 
