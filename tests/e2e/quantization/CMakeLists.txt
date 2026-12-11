@@ -15,6 +15,7 @@ iree_check_single_backend_test_suite(
     check_llvm-cpu_local-task
   SRCS
     "contraction_scaling.mlir"
+    "max_pool.mlir"
   TARGET_BACKEND
     "llvm-cpu"
   DRIVER
@@ -31,6 +32,7 @@ iree_check_single_backend_test_suite(
     check_reference_llvm-cpu_local-task
   SRCS
     "contraction_scaling.mlir"
+    "max_pool.mlir"
   TARGET_BACKEND
     "llvm-cpu"
   DRIVER
