@@ -15,6 +15,7 @@ iree_lit_test_suite(
     lit
   SRCS
     "2d_scalable_to_1d_scalable.mlir"
+    "aarch64_dotprod_mmt4d_custom_kernels.mlir"
     "aarch64_dotprod_vector_lowering.mlir"
     "aarch64_vector_lowering.mlir"
     "apply_scale_lowering.mlir"

@@ -1,6 +1,7 @@
 // RUN: iree-opt --pass-pipeline="builtin.module(func.func(iree-llvmcpu-virtual-vector-lowering))" --split-input-file %s | FileCheck %s
 // RUN: iree-opt --pass-pipeline="builtin.module(func.func(iree-llvmcpu-virtual-vector-lowering{skip-intermediate-roundings=false}))" --split-input-file %s | FileCheck %s --check-prefix=KEEP
 // RUN: iree-opt --pass-pipeline="builtin.module(func.func(iree-llvmcpu-virtual-vector-lowering{skip-intermediate-roundings=true}))" --split-input-file %s | FileCheck %s --check-prefix=SKIP
+// RUN: iree-opt --pass-pipeline="builtin.module(func.func(iree-llvmcpu-virtual-vector-lowering{enable-arm-bf16=true}))" --split-input-file %s | FileCheck %s --check-prefix=BF16
 
 // For an n-D row-major contiguous memref, the gather lowering should add the
 // gather index directly into the innermost offset rather than emit a per-lane
@@ -247,3 +248,45 @@ func.func @widenf32_k2(
 // SKIP: llvm.call_intrinsic "llvm.riscv.vfmacc"
 // SKIP-NOT: arith.truncf
 // SKIP: scf.yield {{.*}} : vector<1x32xf16>, vector<[8]xf32>
+
+// -----
+
+// A bf16 x bf16 -> f32 contraction on bf16 operands, as vectorizing a
+// data-tiled linalg.mmt4d produces for an 8x8x4 tile, lowers to one NEON bfmmla
+// per 2x2x4 sub-tile with enable-arm-bf16 (set for AArch64 targets with +bf16).
+// Without it, the generic lowering extends the operands to f32.
+
+func.func @mmt4d_tile_bf16_8x8x4(%lhs: vector<8x4xbf16>, %rhs: vector<8x4xbf16>, %acc: vector<8x8xf32>) -> vector<8x8xf32> {
+  %0 = vector.contract {indexing_maps = [affine_map<(d0, d1, d2) -> (d0, d2)>, affine_map<(d0, d1, d2) -> (d1, d2)>, affine_map<(d0, d1, d2) -> (d0, d1)>], iterator_types = ["parallel", "parallel", "reduction"], kind = #vector.kind<add>} %lhs, %rhs, %acc : vector<8x4xbf16>, vector<8x4xbf16> into vector<8x8xf32>
+  return %0 : vector<8x8xf32>
+}
+
+// CHECK-LABEL: func.func @mmt4d_tile_bf16_8x8x4
+// CHECK-NOT:     arm_neon.intr.bfmmla
+// CHECK:         arith.extf {{.*}}bf16{{.*}} to {{.*}}f32
+// CHECK-NOT:     arm_neon.intr.bfmmla
+// CHECK:         return
+
+// BF16-LABEL: func.func @mmt4d_tile_bf16_8x8x4
+// BF16-NOT:       arith.extf
+// BF16-COUNT-16:  arm_neon.intr.bfmmla {{.*}} : vector<8xbf16> to vector<4xf32>
+// BF16-NOT:       arm_neon.intr.bfmmla
+// BF16-NOT:       arith.extf
+// BF16-NOT:       vector.contract
+// BF16:           return
+
+// -----
+
+// The NEON bfmmla lowering leaves masked contractions to the generic lowering.
+
+func.func @masked_mmt4d_tile_bf16_8x8x4(%lhs: vector<8x4xbf16>, %rhs: vector<8x4xbf16>, %acc: vector<8x8xf32>, %m: index) -> vector<8x8xf32> {
+  %c4 = arith.constant 4 : index
+  %c8 = arith.constant 8 : index
+  %mask = vector.create_mask %m, %c8, %c4 : vector<8x8x4xi1>
+  %0 = vector.mask %mask { vector.contract {indexing_maps = [affine_map<(d0, d1, d2) -> (d0, d2)>, affine_map<(d0, d1, d2) -> (d1, d2)>, affine_map<(d0, d1, d2) -> (d0, d1)>], iterator_types = ["parallel", "parallel", "reduction"], kind = #vector.kind<add>} %lhs, %rhs, %acc : vector<8x4xbf16>, vector<8x4xbf16> into vector<8x8xf32> } : vector<8x8x4xi1> -> vector<8x8xf32>
+  return %0 : vector<8x8xf32>
+}
+
+// BF16-LABEL: func.func @masked_mmt4d_tile_bf16_8x8x4
+// BF16-NOT:     arm_neon.intr.bfmmla
+// BF16:         return
