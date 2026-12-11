@@ -2822,15 +2822,42 @@ static iree_status_t iree_tokenizer_encode_state_pump(
               &state->special_token_match, &tokenizer->special_tokens,
               partial_buffer);
       if (state->special_token_match.drain_position < partial_size) {
-        // Feed next byte to normalizer (at drain_position, not always 0).
+        // Feed the undrained bytes (from drain_position) to the normalizer.
         iree_host_size_t physical_write = iree_tokenizer_ring_to_physical(
             state->write_position, state->capacity_mask);
         iree_host_size_t bytes_written = 0;
         iree_host_size_t drain_offset =
             state->special_token_match.drain_position;
-        iree_string_view_t drain_byte = iree_make_string_view(
-            (const char*)partial_buffer + drain_offset, 1);
+        iree_string_view_t drain_bytes =
+            iree_make_string_view((const char*)partial_buffer + drain_offset,
+                                  partial_size - drain_offset);
+        iree_host_size_t drained = 0;
+        iree_host_size_t chunk_bytes = 0;
         if (state->normalizer_state) {
+          // The normalizer takes whole characters only. The partial match can
+          // end inside a character whose remaining bytes start |chunk|; that
+          // character is fed once all bytes before it are drained.
+          iree_host_size_t tail = iree_unicode_utf8_incomplete_tail_length(
+              drain_bytes.data, drain_bytes.size);
+          uint8_t character[4];
+          if (tail > 0 && tail == drain_bytes.size) {
+            iree_host_size_t length =
+                iree_unicode_utf8_sequence_length((uint8_t)drain_bytes.data[0]);
+            memcpy(character, drain_bytes.data, tail);
+            while (tail + chunk_bytes < length && chunk_bytes < chunk->size &&
+                   ((uint8_t)chunk->data[chunk_bytes] & 0xC0) == 0x80) {
+              character[tail + chunk_bytes] = (uint8_t)chunk->data[chunk_bytes];
+              ++chunk_bytes;
+            }
+            if (tail + chunk_bytes < length && chunk_bytes == chunk->size) {
+              // The rest of the character has not arrived yet.
+              return iree_ok_status();
+            }
+            drain_bytes = iree_make_string_view((const char*)character,
+                                                tail + chunk_bytes);
+          } else {
+            drain_bytes.size -= tail;
+          }
           iree_host_size_t bytes_consumed = 0;
           iree_mutable_string_view_t norm_output = {
               .data = (char*)state->transform_buffer.data + physical_write,
@@ -2838,26 +2865,30 @@ static iree_status_t iree_tokenizer_encode_state_pump(
           };
           // Draining partial buffer: no segment boundary (FLAG_NONE).
           IREE_RETURN_IF_ERROR(iree_tokenizer_normalizer_state_process(
-              state->normalizer_state, drain_byte, norm_output,
+              state->normalizer_state, drain_bytes, norm_output,
               IREE_TOKENIZER_NORMALIZER_FLAG_NONE, &bytes_consumed,
               &bytes_written));
+          drained = iree_min(bytes_consumed, drain_bytes.size - chunk_bytes);
+          chunk_bytes = bytes_consumed - drained;
         } else {
+          drained = iree_min(drain_bytes.size, write_space);
           memcpy((char*)state->transform_buffer.data + physical_write,
-                 partial_buffer + drain_offset, 1);
-          bytes_written = 1;
+                 drain_bytes.data, drained);
+          bytes_written = drained;
         }
         iree_tokenizer_ring_fixup_write_wrap(state, physical_write,
                                              bytes_written);
         state->write_position += bytes_written;
-        // Increment drain_position to track draining progress.
-        state->special_token_match.drain_position++;
+        state->special_token_match.drain_position += (uint16_t)drained;
+        chunk->data += chunk_bytes;
+        chunk->size -= chunk_bytes;
         // Clear state when all bytes drained.
         if (state->special_token_match.drain_position ==
             state->special_token_match.match_position) {
           iree_tokenizer_special_tokens_encode_state_clear_partial(
               &state->special_token_match);
         }
-        *out_made_progress = true;
+        if (drained > 0 || bytes_written > 0) *out_made_progress = true;
         return iree_ok_status();
       }
     }
@@ -3129,12 +3160,14 @@ static iree_status_t iree_tokenizer_encode_state_finalize_internal(
   // normalizer now (they're just regular text, not a special token).
   if (iree_tokenizer_special_tokens_encode_state_has_partial(
           &state->special_token_match)) {
-    // Get the partial bytes.
+    // Get the partial bytes that were not drained yet.
     uint8_t partial_buffer[256];  // Max special token length is typically <30.
     iree_host_size_t partial_length =
         iree_tokenizer_special_tokens_encode_state_get_partial(
             &state->special_token_match, &state->tokenizer->special_tokens,
             partial_buffer);
+    iree_host_size_t drain_offset = state->special_token_match.drain_position;
+    partial_length -= drain_offset;
 
     // Feed partial bytes to normalizer (or passthrough to ring).
     // Per CLAUDE.md "NO SILENT FAILURES": must not drop data without error.
@@ -3150,8 +3183,8 @@ static iree_status_t iree_tokenizer_encode_state_finalize_internal(
     iree_host_size_t physical_write = iree_tokenizer_ring_to_physical(
         state->write_position, state->capacity_mask);
     if (state->normalizer_state) {
-      iree_string_view_t partial_view =
-          iree_make_string_view((const char*)partial_buffer, partial_length);
+      iree_string_view_t partial_view = iree_make_string_view(
+          (const char*)partial_buffer + drain_offset, partial_length);
       iree_mutable_string_view_t norm_output = {
           .data = (char*)state->transform_buffer.data + physical_write,
           .size = write_space,
@@ -3169,7 +3202,7 @@ static iree_status_t iree_tokenizer_encode_state_finalize_internal(
     } else {
       // Passthrough: copy directly to ring.
       memcpy((char*)state->transform_buffer.data + physical_write,
-             partial_buffer, partial_length);
+             partial_buffer + drain_offset, partial_length);
       iree_tokenizer_ring_fixup_write_wrap(state, physical_write,
                                            partial_length);
       state->write_position += partial_length;
