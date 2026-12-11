@@ -24,9 +24,8 @@ for an example.
 ## LLVM optimization and stack frames
 
 The serializer runs LLVM's O2 pipeline before instruction selection. The
-`LLVMPasses/ExpandVectorTruncToI1` pass expands vector truncations at the
-end of that pipeline. The intermediates directory contains both the input
-LLVM IR and bitcode and the optimized `*.opt.ll` and `*.opt.bc`.
+intermediates directory contains both the input LLVM IR and bitcode and the
+optimized `*.opt.ll` and `*.opt.bc`.
 
 `--iree-hexagon-fail-on-stack-frames-larger-than` sets the per-function
 limit in bytes (12 KiB by default, zero to disable). LLVM measures the
