@@ -404,7 +404,9 @@ static iree_status_t iree_tokenizer_parse_sequence_decoder(
   if (iree_status_is_ok(status) && children) {
     for (iree_host_size_t i = 0; i < json_child_count; ++i) {
       if (children[i]) {
-        children[non_null_count++] = children[i];
+        iree_tokenizer_decoder_t* child = children[i];
+        children[i] = NULL;
+        children[non_null_count++] = child;
       }
     }
   }

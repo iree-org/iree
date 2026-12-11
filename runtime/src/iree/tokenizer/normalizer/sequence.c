@@ -193,6 +193,12 @@ iree_status_t iree_tokenizer_normalizer_sequence_allocate(
                             IREE_TOKENIZER_NORMALIZER_SEQUENCE_MAX_DEPTH);
   }
 
+  // Allocate the sequence normalizer.
+  iree_tokenizer_normalizer_sequence_t* normalizer = NULL;
+  IREE_RETURN_AND_END_ZONE_IF_ERROR(
+      z0, iree_allocator_malloc(allocator, sizeof(*normalizer),
+                                (void**)&normalizer));
+
   // Build flattened children array, transferring ownership as we go.
   // For sequence children: steal their grandchildren and free the shell.
   // For non-sequence children: transfer ownership directly.
@@ -222,6 +228,7 @@ iree_status_t iree_tokenizer_normalizer_sequence_allocate(
   // Handle degenerate case: after flattening, we may have only 1 child.
   // Return that child directly instead of wrapping in a sequence.
   if (flattened_count == 1) {
+    iree_allocator_free(allocator, normalizer);
     *out_normalizer = flattened_children[0];
     return iree_ok_status();
   }
@@ -235,18 +242,6 @@ iree_status_t iree_tokenizer_normalizer_sequence_allocate(
     state_size = iree_host_align(state_size, iree_max_align_t);
     child_state_offsets[i] = state_size;
     state_size += iree_tokenizer_normalizer_state_size(flattened_children[i]);
-  }
-
-  // Allocate the sequence normalizer.
-  iree_tokenizer_normalizer_sequence_t* normalizer = NULL;
-  iree_status_t status = iree_allocator_malloc(allocator, sizeof(*normalizer),
-                                               (void**)&normalizer);
-  if (!iree_status_is_ok(status)) {
-    // Cleanup: we've taken ownership of the children, so free them on failure.
-    for (iree_host_size_t i = 0; i < flattened_count; ++i) {
-      iree_tokenizer_normalizer_free(flattened_children[i]);
-    }
-    return status;
   }
 
   // Initialize base.
