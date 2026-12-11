@@ -6,6 +6,7 @@
 
 #include "iree/tokenizer/normalizer/regex_replace.h"
 
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -544,6 +545,35 @@ TEST_F(RegexReplaceNormalizerTest, FailedMatchAtEndOfInput) {
                                      output_capacity),
               "xa_a_");
   }
+}
+
+TEST_F(RegexReplaceNormalizerTest, ProcessAfterFinalize) {
+  // The tokenizer finalizes before a special token and then goes on with the
+  // text after it, which must still be replaced, also at its end.
+  auto normalizer = CreateRegexReplace(IREE_SV(" {2,}|^x"), IREE_SV("_"));
+  ScopedNormalizerState state(normalizer.get());
+  std::string result;
+  for (const char* text : {"x  ", "x  ", "y"}) {
+    std::vector<char> input(text, text + strlen(text));
+    char output[64];
+    iree_host_size_t consumed = 0;
+    iree_host_size_t written = 0;
+    IREE_ASSERT_OK(iree_tokenizer_normalizer_state_process(
+        state.get(), iree_make_string_view(input.data(), input.size()),
+        iree_make_mutable_string_view(output, sizeof(output)),
+        IREE_TOKENIZER_NORMALIZER_FLAG_NONE, &consumed, &written));
+    EXPECT_EQ(consumed, input.size());
+    result.append(output, written);
+    do {
+      IREE_ASSERT_OK(iree_tokenizer_normalizer_state_finalize(
+          state.get(), iree_make_mutable_string_view(output, sizeof(output)),
+          &written));
+      result.append(output, written);
+    } while (written > 0);
+    EXPECT_FALSE(iree_tokenizer_normalizer_state_has_pending(state.get()));
+    result += '|';
+  }
+  EXPECT_EQ(result, "__|__|y|");
 }
 
 }  // namespace

@@ -163,6 +163,21 @@ static void iree_tokenizer_normalizer_regex_replace_destroy(
   IREE_TRACE_ZONE_END(z0);
 }
 
+// Resets |state| to the start of a new segment.
+static void iree_tokenizer_normalizer_regex_replace_state_reset(
+    iree_tokenizer_normalizer_regex_replace_state_t* state,
+    const iree_tokenizer_regex_dfa_t* dfa) {
+  state->bytes_processed = 0;
+  state->output_position = 0;
+  state->scan_position = 0;
+  state->held_start = 0;
+  state->pending_match_end = 0;
+  state->has_pending_match = false;
+  state->content_emitted = 0;
+  state->finalize_done = false;
+  iree_tokenizer_regex_exec_initialize(&state->regex_state, dfa);
+}
+
 static iree_status_t iree_tokenizer_normalizer_regex_replace_state_initialize(
     const iree_tokenizer_normalizer_t* normalizer, void* storage,
     iree_tokenizer_normalizer_state_t** out_state) {
@@ -612,6 +627,14 @@ static iree_status_t iree_tokenizer_normalizer_regex_replace_state_finalize(
     IREE_RETURN_IF_ERROR(iree_tokenizer_regex_replace_emit_passthrough(
         &context, state->bytes_processed));
     state->output_position = context.output_position;
+  }
+
+  // Once everything is emitted, start over: the tokenizer finalizes before a
+  // special token and then processes the text after it as a new segment.
+  if (!state->has_pending_match &&
+      state->output_position == state->bytes_processed) {
+    iree_tokenizer_normalizer_regex_replace_state_reset(state,
+                                                        &normalizer->dfa);
   }
 
   *out_written = (iree_host_size_t)(out_ptr - (uint8_t*)output.data);
