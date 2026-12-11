@@ -224,3 +224,38 @@ util.func public @cloneable_op_only_used_after(%arg0: i32, %arg1: i1, %arg2: ten
 // CHECK-LABEL: util.func public @cloneable_op_only_used_after
 //       CHECK:   %[[DISPATCH0:.+]] = flow.dispatch.region
 //       CHECK:   %[[DISPATCH1:.+]] = flow.dispatch.region
+
+// -----
+
+// Thirteen outputs and three shared inputs fit the 16-binding budget. Fusing
+// %sum with %result1 keeps %sum internal. Counting it as a fourth input would
+// split the group too soon. Adding %result0 would require a 17th binding.
+util.func public @horizontal_binding_budget(
+    %arg0: tensor<i32>, %arg1: tensor<i32>, %arg2: tensor<i32>) -> (
+    tensor<i64>, tensor<i64>, tensor<i64>, tensor<i64>, tensor<i64>, tensor<i64>, tensor<i64>, tensor<i64>, tensor<i64>, tensor<i64>, tensor<i64>, tensor<i64>, tensor<i64>, tensor<i64>) {
+  %empty = tensor.empty() : tensor<i64>
+  %result0 = linalg.copy ins(%arg0 : tensor<i32>) outs(%empty : tensor<i64>) -> tensor<i64>
+  %sum = linalg.elementwise <add> ins(%arg1, %arg2 : tensor<i32>, tensor<i32>) outs(%arg1 : tensor<i32>) -> tensor<i32>
+  %result1 = linalg.copy ins(%sum : tensor<i32>) outs(%empty : tensor<i64>) -> tensor<i64>
+  %result2 = linalg.copy ins(%arg2 : tensor<i32>) outs(%empty : tensor<i64>) -> tensor<i64>
+  %result3 = linalg.copy ins(%arg1 : tensor<i32>) outs(%empty : tensor<i64>) -> tensor<i64>
+  %result4 = linalg.copy ins(%arg0 : tensor<i32>) outs(%empty : tensor<i64>) -> tensor<i64>
+  %result5 = linalg.copy ins(%arg0 : tensor<i32>) outs(%empty : tensor<i64>) -> tensor<i64>
+  %result6 = linalg.copy ins(%arg0 : tensor<i32>) outs(%empty : tensor<i64>) -> tensor<i64>
+  %result7 = linalg.copy ins(%arg0 : tensor<i32>) outs(%empty : tensor<i64>) -> tensor<i64>
+  %result8 = linalg.copy ins(%arg0 : tensor<i32>) outs(%empty : tensor<i64>) -> tensor<i64>
+  %result9 = linalg.copy ins(%arg0 : tensor<i32>) outs(%empty : tensor<i64>) -> tensor<i64>
+  %result10 = linalg.copy ins(%arg0 : tensor<i32>) outs(%empty : tensor<i64>) -> tensor<i64>
+  %result11 = linalg.copy ins(%arg0 : tensor<i32>) outs(%empty : tensor<i64>) -> tensor<i64>
+  %result12 = linalg.copy ins(%arg0 : tensor<i32>) outs(%empty : tensor<i64>) -> tensor<i64>
+  %result13 = linalg.copy ins(%arg0 : tensor<i32>) outs(%empty : tensor<i64>) -> tensor<i64>
+  util.return %result0, %result1, %result2, %result3, %result4, %result5, %result6, %result7, %result8, %result9, %result10, %result11, %result12, %result13 : tensor<i64>, tensor<i64>, tensor<i64>, tensor<i64>, tensor<i64>, tensor<i64>, tensor<i64>, tensor<i64>, tensor<i64>, tensor<i64>, tensor<i64>, tensor<i64>, tensor<i64>, tensor<i64>
+}
+
+// CHECK-LABEL: util.func public @horizontal_binding_budget(
+// CHECK-NOT: flow.dispatch.region
+// CHECK: = flow.dispatch.region -> (tensor<i64>)
+// CHECK-NOT: flow.dispatch.region
+// CHECK: :13 = flow.dispatch.region
+// CHECK-NOT: flow.dispatch.region
+// CHECK: util.return

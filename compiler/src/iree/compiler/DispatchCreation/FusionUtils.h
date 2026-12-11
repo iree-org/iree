@@ -24,6 +24,10 @@ namespace mlir::iree_compiler::DispatchCreation {
 // - IREE_HAL_HIP_MAX_DISPATCH_BINDING_COUNT = 16
 constexpr int64_t kIreeMaxOperandCount = 16;
 
+/// Returns whether a prospective fusion group exceeds the portable dispatch
+/// operand/result budget. Captured tensor values are counted once.
+bool wouldExceedDispatchOperandLimit(ArrayRef<Operation *> operations);
+
 /// Return true of the producer and consumer of `operand` are fusable
 /// using elementwise op fusion transformation.
 struct ElementwiseOpsFusabilityOptions {
