@@ -3,17 +3,21 @@
 // RUN: iree-opt --split-input-file --pass-pipeline="builtin.module(util.func(iree-dispatch-creation-bubble-up-expand-shapes))" %s | FileCheck %s --check-prefix=GROUP
 // RUN: iree-opt --split-input-file --iree-dispatch-creation-propagate-collapse-across-expands=false --pass-pipeline="builtin.module(util.func(iree-dispatch-creation-bubble-up-expand-shapes))" %s | FileCheck %s --check-prefix=GROUP-OFF
 
-// A unit extent and a split of the same collapsed dimension used to strand
-// the truncation in its own dispatch.
+// Fuse the truncation and residual add with the 1x1024 matmul. Reshape the
+// f16 dispatch result through 1x4x256 to get the requested 4x256 output.
 // CHECK-LABEL: util.func public @matmul_unit_epilogue
-// CHECK: flow.dispatch.region -> (tensor<1x1024xf16>)
-// CHECK: linalg.matmul
+// CHECK: %[[DISPATCH:.+]] = flow.dispatch.region -> (tensor<1x1024xf16>)
+// CHECK: %[[MATMUL:.+]] = linalg.matmul
+// CHECK-NOT: flow.return
+// CHECK: %[[EPILOGUE:.+]] = linalg.generic {{.*}} ins(%[[MATMUL]],
 // CHECK-NOT: flow.return
 // CHECK: arith.truncf
 // CHECK: arith.addf
-// CHECK: flow.return
+// CHECK: flow.return %[[EPILOGUE]] : tensor<1x1024xf16>
+// CHECK: %[[EXP:.+]] = tensor.expand_shape %[[DISPATCH]] {{.*}} into tensor<1x4x256xf16>
+// CHECK: %[[RESULT:.+]] = tensor.collapse_shape %[[EXP]] {{.*}} into tensor<4x256xf16>
 // CHECK-NOT: flow.dispatch.region
-// CHECK: util.return
+// CHECK: util.return %[[RESULT]]
 util.func public @matmul_unit_epilogue(
     %lhs: tensor<1x256xf16>, %rhs: tensor<256x1024xf16>,
     %residual: tensor<1024xf16>) -> tensor<4x256xf16> {
@@ -37,15 +41,30 @@ util.func public @matmul_unit_epilogue(
 
 // -----
 
-// Splitting 2x512 and 4x256 into 2x2x256 exposes the matmul epilogue.
+// Refine 2x512 and 4x256 to 2x2x256 so the truncation can fuse with the
+// matmul. With propagation disabled the f32 accumulator is flattened first.
+// GROUP-LABEL: @matmul_split_epilogue
+// GROUP: %[[MATMUL:.+]] = linalg.matmul
+// GROUP: %[[EXP:.+]] = tensor.expand_shape %[[MATMUL]] {{.*}} : tensor<2x512xf32> into tensor<2x2x256xf32>
+// GROUP: %[[TRUNC:.+]] = linalg.generic {{.*}} ins(%[[EXP]] : tensor<2x2x256xf32>)
+// GROUP: arith.truncf
+// GROUP: tensor.collapse_shape %[[TRUNC]] {{.*}} : tensor<2x2x256xf16> into tensor<4x256xf16>
+// GROUP-OFF-LABEL: @matmul_split_epilogue
+// GROUP-OFF: %[[MATMUL:.+]] = linalg.matmul
+// GROUP-OFF: %[[FLAT:.+]] = tensor.collapse_shape %[[MATMUL]] {{.*}} into tensor<1024xf32>
+// GROUP-OFF: tensor.expand_shape %[[FLAT]] {{.*}} into tensor<4x256xf32>
 // CHECK-LABEL: util.func public @matmul_split_epilogue
-// CHECK: flow.dispatch.region -> (tensor<2x512xf16>)
-// CHECK: linalg.matmul
+// CHECK: %[[DISPATCH:.+]] = flow.dispatch.region -> (tensor<2x512xf16>)
+// CHECK: %[[MATMUL:.+]] = linalg.matmul
+// CHECK-NOT: flow.return
+// CHECK: %[[EPILOGUE:.+]] = linalg.generic {{.*}} ins(%[[MATMUL]] : tensor<2x512xf32>
 // CHECK-NOT: flow.return
 // CHECK: arith.truncf
-// CHECK: flow.return
+// CHECK: flow.return %[[EPILOGUE]] : tensor<2x512xf16>
+// CHECK: %[[EXP:.+]] = tensor.expand_shape %[[DISPATCH]] {{.*}} into tensor<2x2x256xf16>
+// CHECK: %[[RESULT:.+]] = tensor.collapse_shape %[[EXP]] {{.*}} into tensor<4x256xf16>
 // CHECK-NOT: flow.dispatch.region
-// CHECK: util.return
+// CHECK: util.return %[[RESULT]]
 // OFF-LABEL: util.func public @matmul_split_epilogue
 // OFF: flow.dispatch.region -> (tensor<2x512xf32>)
 // OFF: flow.dispatch.region -> (tensor<4x256xf16>)
@@ -76,7 +95,7 @@ util.func public @matmul_split_epilogue(
 // CHECK: flow.dispatch.region -> (tensor<2x16xf32>)
 // CHECK: linalg.matmul
 // CHECK: flow.return
-// CHECK: flow.dispatch.region
+// CHECK: flow.dispatch.region -> (tensor<2x16xf32>)
 // CHECK: arith.addf
 // CHECK-NOT: flow.return
 // CHECK: arith.addf
@@ -111,9 +130,11 @@ util.func public @multi_use_matmul(%lhs: tensor<2x32xf32>, %rhs: tensor<32x16xf3
 
 // 2x3 and 3x2 have crossing boundaries. Keep the two existing dispatches.
 // CHECK-LABEL: util.func public @crossing
-// CHECK: flow.dispatch.region -> (tensor<2x3xf32>)
+// CHECK: %[[PRODUCER:.+]] = flow.dispatch.region -> (tensor<2x3xf32>)
 // CHECK: linalg.matmul
 // CHECK: flow.return
+// CHECK: %[[FLAT:.+]] = tensor.collapse_shape %[[PRODUCER]] {{.*}} into tensor<6xf32>
+// CHECK: tensor.expand_shape %[[FLAT]] {{.*}} into tensor<3x2xf32>
 // CHECK: flow.dispatch.region -> (tensor<3x2xf16>)
 // CHECK: arith.truncf
 // CHECK: flow.return
@@ -153,10 +174,10 @@ util.func public @refine_groups(%arg0: tensor<2x6x5x1xf32>) -> tensor<4x3x1x5xf3
 
 // If the reshapes already separate the two adds, recover the same grouping.
 // CHECK-LABEL: @multi_use_matmul_adjacent_reshapes
-// CHECK: flow.dispatch.region
+// CHECK: flow.dispatch.region -> (tensor<2x16xf32>)
 // CHECK: linalg.matmul
 // CHECK: flow.return
-// CHECK: flow.dispatch.region
+// CHECK: flow.dispatch.region -> (tensor<2x16xf32>)
 // CHECK: arith.addf
 // CHECK-NOT: flow.return
 // CHECK: arith.addf

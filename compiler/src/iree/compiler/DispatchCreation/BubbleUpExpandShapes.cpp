@@ -34,9 +34,8 @@
 
 static llvm::cl::opt<bool> clPropagateCollapseAcrossExpands(
     "iree-dispatch-creation-propagate-collapse-across-expands",
-    llvm::cl::desc(
-        "Propagate expand shapes through preceding collapse shapes "
-        "with disjoint reassociations or a common static refinement"),
+    llvm::cl::desc("Move an expand_shape before a preceding collapse_shape "
+                   "when their dimensions can be regrouped to expose fusion"),
     llvm::cl::init(true));
 
 namespace mlir::iree_compiler::DispatchCreation {
@@ -611,10 +610,25 @@ static bool isReshapeBlockingFusion(Operation *producer, Operation *consumer) {
   return isFusableOp(producer) && isFusableOp(consumer);
 }
 
-// Split both shapes at the same boundaries, preserving dimension order. For
-// example, 2x512 and 4x256 have the refinement 2x2x256. A boundary that cuts
-// through the other dimension without dividing it (2x3 vs 3x2) cannot be
-// represented by reassociating whole dimensions.
+// Find a common, order-preserving split of two dimension groups that map to
+// the same collapsed dimension. For example, 2x512 and 4x256 both split into
+// 2x2x256. For 2x3 and 3x2, neither leading extent divides the other exactly.
+//
+// Inputs
+//   srcShape   Shape before the original collapse.
+//   dstShape   Shape after the original expand.
+//   srcGroup   Indices in srcShape that the collapse merges into one dimension.
+//   dstGroup   Indices in dstShape that the expand creates from that dimension.
+//
+// Outputs (appended to)
+//   shape           Extents of the common split, in dimension order.
+//   expandGroups    For each source dimension, the indices it expands into
+//                   in shape.
+//   collapseGroups  For each destination dimension, the indices in shape
+//                   that collapse into it.
+//
+// Returns failure if no common split exists. The caller discards any
+// partial outputs on failure.
 static LogicalResult refineReassociationGroup(
     ArrayRef<int64_t> srcShape, ArrayRef<int64_t> dstShape,
     ArrayRef<int64_t> srcGroup, ArrayRef<int64_t> dstGroup,
@@ -686,10 +700,12 @@ struct RefineReshapesForFusion : OpRewritePattern<tensor::ExpandShapeOp> {
     SmallVector<ReassociationIndices> collapseGroups(dstType.getRank());
     bool hasOverlappingChange = false;
     for (auto [src, dst] : llvm::zip_equal(srcGroups, dstGroups)) {
-      if (src.size() > 1 && dst.size() > 1 &&
-          srcType.getShape().slice(src.front(), src.size()) !=
-              dstType.getShape().slice(dst.front(), dst.size())) {
-        hasOverlappingChange = true;
+      // A group needs refinement when the collapse merges multiple dimensions
+      // and the expand splits them back into different extents.
+      if (src.size() > 1 && dst.size() > 1) {
+        auto srcExtents = srcType.getShape().slice(src.front(), src.size());
+        auto dstExtents = dstType.getShape().slice(dst.front(), dst.size());
+        hasOverlappingChange |= srcExtents != dstExtents;
       }
       if (failed(refineReassociationGroup(srcType.getShape(),
                                           dstType.getShape(), src, dst, shape,

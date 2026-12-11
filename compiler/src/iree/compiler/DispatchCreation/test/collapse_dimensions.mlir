@@ -1368,8 +1368,8 @@ util.func public @do_not_collapse_unknown_encoding(%arg0: tensor<2x4xi1, #iree_e
 
 // -----
 
-// Collapsing the leading unit dimension does not change the column index.
-// A smaller divisor still wraps within that column range.
+// Collapsing 1x256 reconstructs the column as i % 256. Since i is in
+// [0, 256), (i % 256) % 7 should simplify to i % 7.
 // CHECK-LABEL: @collapse_unit_index
 // CHECK:         flow.dispatch.region -> (tensor<256xindex>)
 // CHECK:           %[[COL:.+]] = linalg.index 0
