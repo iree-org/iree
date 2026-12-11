@@ -37,3 +37,27 @@ func.func @mmt4d_i8() attributes {hal.executable.target = #executable_target_vmv
   iree_tensor_ext.dispatch.tensor.store %15, %11, offsets = [0, 0, 0, 0], sizes = [%9, %10, %8#0, %8#1], strides = [1, 1, 1, 1] : tensor<?x?x?x?xi32> -> !iree_tensor_ext.dispatch.tensor<readwrite:tensor<?x?x?x?xi32>>{%9, %10, %8#0, %8#1}
   return
 }
+
+// -----
+
+#executable_target_vmvx_bytecode_fb = #hal.executable.target<"vmvx", "vmvx-bytecode-fb", {ukernels = "all"}>
+
+#pipeline_layout = #hal.pipeline.layout<bindings = [
+  #hal.pipeline.binding<storage_buffer>,
+  #hal.pipeline.binding<storage_buffer>
+]>
+
+// The pack is reduced to 2-D for the ukernel. Its lowering config has no
+// scalable flags.
+// CHECK-LABEL: func @pack_3d_with_unit_dim()
+func.func @pack_3d_with_unit_dim() attributes {hal.executable.target = #executable_target_vmvx_bytecode_fb} {
+  %c0 = arith.constant 0 : index
+  %0 = hal.interface.binding.subspan layout(#pipeline_layout) binding(0) alignment(64) offset(%c0) flags(ReadOnly) : !iree_tensor_ext.dispatch.tensor<readonly:tensor<512x1x32xf32>>
+  %1 = hal.interface.binding.subspan layout(#pipeline_layout) binding(1) alignment(64) offset(%c0) : !iree_tensor_ext.dispatch.tensor<writeonly:tensor<1x64x4x8x8xf32>>
+  %2 = iree_tensor_ext.dispatch.tensor.load %0, offsets = [0, 0, 0], sizes = [512, 1, 32], strides = [1, 1, 1] : !iree_tensor_ext.dispatch.tensor<readonly:tensor<512x1x32xf32>> -> tensor<512x1x32xf32>
+  %3 = tensor.empty() : tensor<1x64x4x8x8xf32>
+  // CHECK: iree_codegen.ukernel.generic "vmvx.pack"
+  %4 = linalg.pack %2 outer_dims_perm = [1, 0, 2] inner_dims_pos = [0, 2] inner_tiles = [8, 8] into %3 : tensor<512x1x32xf32> -> tensor<1x64x4x8x8xf32>
+  iree_tensor_ext.dispatch.tensor.store %4, %1, offsets = [0, 0, 0, 0, 0], sizes = [1, 64, 4, 8, 8], strides = [1, 1, 1, 1, 1] : tensor<1x64x4x8x8xf32> -> !iree_tensor_ext.dispatch.tensor<writeonly:tensor<1x64x4x8x8xf32>>
+  return
+}

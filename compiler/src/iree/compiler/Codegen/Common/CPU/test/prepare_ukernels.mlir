@@ -177,9 +177,10 @@ func.func @pack_with_outer_dims_perm(%arg0: tensor<484x16x64xbf16>, %arg1: tenso
   hal.executable.target = #hal.executable.target<"llvm-cpu", "xyz", {ukernels = "pack", target_triple="x86_64-xyz-xyz", cpu_features=""}>
 } {
   %cst = arith.constant 0.000000e+00 : bf16
-  %pack = linalg.pack %arg0 padding_value(%cst : bf16) outer_dims_perm = [2, 0, 1] inner_dims_pos = [0, 1] inner_tiles = [16, 2] into %arg1 : tensor<484x16x64xbf16> -> tensor<64x31x8x16x2xbf16>
+  %pack = linalg.pack %arg0 padding_value(%cst : bf16) outer_dims_perm = [2, 0, 1] inner_dims_pos = [0, 1] inner_tiles = [16, 2] into %arg1 {lowering_config = #iree_cpu.lowering_config<distribution = [16, 31, 8], vector_common_parallel = [1, 2, 4]>} : tensor<484x16x64xbf16> -> tensor<64x31x8x16x2xbf16>
   return %pack : tensor<64x31x8x16x2xbf16>
 }
+// CHECK:      #[[CONFIG:.+]] = #iree_cpu.lowering_config<distribution = [31, 8], vector_common_parallel = [2, 4]>
 // CHECK:      func.func @pack_with_outer_dims_perm
 // CHECK-SAME:   %[[SRC:[0-9a-zA-Z]+]]
 // CHECK-SAME:   %[[DEST:[0-9a-zA-Z]+]]
@@ -192,7 +193,7 @@ func.func @pack_with_outer_dims_perm(%arg0: tensor<484x16x64xbf16>, %arg1: tenso
 // CHECK:          %[[PACK:.+]] = linalg.pack %[[SRC_SLICE]]
 // CHECK-SAME:       padding_value(%[[PAD_VAL]] : bf16)
 // CHECK-SAME:       outer_dims_perm = [0, 1] inner_dims_pos = [0, 1] inner_tiles = [16, 2]
-// CHECK-SAME:       into %[[DEST_SLICE]]
+// CHECK-SAME:       into %[[DEST_SLICE]] {lowering_config = #[[CONFIG]]}
 // CHECK:        return %[[RES]]
 
 // -----
@@ -218,6 +219,21 @@ func.func @pack_3d_to_2d_regression(%arg0: tensor<32x1x31xf32>, %arg1: tensor<32
 // CHECK-SAME:       outer_dims_perm = [1, 0] inner_dims_pos = [0, 1] inner_tiles = [1, 16]
 // CHECK-SAME:       into %[[DEST_SLICE]]
 // CHECK:        return %[[RES]]
+
+// -----
+
+// A tiling level that lists no size for the dropped loop is left as it is.
+func.func @pack_3d_to_2d_with_short_cpu_lowering_config(%arg0: tensor<512x32x1xi8>, %arg1: tensor<64x1x4x8x8xi8>) -> tensor<64x1x4x8x8xi8> attributes {
+  hal.executable.target = #hal.executable.target<"llvm-cpu", "xyz", {ukernels = "pack", target_triple="x86_64-xyz-xyz", cpu_features=""}>
+} {
+  %pack = linalg.pack %arg0 outer_dims_perm = [0, 2, 1] inner_dims_pos = [0, 1] inner_tiles = [8, 8] into %arg1 {lowering_config = #iree_cpu.lowering_config<distribution = [16, 1, 4], vector_common_parallel = [2]>} : tensor<512x32x1xi8> -> tensor<64x1x4x8x8xi8>
+  return %pack : tensor<64x1x4x8x8xi8>
+}
+// CHECK:      #[[CONFIG:.+]] = #iree_cpu.lowering_config<distribution = [16, 4], vector_common_parallel = [2]>
+// CHECK:      func.func @pack_3d_to_2d_with_short_cpu_lowering_config
+// CHECK:        linalg.pack
+// CHECK-SAME:     {lowering_config = #[[CONFIG]]}
+// CHECK-SAME:     tensor<512x32xi8> -> tensor<64x4x8x8xi8>
 
 // -----
 
@@ -344,3 +360,20 @@ func.func @unpack_5d_to_4d_in_forall(%arg0: tensor<32x8x16x16x16xi32>, %arg1: te
 // CHECK-SAME:        tensor<1x1x16x16xi32> -> tensor<16x16xi32>
 // CHECK:           tensor.parallel_insert_slice %[[UNPACK]] into %[[OUT]]
 // CHECK-SAME:        [16, 16, 1] [1, 1, 1] : tensor<16x16xi32> into tensor<128x256x32xi32>
+
+// -----
+
+// The 4-D unpack keeps the lowering config without the dropped loop. The unit
+// dim is source dim 0 and destination dim 1, and the loops are the destination
+// dims, so loop 1 is dropped.
+func.func @unpack_5d_to_4d_with_cpu_lowering_config(%arg0: tensor<1x125x88x8x8xi8>, %arg1: tensor<1000x1x700xi8>) -> tensor<1000x1x700xi8> attributes {
+  hal.executable.target = #hal.executable.target<"llvm-cpu", "xyz", {ukernels = "unpack", target_triple="x86_64-xyz-xyz", cpu_features=""}>
+} {
+  %unpack = linalg.unpack %arg0 outer_dims_perm = [1, 0, 2] inner_dims_pos = [0, 2] inner_tiles = [8, 8] into %arg1 {lowering_config = #iree_cpu.lowering_config<distribution = [8, 1, 4], vector_common_parallel = [[2], 1, 1]>} : tensor<1x125x88x8x8xi8> -> tensor<1000x1x700xi8>
+  return %unpack : tensor<1000x1x700xi8>
+}
+// CHECK:      #[[CONFIG:.+]] = #iree_cpu.lowering_config<distribution = [8, 4], vector_common_parallel = {{\[}}[2], 1]>
+// CHECK:      func.func @unpack_5d_to_4d_with_cpu_lowering_config
+// CHECK:        linalg.unpack
+// CHECK-SAME:     {lowering_config = #[[CONFIG]]}
+// CHECK-SAME:     tensor<125x88x8x8xi8> -> tensor<1000x700xi8>
