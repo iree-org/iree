@@ -1135,3 +1135,226 @@ module attributes { transform.with_named_sequence } {
 //  CHECK-SAME:     (%{{.*}} = %[[RES]])
 //       CHECK:     vector.scalable.extract {{.*}} : vector<32xf32> from vector<[8]xf32>
 //       CHECK:   return %[[OUT]]
+
+// -----
+
+// Signed i8 operands widen to i16 for vwmacc.vx; ACC stays scalable i32.
+#accesses = [affine_map<() -> ()>, affine_map<() -> ()>, affine_map<() -> ()>]
+func.func @lower_riscv_v_i8_casti16_vlen128(
+    %lhs: vector<1x1xi8>, %rhs: vector<16x1xi8>, %acc: vector<1x16xi32>)
+    -> vector<1x16xi32> {
+  %0 = iree_codegen.inner_tiled ins(%lhs, %rhs) outs(%acc) <
+    indexing_maps = #accesses,
+    iterator_types = [],
+    kind = #iree_cpu.data_tiled_mma_layout<intrinsic = MMA_RISCV_V_VWMACC_1x8VLsx1_I32_I8_CASTI16, vlen = 128>,
+    semantics = #iree_cpu.mma_semantics<>
+  > : vector<1x1xi8>, vector<16x1xi8> into vector<1x16xi32>
+  return %0 : vector<1x16xi32>
+}
+
+module attributes { transform.with_named_sequence } {
+  transform.named_sequence @__transform_main(%root: !transform.any_op {transform.readonly}) {
+    %func = transform.structured.match ops{["func.func"]} in %root
+        : (!transform.any_op) -> !transform.any_op
+    transform.apply_patterns to %func {
+      transform.apply_patterns.iree.lower_inner_tiled
+    } : !transform.any_op
+    transform.yield
+  }
+}
+
+// CHECK-LABEL: func @lower_riscv_v_i8_casti16_vlen128
+//       CHECK:   %[[POL:.+]] = arith.constant 1 : i64
+//       CHECK:   %[[VL:.+]] = arith.constant 16 : i64
+//       CHECK:   %[[ACC:.+]] = util.hoistable_conversion "data_tiled_acc_distribute"
+//       CHECK:     vector.scalable.insert {{.*}} : vector<16xi32> into vector<[8]xi32>
+//       CHECK:   %[[SCALAR:.+]] = vector.extract {{.*}} : i8 from vector<{{1x1|1}}xi8>
+//       CHECK:   %[[VEC:.+]] = vector.scalable.insert {{.*}} : vector<16xi8> into vector<[8]xi8>
+//       CHECK:   %[[WIDE_SCALAR:.+]] = arith.extsi %[[SCALAR]] : i8 to i16
+//       CHECK:   %[[WIDE_VEC:.+]] = llvm.call_intrinsic "llvm.riscv.vsext"({{.*}}, %[[VEC]], %[[VL]]) : (vector<[8]xi16>, vector<[8]xi8>, i64) -> vector<[8]xi16>
+//   CHECK-NOT:   vector.scalable.insert
+//   CHECK-NOT:   vector.scalable.extract
+//       CHECK:   %[[RES:.+]] = llvm.call_intrinsic "llvm.riscv.vwmacc"(%[[ACC]], %[[WIDE_SCALAR]], %[[WIDE_VEC]], %[[VL]], %[[POL]]) : (vector<[8]xi32>, i16, vector<[8]xi16>, i64, i64) -> vector<[8]xi32>
+//   CHECK-NOT:   vector.scalable.insert
+//   CHECK-NOT:   vector.scalable.extract
+//       CHECK:   %[[OUT:.+]] = util.hoistable_conversion "data_tiled_acc_reassemble"
+//  CHECK-SAME:     (%{{.*}} = %[[RES]])
+//       CHECK:     vector.scalable.extract {{.*}} : vector<16xi32> from vector<[8]xi32>
+//       CHECK:   return %[[OUT]]
+
+// -----
+
+// Signed i8 operands widen to i16 for vwmacc.vx; ACC stays scalable i32.
+#accesses = [affine_map<() -> ()>, affine_map<() -> ()>, affine_map<() -> ()>]
+func.func @lower_riscv_v_i8_casti16_vlen256(
+    %lhs: vector<1x1xi8>, %rhs: vector<32x1xi8>, %acc: vector<1x32xi32>)
+    -> vector<1x32xi32> {
+  %0 = iree_codegen.inner_tiled ins(%lhs, %rhs) outs(%acc) <
+    indexing_maps = #accesses,
+    iterator_types = [],
+    kind = #iree_cpu.data_tiled_mma_layout<intrinsic = MMA_RISCV_V_VWMACC_1x8VLsx1_I32_I8_CASTI16, vlen = 256>,
+    semantics = #iree_cpu.mma_semantics<>
+  > : vector<1x1xi8>, vector<32x1xi8> into vector<1x32xi32>
+  return %0 : vector<1x32xi32>
+}
+
+module attributes { transform.with_named_sequence } {
+  transform.named_sequence @__transform_main(%root: !transform.any_op {transform.readonly}) {
+    %func = transform.structured.match ops{["func.func"]} in %root
+        : (!transform.any_op) -> !transform.any_op
+    transform.apply_patterns to %func {
+      transform.apply_patterns.iree.lower_inner_tiled
+    } : !transform.any_op
+    transform.yield
+  }
+}
+
+// CHECK-LABEL: func @lower_riscv_v_i8_casti16_vlen256
+//       CHECK:   %[[POL:.+]] = arith.constant 1 : i64
+//       CHECK:   %[[VL:.+]] = arith.constant 32 : i64
+//       CHECK:   %[[ACC:.+]] = util.hoistable_conversion "data_tiled_acc_distribute"
+//       CHECK:     vector.scalable.insert {{.*}} : vector<32xi32> into vector<[8]xi32>
+//       CHECK:   %[[SCALAR:.+]] = vector.extract {{.*}} : i8 from vector<{{1x1|1}}xi8>
+//       CHECK:   %[[VEC:.+]] = vector.scalable.insert {{.*}} : vector<32xi8> into vector<[8]xi8>
+//       CHECK:   %[[WIDE_SCALAR:.+]] = arith.extsi %[[SCALAR]] : i8 to i16
+//       CHECK:   %[[WIDE_VEC:.+]] = llvm.call_intrinsic "llvm.riscv.vsext"({{.*}}, %[[VEC]], %[[VL]]) : (vector<[8]xi16>, vector<[8]xi8>, i64) -> vector<[8]xi16>
+//   CHECK-NOT:   vector.scalable.insert
+//   CHECK-NOT:   vector.scalable.extract
+//       CHECK:   %[[RES:.+]] = llvm.call_intrinsic "llvm.riscv.vwmacc"(%[[ACC]], %[[WIDE_SCALAR]], %[[WIDE_VEC]], %[[VL]], %[[POL]]) : (vector<[8]xi32>, i16, vector<[8]xi16>, i64, i64) -> vector<[8]xi32>
+//   CHECK-NOT:   vector.scalable.insert
+//   CHECK-NOT:   vector.scalable.extract
+//       CHECK:   %[[OUT:.+]] = util.hoistable_conversion "data_tiled_acc_reassemble"
+//  CHECK-SAME:     (%{{.*}} = %[[RES]])
+//       CHECK:     vector.scalable.extract {{.*}} : vector<32xi32> from vector<[8]xi32>
+//       CHECK:   return %[[OUT]]
+
+// -----
+
+// Signed i8 operands widen to i16 for vwmacc.vx; ACC stays scalable i32.
+#accesses = [affine_map<() -> ()>, affine_map<() -> ()>, affine_map<() -> ()>]
+func.func @lower_riscv_v_i8_casti16_vlen512(
+    %lhs: vector<1x1xi8>, %rhs: vector<64x1xi8>, %acc: vector<1x64xi32>)
+    -> vector<1x64xi32> {
+  %0 = iree_codegen.inner_tiled ins(%lhs, %rhs) outs(%acc) <
+    indexing_maps = #accesses,
+    iterator_types = [],
+    kind = #iree_cpu.data_tiled_mma_layout<intrinsic = MMA_RISCV_V_VWMACC_1x8VLsx1_I32_I8_CASTI16, vlen = 512>,
+    semantics = #iree_cpu.mma_semantics<>
+  > : vector<1x1xi8>, vector<64x1xi8> into vector<1x64xi32>
+  return %0 : vector<1x64xi32>
+}
+
+module attributes { transform.with_named_sequence } {
+  transform.named_sequence @__transform_main(%root: !transform.any_op {transform.readonly}) {
+    %func = transform.structured.match ops{["func.func"]} in %root
+        : (!transform.any_op) -> !transform.any_op
+    transform.apply_patterns to %func {
+      transform.apply_patterns.iree.lower_inner_tiled
+    } : !transform.any_op
+    transform.yield
+  }
+}
+
+// CHECK-LABEL: func @lower_riscv_v_i8_casti16_vlen512
+//       CHECK:   %[[POL:.+]] = arith.constant 1 : i64
+//       CHECK:   %[[VL:.+]] = arith.constant 64 : i64
+//       CHECK:   %[[ACC:.+]] = util.hoistable_conversion "data_tiled_acc_distribute"
+//       CHECK:     vector.scalable.insert {{.*}} : vector<64xi32> into vector<[8]xi32>
+//       CHECK:   %[[SCALAR:.+]] = vector.extract {{.*}} : i8 from vector<{{1x1|1}}xi8>
+//       CHECK:   %[[VEC:.+]] = vector.scalable.insert {{.*}} : vector<64xi8> into vector<[8]xi8>
+//       CHECK:   %[[WIDE_SCALAR:.+]] = arith.extsi %[[SCALAR]] : i8 to i16
+//       CHECK:   %[[WIDE_VEC:.+]] = llvm.call_intrinsic "llvm.riscv.vsext"({{.*}}, %[[VEC]], %[[VL]]) : (vector<[8]xi16>, vector<[8]xi8>, i64) -> vector<[8]xi16>
+//   CHECK-NOT:   vector.scalable.insert
+//   CHECK-NOT:   vector.scalable.extract
+//       CHECK:   %[[RES:.+]] = llvm.call_intrinsic "llvm.riscv.vwmacc"(%[[ACC]], %[[WIDE_SCALAR]], %[[WIDE_VEC]], %[[VL]], %[[POL]]) : (vector<[8]xi32>, i16, vector<[8]xi16>, i64, i64) -> vector<[8]xi32>
+//   CHECK-NOT:   vector.scalable.insert
+//   CHECK-NOT:   vector.scalable.extract
+//       CHECK:   %[[OUT:.+]] = util.hoistable_conversion "data_tiled_acc_reassemble"
+//  CHECK-SAME:     (%{{.*}} = %[[RES]])
+//       CHECK:     vector.scalable.extract {{.*}} : vector<64xi32> from vector<[8]xi32>
+//       CHECK:   return %[[OUT]]
+
+// -----
+
+// Signed i8 operands widen to i16 for vwmacc.vx; ACC stays scalable i32.
+#accesses = [affine_map<() -> ()>, affine_map<() -> ()>, affine_map<() -> ()>]
+func.func @lower_riscv_v_i8_casti16_swapped_vlen256(
+    %lhs: vector<32x1xi8>, %rhs: vector<1x1xi8>, %acc: vector<32x1xi32>)
+    -> vector<32x1xi32> {
+  %0 = iree_codegen.inner_tiled ins(%lhs, %rhs) outs(%acc) <
+    indexing_maps = #accesses,
+    iterator_types = [],
+    kind = #iree_cpu.data_tiled_mma_layout<intrinsic = MMA_RISCV_V_VWMACC_8VLsx1x1_I32_I8_CASTI16, vlen = 256>,
+    semantics = #iree_cpu.mma_semantics<>
+  > : vector<32x1xi8>, vector<1x1xi8> into vector<32x1xi32>
+  return %0 : vector<32x1xi32>
+}
+
+module attributes { transform.with_named_sequence } {
+  transform.named_sequence @__transform_main(%root: !transform.any_op {transform.readonly}) {
+    %func = transform.structured.match ops{["func.func"]} in %root
+        : (!transform.any_op) -> !transform.any_op
+    transform.apply_patterns to %func {
+      transform.apply_patterns.iree.lower_inner_tiled
+    } : !transform.any_op
+    transform.yield
+  }
+}
+
+// CHECK-LABEL: func @lower_riscv_v_i8_casti16_swapped_vlen256
+//       CHECK:   %[[POL:.+]] = arith.constant 1 : i64
+//       CHECK:   %[[VL:.+]] = arith.constant 32 : i64
+//       CHECK:   %[[ACC:.+]] = util.hoistable_conversion "data_tiled_acc_distribute"
+//       CHECK:     vector.scalable.insert {{.*}} : vector<32xi32> into vector<[8]xi32>
+//       CHECK:   %[[SCALAR:.+]] = vector.extract {{.*}} : i8 from vector<{{1x1|1}}xi8>
+//       CHECK:   %[[VEC:.+]] = vector.scalable.insert {{.*}} : vector<32xi8> into vector<[8]xi8>
+//       CHECK:   %[[WIDE_SCALAR:.+]] = arith.extsi %[[SCALAR]] : i8 to i16
+//       CHECK:   %[[WIDE_VEC:.+]] = llvm.call_intrinsic "llvm.riscv.vsext"({{.*}}, %[[VEC]], %[[VL]]) : (vector<[8]xi16>, vector<[8]xi8>, i64) -> vector<[8]xi16>
+//   CHECK-NOT:   vector.scalable.insert
+//   CHECK-NOT:   vector.scalable.extract
+//       CHECK:   %[[RES:.+]] = llvm.call_intrinsic "llvm.riscv.vwmacc"(%[[ACC]], %[[WIDE_SCALAR]], %[[WIDE_VEC]], %[[VL]], %[[POL]]) : (vector<[8]xi32>, i16, vector<[8]xi16>, i64, i64) -> vector<[8]xi32>
+//   CHECK-NOT:   vector.scalable.insert
+//   CHECK-NOT:   vector.scalable.extract
+//       CHECK:   %[[OUT:.+]] = util.hoistable_conversion "data_tiled_acc_reassemble"
+//  CHECK-SAME:     (%{{.*}} = %[[RES]])
+//       CHECK:     vector.scalable.extract {{.*}} : vector<32xi32> from vector<[8]xi32>
+//       CHECK:   return %[[OUT]]
+
+// -----
+
+// Two K steps share the scalable accumulator without round-tripping to fixed.
+#accesses = [affine_map<() -> ()>, affine_map<() -> ()>, affine_map<() -> ()>]
+func.func @lower_riscv_v_i8_casti16_unroll_k(
+    %lhs: vector<2x1x1xi8>, %rhs: vector<2x32x1xi8>, %acc: vector<1x32xi32>)
+    -> vector<1x32xi32> {
+  %0 = iree_codegen.inner_tiled ins(%lhs, %rhs) outs(%acc) <
+    indexing_maps = #accesses,
+    iterator_types = [],
+    kind = #iree_cpu.data_tiled_mma_layout<intrinsic = MMA_RISCV_V_VWMACC_1x8VLsx1_I32_I8_CASTI16, intrinsics_k = 2, vlen = 256>,
+    semantics = #iree_cpu.mma_semantics<>
+  > : vector<2x1x1xi8>, vector<2x32x1xi8> into vector<1x32xi32>
+  return %0 : vector<1x32xi32>
+}
+
+module attributes { transform.with_named_sequence } {
+  transform.named_sequence @__transform_main(%root: !transform.any_op {transform.readonly}) {
+    %func = transform.structured.match ops{["func.func"]} in %root
+        : (!transform.any_op) -> !transform.any_op
+    transform.apply_patterns to %func {
+      transform.apply_patterns.iree.lower_inner_tiled
+    } : !transform.any_op
+    transform.yield
+  }
+}
+
+// CHECK-LABEL: func @lower_riscv_v_i8_casti16_unroll_k
+//       CHECK:   %[[ACC:.+]] = util.hoistable_conversion "data_tiled_acc_distribute"
+//       CHECK:     vector.scalable.insert {{.*}} : vector<32xi32> into vector<[8]xi32>
+//       CHECK:   %[[FIRST:.+]] = llvm.call_intrinsic "llvm.riscv.vwmacc"(%[[ACC]],
+//   CHECK-NOT:   vector.scalable.extract
+//   CHECK-NOT:   vector.scalable.insert {{.*}} : vector<32xi32>
+//       CHECK:   %[[SECOND:.+]] = llvm.call_intrinsic "llvm.riscv.vwmacc"(%[[FIRST]],
+//       CHECK:   %[[OUT:.+]] = util.hoistable_conversion "data_tiled_acc_reassemble"
+//  CHECK-SAME:     (%{{.*}} = %[[SECOND]])
+//       CHECK:     vector.scalable.extract {{.*}} : vector<32xi32> from vector<[8]xi32>
+//       CHECK:   return %[[OUT]]
