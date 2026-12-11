@@ -152,6 +152,10 @@ declare_mlir_python_sources(IREECompilerAPIPythonCore
   ROOT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/iree/compiler"
   SOURCES
     _package_test.py
+    _env.py
+    driver.py
+    exceptions.py
+    profiling/__init__.py
     api/__init__.py
     api/ctypes_dl.py
 )
@@ -186,6 +190,12 @@ declare_mlir_python_sources(IREECompilerAPIPythonTools
     tools/binaries.py
     tools/core.py
     tools/debugging.py
+    tools/encode_parameters.py
+    tools/run_iree_opt.py
+    tools/run_pass_pipeline.py
+    importer/__init__.py
+    importer/importer.py
+    importer/registry.py
     tools/tf.py
     tools/tflite.py
     tools/import_onnx/__main__.py
