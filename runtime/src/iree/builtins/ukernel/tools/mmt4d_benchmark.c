@@ -111,8 +111,9 @@ static void iree_uk_benchmark_register_mmt4d(iree_uk_uint32_t flags, int M0,
                                              int N0, int K0,
                                              const char* cpu_features) {
   if (strstr(cpu_features, "xsmtvdot")) {
-    // IME narrow tiles: 2x4 and 1x4 atom grids, same N0/K0 as the 3x4
-    // primary grid.
+    // IME narrow tiles: single row, 1x4 and 2x4 atom grids, same N0/K0 as
+    // the 3x4 primary grid.
+    iree_uk_benchmark_register_mmt4d_impl(flags, 1, N0, K0, cpu_features, "");
     iree_uk_benchmark_register_mmt4d_impl(flags, M0 / 3, N0, K0, cpu_features,
                                           "");
     iree_uk_benchmark_register_mmt4d_impl(flags, 2 * M0 / 3, N0, K0,

@@ -14,6 +14,7 @@
 // Narrow truncations of the same grid (2x4 and 1x4 atom rows) are also
 // implemented below, sharing the same N0 = 4*atom and K0 = 2*atom as their
 // bucket's primary tile and only shrinking the number of atom-rows (MT).
+// Single-row tiles (M0 = 1, same N0/K0) serve matmuls without an M dimension.
 // Each {vd,vd+1} int32 accumulator group holds one atom x atom output block,
 // row-major and contiguous within the group, and stays resident across K.
 //
@@ -304,6 +305,79 @@ iree_uk_mmt4d_tile_s8s8s32_4xXXx8_to_16xXXx32_riscv_64_xsmtvdot(
 #undef IME_OUT
 }
 
+// Shared single-row xsmtvdot body (M0 = 1), for matmuls without an M dimension
+// (vecmat, and matvec after the narrow-N transpose). vmadot always consumes a
+// full atom x K0 A panel, so the one LHS row is loaded into row 0 of the A
+// register and only row 0 of each accumulator group is used. Rows 1..atom-1 of
+// A only feed rows 1..atom-1 of the accumulators, which are never loaded or
+// stored, so they are left as they are rather than zeroed or filled with a
+// broadcast of the row (a vrgather broadcast measured about 2x slower at
+// VLEN=1024). This issues the same 4 vmadot per K panel as the 1x4-atom tile,
+// without padding the LHS and the output to `atom` rows. M0 is fixed, so the
+// atom edge is passed in and N0 = 4*atom, K0 = 2*atom.
+IREE_UK_ATTRIBUTE_ALWAYS_INLINE static inline void
+iree_uk_mmt4d_tile_s8s8s32_1xXXx8_to_1xXXx32_riscv_64_xsmtvdot(
+    void* IREE_UK_RESTRICT out_tile, const void* IREE_UK_RESTRICT lhs_panel,
+    const void* IREE_UK_RESTRICT rhs_panel,
+    const iree_uk_mmt4d_params_t* params, int atom) {
+  const int K0 = 2 * atom;
+  IREE_UK_ASSERT(atom == 4 || atom == 8 || atom == 16);
+  IREE_UK_ASSERT(params->M0 == 1);
+  IREE_UK_ASSERT(params->N0 == IME_NT * atom);
+  IREE_UK_ASSERT(params->K0 == K0);
+
+  const iree_uk_int8_t* IREE_UK_RESTRICT lhs = lhs_panel;
+  const iree_uk_int8_t* IREE_UK_RESTRICT rhs = rhs_panel;
+  iree_uk_int32_t* IREE_UK_RESTRICT out = out_tile;
+
+  const int K1 = (int)(params->K);
+  const int accumulate = (params->flags & IREE_UK_FLAG_MMT4D_ACCUMULATE) != 0;
+  const int panel_stride = atom * K0;
+  const size_t vl8 = (size_t)panel_stride;
+
+  // Row 0 of accumulator group nt is out[nt*atom .. nt*atom + atom).
+  vint32m2_t acc0, acc1, acc2, acc3;
+  if (accumulate) {
+    acc0 = __riscv_vle32_v_i32m2(out + 0 * atom, atom);
+    acc1 = __riscv_vle32_v_i32m2(out + 1 * atom, atom);
+    acc2 = __riscv_vle32_v_i32m2(out + 2 * atom, atom);
+    acc3 = __riscv_vle32_v_i32m2(out + 3 * atom, atom);
+  } else {
+    acc0 = __riscv_vmv_v_x_i32m2(0, atom);
+    acc1 = acc0;
+    acc2 = acc0;
+    acc3 = acc0;
+  }
+
+  for (int k = 0; k < K1; ++k) {
+    vint8m1_t a0 = __riscv_vle8_v_i8m1(lhs, K0);
+    vint8m1_t b0 = __riscv_vle8_v_i8m1(rhs + 0 * panel_stride, vl8);
+    vint8m1_t b1 = __riscv_vle8_v_i8m1(rhs + 1 * panel_stride, vl8);
+    vint8m1_t b2 = __riscv_vle8_v_i8m1(rhs + 2 * panel_stride, vl8);
+    vint8m1_t b3 = __riscv_vle8_v_i8m1(rhs + 3 * panel_stride, vl8);
+    lhs += K0;
+    rhs += IME_NT * panel_stride;
+
+    // vmadot takes its atom from vl, and the row-0 load above leaves vl = K0,
+    // so set vl/vtype for the full panel inside the asm block itself.
+    __asm__ volatile(
+        "    vsetvli     zero, %[vl], e8, m1, ta, ma \n\t"
+        "    smt.vmadot  %[c0], %[a0], %[b0]        \n\t"
+        "    smt.vmadot  %[c1], %[a0], %[b1]        \n\t"
+        "    smt.vmadot  %[c2], %[a0], %[b2]        \n\t"
+        "    smt.vmadot  %[c3], %[a0], %[b3]        \n\t"
+        : [c0] "+vr"(acc0), [c1] "+vr"(acc1), [c2] "+vr"(acc2), [c3] "+vr"(acc3)
+        : [vl] "r"(vl8), [a0] "vr"(a0), [b0] "vr"(b0), [b1] "vr"(b1),
+          [b2] "vr"(b2), [b3] "vr"(b3)
+        : "vl", "vtype");
+  }
+
+  __riscv_vse32_v_i32m2(out + 0 * atom, acc0, atom);
+  __riscv_vse32_v_i32m2(out + 1 * atom, acc1, atom);
+  __riscv_vse32_v_i32m2(out + 2 * atom, acc2, atom);
+  __riscv_vse32_v_i32m2(out + 3 * atom, acc3, atom);
+}
+
 // Primary 3x4-atom tiles.
 IREE_UK_MMT4D_TILE_FUNC_IMPL_FOR_M0(
     iree_uk_mmt4d_tile_s8s8s32_12xXXx8_to_48xXXx32_riscv_64_xsmtvdot,
@@ -336,3 +410,15 @@ IREE_UK_MMT4D_TILE_FUNC_IMPL_FOR_M0(
 IREE_UK_MMT4D_TILE_FUNC_IMPL_FOR_M0(
     iree_uk_mmt4d_tile_s8s8s32_4xXXx8_to_16xXXx32_riscv_64_xsmtvdot,
     iree_uk_mmt4d_tile_s8s8s32_16xXXx32_riscv_64_xsmtvdot_zvl4096b, 16)
+
+// Single-row tiles (M0 = 1). The last argument of the shared body is the atom
+// edge, not M0.
+IREE_UK_MMT4D_TILE_FUNC_IMPL_FOR_M0(
+    iree_uk_mmt4d_tile_s8s8s32_1xXXx8_to_1xXXx32_riscv_64_xsmtvdot,
+    iree_uk_mmt4d_tile_s8s8s32_1xXXx8_riscv_64_xsmtvdot_zvl256b, 4)
+IREE_UK_MMT4D_TILE_FUNC_IMPL_FOR_M0(
+    iree_uk_mmt4d_tile_s8s8s32_1xXXx8_to_1xXXx32_riscv_64_xsmtvdot,
+    iree_uk_mmt4d_tile_s8s8s32_1xXXx16_riscv_64_xsmtvdot_zvl1024b, 8)
+IREE_UK_MMT4D_TILE_FUNC_IMPL_FOR_M0(
+    iree_uk_mmt4d_tile_s8s8s32_1xXXx8_to_1xXXx32_riscv_64_xsmtvdot,
+    iree_uk_mmt4d_tile_s8s8s32_1xXXx32_riscv_64_xsmtvdot_zvl4096b, 16)
