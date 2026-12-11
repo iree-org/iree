@@ -6,6 +6,8 @@
 
 #include "iree/compiler/Codegen/Common/TileAndFuseUtils.h"
 #include "iree/compiler/Codegen/Common/Transforms.h"
+#include "iree/compiler/Codegen/Dialect/CPU/IR/IREECPUTypes.h"
+#include "iree/compiler/Codegen/Dialect/Codegen/IR/IREECodegenAttrs.h"
 #include "iree/compiler/Codegen/Dialect/Codegen/IR/IREECodegenDialect.h"
 #include "iree/compiler/Codegen/Interfaces/PartitionableLoopsInterface.h"
 #include "iree/compiler/Codegen/Utils/Utils.h"
@@ -57,6 +59,21 @@ struct TilingInfo {
   SmallVector<OpFoldResult> tileSizes;
   SmallVector<int64_t> interchange;
 };
+
+/// Returns true if `op` has a CPU lowering config whose workgroup tile sizes
+/// include a scalable size.
+static bool hasScalableWorkgroupTileSizes(Operation *op) {
+  auto config =
+      dyn_cast_if_present<IREE::CPU::LoweringConfigAttr>(getLoweringConfig(op));
+  if (!config) {
+    return false;
+  }
+  auto levelAttr =
+      dyn_cast_if_present<IREE::Codegen::LoweringConfigTilingLevelAttr>(
+          config.getTilingLevelAttr(
+              llvm::to_underlying(IREE::CPU::TilingLevel::DistributionTiles)));
+  return levelAttr && llvm::is_contained(levelAttr.getScalableFlags(), true);
+}
 
 static FailureOr<TilingInfo>
 getTiledAndDistributionInfo(RewriterBase &rewriter,
@@ -267,10 +284,24 @@ void TileAndDistributeToWorkgroupsUsingForallOpPass::runOnOperation() {
           context, funcOp.getLoc(), deviceMappingAttribute))) {
     return signalPassFailure();
   }
+  // Forward the distribution-level inner-tile alignment hints recorded, if any.
+  // The SCF tiling options carry the callback to root tiling and producer
+  // fusion, while consumer fusion (`fuseConsumersIntoForall` below) takes it
+  // separately and defaults to no callback, so both need it. The hints describe
+  // the workgroup tile including its scalable sizes, but the workgroup loop
+  // steps by the static sizes only, so they are withheld if any workgroup tile
+  // size is scalable.
+  scf::InnerTileAlignmentFnTy innerTileAlignmentFn;
+  if (!hasScalableWorkgroupTileSizes(tilingInfo->tilableOp)) {
+    innerTileAlignmentFn =
+        makeInnerTileAlignmentFn(IREE::CPU::TilingLevel::DistributionTiles);
+  }
+
   scf::SCFTilingOptions tilingOptions;
   tilingOptions.setTileSizes(tilingInfo->tileSizes);
   tilingOptions.setInterchange(tilingInfo->interchange);
   tilingOptions.setMapping(deviceMappingAttribute);
+  tilingOptions.setInnerTileAlignmentFn(innerTileAlignmentFn);
 
   IREE::Codegen::WorkgroupReorderingAttrInterface workgroupReorderingStrategy =
       getLoweringConfig(tilingInfo->tilableOp).getWorkgroupReorderingStrategy();
@@ -370,9 +401,11 @@ void TileAndDistributeToWorkgroupsUsingForallOpPass::runOnOperation() {
     FailureOr<std::queue<Operation *>> newFusionOpportunities =
         fuseConsumersIntoForall(
             rewriter, tileAndFuseResult->tiledAndFusedOps.getArrayRef(),
-            tilingLoops, [&tiledAndFusedOps](Operation *op) {
+            tilingLoops,
+            [&tiledAndFusedOps](Operation *op) {
               return tiledAndFusedOps.contains(op);
-            });
+            },
+            innerTileAlignmentFn);
     if (failed(newFusionOpportunities)) {
       // Continue the work if the failure is allowed.
       if (!verifyComputeOpsAfterDistribution(funcOp)) {
