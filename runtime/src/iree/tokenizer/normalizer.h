@@ -158,6 +158,8 @@ static inline void iree_tokenizer_normalizer_state_deinitialize(
 // Reads up to |input.size| bytes and writes up to |output.size| bytes.
 // |flags| communicates segment boundary information from the tokenizer.
 // Returns bytes consumed in |out_consumed| and bytes written in |out_written|.
+// Returns IREE_STATUS_INTERNAL if the normalizer reports consuming more than
+// |input.size| or writing more than |output.size| bytes.
 //
 // May consume less than the full input if the output buffer is full or if the
 // normalizer is waiting for more input to complete a normalization unit (e.g.,
@@ -174,8 +176,16 @@ static inline iree_status_t iree_tokenizer_normalizer_state_process(
     iree_mutable_string_view_t output, iree_tokenizer_normalizer_flags_t flags,
     iree_host_size_t* IREE_RESTRICT out_consumed,
     iree_host_size_t* IREE_RESTRICT out_written) {
-  return state->normalizer->vtable->state_process(state, input, output, flags,
-                                                  out_consumed, out_written);
+  IREE_RETURN_IF_ERROR(state->normalizer->vtable->state_process(
+      state, input, output, flags, out_consumed, out_written));
+  if (IREE_UNLIKELY(*out_consumed > input.size || *out_written > output.size)) {
+    return iree_make_status(
+        IREE_STATUS_INTERNAL,
+        "normalizer consumed %" PRIhsz " of %" PRIhsz
+        " input bytes and wrote %" PRIhsz " of %" PRIhsz " output bytes",
+        *out_consumed, input.size, *out_written, output.size);
+  }
+  return iree_ok_status();
 }
 
 // Finalizes the stream, flushing all buffered data.

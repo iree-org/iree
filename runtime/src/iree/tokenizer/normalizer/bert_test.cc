@@ -599,5 +599,27 @@ TEST(BertHFCompatTest, DefaultStripAccentsMatchesLowercase) {
   EXPECT_EQ(result, "e");  // É → NFD → E + mark → E → e
 }
 
+//===----------------------------------------------------------------------===//
+// Malformed UTF-8
+//===----------------------------------------------------------------------===//
+
+TEST_F(BertNormalizerTest, MalformedSequenceAtEndOfInput) {
+  // E2 starts a 3-byte sequence, but only "b" follows it. Text cleaning drops
+  // it; without flags it is kept.
+  TestWithAllChunkSizes(normalizer(),
+                        "a\xE2"
+                        "b",
+                        "ab",
+                        /*expect_pending_after_process=*/false);
+  ScopedNormalizer plain =
+      CreateBertNormalizer(IREE_TOKENIZER_BERT_NORMALIZER_FLAG_NONE);
+  TestWithAllChunkSizes(plain.get(),
+                        "a\xE2"
+                        "b",
+                        "a\xE2"
+                        "b",
+                        /*expect_pending_after_process=*/false);
+}
+
 }  // namespace
 }  // namespace iree::tokenizer

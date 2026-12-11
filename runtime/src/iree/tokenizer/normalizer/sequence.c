@@ -8,6 +8,8 @@
 
 #include <string.h>
 
+#include "iree/base/internal/unicode.h"
+
 //===----------------------------------------------------------------------===//
 // Sequence Normalizer Implementation
 //===----------------------------------------------------------------------===//
@@ -27,13 +29,14 @@
 
 // Spillover buffer size for when processing produces more output than the
 // caller can accept. During finalize_pipe, we may need to save both:
-//   - Unconsumed data from current scratch half (up to half-1 bytes)
-//   - Leftover input that didn't fit in scratch (up to half bytes)
-// Total worst case is ~2*half - 1, so we size spillover to match scratch_size.
-// With MIN_BATCH=64 and SCRATCH_MULTIPLIER=8, this is 512 bytes.
-#define IREE_TOKENIZER_NORMALIZER_SEQUENCE_SPILLOVER_SIZE \
-  (IREE_TOKENIZER_NORMALIZER_SEQUENCE_MIN_BATCH *         \
-   IREE_TOKENIZER_NORMALIZER_SEQUENCE_SCRATCH_MULTIPLIER)
+//   - Unconsumed data from current scratch half (up to half bytes)
+//   - Leftover input that didn't fit in scratch (up to half bytes, plus the
+//     start of a character cut off at the scratch boundary)
+// With MIN_BATCH=64 and SCRATCH_MULTIPLIER=8, this is 515 bytes.
+#define IREE_TOKENIZER_NORMALIZER_SEQUENCE_SPILLOVER_SIZE      \
+  (IREE_TOKENIZER_NORMALIZER_SEQUENCE_MIN_BATCH *              \
+       IREE_TOKENIZER_NORMALIZER_SEQUENCE_SCRATCH_MULTIPLIER + \
+   IREE_UNICODE_UTF8_MAX_BYTE_LENGTH - 1)
 
 typedef struct iree_tokenizer_normalizer_sequence_t {
   iree_tokenizer_normalizer_t base;
@@ -538,11 +541,19 @@ static iree_status_t iree_tokenizer_normalizer_sequence_state_process(
       return iree_ok_status();
     }
 
-    // Spillover fully drained. Commit the deferred input consumption.
-    *out_consumed = state->deferred_consumed;
-    state->deferred_consumed = 0;
     state->spillover_length = 0;
     state->spillover_offset = 0;
+  }
+
+  // Spillover fully drained. Commit the deferred input consumption, which the
+  // caller may pass again over several calls.
+  if (state->deferred_consumed > 0) {
+    *out_consumed = iree_min(state->deferred_consumed, input.size);
+    state->deferred_consumed -= *out_consumed;
+    if (state->deferred_consumed > 0) {
+      *out_written = total_written;
+      return iree_ok_status();
+    }
   }
 
   // Phase 2: Process new input through the child chain.
@@ -564,8 +575,11 @@ static iree_status_t iree_tokenizer_normalizer_sequence_state_process(
     // caller provides a tiny output buffer.
     iree_host_size_t tile_size = remaining_input.size;
     if (tile_size > IREE_TOKENIZER_NORMALIZER_SEQUENCE_MIN_BATCH) {
-      // Limit tile to what we can handle in scratch.
+      // Limit tile to what we can handle in scratch, ending on a codepoint
+      // boundary.
       tile_size = IREE_TOKENIZER_NORMALIZER_SEQUENCE_MIN_BATCH;
+      tile_size -= iree_unicode_utf8_incomplete_tail_length(
+          remaining_input.data, tile_size);
     }
 
     // Process one tile through all children.
@@ -627,7 +641,11 @@ static iree_status_t iree_tokenizer_normalizer_sequence_finalize_pipe(
   uint8_t* buffer_b = scratch + half;
 
   // Copy input to buffer_a to start ping-pong.
-  iree_host_size_t to_process = input_length < half ? input_length : half;
+  iree_host_size_t to_process = input_length;
+  if (to_process > half) {
+    to_process = half - iree_unicode_utf8_incomplete_tail_length(
+                            (const char*)input_data, half);
+  }
   memcpy(buffer_a, input_data, to_process);
   uint8_t* read_buf = buffer_a;
   iree_host_size_t read_count = to_process;

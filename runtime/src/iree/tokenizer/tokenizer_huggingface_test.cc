@@ -643,6 +643,128 @@ TEST_F(WhitespacePreTokenizerTest, WhitespaceSplitAlias) {
 }
 
 //===----------------------------------------------------------------------===//
+// Malformed UTF-8 With NFC and NFD Normalizers
+//===----------------------------------------------------------------------===//
+
+// ByteLevel BPE without merges, so each byte of the normalized text is one
+// token: "a" = 0, "A" = 1, and the bytes of U+FFFD (EF BF BD) = 2, 3, 4. The
+// special token is matched before normalization.
+class MalformedUtf8NormalizerTest
+    : public ::testing::TestWithParam<const char*> {
+ protected:
+  void SetUp() override {
+    std::string json =
+        std::string(R"({"normalizer": {"type": ")") + GetParam() + R"("},
+      "pre_tokenizer": {"type": "ByteLevel", "add_prefix_space": false,
+                        "trim_offsets": false, "use_regex": false},
+      "model": {
+        "type": "BPE",
+        "vocab": {"a": 0, "A": 1, "ï": 2, "¿": 3, "½": 4,
+                  "<|special|>": 5},
+        "merges": []
+      },
+      "added_tokens": [{
+        "id": 5,
+        "content": "<|special|>",
+        "single_word": false,
+        "lstrip": false,
+        "rstrip": false,
+        "normalized": false,
+        "special": true
+      }]
+    })";
+    iree_tokenizer_t* tokenizer = nullptr;
+    IREE_CHECK_OK(iree_tokenizer_from_huggingface_json(
+        iree_make_string_view(json.data(), json.size()),
+        iree_allocator_system(), &tokenizer));
+    tokenizer_.reset(tokenizer);
+  }
+
+  // Expects |expected| from one-shot and streaming encoding of |text|.
+  void ExpectTokens(iree_string_view_t text,
+                    const std::vector<iree_tokenizer_token_id_t>& expected) {
+    IREE_ASSERT_OK_AND_ASSIGN(auto one_shot,
+                              EncodeOneShot(tokenizer_.get(), text));
+    EXPECT_EQ(one_shot, expected);
+    for (iree_host_size_t chunk_size : {0, 2, 3}) {
+      SCOPED_TRACE(::testing::Message() << "chunk_size=" << chunk_size);
+      IREE_ASSERT_OK_AND_ASSIGN(
+          auto streaming,
+          EncodeStreaming(tokenizer_.get(), text, 4096, chunk_size));
+      EXPECT_EQ(streaming, expected);
+    }
+  }
+
+ private:
+  ScopedTokenizer tokenizer_;
+};
+
+TEST_P(MalformedUtf8NormalizerTest, MalformedSequenceAtEndOfInput) {
+  // E2 starts a 3-byte sequence, but only "A" follows it.
+  ExpectTokens(IREE_SV("a\xE2"
+                       "A"),
+               {0, 2, 3, 4, 1});
+}
+
+TEST_P(MalformedUtf8NormalizerTest, MalformedSequenceKeepsFollowingText) {
+  // E2 starts a 3-byte sequence, but "AA" are not continuation bytes.
+  ExpectTokens(IREE_SV("\xE2"
+                       "AAa"),
+               {2, 3, 4, 1, 1, 0});
+}
+
+TEST_P(MalformedUtf8NormalizerTest, MalformedSequenceBeforeSpecialToken) {
+  // Normalizing "\xE2A" must not consume the "<" of the special token.
+  ExpectTokens(IREE_SV("a\xE2"
+                       "A<|special|>"),
+               {0, 2, 3, 4, 1, 5});
+}
+
+INSTANTIATE_TEST_SUITE_P(NFCAndNFD, MalformedUtf8NormalizerTest,
+                         ::testing::Values("NFC", "NFD"));
+
+//===----------------------------------------------------------------------===//
+// Expanding Sequence Normalizer With Small Transform Buffers
+//===----------------------------------------------------------------------===//
+
+TEST(ExpandingSequenceNormalizerTest, SmallTransformBuffers) {
+  // The normalizer triples every "a", so its output spills when the transform
+  // buffer is small, and the next call gets less input than it consumed.
+  const char* json = R"({
+    "normalizer": {"type": "Sequence", "normalizers": [
+      {"type": "Replace", "pattern": {"String": "a"}, "content": "aaa"},
+      {"type": "Lowercase"}]},
+    "pre_tokenizer": {"type": "Whitespace"},
+    "model": {"type": "BPE", "vocab": {"a": 0, "b": 1}, "merges": []}
+  })";
+  iree_tokenizer_t* raw_tokenizer = nullptr;
+  IREE_ASSERT_OK(iree_tokenizer_from_huggingface_json(
+      iree_make_string_view(json, strlen(json)), iree_allocator_system(),
+      &raw_tokenizer));
+  ScopedTokenizer tokenizer(raw_tokenizer);
+
+  std::string text;
+  for (int i = 0; i < 128; ++i) {
+    text += "aa ab ba aaa b ";
+  }
+  iree_string_view_t input = iree_make_string_view(text.data(), text.size());
+  std::vector<iree_tokenizer_token_id_t> expected(8192);
+  iree_host_size_t expected_count = 0;
+  IREE_ASSERT_OK(iree_tokenizer_encode(
+      tokenizer.get(), input, IREE_TOKENIZER_ENCODE_FLAG_NONE,
+      iree_tokenizer_make_token_output(expected.data(), nullptr, nullptr,
+                                       expected.size()),
+      iree_allocator_system(), &expected_count));
+  expected.resize(expected_count);
+  for (iree_host_size_t buffer_size : {32, 64, 128, 256}) {
+    SCOPED_TRACE(::testing::Message() << "buffer_size=" << buffer_size);
+    IREE_ASSERT_OK_AND_ASSIGN(
+        auto actual, EncodeStreaming(tokenizer.get(), input, buffer_size));
+    EXPECT_EQ(actual, expected);
+  }
+}
+
+//===----------------------------------------------------------------------===//
 // HuggingFace Ground Truth Validation Tests
 //===----------------------------------------------------------------------===//
 // These tests verify that IREE's tokenizer produces IDENTICAL output to

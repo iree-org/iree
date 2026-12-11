@@ -421,5 +421,20 @@ TEST_F(StripAccentsNormalizerTest, HasPendingAlwaysFalse) {
   EXPECT_EQ(finalize_written, 0u);
 }
 
+//===----------------------------------------------------------------------===//
+// Malformed UTF-8
+//===----------------------------------------------------------------------===//
+
+TEST_F(StripAccentsNormalizerTest, MalformedSequenceAtEndOfInput) {
+  // E2 starts a 3-byte sequence, but only "b" follows it. It is not a mark, so
+  // it is kept.
+  TestWithAllChunkSizes(normalizer(),
+                        "a\xE2"
+                        "b",
+                        "a\xE2"
+                        "b",
+                        /*expect_pending_after_process=*/false);
+}
+
 }  // namespace
 }  // namespace iree::tokenizer
