@@ -906,6 +906,7 @@ struct DistributionHeuristicConfig {
   // vectorize all the shapes. Allowing incomplete tile is critical for odd
   // shapes (e.g., some dim sizes could be prime number).
   bool allowIncompleteTile = false;
+  bool keepProposedTileWhenUnit = false;
 
   SmallVector<int64_t> minTileSizes;
   SmallVector<int64_t> maxTileSizes;
@@ -960,15 +961,17 @@ getDefaultDistributedLevelTileSizes(Operation *op,
 
   LDBG() << "Distributed tile sizes before fixups: " << distributedTileSizes;
 
-  // Final fix up of the tile sizes to make sure that they divide the problem
-  // size to make it vectorizable.
+  // Prefer exact divisors to simplify vectorization.
   for (auto i : llvm::seq<unsigned>(0, distributedTileSizes.size())) {
     if (!distributedTileSizes[i]) {
       continue;
     }
-    distributedTileSizes[i] = getMaxDistributionTileSize(
+    int64_t tileSize = getMaxDistributionTileSize(
         lbs[i], ubs[i], distributedTileSizes[i], adjustedMinTileSizes[i],
         config.allowIncompleteTile);
+    if (tileSize != 1 || !config.keepProposedTileWhenUnit) {
+      distributedTileSizes[i] = tileSize;
+    }
   }
   LDBG() << "Distributed tile sizes after fixups: " << distributedTileSizes;
   return distributedTileSizes;
@@ -2548,6 +2551,10 @@ setDefaultGenericOpRootConfig(mlir::FunctionOpInterface entryPointFn,
   // For generic ops we'll use the default divided by 2 to control the stack
   // allocation limit See #9469 for example.
   distConfig.maxTileSizes.append(numLoops, clDefaultDistTileSize / 2);
+  // For a single parallel loop, prefer a short tail to one-element workgroups.
+  distConfig.keepProposedTileWhenUnit = numLoops == 1 &&
+                                        genericOp.getNumParallelLoops() == 1 &&
+                                        genericOp.hasPureTensorSemantics();
 
   SmallVector<int64_t> distTileSizes =
       getDefaultDistributedLevelTileSizes(genericOp, distConfig);
