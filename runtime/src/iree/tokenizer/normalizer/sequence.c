@@ -89,7 +89,9 @@ typedef struct iree_tokenizer_normalizer_sequence_state_t {
   //   child did not take yet.
   iree_host_size_t finalize_pipe_stage;
   iree_host_size_t finalize_last_length;
-  // Flags to use when resuming spillover piping (SEGMENT_END or NONE).
+  // Flags to use when resuming spillover piping (SEGMENT_END or NONE), for
+  // the last child's input and for the rest.
+  iree_tokenizer_normalizer_flags_t finalize_last_flags;
   iree_tokenizer_normalizer_flags_t finalize_pipe_flags;
 
   // Child state pointers (computed during initialize from offsets).
@@ -588,13 +590,18 @@ static iree_status_t iree_tokenizer_normalizer_sequence_state_process(
           remaining_input.data, tile_size);
     }
 
-    // Process one tile through all children.
+    // Process one tile through all children. Only the tile that ends the
+    // input ends the segment.
     iree_string_view_t tile_input =
         iree_make_string_view(remaining_input.data, tile_size);
+    iree_tokenizer_normalizer_flags_t tile_flags =
+        tile_size == remaining_input.size
+            ? flags
+            : flags & ~IREE_TOKENIZER_NORMALIZER_FLAG_SEGMENT_END;
     iree_host_size_t tile_consumed = 0;
     iree_host_size_t tile_written = 0;
     IREE_RETURN_IF_ERROR(iree_tokenizer_normalizer_sequence_process_tile(
-        state, tile_input, scratch, scratch_size, remaining_output, flags,
+        state, tile_input, scratch, scratch_size, remaining_output, tile_flags,
         &tile_consumed, &tile_written));
 
     if (tile_consumed == 0 && tile_written == 0) {
@@ -635,7 +642,8 @@ static iree_status_t iree_tokenizer_normalizer_sequence_state_process(
 // unconsumed input (finalize_last_length bytes) followed by the input not piped
 // yet, which resumes at |start_stage|. |input_data| may point into spillover.
 // |flags| are passed to children during process - caller determines whether
-// SEGMENT_END should be set based on whether more data will follow.
+// SEGMENT_END should be set based on whether more data will follow; it is only
+// passed with the last piece.
 static iree_status_t iree_tokenizer_normalizer_sequence_finalize_pipe(
     iree_tokenizer_normalizer_sequence_state_t* state,
     const uint8_t* input_data, iree_host_size_t input_length,
@@ -665,6 +673,10 @@ static iree_status_t iree_tokenizer_normalizer_sequence_finalize_pipe(
     input_offset += to_process;
     uint8_t* read_buf = buffer_a;
     iree_host_size_t read_count = to_process;
+    iree_tokenizer_normalizer_flags_t piece_flags =
+        input_offset == input_length
+            ? flags
+            : flags & ~IREE_TOKENIZER_NORMALIZER_FLAG_SEGMENT_END;
 
     // Non-final stages: drain all input through each child. Some normalizers
     // (e.g., Precompiled) may not consume all input in a single call.
@@ -673,7 +685,7 @@ static iree_status_t iree_tokenizer_normalizer_sequence_finalize_pipe(
       iree_host_size_t stage_written = 0;
       IREE_RETURN_IF_ERROR(iree_tokenizer_normalizer_sequence_drain_child(
           state->child_states[j], (const char*)read_buf, read_count,
-          (char*)write_buf, half, flags, &stage_written));
+          (char*)write_buf, half, piece_flags, &stage_written));
       read_buf = write_buf;
       read_count = stage_written;
     }
@@ -684,7 +696,7 @@ static iree_status_t iree_tokenizer_normalizer_sequence_finalize_pipe(
     IREE_RETURN_IF_ERROR(iree_tokenizer_normalizer_state_process(
         state->child_states[last_stage],
         iree_make_string_view((const char*)read_buf, read_count),
-        *remaining_output, flags, &stage_consumed, &stage_written));
+        *remaining_output, piece_flags, &stage_consumed, &stage_written));
     *out_written += stage_written;
     remaining_output->data += stage_written;
     remaining_output->size -= stage_written;
@@ -702,6 +714,7 @@ static iree_status_t iree_tokenizer_normalizer_sequence_finalize_pipe(
       state->spillover_length = unconsumed + leftover_count;
       state->spillover_offset = 0;
       state->finalize_last_length = unconsumed;
+      state->finalize_last_flags = piece_flags;
       state->finalize_pipe_stage = start_stage;
       state->finalize_pipe_flags = flags;  // Use same flags on resume.
       return iree_ok_status();
@@ -712,6 +725,7 @@ static iree_status_t iree_tokenizer_normalizer_sequence_finalize_pipe(
   state->spillover_length = 0;
   state->spillover_offset = 0;
   state->finalize_last_length = 0;
+  state->finalize_last_flags = IREE_TOKENIZER_NORMALIZER_FLAG_NONE;
   state->finalize_pipe_stage = 0;
   state->finalize_pipe_flags = IREE_TOKENIZER_NORMALIZER_FLAG_NONE;
   return iree_ok_status();
@@ -731,7 +745,7 @@ static iree_status_t iree_tokenizer_normalizer_sequence_finalize_resume(
         iree_make_string_view(
             (const char*)state->spillover + state->spillover_offset,
             state->finalize_last_length),
-        *remaining_output, state->finalize_pipe_flags, &stage_consumed,
+        *remaining_output, state->finalize_last_flags, &stage_consumed,
         &stage_written));
     *out_written += stage_written;
     remaining_output->data += stage_written;

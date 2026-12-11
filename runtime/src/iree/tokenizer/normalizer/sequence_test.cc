@@ -1255,6 +1255,43 @@ TEST_F(SequenceNormalizerTest, MiddleChildOverflowIsAnError) {
           IREE_TOKENIZER_NORMALIZER_FLAG_NONE, &consumed, &written));
 }
 
+TEST_F(SequenceNormalizerTest, SegmentEndOnlyAfterLastTile) {
+  // The spaces end the first 64-byte tile, but not the segment, so Strip must
+  // keep them.
+  std::vector<ScopedNormalizer> children;
+  children.push_back(CreateStrip(/*left=*/true, /*right=*/true));
+  children.push_back(CreatePassthrough());
+  auto normalizer = CreateSequence(std::move(children));
+  ASSERT_NE(normalizer.get(), nullptr);
+  ScopedNormalizerState state(normalizer.get());
+  std::string input = std::string(60, 'a') + "    b ";
+  std::vector<char> output(256);
+  iree_host_size_t consumed = 0;
+  iree_host_size_t written = 0;
+  IREE_ASSERT_OK(iree_tokenizer_normalizer_state_process(
+      state.get(), iree_make_string_view(input.data(), input.size()),
+      iree_make_mutable_string_view(output.data(), output.size()),
+      IREE_TOKENIZER_NORMALIZER_FLAG_SEGMENT_END, &consumed, &written));
+  EXPECT_EQ(consumed, input.size());
+  EXPECT_EQ(std::string(output.data(), written),
+            std::string(60, 'a') + "    b");
+}
+
+TEST_F(SequenceNormalizerTest, SegmentEndOnlyAfterLastFinalizePiece) {
+  // Deferred emits all bytes on finalize; the spaces end the first 64-byte
+  // piece, but not the segment, so Strip must keep them.
+  std::vector<ScopedNormalizer> children;
+  children.push_back(CreateDeferred());
+  children.push_back(CreateStrip(/*left=*/true, /*right=*/true));
+  auto normalizer = CreateSequence(std::move(children));
+  ASSERT_NE(normalizer.get(), nullptr);
+  std::string input = std::string(60, 'a') + "    b ";
+  std::string expected = std::string(60, 'a') + "    b";
+  TestWithAllChunkSizes(normalizer.get(), input, expected,
+                        /*expect_pending_after_process=*/true);
+  TestLimitedOutputCapacity(normalizer.get(), input, expected);
+}
+
 //===----------------------------------------------------------------------===//
 // DeBERTa-Style Normalizer Chain Tests
 //===----------------------------------------------------------------------===//
