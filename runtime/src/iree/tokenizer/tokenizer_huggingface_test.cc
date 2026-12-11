@@ -724,6 +724,81 @@ INSTANTIATE_TEST_SUITE_P(NFCAndNFD, MalformedUtf8NormalizerTest,
                          ::testing::Values("NFC", "NFD"));
 
 //===----------------------------------------------------------------------===//
+// Rejected Special Token Prefix With Multi-Byte Characters
+//===----------------------------------------------------------------------===//
+
+// ByteLevel BPE without merges, so each byte of the normalized text is one
+// token: "<" = 0, "x" = 1, and the bytes EF, BD, 9C, 9D, BF = 2 to 6. The
+// special token "<｜eot｜>" starts with the 3-byte U+FF5C.
+class RejectedSpecialTokenPrefixTest
+    : public ::testing::TestWithParam<const char*> {
+ protected:
+  void SetUp() override {
+    std::string json =
+        std::string(R"({"normalizer": {"type": ")") + GetParam() + R"("},
+      "pre_tokenizer": {"type": "ByteLevel", "add_prefix_space": false,
+                        "trim_offsets": false, "use_regex": false},
+      "model": {
+        "type": "BPE",
+        "vocab": {"<": 0, "x": 1, "ï": 2, "½": 3, "ľ": 4,
+                  "Ŀ": 5, "¿": 6, "<｜eot｜>": 7},
+        "merges": []
+      },
+      "added_tokens": [{
+        "id": 7,
+        "content": "<｜eot｜>",
+        "single_word": false,
+        "lstrip": false,
+        "rstrip": false,
+        "normalized": false,
+        "special": true
+      }]
+    })";
+    iree_tokenizer_t* tokenizer = nullptr;
+    IREE_CHECK_OK(iree_tokenizer_from_huggingface_json(
+        iree_make_string_view(json.data(), json.size()),
+        iree_allocator_system(), &tokenizer));
+    tokenizer_.reset(tokenizer);
+  }
+
+  // Expects |expected| from one-shot and streaming encoding of |text|.
+  void ExpectTokens(iree_string_view_t text,
+                    const std::vector<iree_tokenizer_token_id_t>& expected) {
+    IREE_ASSERT_OK_AND_ASSIGN(auto one_shot,
+                              EncodeOneShot(tokenizer_.get(), text));
+    EXPECT_EQ(one_shot, expected);
+    for (iree_host_size_t chunk_size : {0, 1, 2, 3}) {
+      SCOPED_TRACE(::testing::Message() << "chunk_size=" << chunk_size);
+      IREE_ASSERT_OK_AND_ASSIGN(
+          auto streaming,
+          EncodeStreaming(tokenizer_.get(), text, 4096, chunk_size));
+      EXPECT_EQ(streaming, expected);
+    }
+  }
+
+ private:
+  ScopedTokenizer tokenizer_;
+};
+
+TEST_P(RejectedSpecialTokenPrefixTest, PrefixEndsAfterCharacter) {
+  // "<｜" matches the special token, then "x" rejects it.
+  ExpectTokens(IREE_SV("<\xEF\xBD\x9C"
+                       "x"),
+               {0, 2, 3, 4, 1});
+}
+
+TEST_P(RejectedSpecialTokenPrefixTest, PrefixEndsInsideCharacter) {
+  // "<" and the first two bytes of "｝" match the special token, then its last
+  // byte rejects it.
+  ExpectTokens(IREE_SV("<\xEF\xBD\x9D"
+                       "x"),
+               {0, 2, 3, 5, 1});
+}
+
+INSTANTIATE_TEST_SUITE_P(NFCAndLowercase, RejectedSpecialTokenPrefixTest,
+                         ::testing::Values("NFC", "Lowercase"));
+
+//===----------------------------------------------------------------------===//
 // Expanding Sequence Normalizer With Small Transform Buffers
 //===----------------------------------------------------------------------===//
 
