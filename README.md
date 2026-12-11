@@ -55,6 +55,14 @@ macOS | [![CI - macOS arm64 clang](https://github.com/iree-org/iree/actions/work
 For the full list of workflows see
 https://iree.dev/developers/general/github-actions/.
 
+## Installation and setup
+
+* Instructions for installing and using IREE's Python packages are available in
+  the [Python bindings guide](https://iree.dev/reference/bindings/python/).
+* To build from source, refer to the
+  [getting started guide](https://iree.dev/building-from-source/getting-started/),
+  which covers prerequisites and platform-specific setup.
+
 ## Communication channels
 
 *   [GitHub issues](https://github.com/iree-org/iree/issues): Feature requests,
