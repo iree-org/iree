@@ -2212,13 +2212,17 @@ inferSizesFromIR(IREE::Codegen::UKernelGenericOp ukernelOp, OpResult opResult) {
   return result;
 }
 
-std::optional<VectorizationTileSizes> static inferSizesFromMixedSizes(
-    SmallVector<OpFoldResult> shape) {
+/// Returns an upper bound for each dim of `val`. The bounds come from `val`
+/// itself, not from the sizes of its defining op, because a rank-reducing
+/// `tensor.extract_slice` also lists sizes for the dims it drops.
+static std::optional<VectorizationTileSizes>
+inferSizesFromValueBounds(Value val) {
+  auto type = cast<RankedTensorType>(val.getType());
   VectorizationTileSizes result;
-  for (OpFoldResult dim : shape) {
+  for (int64_t dim : llvm::seq(type.getRank())) {
     FailureOr<int64_t> maybeDimBound =
         ValueBoundsConstraintSet::computeConstantBound(
-            presburger::BoundType::UB, dim,
+            presburger::BoundType::UB, {val, dim},
             /*stopCondition=*/nullptr, ValueBoundsOptions{/*closedUB=*/true});
     if (failed(maybeDimBound)) {
       LDBG() << "failed to infer bounds for dim #" << dim;
@@ -2246,10 +2250,10 @@ std::optional<VectorizationTileSizes> inferSizesFromIR(Value val) {
       .Case([&](scf::ForOp op) {
         result = inferSizesFromIR(op, cast<OpResult>(val));
       })
-      .Case<tensor::ExtractSliceOp, tensor::EmptyOp>([&](auto op) {
+      .Case<tensor::ExtractSliceOp, tensor::EmptyOp>([&](auto) {
         // tensor::ExtractSliceOp is not vectorizable, so only `destShape` has
         // the values.
-        result = inferSizesFromMixedSizes(op.getMixedSizes());
+        result = inferSizesFromValueBounds(val);
       })
       .Case([&](IREE::Codegen::UKernelGenericOp op) {
         result = inferSizesFromIR(op, cast<OpResult>(val));
