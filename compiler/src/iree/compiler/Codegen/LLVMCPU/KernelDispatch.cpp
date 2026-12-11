@@ -36,6 +36,7 @@
 #include "llvm/Support/DebugLog.h"
 #include "llvm/Support/InterleavedRange.h"
 #include "llvm/Support/MathExtras.h"
+#include "mlir/Analysis/SliceAnalysis.h"
 #include "mlir/Analysis/TopologicalSortUtils.h"
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
 #include "mlir/Dialect/Linalg/IR/LinalgInterfaces.h"
@@ -3568,22 +3569,41 @@ setRootConfigImpl(mlir::FunctionOpInterface entryPointFn, Operation *op,
 }
 
 /// Returns the `InnerTileAlignment` implied by a loop tile size relative to a
-/// pack/unpack inner tile size.
-static mlir::InnerTileAlignment getInnerTileAlignment(int64_t loopTile,
-                                                      bool loopScalable,
-                                                      int64_t innerTile,
-                                                      bool innerScalable) {
+/// pack/unpack inner tile size. When only one side is scalable, the alignment
+/// has to hold for every vscale in range, so that side is taken at the extreme
+/// that is hardest to satisfy: `vscaleMax` for an inner tile, `vscaleMin` for a
+/// loop tile. Runtime vscale is a power of two, so divisibility at the extreme
+/// implies divisibility at every vscale in range. The extremes are the powers
+/// of two inside the recorded range, whose endpoints need not be powers of two
+/// (e.g. a minimum that the backend raises for RVV `zvl` features).
+static mlir::InnerTileAlignment
+getInnerTileAlignment(int64_t loopTile, bool loopScalable, int64_t innerTile,
+                      bool innerScalable,
+                      std::optional<vector::VscaleRange> vscaleRange) {
   if (innerTile <= 0 || loopTile <= 0) {
     return mlir::InnerTileAlignment::Unknown;
   }
-  if (loopScalable) {
-    if (innerScalable && loopTile == innerTile) {
+  if (loopScalable && innerScalable) {
+    if (loopTile == innerTile) {
       return mlir::InnerTileAlignment::Equal;
     }
     return loopTile % innerTile == 0 ? mlir::InnerTileAlignment::Multiple
                                      : mlir::InnerTileAlignment::Unknown;
   }
-  return mlir::InnerTileAlignment::Unknown;
+  if ((!loopScalable && !innerScalable) || !vscaleRange) {
+    return mlir::InnerTileAlignment::Unknown;
+  }
+  int64_t vscaleMin =
+      llvm::PowerOf2Ceil(std::max<uint64_t>(vscaleRange->vscaleMin, 1));
+  int64_t vscaleMax = llvm::bit_floor(vscaleRange->vscaleMax);
+  if (vscaleMax == 0 || vscaleMin > vscaleMax) {
+    return mlir::InnerTileAlignment::Unknown;
+  }
+  int64_t scaledLoopTile = loopScalable ? loopTile * vscaleMin : loopTile;
+  int64_t scaledInnerTile = innerScalable ? innerTile * vscaleMax : innerTile;
+  return scaledLoopTile % scaledInnerTile == 0
+             ? mlir::InnerTileAlignment::Multiple
+             : mlir::InnerTileAlignment::Unknown;
 }
 
 /// Transforms tiling sizes from the unpacked domain to the packed domain
@@ -3793,6 +3813,25 @@ private:
   SmallVector<int64_t>
   getVecTileSizesForNonRootGenericOp(mlir::FunctionOpInterface entryPointFn,
                                      linalg::GenericOp genericOp);
+
+  /// Returns true if the distribution tiling leaves the packed inner dim
+  /// `innerIdx` of `unpackOp`'s source untiled in the producer of that source.
+  /// Returns false if this cannot be established.
+  bool isPackedInnerDimUntiledByDistribution(linalg::UnPackOp unpackOp,
+                                             int64_t innerIdx);
+
+  /// Returns true if the source of `unpackOp` depends on the root operation,
+  /// i.e. the unpack is fused as a consumer of the root.
+  bool isRootConsumerUnpack(linalg::UnPackOp unpackOp);
+
+  /// Captures the `distribution`-level inner tile alignment of a scalable
+  /// `linalg.unpack` fused as a consumer of the root operation.
+  void captureConsumerUnpackDistributionAlignment(
+      linalg::UnPackOp unpackOp,
+      const SizesAndScalableFlags &scalableTilesFlags,
+      ArrayRef<int64_t> tileSizes, ArrayRef<bool> scalableFlags,
+      SmallVectorImpl<std::pair<IREE::CPU::TilingLevel, SmallVector<int64_t>>>
+          &perLevel);
 
   Operation *rootOperation;
   IREE::CPU::LoweringConfigAttr rootLoweringConfig;
@@ -4138,16 +4177,13 @@ static void captureInnerTileAlignment(
     PackUnpackType op, const SizesAndScalableFlags &scalableTilesFlags,
     IREE::CPU::TilingLevel level, ArrayRef<int64_t> tileSizes,
     ArrayRef<bool> scalableFlags,
+    std::optional<vector::VscaleRange> vscaleRange,
     SmallVectorImpl<std::pair<IREE::CPU::TilingLevel, SmallVector<int64_t>>>
         &perLevel) {
   static_assert(
       std::is_same_v<PackUnpackType, linalg::PackOp> ||
           std::is_same_v<PackUnpackType, linalg::UnPackOp>,
       "Inner tile alignment hints can only be captured for pack/unpack ops!");
-  // TODO(egebeysel): wire in distribution tile size alignment logic.
-  if (level == IREE::CPU::TilingLevel::DistributionTiles) {
-    return;
-  }
   int64_t rank = std::is_same_v<PackUnpackType, linalg::PackOp>
                      ? op.getSourceRank()
                      : op.getDestRank();
@@ -4165,9 +4201,9 @@ static void captureInnerTileAlignment(
     if (!innerScalable && !loopScalable) {
       continue;
     }
-    mlir::InnerTileAlignment kind =
-        getInnerTileAlignment(tileSizes[pos], loopScalable,
-                              scalableTilesFlags.first[i], innerScalable);
+    mlir::InnerTileAlignment kind = getInnerTileAlignment(
+        tileSizes[pos], loopScalable, scalableTilesFlags.first[i],
+        innerScalable, vscaleRange);
     alignments[pos] = llvm::to_underlying(kind);
     if (kind != mlir::InnerTileAlignment::Unknown) {
       any = true;
@@ -4178,6 +4214,132 @@ static void captureInnerTileAlignment(
   }
 }
 
+bool MultiLoweringConfigGenerator::isRootConsumerUnpack(
+    linalg::UnPackOp unpackOp) {
+  Operation *source = unpackOp.getSource().getDefiningOp();
+  if (!source || source->getBlock() != rootOperation->getBlock()) {
+    return false;
+  }
+  if (source == rootOperation) {
+    return true;
+  }
+  BackwardSliceOptions options;
+  options.inclusive = false;
+  options.omitBlockArguments = true;
+  options.filter = [&](Operation *sliceOp) {
+    return sliceOp->getBlock() == rootOperation->getBlock();
+  };
+  SetVector<Operation *> slice;
+  if (failed(getBackwardSlice(source, &slice, options))) {
+    return false;
+  }
+  return slice.contains(rootOperation);
+}
+
+bool MultiLoweringConfigGenerator::isPackedInnerDimUntiledByDistribution(
+    linalg::UnPackOp unpackOp, int64_t innerIdx) {
+  auto source = dyn_cast<OpResult>(unpackOp.getSource());
+  if (!source) {
+    return false;
+  }
+  auto producer = dyn_cast<linalg::LinalgOp>(source.getOwner());
+  if (!producer || !llvm::is_contained(computeOps, producer.getOperation())) {
+    return false;
+  }
+  // The packed source holds the outer dims first, one per destination dim,
+  // followed by the inner tile dims.
+  int64_t sourceDim = unpackOp.getDestRank() + innerIdx;
+  AffineMap map = producer.getIndexingMapMatchingResult(source);
+  if (sourceDim >= map.getNumResults()) {
+    return false;
+  }
+  auto dimExpr = dyn_cast<AffineDimExpr>(map.getResult(sourceDim));
+  if (!dimExpr) {
+    return false;
+  }
+  int64_t globalDimIdx =
+      dimTracker.getGlobalDimIdx(producer, dimExpr.getPosition());
+  return globalTileSizes[IREE::CPU::TilingLevel::DistributionTiles]
+                        [globalDimIdx] == 0;
+}
+
+/// The `distribution` hint of a `linalg.unpack` fused as a consumer describes
+/// the tile in the domain of the path that receives it. Consumer fusion of an
+/// unpack receives a tile of its packed source and reads `Equal` on a
+/// destination dim as "the packed inner dim of that dim is not tiled": it then
+/// skips comparing the operand's inner size with the inner tile, and never
+/// collapses outer dims. So the hint is `Equal` iff the root's distribution
+/// leaves the producer's packed inner dim untiled, whatever the number of outer
+/// tiles per workgroup. Otherwise no hint is set, as consumer fusion reads no
+/// other kind. Like every inner tile alignment hint, this is only set on a dim
+/// whose inner tile or loop tile is scalable; a dim with two static sizes gets
+/// `Unknown`, since static shape inference relates them without a hint.
+void MultiLoweringConfigGenerator::captureConsumerUnpackDistributionAlignment(
+    linalg::UnPackOp unpackOp, const SizesAndScalableFlags &scalableTilesFlags,
+    ArrayRef<int64_t> tileSizes, ArrayRef<bool> scalableFlags,
+    SmallVectorImpl<std::pair<IREE::CPU::TilingLevel, SmallVector<int64_t>>>
+        &perLevel) {
+  SmallVector<int64_t> alignments(
+      unpackOp.getDestRank(),
+      llvm::to_underlying(mlir::InnerTileAlignment::Unknown));
+  bool any = false;
+  for (auto [i, pos] : llvm::enumerate(unpackOp.getInnerDimsPos())) {
+    if (pos >= tileSizes.size() || pos >= scalableFlags.size()) {
+      continue;
+    }
+    // Two static sizes are related by static shape inference downstream, which
+    // needs no hint.
+    if (!scalableTilesFlags.second[i] && !scalableFlags[pos]) {
+      continue;
+    }
+    if (!isPackedInnerDimUntiledByDistribution(unpackOp, i)) {
+      continue;
+    }
+    alignments[pos] = llvm::to_underlying(mlir::InnerTileAlignment::Equal);
+    any = true;
+  }
+  if (any) {
+    perLevel.emplace_back(IREE::CPU::TilingLevel::DistributionTiles,
+                          std::move(alignments));
+  }
+}
+
+/// Infers the `distribution`-level inner tile alignments of a `linalg.pack`
+/// that consumes a `linalg.unpack` fused as a consumer of the root operation.
+/// `unpackTileSizes` and `unpackScalableFlags` are the unpack's distribution
+/// tile in its unpacked (destination) domain, i.e. the root's outer tile count
+/// times the unpack's inner tile, which is also the pack's source domain.
+///
+/// The hint describes the tile in the domain of the path that receives it. Pack
+/// consumer fusion receives that unpacked-domain tile `L` and compares it with
+/// the pack's inner tile `P`: `Equal` iff `L == P` (the same constant or the
+/// same multiple of vscale), `Multiple` iff `L` is a multiple of `P`, else
+/// `Unknown`. It must not inherit the unpack's `Equal`, which states that the
+/// packed inner dim is untiled, not that `L` is one inner tile: under `Equal`
+/// pack consumer fusion folds the outer size to 1. As for the other hints, a
+/// dim whose `L` and `P` are both static gets `Unknown`.
+///
+/// Returns an empty vector if nothing could be inferred.
+static SmallVector<int64_t> inferDistributionAlignmentForUnpackConsumerPack(
+    linalg::PackOp packOp, ArrayRef<int64_t> unpackTileSizes,
+    ArrayRef<bool> unpackScalableFlags,
+    std::optional<vector::VscaleRange> vscaleRange) {
+  std::optional<SizesAndScalableFlags> packScalableTilesFlags =
+      getScalableTileSizesAndFlags(packOp.getMixedTiles());
+  if (!packScalableTilesFlags) {
+    return {};
+  }
+  SmallVector<std::pair<IREE::CPU::TilingLevel, SmallVector<int64_t>>> perLevel;
+  captureInnerTileAlignment<linalg::PackOp>(
+      packOp, *packScalableTilesFlags,
+      IREE::CPU::TilingLevel::DistributionTiles, unpackTileSizes,
+      unpackScalableFlags, vscaleRange, perLevel);
+  if (perLevel.empty()) {
+    return {};
+  }
+  return std::move(perLevel.front().second);
+}
+
 void MultiLoweringConfigGenerator::setNewTilingConfigs() {
   SmallVector<IREE::CPU::TilingLevel> tilingLevels;
   tilingLevels.reserve(globalTileSizes.size());
@@ -4186,6 +4348,8 @@ void MultiLoweringConfigGenerator::setNewTilingConfigs() {
   }
   std::sort(tilingLevels.begin(), tilingLevels.end());
 
+  std::optional<vector::VscaleRange> vscaleRange =
+      getVscaleRange(IREE::HAL::ExecutableTargetAttr::lookup(rootOperation));
   for (auto op : computeOps) {
     SmallVector<utils::IteratorType> iterTypes =
         cast<TilingInterface>(op).getLoopIteratorTypes();
@@ -4228,7 +4392,7 @@ void MultiLoweringConfigGenerator::setNewTilingConfigs() {
                 getScalableTileSizesAndFlags(packOp.getMixedTiles())) {
           captureInnerTileAlignment<linalg::PackOp>(
               packOp, *packScalableTilesFlags, level, tileSizes, scalableFlags,
-              perLevelAlignments);
+              vscaleRange, perLevelAlignments);
         }
         // `MultiLoweringConfigGenerator` propagates tiling on the
         // unpacked dimensions, while for a pack operation, `LoweringConfig`
@@ -4237,23 +4401,81 @@ void MultiLoweringConfigGenerator::setNewTilingConfigs() {
         // information from the unpacked to the packed dimensions.
         undoScaleAndPermutateTilingForPackOp(packOp, tileSizes, scalableFlags);
       } else if (auto unpackOp = dyn_cast<linalg::UnPackOp>(op)) {
-        if (level == IREE::CPU::TilingLevel::VectorCommonParallelTiles &&
-            unpackOp.getSource().getDefiningOp<linalg::LinalgOp>()) {
-          // The `IterationDimTracker` ties an unpack's destination loops only
-          // to the *outer* dims of its packed source operand, so `tileSizes`
-          // holds the source's outer tiling for consumer unpack operations. Map
-          // these onto the destination unpacked domain by scaling and permuting
-          // with the inner tile sizes.
+        // An unpack after the root that reads a packed value produced by a
+        // linalg op shares its destination loops with the root's packed outer
+        // dims. A producer unpack of the root does not, even if its source
+        // comes from a linalg op.
+        bool isAfterRootWithLinalgSource =
+            unpackOp.getSource().getDefiningOp<linalg::LinalgOp>() &&
+            op->getBlock() == rootOperation->getBlock() &&
+            rootOperation->isBeforeInBlock(op);
+        // Only an unpack whose source depends on the root is fused as a
+        // consumer of the root. An unpack of an independent packed value (e.g.
+        // the side input of an epilogue that also reads the root's result) is
+        // fused as a producer of that epilogue instead.
+        bool isConsumerUnpack =
+            isAfterRootWithLinalgSource && isRootConsumerUnpack(unpackOp);
+        // The `IterationDimTracker` ties an unpack's destination loops only to
+        // the *outer* dims of its packed source operand, so `tileSizes` holds
+        // the source's outer tiling for unpacks after the root. Map these onto
+        // the destination unpacked domain by scaling and permuting with the
+        // inner tile sizes. For a producer unpack of the root, the tile sizes
+        // already are in the unpacked domain of the root.
+        if ((level == IREE::CPU::TilingLevel::VectorCommonParallelTiles ||
+             level == IREE::CPU::TilingLevel::DistributionTiles) &&
+            isAfterRootWithLinalgSource) {
           undoScaleAndPermutateTilingForUnpackOp(unpackOp, tileSizes,
                                                  scalableFlags);
         }
+        // A consumer unpack's distribution hint describes its packed source
+        // tile, see `captureConsumerUnpackDistributionAlignment`. Every other
+        // hint describes the tile in the unpacked domain.
+        bool isConsumerDistribution =
+            level == IREE::CPU::TilingLevel::DistributionTiles &&
+            isConsumerUnpack;
+        // An unpack after the root that does not depend on it is fused in a
+        // direction that is not established here, so it gets no
+        // direction-specific `distribution` hint.
+        bool skipDistributionHint =
+            level == IREE::CPU::TilingLevel::DistributionTiles &&
+            isAfterRootWithLinalgSource && !isConsumerUnpack;
         // Capture this level's alignment for the unpack's scalable inner tiles
         // after converting them to the unpacked domain.
-        if (auto unpackScalableTilesFlags =
-                getScalableTileSizesAndFlags(unpackOp.getMixedTiles())) {
-          captureInnerTileAlignment<linalg::UnPackOp>(
-              unpackOp, *unpackScalableTilesFlags, level, tileSizes,
-              scalableFlags, perLevelAlignments);
+        std::optional<SizesAndScalableFlags> unpackScalableTilesFlags =
+            getScalableTileSizesAndFlags(unpackOp.getMixedTiles());
+        if (unpackScalableTilesFlags && !skipDistributionHint) {
+          if (isConsumerDistribution) {
+            captureConsumerUnpackDistributionAlignment(
+                unpackOp, *unpackScalableTilesFlags, tileSizes, scalableFlags,
+                perLevelAlignments);
+          } else {
+            captureInnerTileAlignment<linalg::UnPackOp>(
+                unpackOp, *unpackScalableTilesFlags, level, tileSizes,
+                scalableFlags, vscaleRange, perLevelAlignments);
+          }
+        }
+        // A pack that consumes this unpack gets no lowering config (see
+        // `shouldSetLoweringConfig`), and distribution tile sizes are only set
+        // on the root operation, so this is the only place that knows the
+        // unpacked-domain distribution tile of the pack's source. Record the
+        // pack's distribution hint here; `annotateScalablePackConsumerOfUnpack`
+        // keeps it.
+        if (isConsumerDistribution) {
+          for (Operation *user : unpackOp->getUsers()) {
+            auto packOp = dyn_cast<linalg::PackOp>(user);
+            if (!packOp || packOp.getSource() != unpackOp.getResult() ||
+                llvm::is_contained(computeOps, user)) {
+              continue;
+            }
+            SmallVector<int64_t> packAlignments =
+                inferDistributionAlignmentForUnpackConsumerPack(
+                    packOp, tileSizes, scalableFlags, vscaleRange);
+            if (!packAlignments.empty()) {
+              IREE::CPU::InnerTileAlignmentsAttr::setOnOp(
+                  packOp, {{IREE::CPU::TilingLevel::DistributionTiles,
+                            std::move(packAlignments)}});
+            }
+          }
         }
       }
       // Append tiling info.
@@ -4541,7 +4763,9 @@ lowerUsingDefaultPipeline(mlir::FunctionOpInterface entryPointFn) {
 /// hints from that. The pack shares its (unpacked) iteration domain with the
 /// producer unpack, which does carry a config, so for each tiling level present
 /// on the unpack we compare that level's tile sizes against the pack's scalable
-/// inner tiles and infer the inner tile alignment hints.
+/// inner tiles and infer the inner tile alignment hints. Like
+/// `inferDistributionAlignmentForUnpackConsumerPack`, this compares the real
+/// unpacked-domain tile with the pack's inner tile.
 static void annotateScalablePackConsumerOfUnpack(linalg::PackOp packOp) {
   auto unpackOp = packOp.getSource().getDefiningOp<linalg::UnPackOp>();
   if (!unpackOp) {
@@ -4558,13 +4782,13 @@ static void annotateScalablePackConsumerOfUnpack(linalg::PackOp packOp) {
     return;
   }
 
+  std::optional<vector::VscaleRange> vscaleRange =
+      getVscaleRange(IREE::HAL::ExecutableTargetAttr::lookup(packOp));
   SmallVector<std::pair<IREE::CPU::TilingLevel, SmallVector<int64_t>>> perLevel;
   for (int levelIdx = 0;
        levelIdx < llvm::to_underlying(IREE::CPU::TilingLevel::MaxNumTileLevels);
        ++levelIdx) {
     auto level = static_cast<IREE::CPU::TilingLevel>(levelIdx);
-    // TODO(egebeysel): distribution tile sizes are only set on the root
-    // operation. They need special logic here.
     if (!unpackConfig.hasTilingLevel(llvm::to_underlying(level))) {
       continue;
     }
@@ -4575,7 +4799,24 @@ static void annotateScalablePackConsumerOfUnpack(linalg::PackOp packOp) {
     }
     captureInnerTileAlignment<linalg::PackOp>(
         packOp, *packScalableTilesFlags, level, levelAttr.getSizes(),
-        levelAttr.getScalableFlags(), perLevel);
+        levelAttr.getScalableFlags(), vscaleRange, perLevel);
+  }
+
+  // Distribution tile sizes are only set on the root operation. If the unpack
+  // is not the root, the pack's `distribution` hint was recorded by
+  // `MultiLoweringConfigGenerator` (see
+  // `inferDistributionAlignmentForUnpackConsumerPack`); keep it.
+  bool hasDistribution = llvm::any_of(perLevel, [](const auto &entry) {
+    return entry.first == IREE::CPU::TilingLevel::DistributionTiles;
+  });
+  if (auto existing = IREE::CPU::InnerTileAlignmentsAttr::getFromOp(packOp);
+      existing && !hasDistribution) {
+    if (auto distribution = existing.getAlignments().getAs<DenseI64ArrayAttr>(
+            IREE::CPU::getTilingLevelName(
+                IREE::CPU::TilingLevel::DistributionTiles))) {
+      perLevel.emplace_back(IREE::CPU::TilingLevel::DistributionTiles,
+                            llvm::to_vector(distribution.asArrayRef()));
+    }
   }
 
   if (!perLevel.empty()) {
