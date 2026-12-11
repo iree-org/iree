@@ -442,7 +442,7 @@ TEST_F(SequenceNormalizerTest, TileBoundaryInsideCharacter) {
 
 TEST_F(SequenceNormalizerTest, FinalizeBoundaryInsideCharacter) {
   // Deferred emits all 300 bytes on finalize, and the sequence passes them on
-  // in 256-byte pieces; byte 256 falls inside the 86th character.
+  // in 64-byte pieces; byte 64 falls inside the 22nd character.
   std::string input;
   for (int i = 0; i < 100; ++i) {
     input += "\xE6\x97\xA5";
@@ -458,8 +458,8 @@ TEST_F(SequenceNormalizerTest, FinalizeBoundaryInsideCharacter) {
 }
 
 TEST_F(SequenceNormalizerTest, FinalizeSpilloverAfterCharacterCut) {
-  // Deferred emits all 512 bytes on finalize; the first piece ends before the
-  // 4-byte U+1F600 at byte 253, and a one-byte output keeps the rest of the
+  // Deferred emits all 512 bytes on finalize; a piece ends before the 4-byte
+  // U+1F600 at byte 253, and a one-byte output keeps the rest of the
   // middle stage's output and the leftover input in spillover.
   std::string input =
       std::string(253, 'a') + "\xF0\x9F\x98\x80" + std::string(255, 'b');
@@ -1198,8 +1198,8 @@ TEST_F(SequenceNormalizerTest, FinalizeMiddleChildExceedsIntermediateBuffer) {
 }
 
 TEST_F(SequenceNormalizerTest, FinalizeLeftoverPassesMiddleChild) {
-  // Deferred emits all 300 bytes on finalize; the bytes after the first
-  // 256-byte piece must also pass through Lowercase.
+  // Deferred emits all 300 bytes on finalize; the pieces after the first one
+  // must also pass through Lowercase.
   std::vector<ScopedNormalizer> children;
   children.push_back(CreateDeferred());
   children.push_back(CreateLowercase());
@@ -1211,6 +1211,48 @@ TEST_F(SequenceNormalizerTest, FinalizeLeftoverPassesMiddleChild) {
   TestWithAllChunkSizes(normalizer.get(), input, expected,
                         /*expect_pending_after_process=*/true);
   TestLimitedOutputCapacity(normalizer.get(), input, expected);
+}
+
+TEST_F(SequenceNormalizerTest, FinalizeMiddleChildExpands) {
+  // Deferred emits 256 spaces on finalize, and the middle child triples each.
+  std::vector<ScopedNormalizer> children;
+  children.push_back(CreateDeferred());
+  children.push_back(CreateSpaceToMetaspace());
+  children.push_back(CreatePassthrough());
+  auto normalizer = CreateSequence(std::move(children));
+  ASSERT_NE(normalizer.get(), nullptr);
+  std::string input(256, ' ');
+  std::string expected;
+  for (int i = 0; i < 256; ++i) expected += "\xE2\x96\x81";
+  TestWithAllChunkSizes(normalizer.get(), input, expected,
+                        /*expect_pending_after_process=*/true);
+  TestLimitedOutputCapacity(normalizer.get(), input, expected);
+}
+
+TEST_F(SequenceNormalizerTest, MiddleChildOverflowIsAnError) {
+  // Three tripling children turn a 64-byte tile into 576 bytes, more than the
+  // 256-byte intermediate buffer of the middle child.
+  std::vector<ScopedNormalizer> children;
+  children.push_back(CreateSpaceToMetaspace());
+  iree_tokenizer_normalizer_t* raw = nullptr;
+  IREE_ASSERT_OK(iree_tokenizer_normalizer_replace_allocate(
+      IREE_SV("\xE2\x96\x81"), IREE_SV("   "), iree_allocator_system(), &raw));
+  children.push_back(ScopedNormalizer(raw));
+  children.push_back(CreateSpaceToMetaspace());
+  children.push_back(CreatePassthrough());
+  auto normalizer = CreateSequence(std::move(children));
+  ASSERT_NE(normalizer.get(), nullptr);
+  ScopedNormalizerState state(normalizer.get());
+  std::string input(64, ' ');
+  std::vector<char> output(4096);
+  iree_host_size_t consumed = 0;
+  iree_host_size_t written = 0;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_RESOURCE_EXHAUSTED,
+      iree_tokenizer_normalizer_state_process(
+          state.get(), iree_make_string_view(input.data(), input.size()),
+          iree_make_mutable_string_view(output.data(), output.size()),
+          IREE_TOKENIZER_NORMALIZER_FLAG_NONE, &consumed, &written));
 }
 
 //===----------------------------------------------------------------------===//

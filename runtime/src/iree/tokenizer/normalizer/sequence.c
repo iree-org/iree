@@ -30,12 +30,14 @@
 // Spillover buffer size for when processing produces more output than the
 // caller can accept. During finalize_pipe, we may need to save both:
 //   - Unconsumed data from current scratch half (up to half bytes)
-//   - Leftover input that didn't fit in scratch (up to half bytes, plus the
-//     start of a character cut off at the scratch boundary)
-// With MIN_BATCH=64 and SCRATCH_MULTIPLIER=8, this is 515 bytes.
-#define IREE_TOKENIZER_NORMALIZER_SEQUENCE_SPILLOVER_SIZE      \
-  (IREE_TOKENIZER_NORMALIZER_SEQUENCE_MIN_BATCH *              \
-       IREE_TOKENIZER_NORMALIZER_SEQUENCE_SCRATCH_MULTIPLIER + \
+//   - Finalize output not piped yet (up to the full scratch, less the first
+//     MIN_BATCH piece, which can end up to 3 bytes early at a character)
+// With MIN_BATCH=64 and SCRATCH_MULTIPLIER=8, this is 707 bytes.
+#define IREE_TOKENIZER_NORMALIZER_SEQUENCE_SPILLOVER_SIZE            \
+  (IREE_TOKENIZER_NORMALIZER_SEQUENCE_MIN_BATCH *                    \
+       IREE_TOKENIZER_NORMALIZER_SEQUENCE_SCRATCH_MULTIPLIER / 2 +   \
+   IREE_TOKENIZER_NORMALIZER_SEQUENCE_MIN_BATCH *                    \
+       (IREE_TOKENIZER_NORMALIZER_SEQUENCE_SCRATCH_MULTIPLIER - 1) + \
    IREE_UNICODE_UTF8_MAX_BYTE_LENGTH - 1)
 
 typedef struct iree_tokenizer_normalizer_sequence_t {
@@ -350,7 +352,8 @@ static void iree_tokenizer_normalizer_sequence_state_deinitialize(
 //   flags: Flags to pass to child process.
 //   out_written: Receives total bytes written to output.
 //
-// Returns OK on success. May leave unconsumed input if child stalls.
+// Returns RESOURCE_EXHAUSTED if the output fills before the child takes all
+// of its input, rather than dropping that input.
 static iree_status_t iree_tokenizer_normalizer_sequence_drain_child(
     iree_tokenizer_normalizer_state_t* child_state, const char* input_data,
     iree_host_size_t input_length, char* output_data,
@@ -374,9 +377,14 @@ static iree_status_t iree_tokenizer_normalizer_sequence_drain_child(
     read_ptr += consumed;
     remaining -= consumed;
 
-    // If child made no progress, it needs more input than available.
+    // Children only stop short of their input when the output is full.
     if (consumed == 0 && written == 0) {
-      break;
+      return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                              "sequence normalizer child output exceeds the "
+                              "%" PRIhsz
+                              "-byte intermediate buffer with %" PRIhsz
+                              " input bytes left",
+                              output_capacity, remaining);
     }
   }
 
@@ -621,10 +629,11 @@ static iree_status_t iree_tokenizer_normalizer_sequence_state_process(
 //===----------------------------------------------------------------------===//
 
 // Pipes |input_data| through children[start_stage..N-1] during finalize, in
-// pieces that end on character boundaries. When the last child cannot take all
-// of a piece because the output is full, spillover keeps its unconsumed input
-// (finalize_last_length bytes) followed by the input not piped yet, which
-// resumes at |start_stage|. |input_data| may point into spillover.
+// MIN_BATCH pieces that end on character boundaries, which gives later children
+// the same room to expand their input as in process(). When the last child
+// cannot take all of a piece because the output is full, spillover keeps its
+// unconsumed input (finalize_last_length bytes) followed by the input not piped
+// yet, which resumes at |start_stage|. |input_data| may point into spillover.
 // |flags| are passed to children during process - caller determines whether
 // SEGMENT_END should be set based on whether more data will follow.
 static iree_status_t iree_tokenizer_normalizer_sequence_finalize_pipe(
@@ -646,9 +655,11 @@ static iree_status_t iree_tokenizer_normalizer_sequence_finalize_pipe(
   while (input_offset < input_length) {
     // Copy the next piece to buffer_a to start ping-pong.
     iree_host_size_t to_process = input_length - input_offset;
-    if (to_process > half) {
-      to_process = half - iree_unicode_utf8_incomplete_tail_length(
-                              (const char*)input_data + input_offset, half);
+    if (to_process > IREE_TOKENIZER_NORMALIZER_SEQUENCE_MIN_BATCH) {
+      to_process = IREE_TOKENIZER_NORMALIZER_SEQUENCE_MIN_BATCH -
+                   iree_unicode_utf8_incomplete_tail_length(
+                       (const char*)input_data + input_offset,
+                       IREE_TOKENIZER_NORMALIZER_SEQUENCE_MIN_BATCH);
     }
     memcpy(buffer_a, input_data + input_offset, to_process);
     input_offset += to_process;
