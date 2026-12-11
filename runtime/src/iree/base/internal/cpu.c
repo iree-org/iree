@@ -464,12 +464,13 @@ static void iree_cpu_initialize_from_platform_riscv_64(uint64_t* out_fields) {
   }
 
   // No stable hwprobe VLEN key yet; reading vlenb (CSR 0xc22) when V is
-  // present. Sets only the three IME-relevant zvl*b bits (inclusive).
+  // present. Sets the zvl*b bits that have a feature bit (inclusive).
   if (out_fields[0] & IREE_CPU_DATA0_RISCV_64_V) {
     uint64_t vlenb = 0;
     __asm__ volatile("csrr %0, 0xc22" : "=r"(vlenb));
     uint64_t vlen_bits = vlenb * 8;
     if (vlen_bits >= 256) out_fields[0] |= IREE_CPU_DATA0_RISCV_64_ZVL256B;
+    if (vlen_bits >= 512) out_fields[0] |= IREE_CPU_DATA0_RISCV_64_ZVL512B;
     if (vlen_bits >= 1024) out_fields[0] |= IREE_CPU_DATA0_RISCV_64_ZVL1024B;
     if (vlen_bits >= 4096) out_fields[0] |= IREE_CPU_DATA0_RISCV_64_ZVL4096B;
   }
