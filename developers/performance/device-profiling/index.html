@@ -6286,6 +6286,18 @@ capture a profile from an already-recorded HAL workload:</p>
 iteration. The <code>.ireeprof</code> still describes the replayed HAL work, but profile
 serialization is not charged to the benchmark timing.</p>
 <h2 id="profiling-modes">Profiling modes<a class="headerlink" href="#profiling-modes" title="Permanent link">link</a></h2>
+<p>The HIP HAL driver currently returns <code>UNIMPLEMENTED</code> for HAL-native device
+profiling. For a HIP module, ROCm's <code>rocprofv3</code> can collect kernel dispatches
+while <code>iree-run-module</code> checks its output. For example, given a HIP module
+that exports <code>abs_case</code> with a <code>3xf32</code> input and result:</p>
+<div class="highlight"><pre><span></span><code>rocprofv3<span class="w"> </span>--kernel-trace<span class="w"> </span>-f<span class="w"> </span>csv<span class="w"> </span>-d<span class="w"> </span>./trace<span class="w"> </span>--<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>iree-run-module<span class="w"> </span>--device<span class="o">=</span>hip<span class="w"> </span>--module<span class="o">=</span>fixture.vmfb<span class="w"> </span>--function<span class="o">=</span>abs_case<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span><span class="s1">'--input=3xf32=-2 0 3'</span><span class="w"> </span><span class="s1">'--expected_output=3xf32=2 0 3'</span>
+</code></pre></div>
+<p>This produces ROCm trace CSV files. The <code>iree-profile</code> commands below use
+IREE's <code>.ireeprof</code> format. See the
+<a href="../../../guides/deployment-configurations/gpu-rocm/">ROCm deployment guide</a>
+for compiling a HIP module.</p>
 <p><code>--device_profiling_mode</code> is a comma-separated list of HAL profiling data
 families. The selected HAL driver decides which families it supports and must
 fail loudly for unsupported requested data.</p>
