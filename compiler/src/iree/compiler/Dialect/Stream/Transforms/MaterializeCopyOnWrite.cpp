@@ -45,6 +45,31 @@ static bool isSafeToElideCOW(Value operand, IREE::Stream::ResourceType type) {
     return false;
   }
 
+  // An import without `consume` borrows storage the caller still owns, so a
+  // write into it must go to a copy even if this is its only use. Walk back
+  // through ops that only alias their operand (passthrough ops and views) to
+  // find the import.
+  Value source = operand;
+  while (Operation *definingOp = source.getDefiningOp()) {
+    Value tiedSource;
+    if (definingOp
+            ->hasTrait<OpTrait::IREE::Stream::TiedResourcePassthrough>()) {
+      tiedSource = cast<IREE::Util::TiedOpInterface>(definingOp)
+                       .getTiedResultOperand(source);
+    } else if (auto viewOp = dyn_cast<ViewLikeOpInterface>(definingOp)) {
+      tiedSource = viewOp.getViewSource();
+    }
+    if (!tiedSource) {
+      break;
+    }
+    source = tiedSource;
+  }
+  if (auto importOp = source.getDefiningOp<IREE::Stream::TensorImportOp>()) {
+    if (!importOp.getConsume()) {
+      return false;
+    }
+  }
+
   // If our value is a constant then we need to ensure that we aren't
   // tied to a constant operand. If we are we need to clone to a
   // non-constant value. We could make this work in cases where constants are
@@ -66,8 +91,8 @@ static bool isSafeToElideCOW(Value operand, IREE::Stream::ResourceType type) {
     }
   }
 
-  // We are the only user and the value is contained entirely within the
-  // current region. We by construction know we do not need to worry.
+  // We are the only user and the value is not borrowed from the caller
+  // (checked above), so it is contained entirely within the current region.
   return true;
 }
 
