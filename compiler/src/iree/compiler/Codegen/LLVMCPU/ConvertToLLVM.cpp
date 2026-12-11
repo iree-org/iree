@@ -64,6 +64,7 @@
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Location.h"
+#include "mlir/IR/SymbolTable.h"
 #include "mlir/IR/TypeUtilities.h"
 #include "mlir/Pass/Pass.h"
 #include "mlir/Pass/PassManager.h"
@@ -897,6 +898,50 @@ private:
   HALDispatchABI &abi;
 };
 
+/// Merges the alias declarations that the ukernel lowering (see
+/// `getOrCreateImportAlias` in UKernelOps.cpp) creates for an imported function
+/// called with different element types. After conversion all buffers are
+/// pointers, so the function types match and the calls can use the declaration
+/// of the real symbol, named by `hal.import.symbol`.
+static LogicalResult mergeImportAliasDeclarations(ModuleOp moduleOp) {
+  SmallVector<LLVM::LLVMFuncOp> aliasOps;
+  moduleOp.walk([&](LLVM::LLVMFuncOp funcOp) {
+    if (funcOp->hasAttr("hal.import.symbol")) {
+      aliasOps.push_back(funcOp);
+    }
+  });
+  for (LLVM::LLVMFuncOp aliasOp : aliasOps) {
+    auto realName = aliasOp->getAttrOfType<StringAttr>("hal.import.symbol");
+    if (!realName) {
+      return aliasOp.emitOpError("expected `hal.import.symbol` to be a string");
+    }
+    Operation *realOp = SymbolTable::lookupSymbolIn(moduleOp, realName);
+    if (realOp) {
+      auto realFuncOp = dyn_cast<LLVM::LLVMFuncOp>(realOp);
+      if (!realFuncOp ||
+          realFuncOp.getFunctionType() != aliasOp.getFunctionType()) {
+        return aliasOp.emitOpError("cannot be merged into `")
+               << realName.getValue()
+               << "` because the converted function types differ";
+      }
+      if (failed(SymbolTable::replaceAllSymbolUses(aliasOp.getSymNameAttr(),
+                                                   realName, moduleOp))) {
+        return aliasOp.emitOpError("failed to redirect the calls");
+      }
+      aliasOp.erase();
+      continue;
+    }
+    // No other declaration of the real symbol: the alias becomes it.
+    if (failed(SymbolTable::replaceAllSymbolUses(aliasOp.getSymNameAttr(),
+                                                 realName, moduleOp))) {
+      return aliasOp.emitOpError("failed to redirect the calls");
+    }
+    aliasOp.setSymName(realName.getValue());
+    aliasOp->removeAttr("hal.import.symbol");
+  }
+  return success();
+}
+
 /// Rewrites calls to extern functions to dynamic library import calls.
 /// The parent LLVMFuncOp must be compatible with HALDispatchABI.
 ///
@@ -1236,6 +1281,11 @@ void ConvertToLLVMPass::runOnOperation() {
   OpPassManager passManager(moduleOp.getOperationName());
   FunctionLikeNest(passManager).addPass(createReconcileUnrealizedCastsPass);
   if (failed(runPipeline(passManager, moduleOp))) {
+    return signalPassFailure();
+  }
+
+  // Merge the alias declarations of imported library functions.
+  if (failed(mergeImportAliasDeclarations(moduleOp))) {
     return signalPassFailure();
   }
 
