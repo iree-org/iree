@@ -533,5 +533,18 @@ TEST_F(RegexReplaceNormalizerTest, FullOutputInsideCharacter) {
   }
 }
 
+TEST_F(RegexReplaceNormalizerTest, FailedMatchAtEndOfInput) {
+  // At the end "ab" cannot become "abc", so "b" is scanned again and replaced.
+  auto normalizer = CreateRegexReplace(IREE_SV("abc|b"), IREE_SV("_"));
+  for (size_t output_capacity : {1, 2, 64}) {
+    SCOPED_TRACE(::testing::Message() << "output_capacity=" << output_capacity);
+    EXPECT_EQ(ProcessSeparateBuffers(normalizer.get(), {"ab"}, output_capacity),
+              "a_");
+    EXPECT_EQ(ProcessSeparateBuffers(normalizer.get(), {"xa", "bab"},
+                                     output_capacity),
+              "xa_a_");
+  }
+}
+
 }  // namespace
 }  // namespace iree::tokenizer

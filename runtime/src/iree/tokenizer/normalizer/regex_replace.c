@@ -550,10 +550,9 @@ static iree_status_t iree_tokenizer_normalizer_regex_replace_state_finalize(
 
   if (!state->finalize_done) {
     // Feed held bytes the regex was reset over, then finalize regex (may
-    // produce one final match at end-of-input).
+    // produce final matches at end-of-input).
     iree_status_t finalize_status = iree_ok_status();
-    bool rescanning = state->scan_position < state->bytes_processed;
-    if (rescanning) {
+    if (state->scan_position < state->bytes_processed) {
       finalize_status = iree_tokenizer_regex_exec_feed(
           &normalizer->dfa, &state->regex_state,
           iree_make_string_view((const char*)state->held +
@@ -563,7 +562,6 @@ static iree_status_t iree_tokenizer_normalizer_regex_replace_state_finalize(
           iree_tokenizer_regex_replace_match_callback, &context);
     }
     if (iree_status_is_ok(finalize_status)) {
-      rescanning = false;
       finalize_status = iree_tokenizer_regex_exec_finalize(
           &normalizer->dfa, &state->regex_state, state->bytes_processed,
           iree_tokenizer_regex_replace_match_callback, &context);
@@ -583,29 +581,24 @@ static iree_status_t iree_tokenizer_normalizer_regex_replace_state_finalize(
       state->has_pending_match = context.has_pending_match;
       state->pending_match_end = context.pending_match_end;
       iree_status_ignore(finalize_status);
-      if (rescanning || !state->has_pending_match) {
-        // Re-entry feeds the held bytes again from the first byte that is
-        // neither emitted nor replaced by pending content.
-        iree_host_size_t emit_start =
-            state->has_pending_match
-                ? state->pending_match_end
-                : iree_tokenizer_regex_replace_character_start(
-                      state, NULL, state->bytes_processed,
-                      state->bytes_processed, state->output_position);
-        if (emit_start < state->held_start) {
-          return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
-                                  "regex replace resume position %" PRIhsz
-                                  " precedes the held bytes at %" PRIhsz,
-                                  emit_start, state->held_start);
-        }
-        iree_tokenizer_regex_exec_initialize(&state->regex_state,
-                                             &normalizer->dfa);
-        state->scan_position = emit_start;
-      } else {
-        // Re-entry resumes content emission and skips exec_finalize, which
-        // would emit the match again.
-        state->finalize_done = true;
+      // Re-entry feeds the held bytes again from the first byte that is
+      // neither emitted nor replaced by pending content, as later bytes can
+      // still hold matches.
+      iree_host_size_t emit_start =
+          state->has_pending_match
+              ? state->pending_match_end
+              : iree_tokenizer_regex_replace_character_start(
+                    state, NULL, state->bytes_processed, state->bytes_processed,
+                    state->output_position);
+      if (emit_start < state->held_start) {
+        return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                                "regex replace resume position %" PRIhsz
+                                " precedes the held bytes at %" PRIhsz,
+                                emit_start, state->held_start);
       }
+      iree_tokenizer_regex_exec_initialize(&state->regex_state,
+                                           &normalizer->dfa);
+      state->scan_position = emit_start;
       *out_written = (iree_host_size_t)(out_ptr - (uint8_t*)output.data);
       return iree_ok_status();
     } else {
