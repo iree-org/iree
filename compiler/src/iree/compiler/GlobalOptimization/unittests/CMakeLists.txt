@@ -22,6 +22,7 @@ iree_cc_test(
     MLIRIR
     MLIRLinalgDialect
     MLIRParser
+    MLIRTensorDialect
     gmock
     gtest
     iree::compiler::Dialect::LinalgExt::IR
