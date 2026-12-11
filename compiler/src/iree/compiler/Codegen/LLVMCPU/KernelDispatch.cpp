@@ -30,6 +30,7 @@
 #include "llvm/ADT/EquivalenceClasses.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/STLForwardCompat.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVectorExtras.h"
 #include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/CommandLine.h"
@@ -3692,6 +3693,49 @@ undoScaleAndPermutateTilingForUnpackOp(linalg::UnPackOp unpackOp,
                                                      scalableFlags);
 }
 
+// Return whether producer contributes to consumer through any SSA path.
+static bool isTransitiveProducer(Operation *producer, Operation *consumer) {
+  SmallVector<Operation *> worklist{consumer};
+  llvm::SmallPtrSet<Operation *, 16> visited;
+  while (!worklist.empty()) {
+    Operation *op = worklist.pop_back_val();
+    if (op == producer) {
+      return true;
+    }
+    if (visited.insert(op).second) {
+      for (Value operand : op->getOperands()) {
+        if (Operation *definingOp = operand.getDefiningOp()) {
+          worklist.push_back(definingOp);
+        }
+      }
+    }
+  }
+  return false;
+}
+
+// A side pack is scheduled through its packed users. Its independent source
+// computation must receive converted tile sizes without unifying element
+// counts with packed block counts.
+static SmallVector<Operation *>
+getPackedCoordinatePacks(Operation *rootOperation,
+                         ArrayRef<Operation *> computeOps) {
+  SmallVector<Operation *> packs;
+  for (Operation *op : computeOps) {
+    auto packOp = dyn_cast<linalg::PackOp>(op);
+    if (!packOp) {
+      continue;
+    }
+    Operation *source = packOp.getSource().getDefiningOp();
+    if (!llvm::is_contained(computeOps, source) ||
+        (isa<linalg::LinalgOp>(source) &&
+         !isTransitiveProducer(rootOperation, packOp) &&
+         !isTransitiveProducer(source, rootOperation))) {
+      packs.push_back(op);
+    }
+  }
+  return packs;
+}
+
 /// A helper class that propagates and sets lowering configurations for multiple
 /// compute operations.
 ///
@@ -3752,6 +3796,9 @@ public:
   /// root op).
   void setNewTilingConfigs();
 
+  /// Translate the selected packed tiles to independent source computations.
+  void propagateSidePackTiles();
+
 private:
   /// Initialize the MultiLoweringConfigGenerator with given attributes.
   explicit MultiLoweringConfigGenerator(
@@ -3759,7 +3806,9 @@ private:
       IREE::CPU::LoweringConfigAttr rootLoweringConfig,
       ArrayRef<Operation *> computeOps)
       : rootOperation(rootOperation), rootLoweringConfig(rootLoweringConfig),
-        computeOps(computeOps), dimTracker(IterationDimTracker(computeOps)) {}
+        computeOps(computeOps), packedCoordinatePacks(getPackedCoordinatePacks(
+                                    rootOperation, computeOps)),
+        dimTracker(computeOps, packedCoordinatePacks) {}
 
   /// The Pack op requires special vector tile sizes, which are determined using
   /// getPackVectorTileSize to achieve optimal performance (e.g., a 16x16 tile
@@ -3794,10 +3843,17 @@ private:
   getVecTileSizesForNonRootGenericOp(mlir::FunctionOpInterface entryPointFn,
                                      linalg::GenericOp genericOp);
 
+  // Packs on an independent side-input path use their packed users'
+  // coordinates. Source producers receive separately converted tile sizes.
+  bool usesPackedCoordinates(linalg::PackOp packOp) const {
+    return llvm::is_contained(packedCoordinatePacks, packOp);
+  }
+
   Operation *rootOperation;
   IREE::CPU::LoweringConfigAttr rootLoweringConfig;
   SmallVector<Operation *> computeOps;
 
+  SmallVector<Operation *> packedCoordinatePacks;
   IterationDimTracker dimTracker;
   // For each tiling level, store per-dimension tiling information.
   // TilingLevel -> (global loop dimension index -> tile size / scalable flag)
@@ -3863,13 +3919,10 @@ void MultiLoweringConfigGenerator::loadRootLoweringConfig() {
       }
     }
 
-    // `MultiLoweringConfigGenerator` propagates tiling on the unpacked
-    // dimensions, while `rootLoweringConfig` defines tiling on the packed
-    // inner dimensions. Therefore, use
-    // `scaleAndPermutateTilingForPackOp` to translate tiling information
-    // from the packed back to the unpacked dimensions.
+    // A pack config uses packed outer coordinates. Convert to source
+    // coordinates only when the tracker propagates through its source edge.
     if (auto packOp = dyn_cast<linalg::PackOp>(rootOperation);
-        packOp && !sizes.empty()) {
+        packOp && !sizes.empty() && !usesPackedCoordinates(packOp)) {
       scaleAndPermutateTilingForPackOp(packOp, sizes, flags);
     }
 
@@ -4178,6 +4231,107 @@ static void captureInnerTileAlignment(
   }
 }
 
+void MultiLoweringConfigGenerator::propagateSidePackTiles() {
+  using Tile = std::pair<int64_t, bool>;
+  using TileKey = std::pair<IREE::CPU::TilingLevel, int64_t>;
+  llvm::SmallDenseMap<TileKey, std::optional<Tile>> requests;
+  ArrayRef<int64_t> rootDims = dimTracker.getAllGlobalDimIdx(rootOperation);
+  auto request = [&](IREE::CPU::TilingLevel level, int64_t dim,
+                     std::optional<Tile> tile) {
+    auto [it, inserted] = requests.try_emplace(TileKey{level, dim}, tile);
+    if (!inserted && it->second != tile) {
+      it->second = std::nullopt;
+    }
+  };
+  for (Operation *op : packedCoordinatePacks) {
+    auto packOp = cast<linalg::PackOp>(op);
+    auto source = packOp.getSource().getDefiningOp<linalg::LinalgOp>();
+    if (!source || !llvm::is_contained(computeOps, source)) {
+      continue;
+    }
+    AffineMap sourceMap =
+        source.getIndexingMapMatchingResult(cast<OpResult>(packOp.getSource()));
+    SmallVector<int64_t> factors(sourceMap.getNumResults(), 1);
+    SmallVector<bool> scalableFactors(factors.size(), false);
+    auto innerTiles = getScalableTileSizesAndFlags(packOp.getMixedTiles());
+    for (auto [i, pos] : llvm::enumerate(packOp.getInnerDimsPos())) {
+      factors[pos] =
+          innerTiles ? innerTiles->first[i] : packOp.getStaticInnerTiles()[i];
+      scalableFactors[pos] = innerTiles && innerTiles->second[i];
+    }
+    for (auto &[level, globalSizes] : globalTileSizes) {
+      SmallVector<int64_t> sizes;
+      SmallVector<bool> flags;
+      for (int64_t dim : dimTracker.getAllGlobalDimIdx(packOp)) {
+        sizes.push_back(globalSizes[dim]);
+        flags.push_back(globalScalableTileFlags[level][dim]);
+      }
+      if (!packOp.getOuterDimsPerm().empty()) {
+        auto inverse = invertPermutationVector(packOp.getOuterDimsPerm());
+        applyPermutationToVector(sizes, inverse);
+        applyPermutationToVector(flags, inverse);
+      }
+      for (auto [i, expr] : llvm::enumerate(sourceMap.getResults())) {
+        auto dim = dyn_cast<AffineDimExpr>(expr);
+        if (!dim || sizes[i] <= 0) {
+          continue;
+        }
+        int64_t globalDim =
+            dimTracker.getGlobalDimIdx(source, dim.getPosition());
+        // Shared ancestors may connect this source to the root through another
+        // operand. Preserve the root schedule and retain existing source tiles
+        // when several packs request incompatible configurations.
+        if (llvm::is_contained(rootDims, globalDim)) {
+          continue;
+        }
+        if (ShapedType::isDynamic(factors[i]) ||
+            (flags[i] && scalableFactors[i])) {
+          // An unknown requirement also conflicts with a known request from
+          // another pack. Keep the existing producer configuration.
+          request(level, globalDim, std::nullopt);
+          if (level == IREE::CPU::TilingLevel::VectorCommonParallelTiles ||
+              level == IREE::CPU::TilingLevel::VectorInnerParallelTiles) {
+            request(IREE::CPU::TilingLevel::VectorCommonParallelTiles,
+                    globalDim, std::nullopt);
+            request(IREE::CPU::TilingLevel::VectorInnerParallelTiles, globalDim,
+                    std::nullopt);
+          }
+          continue;
+        }
+        request(level, globalDim,
+                Tile{sizes[i] * factors[i], flags[i] || scalableFactors[i]});
+        // A translated vector tile belongs to exactly one fusion level. Clear
+        // the source's previous choice at the other parallel vector level.
+        if (level == IREE::CPU::TilingLevel::VectorCommonParallelTiles) {
+          request(IREE::CPU::TilingLevel::VectorInnerParallelTiles, globalDim,
+                  Tile{0, false});
+        } else if (level == IREE::CPU::TilingLevel::VectorInnerParallelTiles) {
+          request(IREE::CPU::TilingLevel::VectorCommonParallelTiles, globalDim,
+                  Tile{0, false});
+        }
+      }
+    }
+  }
+  for (auto &[key, tile] : requests) {
+    auto [level, dim] = key;
+    if (!tile) {
+      continue;
+    }
+    if (level == IREE::CPU::TilingLevel::VectorCommonParallelTiles ||
+        level == IREE::CPU::TilingLevel::VectorInnerParallelTiles) {
+      auto otherLevel =
+          level == IREE::CPU::TilingLevel::VectorCommonParallelTiles
+              ? IREE::CPU::TilingLevel::VectorInnerParallelTiles
+              : IREE::CPU::TilingLevel::VectorCommonParallelTiles;
+      if (!requests.lookup({otherLevel, dim})) {
+        continue;
+      }
+    }
+    globalTileSizes[level][dim] = tile->first;
+    globalScalableTileFlags[level][dim] = tile->second;
+  }
+}
+
 void MultiLoweringConfigGenerator::setNewTilingConfigs() {
   SmallVector<IREE::CPU::TilingLevel> tilingLevels;
   tilingLevels.reserve(globalTileSizes.size());
@@ -4221,21 +4375,32 @@ void MultiLoweringConfigGenerator::setNewTilingConfigs() {
       }
 
       if (auto packOp = dyn_cast<linalg::PackOp>(op)) {
-        // Capture this level's inner tile alignment for the pack's scalable
-        // inner tiles from the loop tile sizes while they are still in the
-        // unpacked domain.
+        // Alignment hints use source coordinates. Scaling an already
+        // scalable outer tile could introduce vscale squared, which cannot
+        // be represented by SizesAndScalableFlags. Leave that alignment
+        // unknown.
+        bool canCaptureAlignment =
+            !usesPackedCoordinates(packOp) ||
+            llvm::none_of(scalableFlags, [](bool flag) { return flag; });
         if (auto packScalableTilesFlags =
-                getScalableTileSizesAndFlags(packOp.getMixedTiles())) {
+                getScalableTileSizesAndFlags(packOp.getMixedTiles());
+            packScalableTilesFlags && canCaptureAlignment) {
+          SmallVector<int64_t> alignmentSizes(tileSizes);
+          SmallVector<bool> alignmentFlags(scalableFlags);
+          if (usesPackedCoordinates(packOp)) {
+            scaleAndPermutateTilingForPackOp(packOp, alignmentSizes,
+                                             alignmentFlags);
+          }
           captureInnerTileAlignment<linalg::PackOp>(
-              packOp, *packScalableTilesFlags, level, tileSizes, scalableFlags,
-              perLevelAlignments);
+              packOp, *packScalableTilesFlags, level, alignmentSizes,
+              alignmentFlags, perLevelAlignments);
         }
-        // `MultiLoweringConfigGenerator` propagates tiling on the
-        // unpacked dimensions, while for a pack operation, `LoweringConfig`
-        // defines tiling on the packed inner dimensions. Therefore, use
-        // `undoScaleAndPermutateTilingForPackOp` to translate the tiling
-        // information from the unpacked to the packed dimensions.
-        undoScaleAndPermutateTilingForPackOp(packOp, tileSizes, scalableFlags);
+        // Convert source-coordinate sizes to the pack's outer coordinates
+        // when the tracker propagates through its source edge.
+        if (!usesPackedCoordinates(packOp)) {
+          undoScaleAndPermutateTilingForPackOp(packOp, tileSizes,
+                                               scalableFlags);
+        }
       } else if (auto unpackOp = dyn_cast<linalg::UnPackOp>(op)) {
         if (level == IREE::CPU::TilingLevel::VectorCommonParallelTiles &&
             unpackOp.getSource().getDefiningOp<linalg::LinalgOp>()) {
@@ -4276,10 +4441,11 @@ MultiLoweringConfigGenerator::getVecTileSizesForNonRootPackOp(
   SmallVector<int64_t> vecTileSizes =
       getPackVectorTileSizes(entryPointFn, packOp);
   SmallVector<bool> scalableFlags(vecTileSizes.size(), false);
-  // Invert the Pack op's `outer_dims_perm` on `vecTileSizes` and
-  // `scalableFlags`, then multiply `vecTileSizes` by the Pack op's
-  // `inner_tiles` and set the corresponding `scalableFlags`.
-  scaleAndPermutateTilingForPackOp(packOp, vecTileSizes, scalableFlags);
+  // Translate the packed outer preference into source elements only when
+  // the tracker propagates through the source edge.
+  if (!usesPackedCoordinates(packOp)) {
+    scaleAndPermutateTilingForPackOp(packOp, vecTileSizes, scalableFlags);
+  }
   return {vecTileSizes, scalableFlags};
 }
 
@@ -4515,6 +4681,10 @@ setLoweringConfigForComputeOps(mlir::FunctionOpInterface entryPointFn,
   // Step 5: Split parallel vector tile sizes into common parts and op-specific
   // parts.
   generator->splitCommonInnerVectorTiles();
+
+  // Translate side-input tiles after splitting common and inner levels so
+  // source producers retain the same fusion level as their packed consumers.
+  generator->propagateSidePackTiles();
 
   // Step 6: Set the lowering configs with new tile sizes.
   generator->setNewTilingConfigs();

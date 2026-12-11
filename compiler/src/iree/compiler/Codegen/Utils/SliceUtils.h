@@ -26,7 +26,12 @@ namespace mlir::iree_compiler {
 /// index are considered equivalent and must be tiled together.
 class IterationDimTracker {
 public:
-  explicit IterationDimTracker(ArrayRef<Operation *> operations);
+  /// Packs in packedCoordinatePacks keep their source dimensions separate from
+  /// their packed outer dimensions. Callers must translate tile sizes across
+  /// those source edges explicitly.
+  explicit IterationDimTracker(
+      ArrayRef<Operation *> operations,
+      ArrayRef<Operation *> packedCoordinatePacks = {});
 
   /// Returns true if the given global dimension index is present across all
   /// operations.
@@ -62,6 +67,7 @@ private:
       int64_t numLoops);
 
   SmallVector<Operation *> operations;
+  SmallVector<Operation *> packedCoordinatePacks;
   // Tracks the total number of unique loop dimensions among the given set of
   // operations.
   int64_t totalLoopNum = 0;
