@@ -125,6 +125,9 @@ def resolve_import_config_class(framework: str) -> type[ImportConfig]:
     return _IMPORT_CONFIG_CLASSES.get(framework, ImportConfig)
 
 
+_COMPILE_CONFIG_SCHEMA_VERSION = 1
+
+
 @dataclasses.dataclass(frozen=True, kw_only=True)
 class CompileConfig:
     """Configuration for compiling a model and for running the compiled artifact."""
@@ -167,7 +170,8 @@ class CompileConfig:
     def load(cls, file: str | Path) -> Self:
         """Load a configuration from a JSON file.
 
-        A key that matches no field is an error.
+        Unversioned files use schema version 1. Unknown versions and fields
+        are rejected.
         """
         file = Path(file)
         try:
@@ -176,6 +180,12 @@ class CompileConfig:
                 data = json.load(f)
             if not isinstance(data, dict):
                 raise ValueError("expected a JSON object")
+            version = data.pop("schema_version", 1)
+            if type(version) is not int or version != _COMPILE_CONFIG_SCHEMA_VERSION:
+                raise ValueError(
+                    f"unsupported schema_version {version!r}, "
+                    f"expected {_COMPILE_CONFIG_SCHEMA_VERSION}"
+                )
             return from_dict(
                 data_class=cls, data=data, config=Config(cast=[tuple], strict=True)
             )
@@ -191,5 +201,6 @@ class CompileConfig:
     def save(self, file: str | Path) -> None:
         """Write the configuration to a JSON file that ``load`` reads back."""
         # Serialize first: a failure must not leave a truncated file behind.
-        text = json.dumps(self.to_dict(), indent=4)
+        data = {"schema_version": _COMPILE_CONFIG_SCHEMA_VERSION, **self.to_dict()}
+        text = json.dumps(data, indent=4)
         Path(file).write_text(text, encoding="utf-8")

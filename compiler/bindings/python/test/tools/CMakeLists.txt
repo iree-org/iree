@@ -48,3 +48,10 @@ iree_py_test(
     "compiler_tflite_test.py"
   SCRIPT
 )
+
+iree_py_test(
+  NAME
+    formatting_test
+  SRCS
+    "formatting_test.py"
+)

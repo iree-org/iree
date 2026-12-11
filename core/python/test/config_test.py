@@ -280,7 +280,26 @@ class CompileConfigTest(TempDirTestCase):
         config.save(config_path)
 
         self.assertEqual(CompileConfig.load(config_path), config)
-        self.assertEqual(json.loads(config_path.read_text()), config.to_dict())
+        self.assertEqual(
+            json.loads(config_path.read_text()),
+            {"schema_version": 1, **config.to_dict()},
+        )
+
+    def test_load_rejects_unsupported_versions(self):
+        path = self.tmp_path / "config.json"
+        for version in (2, True, 1.0, "1", None):
+            with self.subTest(version=version):
+                path.write_text(
+                    json.dumps(
+                        {
+                            "schema_version": version,
+                            "target_device": ["local"],
+                            "drivers": [],
+                        }
+                    )
+                )
+                with self.assertRaisesRegex(ValueError, "unsupported schema_version"):
+                    CompileConfig.load(path)
 
     def test_load_accepts_a_string_path(self):
         config = CompileConfig(target_device=["local"], drivers=["local-task"])

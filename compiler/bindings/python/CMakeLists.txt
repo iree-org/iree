@@ -156,6 +156,21 @@ declare_mlir_python_sources(IREECompilerAPIPythonCore
     api/ctypes_dl.py
 )
 
+declare_mlir_python_sources(IREECompilerPythonBackends
+  ADD_TO_PARENT IREEPythonSources
+  ROOT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/iree/compiler"
+  SOURCES
+    backends/__init__.py
+    backends/backend_config.py
+    backends/backends.py
+    backends/general_backend.py
+    tools/cpu_utils.py
+    tools/formatting.py
+    backends/configs/host-cpu.json
+    backends/configs/metal.json
+    backends/configs/rpi-5.json
+)
+
 # Note that some tools rely on optional features but we unconditionally
 # include them because they are referenced from console scripts and
 # other package metadata. They will detect mis-configuration and error

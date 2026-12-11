@@ -213,7 +213,7 @@ function build_iree_compiler() {
   IREE_ENABLE_LLD=ON \
   IREE_TARGET_BACKEND_ROCM=ON \
   IREE_TARGET_BACKEND_CUDA="${enable_cuda}" \
-  build_wheel compiler/
+  build_wheel compiler/ --no-deps
 }
 
 function run_audit_wheel() {
