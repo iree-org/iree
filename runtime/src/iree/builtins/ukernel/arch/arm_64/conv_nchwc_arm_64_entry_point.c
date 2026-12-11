@@ -28,6 +28,16 @@ iree_uk_conv_nchwc_tile_selection_t iree_uk_conv_nchwc_select_tile_func_arch(
   IREE_UK_CONV_NCHWC_TILE_IMPL_arm_64(LHS, RHS, OUT, OW_TILE, K0_TILE,  \
                                       C0_TILE, )
 
+#ifdef IREE_UK_BUILD_ARM_64_DOTPROD
+#define IREE_UK_CONV_NCHWC_TILE_arm_64_dotprod(LHS, RHS, OUT, OW_TILE, \
+                                               K0_TILE, C0_TILE)       \
+  IREE_UK_CONV_NCHWC_TILE_IMPL_arm_64(LHS, RHS, OUT, OW_TILE, K0_TILE, \
+                                      C0_TILE, _dotprod)
+#else
+#define IREE_UK_CONV_NCHWC_TILE_arm_64_dotprod(LHS, RHS, OUT, OW_TILE, \
+                                               K0_TILE, C0_TILE)
+#endif
+
 #define IREE_UK_CONV_NCHWC_TILE(ARCH, LHS, RHS, OUT, OW_TILE, K0_TILE,    \
                                 C0_TILE, SUFFIX)                          \
   IREE_UK_CONV_NCHWC_TILE_arm_64##SUFFIX(LHS, RHS, OUT, OW_TILE, K0_TILE, \
