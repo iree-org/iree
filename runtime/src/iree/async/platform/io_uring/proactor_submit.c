@@ -1038,15 +1038,14 @@ static iree_status_t iree_async_proactor_io_uring_execute_semaphore_wait(
   iree_async_semaphore_wait_operation_t* wait_op =
       (iree_async_semaphore_wait_operation_t*)base_operation;
 
-  // The timepoint callback encodes {tracker_pointer, semaphore_index} in a
-  // single pointer using a 56-bit/8-bit split. The 8-bit index field limits
-  // the maximum number of semaphores per wait to 255.
+  // At most 255 semaphores per wait. The IOCP proactor encodes the semaphore
+  // index in 8 bits of the timepoint user_data. This proactor does not, but
+  // keeps the same limit so that all platforms accept the same waits.
   if (IREE_UNLIKELY(wait_op->count > 255)) {
-    return iree_make_status(
-        IREE_STATUS_OUT_OF_RANGE,
-        "semaphore wait count %" PRIhsz
-        " exceeds the maximum of 255 (limited by timepoint user_data encoding)",
-        wait_op->count);
+    return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                            "semaphore wait count %" PRIhsz
+                            " exceeds the maximum of 255",
+                            wait_op->count);
   }
 
   // Check for immediate satisfaction before allocating a tracker.
@@ -1103,12 +1102,10 @@ static iree_status_t iree_async_proactor_io_uring_execute_semaphore_wait(
   for (iree_host_size_t i = 0; i < wait_op->count; ++i) {
     iree_async_semaphore_timepoint_t* timepoint = &tracker->timepoints[i];
     timepoint->callback = iree_async_io_uring_semaphore_wait_timepoint_callback;
-    // Encode the tracker pointer and semaphore index in user_data.
-    // Uses the same 56-bit/8-bit split as the internal tag encoding
-    // (proactor.h) for LA57 (5-level paging) safety: userspace pointers use
-    // at most 56 bits on x86-64, leaving 8 bits for the index (max 255).
-    // The count <= 255 check above guarantees this shift is safe.
-    timepoint->user_data = (void*)((uintptr_t)tracker | ((uintptr_t)i << 56));
+    // The callback gets the tracker from user_data and the index from the
+    // position of the timepoint in tracker->timepoints. Packing the index into
+    // unused high pointer bits would not work on 32-bit targets.
+    timepoint->user_data = tracker;
 
     iree_status_t status = iree_async_semaphore_acquire_timepoint(
         wait_op->semaphores[i], wait_op->values[i], timepoint);
@@ -1251,13 +1248,9 @@ static void iree_async_io_uring_semaphore_wait_enqueue_completion(
 static void iree_async_io_uring_semaphore_wait_timepoint_callback(
     void* user_data, iree_async_semaphore_timepoint_t* timepoint,
     iree_status_t status) {
-  // Decode tracker and index from user_data. The encoding uses a 56-bit/8-bit
-  // split matching the internal tag encoding for LA57 safety (see encode site).
-  uintptr_t encoded = (uintptr_t)user_data;
+  // The tracker is in user_data (see the registration site).
   iree_async_io_uring_semaphore_wait_tracker_t* tracker =
-      (iree_async_io_uring_semaphore_wait_tracker_t*)(encoded &
-                                                      0x00FFFFFFFFFFFFFFull);
-  iree_host_size_t index = (iree_host_size_t)(encoded >> 56);
+      (iree_async_io_uring_semaphore_wait_tracker_t*)user_data;
 
   if (!iree_status_is_ok(status)) {
     // Failure or cancellation. Store the error status (first one wins).
@@ -1277,7 +1270,10 @@ static void iree_async_io_uring_semaphore_wait_timepoint_callback(
 
   // Success case.
   if (tracker->operation->mode == IREE_ASYNC_WAIT_MODE_ANY) {
-    // ANY mode: first satisfied index wins.
+    // ANY mode: first satisfied index wins. The index is the position of the
+    // timepoint in the tracker.
+    iree_host_size_t index =
+        (iree_host_size_t)(timepoint - tracker->timepoints);
     int32_t expected = -1;
     if (iree_atomic_compare_exchange_strong(
             &tracker->remaining_or_satisfied, &expected, (int32_t)index,

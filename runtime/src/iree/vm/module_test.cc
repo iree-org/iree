@@ -156,9 +156,17 @@ TEST(FunctionCallTest, ComputeCconvFragmentSize) {
   // "iI": int32_t (4) + 4 padding + int64_t (8) = 16
   EXPECT_THAT(ComputeCconvFragmentSize("iI"), IsOkAndHolds(16));
 
-  // "iri": int32_t (4) + 4 padding + iree_vm_ref_t (16) + int32_t (4) +
-  //        4 trailing padding = 32
-  EXPECT_THAT(ComputeCconvFragmentSize("iri"), IsOkAndHolds(32));
+  // "iri" with 64-bit pointers: int32_t (4) + 4 padding + iree_vm_ref_t (16) +
+  //        int32_t (4) + 4 trailing padding = 32
+  // "iri" with 32-bit pointers: int32_t (4) + iree_vm_ref_t (8) + int32_t (4)
+  //        = 16
+  // This is the layout of the equivalent C struct.
+  struct IRI {
+    int32_t i0;
+    iree_vm_ref_t r1;
+    int32_t i2;
+  };
+  EXPECT_THAT(ComputeCconvFragmentSize("iri"), IsOkAndHolds(sizeof(IRI)));
 }
 
 TEST(FunctionCallTest, ComputeVariadicCconvFragmentSize) {
@@ -181,10 +189,13 @@ TEST(FunctionCallTest, ComputeVariadicCconvFragmentSize) {
               IsOkAndHolds(sizeof(int32_t) + 2 * sizeof(float)));
 
   // Span elements have alignment padding.
-  // "CiriD" with count=2: span_count (4) + 2 * (i32 (4) + 4 pad + ref (16) +
-  //                       i32 (4)) + 4 trailing padding
-  //                     = 4 + 2*28 + 4 = 64
-  EXPECT_THAT(ComputeCconvFragmentSize("CiriD", {2}), IsOkAndHolds(64));
+  // "CiriD" with count=2 and 64-bit pointers:
+  //   span_count (4) + 4 pad + 2 * (i32 (4) + 4 pad + ref (16) + i32 (4))
+  //   = 8 + 2*28 = 64
+  // "CiriD" with count=2 and 32-bit pointers:
+  //   span_count (4) + 2 * (i32 (4) + ref (8) + i32 (4)) = 4 + 2*16 = 36
+  EXPECT_THAT(ComputeCconvFragmentSize("CiriD", {2}),
+              IsOkAndHolds(iree_alignof(iree_vm_ref_t) == 8 ? 64 : 36));
 }
 
 }  // namespace

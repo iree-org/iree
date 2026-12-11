@@ -102,11 +102,24 @@ jobs:
     name: Test RISC-V 64
     needs: [setup, build_packages]
     if: contains(fromJson(needs.setup.outputs.enabled-jobs), 'test_riscv64')
-    uses: $/.github/workflows/pkgci_test_riscv64.yml
+    uses: $/.github/workflows/pkgci_test_riscv.yml
     permissions:
       contents: read
       actions: read
     with:
+      bits: "64"
+      write-caches: ${{ needs.setup.outputs.write-caches }}
+
+  test_riscv32:
+    name: Test RISC-V 32
+    needs: [setup, build_packages]
+    if: contains(fromJson(needs.setup.outputs.enabled-jobs), 'test_riscv32')
+    uses: $/.github/workflows/pkgci_test_riscv.yml
+    permissions:
+      contents: read
+      actions: read
+    with:
+      bits: "32"
       write-caches: ${{ needs.setup.outputs.write-caches }}
 
   ################################# Frameworks ################################
@@ -174,6 +187,7 @@ jobs:
       # - test_nvidia_t4
       - test_android
       - test_riscv64
+      - test_riscv32
       - test_onnx
       - test_sharktank
       - test_tensorflow

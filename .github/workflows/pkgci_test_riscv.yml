@@ -4,14 +4,20 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-# Workflow for RISCV64 cross-compilation and test jobs.
+# Workflow for RISC-V cross-compilation and test jobs.
+# The Linux job runs for riscv64 or riscv32, depending on the `bits` input.
+# The bare-metal job runs for riscv64 only.
 # The concurrency of this workflow is controlled by the caller's job.
 
-name: PkgCI Test RISCV64
+name: PkgCI Test RISC-V
 
 on:
   workflow_call:
     inputs:
+      bits:
+        description: "Register width of the target: 64 or 32."
+        type: string
+        default: "64"
       artifact_run_id:
         type: string
         default: ""
@@ -20,6 +26,13 @@ on:
         type: string
   workflow_dispatch:
     inputs:
+      bits:
+        description: "Register width of the target."
+        type: choice
+        options:
+          - "64"
+          - "32"
+        default: "64"
       artifact_run_id:
         type: string
         default: ""
@@ -31,7 +44,8 @@ permissions:
   contents: read
 
 jobs:
-  riscv64:
+  linux:
+    name: riscv${{ inputs.bits }}
     permissions:
       contents: read
       actions: read  # setup_venv.py --fetch-gh-workflow (dispatch with artifact_run_id).
@@ -60,7 +74,8 @@ jobs:
       - name: ccache
         uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168 # v1.2.26
         with:
-          key: ${{ github.job }}
+          # The name of this job, as it was before the job took a width.
+          key: riscv${{ inputs.bits }}
           save: ${{ inputs.write-caches == 1 }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: ${{ inputs.artifact_run_id == '' }}
@@ -80,6 +95,8 @@ jobs:
       - name: Bootstrap
         env:
           IREE_ARTIFACT_URL: "https://sharkpublic.blob.core.windows.net/sharkpublic/GCP-Migration-Files"
+          # The toolchain archive has an lp64d and an ilp32d sysroot, and the
+          # QEMU archive has qemu-riscv64 and qemu-riscv32.
           # These are also set in: build_tools/riscv/riscv_bootstrap.sh
           RISCV_CLANG_TOOLCHAIN_FILE_NAME: "toolchain_iree_manylinux_2_28_20231012.tar.gz"
           RISCV_CLANG_TOOLCHAIN_FILE_SHA: "3af56a58551ed5ae7441214822461a5368fee9403d7c883762fa902489bfbff0"
@@ -95,16 +112,19 @@ jobs:
           wget --progress=bar:force:noscroll --directory-prefix="${BOOTSTRAP_WORK_DIR}" "${IREE_ARTIFACT_URL}/${QEMU_FILE_NAME}"
           echo "${QEMU_FILE_SHA}  ${BOOTSTRAP_WORK_DIR}/${QEMU_FILE_NAME}" | sha256sum -c -
           tar -C "${QEMU_PATH_PREFIX}" -xf "${BOOTSTRAP_WORK_DIR}/${QEMU_FILE_NAME}" --no-same-owner --strip-components=1
-      - name: Build riscv64
+      - name: Build riscv${{ inputs.bits }}
         env:
           IREE_HOST_BIN_DIR: ${{ env.VENV_DIR }}/bin
+          CMAKE_TOOLCHAIN_FILE: ${{ github.workspace }}/build_tools/cmake/linux_riscv${{ inputs.bits }}.cmake
         run: ./build_tools/cmake/build_riscv.sh
-      - name: Test riscv64
+      - name: Test riscv${{ inputs.bits }}
         env:
-          QEMU_BIN: ${{ env.QEMU_PATH_PREFIX }}/qemu-riscv64
+          QEMU_BIN: ${{ env.QEMU_PATH_PREFIX }}/qemu-riscv${{ inputs.bits }}
+          IREE_TARGET_ARCH: riscv_${{ inputs.bits }}
         run: ./build_tools/cmake/test_riscv.sh
 
   riscv64-baremetal:
+    if: ${{ inputs.bits == '64' }}
     permissions:
       contents: read
       actions: read  # setup_venv.py --fetch-gh-workflow (dispatch with artifact_run_id).

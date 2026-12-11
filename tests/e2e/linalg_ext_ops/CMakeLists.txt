@@ -22,6 +22,8 @@ iree_check_single_backend_test_suite(
   COMPILER_FLAGS
     "--iree-dispatch-creation-data-tiling=true"
     "--iree-llvmcpu-target-cpu=generic"
+  LABELS
+    "noriscv32"
 )
 
 iree_check_single_backend_test_suite(
