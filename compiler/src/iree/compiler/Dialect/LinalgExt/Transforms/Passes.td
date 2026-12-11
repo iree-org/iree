@@ -76,6 +76,20 @@ def DecomposeMapStorePass :
     InterfacePass<"iree-linalg-ext-decompose-map-store", "mlir::FunctionOpInterface"> {
   let summary =
       "Decomposes vectorized map_store ops into vector ops";
+  let description = [{
+    Decomposes map_store ops with vector inputs and memref outputs into
+    `vector.store` ops (when every output row is contiguous) or a
+    `vector.scatter` into a flattened view of the output. A non-contiguous
+    output is flattened with a `memref.reinterpret_cast` of the base buffer
+    of its `memref.extract_strided_metadata`.
+
+    The pass runs no greedy rewrite after the decomposition. On the LLVMCPU
+    backend the lowered pointer of a `hal.interface.binding.subspan` already
+    includes the binding's byte offset, so canonicalizing the flattened view
+    back onto the binding would apply that offset twice; LLVMCPU pipelines
+    therefore resolve the strided metadata (`iree-codegen-expand-strided-metadata`)
+    right after this pass, before any canonicalizer.
+  }];
   let dependentDialects = [
     "::mlir::scf::SCFDialect",
     "::mlir::tensor::TensorDialect",

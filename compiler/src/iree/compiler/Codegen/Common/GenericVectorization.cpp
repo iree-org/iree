@@ -33,11 +33,68 @@ namespace mlir::iree_compiler {
 
 namespace {
 
+/// Returns the vector sizes (and scalable flags) for the input of a
+/// `map_store`. The input is traced through loop-carried `scf.for` results to
+/// its producer. The sizes are taken, in order of preference, from:
+///   1. a `vector.transfer_write` producer that writes a full-rank vector,
+///   2. the vector sizes in the lowering config of a linalg producer, mapped
+///      to the result through its (projected permutation) indexing map,
+///   3. the sizes inferred from the IR for the input value.
+/// The producer's lowering config is used independently of the pass's
+/// `use-configured-vector-sizes` option, which only controls the op's own
+/// config: the producer's sizes are only a size hint, and the map_store model
+/// still proves that they cover the actual input before vectorizing it.
+static std::optional<SizesAndScalableFlags>
+getMapStoreInputVectorSizes(IREE::LinalgExt::MapStoreOp mapStoreOp) {
+  Value input = mapStoreOp.getInput();
+  while (auto forOp = input.getDefiningOp<scf::ForOp>()) {
+    input = forOp.getInitArgs()[cast<OpResult>(input).getResultNumber()];
+  }
+  const int64_t rank = mapStoreOp.getInputRank();
+  if (auto writeOp = input.getDefiningOp<vector::TransferWriteOp>()) {
+    VectorType vectorType = writeOp.getVectorType();
+    if (vectorType.getRank() == rank) {
+      return std::make_pair(SmallVector<int64_t>(vectorType.getShape()),
+                            SmallVector<bool>(vectorType.getScalableDims()));
+    }
+  }
+  if (auto producer = input.getDefiningOp<linalg::LinalgOp>()) {
+    AffineMap map =
+        producer.getIndexingMapMatchingResult(cast<OpResult>(input));
+    IREE::Codegen::LoweringConfigAttrInterface config =
+        getLoweringConfig(producer);
+    std::optional<SmallVector<int64_t>> sizes;
+    if (config && map.isProjectedPermutation()) {
+      sizes = config.getVectorSizes();
+    }
+    if (sizes && sizes->size() == map.getNumDims()) {
+      SmallVector<bool> flags = config.getVectorScalableFlags();
+      flags.resize(sizes->size(), false);
+      // Map the loop-space sizes to the result dims.
+      SmallVector<int64_t> resultSizes =
+          applyPermutationMap(map, ArrayRef<int64_t>(*sizes));
+      SmallVector<bool> resultFlags =
+          applyPermutationMap(map, ArrayRef<bool>(flags));
+      if (!llvm::is_contained(resultSizes, 0)) {
+        return std::make_pair(resultSizes, resultFlags);
+      }
+    }
+  }
+  std::optional<VectorizationTileSizes> result = inferSizesFromIR(input);
+  if (!result) {
+    return std::nullopt;
+  }
+  SmallVector<bool> flags = result->vectorScalableFlags;
+  flags.resize(result->vectorSizes.size(), false);
+  return std::make_pair(result->vectorSizes, flags);
+}
+
 // Returns the vector sizes from the local lowering config, materialized
 // tile size attributes, or tries to infer them from the tensor shapes and
 // tiled loops in the IR.
 static std::optional<SizesAndScalableFlags>
-getVectorSizes(Operation *op, bool useConfiguredVectorSizes) {
+getVectorSizes(Operation *op, bool useConfiguredVectorSizes,
+               bool vectorizeDynamicMapStore) {
   // Get vector sizes from the lowering config, if available in the op itself.
   IREE::Codegen::LoweringConfigAttrInterface loweringConfig =
       getLoweringConfig(op);
@@ -120,6 +177,21 @@ getVectorSizes(Operation *op, bool useConfiguredVectorSizes) {
         }
         vectorSizes = SmallVector<int64_t>(ty.getShape());
       })
+      .Case([&](IREE::LinalgExt::MapStoreOp mapStoreOp) {
+        // The sizes are only used for dynamically shaped inputs.
+        if (!vectorizeDynamicMapStore) {
+          return;
+        }
+        std::optional<SizesAndScalableFlags> sizes =
+            getMapStoreInputVectorSizes(mapStoreOp);
+        // Scalable map_store inputs are not supported yet; leave them
+        // without vector sizes so that they stay scalar.
+        if (!sizes || llvm::is_contained(sizes->second, true)) {
+          return;
+        }
+        vectorSizes = sizes->first;
+        scalableFlags = sizes->second;
+      })
       .Case([&](IREE::LinalgExt::GatherOp gatherOp) {
         std::optional<VectorizationTileSizes> result =
             inferSizesFromIR(gatherOp.getOutput());
@@ -185,14 +257,19 @@ void GenericVectorizationPass::runOnOperation() {
 
   IRRewriter rewriter(context);
 
-  // Build DictionaryAttr options from pass options. These are forwarded to
-  // upstream linalg::vectorize().
+  // Build DictionaryAttr options from pass options. These are passed to the
+  // VectorizableOpInterface models (and forwarded by the linalg model to
+  // upstream linalg::vectorize()).
   SmallVector<NamedAttribute, 2> linalgOptionsList;
   linalgOptionsList.push_back(
       rewriter.getNamedAttr("vectorizeNDExtract", rewriter.getBoolAttr(true)));
   if (vectorizeToTransferGather) {
     linalgOptionsList.push_back(rewriter.getNamedAttr(
         "vectorizeToTransferGather", rewriter.getBoolAttr(true)));
+  }
+  if (vectorizeDynamicMapStore) {
+    linalgOptionsList.push_back(rewriter.getNamedAttr(
+        "vectorizeDynamicMapStore", rewriter.getBoolAttr(true)));
   }
   auto linalgOptions = DictionaryAttr::get(context, linalgOptionsList);
 
@@ -225,7 +302,8 @@ void GenericVectorizationPass::runOnOperation() {
     SmallVector<bool> scalableVecDims;
     if (enableVectorMasking) {
       std::optional<SizesAndScalableFlags> vectorSizesAndScalableDims =
-          getVectorSizes(op, useConfiguredVectorSizes);
+          getVectorSizes(op, useConfiguredVectorSizes,
+                         vectorizeDynamicMapStore);
       if (vectorSizesAndScalableDims) {
         std::tie(vectorSizes, scalableVecDims) = *vectorSizesAndScalableDims;
       }

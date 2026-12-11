@@ -683,7 +683,15 @@ def GenericVectorizationPass :
             /*default=*/"2147483647",
            "Max vector size allowed to avoid creating large vectors.">,
     Option<"vectorizeMapStore", "vectorize-map-store", "bool", /*default=*/"false",
-      "Enable vectorization of iree_linalg_ext.map_store operations via VectorizableOpInterface.">
+      "Enable vectorization of iree_linalg_ext.map_store operations via VectorizableOpInterface.">,
+    Option<"vectorizeDynamicMapStore", "vectorize-dynamic-map-store", "bool", /*default=*/"false",
+      "With vectorize-map-store, also vectorize map_store ops with dynamically "
+      "shaped tensor inputs whose dims are bounded by fixed vector sizes, using "
+      "a masked read and a masked store. The vector sizes are only computed "
+      "with enable-vector-masking, so both options are needed. The sizes come "
+      "from the map_store's own lowering config (with "
+      "use-configured-vector-sizes) or from its input's producer (regardless "
+      "of use-configured-vector-sizes).">
   ];
   let dependentDialects = [
     "::mlir::arith::ArithDialect"
