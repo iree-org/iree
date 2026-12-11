@@ -231,6 +231,37 @@ util.func public @denseTensorFillI4(%arg0: i4, %arg1: !stream.resource<*>, %arg2
 
 // -----
 
+// CHECK-LABEL: @denseTensorFillI4Static
+util.func public @denseTensorFillI4Static(%arg0: i4, %arg1: !stream.resource<*>, %arg2: index) -> !stream.resource<*> {
+  %c1 = arith.constant 1 : index
+  %c2 = arith.constant 2 : index
+  %c4 = arith.constant 4 : index
+  // CHECK-DAG: %[[OFFSET:.+]] = arith.constant 9 : index
+  // CHECK-DAG: %[[END:.+]] = arith.constant 13 : index
+  // CHECK-DAG: %[[LENGTH:.+]] = arith.constant 4 : index
+  // CHECK: %[[PART:.+]] = arith.extui %arg0 : i4 to i8
+  // CHECK: %[[SHL:.+]] = arith.shli %[[PART]]
+  // CHECK: %[[FULL:.+]] = arith.ori %[[SHL]], %[[PART]] : i8
+  // CHECK: %[[FILL:.+]] = stream.async.fill %[[FULL]], %arg1[%[[OFFSET]] to %[[END]] for %[[LENGTH]]] : i8 -> %arg1 as !stream.resource<*>{%arg2}
+  %0 = stream.tensor.fill %arg0, %arg1[%c1, %c2 for %c2, %c4] : i4 -> tensor<4x16xi4> in %arg1 as !stream.resource<*>{%arg2}
+  // CHECK: util.return %[[FILL]]
+  util.return %0 : !stream.resource<*>
+}
+
+// -----
+
+// Checks that a sub-byte fill that does not cover whole bytes is not supported.
+
+util.func public @denseTensorFillI4PartialByte(%arg0: i4, %arg1: !stream.resource<*>, %arg2: index) -> !stream.resource<*> {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  // expected-error @+1 {{fill of 1 x 'i4' (4 bits) is not a whole number of bytes}}
+  %0 = stream.tensor.fill %arg0, %arg1[%c0, %c0 for %c1, %c1] : i4 -> tensor<2x2xi4> in %arg1 as !stream.resource<*>{%arg2}
+  util.return %0 : !stream.resource<*>
+}
+
+// -----
+
 // CHECK-LABEL: @denseTensorSliceI1Packed
 util.func public @denseTensorSliceI1Packed(%arg0: !stream.resource<*>, %arg1: index, %arg2: index, %arg3: index, %arg4: index, %arg5: index, %arg6: index) -> !stream.resource<*> {
   %c2 = arith.constant 2 : index

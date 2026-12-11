@@ -456,6 +456,29 @@ struct EncodeTensorFillOp : OpRewritePattern<IREE::Stream::TensorFillOp> {
       return failure();
     }
 
+    // Fills write whole bytes, so a fill of packed sub-byte elements that does
+    // not cover whole bytes would also overwrite neighboring elements.
+    if (needToPackSubByteElements(targetType)) {
+      int64_t elementCount = 1;
+      bool isStaticCount = true;
+      for (Value length : op.getLengths()) {
+        APInt staticLength;
+        if (!matchPattern(length, m_ConstantInt(&staticLength))) {
+          isStaticCount = false;
+          break;
+        }
+        elementCount *= staticLength.getSExtValue();
+      }
+      unsigned elementBits =
+          IREE::Util::getTypeBitWidth(targetType.getElementType());
+      if (isStaticCount && (elementCount * elementBits) % 8 != 0) {
+        return op.emitOpError("fill of ")
+               << elementCount << " x " << targetType.getElementType() << " ("
+               << elementCount * elementBits
+               << " bits) is not a whole number of bytes";
+      }
+    }
+
     // Canonicalize the fill pattern into an integer type [i8, i16, i32, i64].
     auto pattern = canonicalizeFillPattern(op.getValue(), targetType, rewriter);
     if (!pattern) {
