@@ -312,6 +312,32 @@ def OptimizeNumericsPass :
   let summary = "Optimizes numerics given annotations added via iree-global-opt-infer-numeric-narrowing.";
 }
 
+def PropagateLinalgTransposeForTargetsPass :
+    Pass<"iree-global-opt-propagate-linalg-transpose-for-targets", "mlir::ModuleOp"> {
+  let summary = "Propagates linalg.transpose in every function, transposing the attention value only for targets that benefit.";
+  let description = [{
+    Runs iree-global-opt-propagate-linalg-transpose on every function and
+    initializer of the module. Transposing the value operand of attention
+    favors attention kernels that read it with the key dimension innermost.
+    LLVM CPU attention kernels read it with the value head innermost, and would
+    transpose it back in every step, so the value is transposed only when
+    enable-attention-v-transpose is set and the module has an executable target
+    for another backend, or none at all.
+  }];
+  let options = [
+    Option<"enableAggressivePropagation", "enable-aggressive-propagation", "bool",
+           /*default=*/"false", "Enable aggressive propagation to named ops.">,
+    Option<"enableAttentionVTranspose", "enable-attention-v-transpose", "bool",
+            /*default=*/"true", "Enable transposition of attention v operand for targets that benefit">,
+    Option<"enableConvolutionPropagation", "enable-aggressive-propagation-through-conv", "bool",
+            /*default=*/"false", "enable propagation through convolutions">,
+    Option<"enableEdgeReshapePropagation", "enable-edge-reshape-propagation", "bool",
+            /*default=*/"false", "Enable propagation of reshapes on the edges of the program">,
+    Option<"enableSinkTransposeThroughPad", "enable-sink-transpose-through-pad", "bool",
+            /*default=*/"false", "Enable sinking transpose through pad operations">,
+  ];
+}
+
 def PropagateLinalgTransposePass :
     InterfacePass<"iree-global-opt-propagate-linalg-transpose", "mlir::FunctionOpInterface"> {
   let summary = "Propagates linalg.transpose through a restricted set of ops.";

@@ -183,28 +183,27 @@ void buildGlobalOptimizationPassPipeline(
       .addPass(IREE::Flow::createCanonicalizePass)
       .addPass(mlir::createCSEPass);
 
+  // Propagate transposes before QDQ conversion and set encoding/data tiling
+  // because transpose propagation cannot take an opinion on the preferred
+  // layout of various operations. This simplifies local propagation
+  // decisions as SetEncoding is expected to pick the ideal layout for
+  // that operation anyway, and this way we only need to make such a
+  // decision once. The attention value layout is the exception, as it depends
+  // on the targets' attention kernels.
+  if (clEnableTransposePropagation) {
+    PropagateLinalgTransposeForTargetsPassOptions options;
+    options.enableAggressivePropagation =
+        transformOptions.aggressiveTransposePropagation;
+    options.enableConvolutionPropagation =
+        transformOptions.propagateTransposesThroughConv;
+    options.enableSinkTransposeThroughPad =
+        transformOptions.sinkTransposeThroughPad;
+    options.enableAttentionVTranspose = clEnableAttentionVTranspose;
+    options.enableEdgeReshapePropagation = clEnableEdgeReshapePropagation;
+    mainPassManager.addPass(
+        createPropagateLinalgTransposeForTargetsPass(options));
+  }
   FunctionLikeNest(mainPassManager)
-      // Propagate transposes before QDQ conversion and set encoding/data tiling
-      // because transpose propagation cannot take an opinion on the preferred
-      // layout of various operations. This simplifies local propagation
-      // decisions as SetEncoding is expected to pick the ideal layout for
-      // that operation anyway, and this way we only need to make such a
-      // decision once.
-      .addPredicatedPass(clEnableTransposePropagation,
-                         [&]() {
-                           PropagateLinalgTransposePassOptions options;
-                           options.enableAggressivePropagation =
-                               transformOptions.aggressiveTransposePropagation;
-                           options.enableConvolutionPropagation =
-                               transformOptions.propagateTransposesThroughConv;
-                           options.enableSinkTransposeThroughPad =
-                               transformOptions.sinkTransposeThroughPad;
-                           options.enableAttentionVTranspose =
-                               clEnableAttentionVTranspose;
-                           options.enableEdgeReshapePropagation =
-                               clEnableEdgeReshapePropagation;
-                           return createPropagateLinalgTransposePass(options);
-                         })
       // Normalize contractions and detach bias before converting QDQ. Restore
       // direct dequantize producers after the preceding reshape/transpose
       // transformations, before im2col or input demotion can hide them.
