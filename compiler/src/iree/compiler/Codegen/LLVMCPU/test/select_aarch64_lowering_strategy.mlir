@@ -18,6 +18,37 @@ func.func @matmul_tensors_default(%7: tensor<?x?xf32>, %8: tensor<?x?xf32>, %9: 
 
 // -----
 
+#target = #hal.executable.target<"llvm-cpu", "embedded-elf-arm_64", {native_vector_size = 16 : index, target_triple = "aarch64-none-elf"}>
+func.func @dot_f32(%a: tensor<128xf32>, %b: tensor<128xf32>, %init: tensor<f32>) -> tensor<f32> attributes {hal.executable.target = #target} {
+  %result = linalg.dot ins(%a, %b : tensor<128xf32>, tensor<128xf32>) outs(%init : tensor<f32>) -> tensor<f32>
+  return %result : tensor<f32>
+}
+// CHECK: #[[CONFIG:.+]] = #iree_cpu.lowering_config<distribution = [0], vector_reduction = [4]>
+// CHECK: func.func @dot_f32(
+// CHECK: linalg.dot {lowering_config = #[[CONFIG]]}
+
+// -----
+
+#target = #hal.executable.target<"llvm-cpu", "embedded-elf-arm_64", {native_vector_size = 16 : index, target_triple = "aarch64-none-elf"}>
+#vector = affine_map<(k) -> (k)>
+#scalar = affine_map<(k) -> ()>
+func.func @dot_generic_f64(%a: tensor<?xf64>, %b: tensor<?xf64>, %init: tensor<f64>) -> tensor<f64> attributes {hal.executable.target = #target} {
+  %result = linalg.generic {indexing_maps = [#vector, #vector, #scalar], iterator_types = ["reduction"]}
+      ins(%a, %b : tensor<?xf64>, tensor<?xf64>) outs(%init : tensor<f64>) {
+    ^bb0(%x: f64, %y: f64, %acc: f64):
+      %product = arith.mulf %x, %y : f64
+      %sum = arith.addf %acc, %product : f64
+      linalg.yield %sum : f64
+  } -> tensor<f64>
+  return %result : tensor<f64>
+}
+// CHECK: #[[CONFIG:.+]] = #iree_cpu.lowering_config<distribution = [0], vector_reduction = [2]>
+// CHECK: func.func @dot_generic_f64(
+// CHECK: linalg.generic
+// CHECK-SAME: lowering_config = #[[CONFIG]]
+
+// -----
+
 // Check tile sizes depend on output element type - altering output element type changes tile sizes.
 #executable_target_embedded_elf_arm_64_ = #hal.executable.target<"llvm-cpu", "embedded-elf-arm_64", {data_layout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-f80:128-n8:16:32:64-S128", native_vector_size = 16 : index, target_triple = "aarch64-none-elf"}>
 func.func @matmul_tensors_default_f16(%7: tensor<?x?xf16>, %8: tensor<?x?xf16>, %9: tensor<?x?xf16>) -> tensor<?x?xf16> attributes {hal.executable.target = #executable_target_embedded_elf_arm_64_} {
