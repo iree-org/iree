@@ -20,15 +20,16 @@ namespace mlir::iree_compiler::detail {
 
 static LogicalResult setAppleMatmulConfig(linalg::LinalgOp op,
                                           IREE::GPU::TargetAttr target) {
-  const std::array<int64_t, 2> workgroupXY = {256, 1};
+  const std::array<int64_t, 2> workgroupXY = {16, 8};
   std::array<int64_t, 3> threadMNK;
   auto inputType = cast<ShapedType>(op.getDpsInputOperand(0)->get().getType());
   if (IREE::Util::getTypeBitWidth(inputType.getElementType()) == 16) {
-    threadMNK = {4, 8, 8};
+    threadMNK = {8, 8, 16};
   } else {
-    threadMNK = {4, 4, 4};
+    threadMNK = {8, 4, 16};
   }
-  return setMatmulOpConfig(target, op, workgroupXY, threadMNK);
+  return setMatmulOpConfig(target, op, workgroupXY, threadMNK,
+                           /*enablePromotion=*/true);
 }
 
 //===----------------------------------------------------------------------===//
