@@ -456,6 +456,29 @@ struct EncodeTensorFillOp : OpRewritePattern<IREE::Stream::TensorFillOp> {
       return failure();
     }
 
+    // Fills write whole bytes, so a fill of packed sub-byte elements that does
+    // not cover whole bytes would also overwrite neighboring elements.
+    if (needToPackSubByteElements(targetType)) {
+      int64_t elementCount = 1;
+      bool isStaticCount = true;
+      for (Value length : op.getLengths()) {
+        APInt staticLength;
+        if (!matchPattern(length, m_ConstantInt(&staticLength))) {
+          isStaticCount = false;
+          break;
+        }
+        elementCount *= staticLength.getSExtValue();
+      }
+      unsigned elementBits =
+          IREE::Util::getTypeBitWidth(targetType.getElementType());
+      if (isStaticCount && (elementCount * elementBits) % 8 != 0) {
+        return op.emitOpError("fill of ")
+               << elementCount << " x " << targetType.getElementType() << " ("
+               << elementCount * elementBits
+               << " bits) is not a whole number of bytes";
+      }
+    }
+
     // Canonicalize the fill pattern into an integer type [i8, i16, i32, i64].
     auto pattern = canonicalizeFillPattern(op.getValue(), targetType, rewriter);
     if (!pattern) {
@@ -465,11 +488,18 @@ struct EncodeTensorFillOp : OpRewritePattern<IREE::Stream::TensorFillOp> {
                 "required";
     }
 
-    // Dense:
+    // Dense: as with slices and updates the region must be contiguous, so its
+    // byte length follows from the number of elements it covers.
     auto targetOffset = calculateElementByteOffset(
         op.getLoc(), targetType, targetDims, op.getStartIndices(), rewriter);
-    auto targetLength = calculateElementByteOffset(
-        op.getLoc(), targetType, targetDims, op.getLengths(), rewriter);
+    Value elementCount =
+        rewriter.createOrFold<arith::ConstantIndexOp>(op.getLoc(), 1);
+    for (Value length : op.getLengths()) {
+      elementCount = rewriter.createOrFold<arith::MulIOp>(op.getLoc(),
+                                                          elementCount, length);
+    }
+    auto targetLength = calculateStorageElementOffsetInBytes(
+        op.getLoc(), targetType, elementCount, rewriter);
     auto targetEnd = rewriter.createOrFold<arith::AddIOp>(
         op.getLoc(), targetOffset, targetLength);
     rewriter.replaceOpWithNewOp<IREE::Stream::AsyncFillOp>(

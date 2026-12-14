@@ -170,7 +170,7 @@ util.func public @denseTensorFillF32(%arg0: f32, %arg1: !stream.resource<*>, %ar
   %c0 = arith.constant 0 : index
   %c1 = arith.constant 1 : index
   // CHECK-DAG: %[[OFFSET:.+]] = arith.constant 0 : index
-  // CHECK-DAG: %[[LENGTH:.+]] = arith.constant 20 : index
+  // CHECK-DAG: %[[LENGTH:.+]] = arith.constant 4 : index
   // CHECK-DAG: %[[PATTERN:.+]] = arith.bitcast %arg0 : f32 to i32
   // CHECK: %[[RESULT:.+]] = stream.async.fill %[[PATTERN]], %arg1[%[[OFFSET]] to %[[LENGTH]] for %[[LENGTH]]] : i32 -> %arg1 as !stream.resource<*>{%arg3}
   %result = stream.tensor.fill %arg0, %arg1[%c0, %c0 for %c1, %c1] : f32 -> tensor<?x4xf32>{%arg2} in %arg1 as !stream.resource<*>{%arg3}
@@ -185,7 +185,7 @@ util.func public @denseTensorFillI64(%arg0: i64, %arg1: !stream.resource<*>, %ar
   %c0 = arith.constant 0 : index
   %c1 = arith.constant 1 : index
   // CHECK-DAG: %[[OFFSET:.+]] = arith.constant 0 : index
-  // CHECK-DAG: %[[LENGTH:.+]] = arith.constant 40 : index
+  // CHECK-DAG: %[[LENGTH:.+]] = arith.constant 8 : index
   // CHECK: %[[RESULT:.+]] = stream.async.fill %arg0, %arg1[%[[OFFSET]] to %[[LENGTH]] for %[[LENGTH]]] : i64 -> %arg1 as !stream.resource<*>{%arg3}
   %result = stream.tensor.fill %arg0, %arg1[%c0, %c0 for %c1, %c1] : i64 -> tensor<?x4xi64>{%arg2} in %arg1 as !stream.resource<*>{%arg3}
   // CHECK: util.return %[[RESULT]]
@@ -199,10 +199,47 @@ util.func public @denseTensorFillF64(%arg0: f64, %arg1: !stream.resource<*>, %ar
   %c0 = arith.constant 0 : index
   %c1 = arith.constant 1 : index
   // CHECK-DAG: %[[OFFSET:.+]] = arith.constant 0 : index
-  // CHECK-DAG: %[[LENGTH:.+]] = arith.constant 40 : index
+  // CHECK-DAG: %[[LENGTH:.+]] = arith.constant 8 : index
   // CHECK-DAG: %[[PATTERN:.+]] = arith.bitcast %arg0 : f64 to i64
   // CHECK: %[[RESULT:.+]] = stream.async.fill %[[PATTERN]], %arg1[%[[OFFSET]] to %[[LENGTH]] for %[[LENGTH]]] : i64 -> %arg1 as !stream.resource<*>{%arg3}
   %result = stream.tensor.fill %arg0, %arg1[%c0, %c0 for %c1, %c1] : f64 -> tensor<?x4xi64>{%arg2} in %arg1 as !stream.resource<*>{%arg3}
+  // CHECK: util.return %[[RESULT]]
+  util.return %result : !stream.resource<*>
+}
+
+// -----
+
+// Tests that a single element fill only covers that element.
+
+// CHECK-LABEL: @denseTensorFillElement
+util.func public @denseTensorFillElement(%arg0: f32, %arg1: !stream.resource<*>, %arg2: index) -> !stream.resource<*> {
+  %c1 = arith.constant 1 : index
+  // CHECK-DAG: %[[OFFSET:.+]] = arith.constant 12 : index
+  // CHECK-DAG: %[[END:.+]] = arith.constant 16 : index
+  // CHECK-DAG: %[[LENGTH:.+]] = arith.constant 4 : index
+  // CHECK-DAG: %[[PATTERN:.+]] = arith.bitcast %arg0 : f32 to i32
+  // CHECK: %[[RESULT:.+]] = stream.async.fill %[[PATTERN]], %arg1[%[[OFFSET]] to %[[END]] for %[[LENGTH]]] : i32 -> %arg1 as !stream.resource<*>{%arg2}
+  %result = stream.tensor.fill %arg0, %arg1[%c1, %c1 for %c1, %c1] : f32 -> tensor<2x2xf32> in %arg1 as !stream.resource<*>{%arg2}
+  // CHECK: util.return %[[RESULT]]
+  util.return %result : !stream.resource<*>
+}
+
+// -----
+
+// Tests that a fill of whole rows covers the product of the lengths.
+
+// CHECK-LABEL: @denseTensorFillRows
+util.func public @denseTensorFillRows(%arg0: f32, %arg1: !stream.resource<*>, %arg2: index, %arg3: index) -> !stream.resource<*> {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %c2 = arith.constant 2 : index
+  %c4 = arith.constant 4 : index
+  // CHECK-DAG: %[[OFFSET:.+]] = arith.constant 16 : index
+  // CHECK-DAG: %[[END:.+]] = arith.constant 48 : index
+  // CHECK-DAG: %[[LENGTH:.+]] = arith.constant 32 : index
+  // CHECK-DAG: %[[PATTERN:.+]] = arith.bitcast %arg0 : f32 to i32
+  // CHECK: %[[RESULT:.+]] = stream.async.fill %[[PATTERN]], %arg1[%[[OFFSET]] to %[[END]] for %[[LENGTH]]] : i32 -> %arg1 as !stream.resource<*>{%arg3}
+  %result = stream.tensor.fill %arg0, %arg1[%c1, %c0 for %c2, %c4] : f32 -> tensor<?x4xf32>{%arg2} in %arg1 as !stream.resource<*>{%arg3}
   // CHECK: util.return %[[RESULT]]
   util.return %result : !stream.resource<*>
 }
