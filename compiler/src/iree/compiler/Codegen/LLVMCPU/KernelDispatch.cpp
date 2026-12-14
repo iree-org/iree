@@ -3548,12 +3548,19 @@ setConvDataTiledGenericRootConfig(mlir::FunctionOpInterface entryPointFn,
   CPUPipeline pipeline = useUkernel ? CPUPipeline::Mmt4dTilingExpert
                                     : CPUPipeline::DoubleTilingExpert;
   // Peel the OW vector tiles, so that the full tiles get a static OW, and so
-  // does the tail if OW is static.
+  // does the tail if OW is static. Skip peeling with an unpack producer,
+  // because adjustTileSizesForRootUnPackOp would otherwise switch to
+  // DoubleTilingExpert and lose the ukernel.
+  bool hasUnPackProducer = llvm::any_of(convOp.getDpsInputs(), [](Value input) {
+    return isa_and_present<linalg::UnPackOp>(input.getDefiningOp());
+  });
   MLIRContext *ctx = convOp.getContext();
+  DictionaryAttr pipelineConfig = hasUnPackProducer
+                                      ? DictionaryAttr()
+                                      : getPipelineConfWithPeelingAttr(ctx);
   return setOpConfigAndEntryPointFnTranslation(
       entryPointFn, convOp, loweringConfig,
-      getCPUTranslationInfo(ctx, pipeline,
-                            getPipelineConfWithPeelingAttr(ctx)));
+      getCPUTranslationInfo(ctx, pipeline, pipelineConfig));
 }
 
 /// Redirects to methods that set the configuration based on operation type.
