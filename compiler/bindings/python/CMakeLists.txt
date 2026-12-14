@@ -186,6 +186,11 @@ declare_mlir_python_sources(IREECompilerAPIPythonTools
     tools/binaries.py
     tools/core.py
     tools/debugging.py
+    tools/run_iree_opt.py
+    tools/run_pass_pipeline.py
+    importer/__init__.py
+    importer/importer.py
+    importer/registry.py
     tools/tf.py
     tools/tflite.py
     tools/import_onnx/__main__.py
