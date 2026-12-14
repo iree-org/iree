@@ -113,6 +113,29 @@ def test_build_import_result_asserts_when_model_missing(tmp_path: Path) -> None:
         importer._build_import_result()
 
 
+def test_disabling_dumps_restores_bytecode_paths(tmp_path: Path) -> None:
+    workdir = tmp_path / "work"
+    importer = StubImporter(output_dir=tmp_path, workdir=workdir)
+
+    importer.set_dump_compilation_phases_to(tmp_path / "dumps")
+    assert importer.ir_before_iree_opt == workdir / "ir_before_iree_opt.mlir"
+    assert importer.imported_model == tmp_path / "imported_model.mlir"
+
+    importer.set_dump_compilation_phases_to(None)
+    assert importer.ir_before_iree_opt == workdir / "ir_before_iree_opt.mlirbc"
+    assert importer.imported_model == tmp_path / "imported_model.mlirbc"
+
+
+def test_dump_stage_text_returns_written_path(tmp_path: Path) -> None:
+    importer = StubImporter(output_dir=tmp_path)
+    importer.set_dump_compilation_phases_to(tmp_path / "dumps")
+
+    destination = importer.dump_stage_text("import", "module {}")
+
+    assert destination == tmp_path / "dumps" / "import.mlir"
+    assert destination.read_text() == "module {}"
+
+
 @pytest.mark.parametrize(
     "elide_weights, print_debug_info",
     [(None, False), (1, False), (None, True)],
@@ -196,7 +219,6 @@ def test_create_pass_pipeline_arg_builder_complex():
         "symbol-dce",
         b.func_func("cse"),
     )
-    print(b.get(), file=sys.stderr)
     assert (
         b.get() == "builtin.module(func.func(canonicalize"
         "{max-iterations=1},cse,"

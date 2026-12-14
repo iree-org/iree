@@ -125,15 +125,15 @@ class Importer(abc.ABC):
         """
         if dump_dir is None:
             self._dump_compilation_phases_to = None
-            return
+            suffix = ".mlirbc"
+        else:
+            self._dump_compilation_phases_to = Path(dump_dir)
+            self._dump_compilation_phases_to.mkdir(parents=True, exist_ok=True)
+            # Use text MLIR for better source locations when dumping.
+            suffix = ".mlir"
 
-        self._dump_compilation_phases_to = Path(dump_dir)
-        self._dump_compilation_phases_to.mkdir(parents=True, exist_ok=True)
-
-        # Change intermediate files to use MLIR instead of bytecode for better
-        # source locations
-        self.ir_before_iree_opt = self.ir_before_iree_opt.with_suffix(".mlir")
-        self.imported_model = self.imported_model.with_suffix(".mlir")
+        self.ir_before_iree_opt = self.ir_before_iree_opt.with_suffix(suffix)
+        self.imported_model = self.imported_model.with_suffix(suffix)
 
     def set_elide_weights(self, elide_weights: int | None) -> None:
         """Configure optional elision of large weights in dumped IR."""
@@ -153,6 +153,7 @@ class Importer(abc.ABC):
             return None
         destination = self._dump_compilation_phases_to / f"{stage_name}.mlir"
         destination.write_text(mlir_text)
+        return destination
 
     def dump_stage_ir_file(self, stage_name: str, source: Path | str) -> Path | None:
         """
