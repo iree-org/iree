@@ -13,6 +13,8 @@
 #include "iree/async/frontier.h"
 #include "iree/async/frontier_tracker.h"
 #include "iree/hal/drivers/hexagon/allocator.h"
+#include "iree/hal/drivers/hexagon/executable.h"
+#include "iree/hal/drivers/hexagon/executable_cache.h"
 #include "iree/hal/drivers/hexagon/rpc_types.h"
 #include "iree/hal/drivers/hexagon/utils.h"
 
@@ -96,10 +98,16 @@ void iree_hal_hexagon_fill_device_info(
 IREE_API_EXPORT void iree_hal_hexagon_device_options_initialize(
     iree_hal_hexagon_device_options_t* out_options) {
   memset(out_options, 0, sizeof(*out_options));
+  out_options->dsp_residency_budget_mib =
+      IREE_HAL_HEXAGON_DEFAULT_DSP_RESIDENCY_BUDGET_MIB;
 }
 
 static iree_status_t iree_hal_hexagon_device_options_verify(
     const iree_hal_hexagon_device_options_t* options) {
+  if (options->dsp_residency_budget_mib == 0) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "dsp_residency_budget_mib must be > 0");
+  }
   return iree_ok_status();
 }
 
@@ -346,6 +354,18 @@ static iree_status_t iree_hal_hexagon_device_open_session(
   }
   iree_string_builder_deinitialize(&uri_builder);
 
+  // The DSP maps buffers itself when commands use them and keeps at most the
+  // budget mapped.
+  if (iree_status_is_ok(status)) {
+    dsp_err = hexagon_dsp_set_residency_budget(
+        device->rpc_session_handle,
+        (int64_t)device->options.dsp_residency_budget_mib * 1024 * 1024);
+    if (dsp_err != AEE_SUCCESS) {
+      status = IREE_HAL_HEXAGON_MAKE_STATUS_FROM_DSP_ERR(
+          dsp_err, "setting the DSP residency budget failed");
+    }
+  }
+
   IREE_TRACE_ZONE_END(z0);
   return status;
 }
@@ -378,10 +398,11 @@ IREE_API_EXPORT iree_status_t iree_hal_hexagon_device_create(
   device->options = *options;
   device->host_allocator = host_allocator;
 
-  iree_status_t status = iree_hal_hexagon_allocator_create(
-      host_allocator, &device->device_allocator);
+  iree_status_t status = iree_hal_hexagon_device_open_session(device);
   if (iree_status_is_ok(status)) {
-    status = iree_hal_hexagon_device_open_session(device);
+    status = iree_hal_hexagon_allocator_create(
+        (iree_hal_device_t*)device, domain_id, device->rpc_session_handle,
+        host_allocator, &device->device_allocator);
   }
 
   if (iree_status_is_ok(status)) {
@@ -411,16 +432,18 @@ static void iree_hal_hexagon_device_destroy(iree_hal_device_t* base_device) {
   iree_allocator_t host_allocator = iree_hal_device_host_allocator(base_device);
   IREE_TRACE_ZONE_BEGIN(z0);
 
+  // All buffers and executables are released, so the DSP session can be
+  // closed.
+  iree_hal_hexagon_device_clear_topology_info(device);
+  iree_hal_allocator_release(device->device_allocator);
+  iree_hal_channel_provider_release(device->channel_provider);
+
   if (device->rpc_session_handle) {
     int dsp_err = hexagon_dsp_close(device->rpc_session_handle);
     if (device->options.verbose) {
       fprintf(stderr, "hexagon: closed DSP session (result 0x%x)\n", dsp_err);
     }
   }
-
-  iree_hal_hexagon_device_clear_topology_info(device);
-  iree_hal_allocator_release(device->device_allocator);
-  iree_hal_channel_provider_release(device->channel_provider);
 
   iree_allocator_free(host_allocator, device);
 
@@ -482,9 +505,10 @@ static iree_status_t iree_hal_hexagon_device_query_i64(
   }
 
   if (iree_string_view_equal(category, IREE_SV("hal.executable.format"))) {
-    // TODO(hexagon): report the supported executable formats once executables
-    // are implemented.
-    *out_value = 0;
+    *out_value =
+        iree_string_view_equal(key, IREE_SV(IREE_HAL_HEXAGON_EXECUTABLE_FORMAT))
+            ? 1
+            : 0;
     return iree_ok_status();
   }
 
@@ -511,6 +535,16 @@ static iree_status_t iree_hal_hexagon_device_query_capabilities(
     iree_hal_device_capabilities_t* out_capabilities) {
   memset(out_capabilities, 0, sizeof(*out_capabilities));
   return iree_ok_status();
+}
+
+static iree_status_t iree_hal_hexagon_device_create_executable_cache(
+    iree_hal_device_t* base_device, iree_string_view_t identifier,
+    iree_hal_executable_cache_t** out_executable_cache) {
+  iree_hal_hexagon_device_t* device = iree_hal_hexagon_device_cast(base_device);
+  return iree_hal_hexagon_executable_cache_create(
+      identifier, device->rpc_session_handle,
+      device->options.keep_executable_files, device->host_allocator,
+      out_executable_cache);
 }
 
 static const iree_hal_device_topology_info_t*
@@ -549,8 +583,7 @@ static iree_status_t iree_hal_hexagon_device_assign_topology_info(
 // Unimplemented device functionality
 //===----------------------------------------------------------------------===//
 
-// TODO(hexagon): implement resources and queue operations. Until then the
-// device can only be created and queried.
+// TODO(hexagon): implement command buffers, semaphores and queue operations.
 
 static iree_status_t iree_hal_hexagon_device_create_channel(
     iree_hal_device_t* base_device, iree_hal_queue_affinity_t queue_affinity,
@@ -576,14 +609,6 @@ static iree_status_t iree_hal_hexagon_device_create_event(
   *out_event = NULL;
   return iree_make_status(IREE_STATUS_UNIMPLEMENTED,
                           "hexagon events not implemented");
-}
-
-static iree_status_t iree_hal_hexagon_device_create_executable_cache(
-    iree_hal_device_t* base_device, iree_string_view_t identifier,
-    iree_hal_executable_cache_t** out_executable_cache) {
-  *out_executable_cache = NULL;
-  return iree_make_status(IREE_STATUS_UNIMPLEMENTED,
-                          "hexagon executables not implemented");
 }
 
 static iree_status_t iree_hal_hexagon_device_import_file(

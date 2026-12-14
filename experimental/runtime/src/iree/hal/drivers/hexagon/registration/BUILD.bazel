@@ -25,6 +25,7 @@ iree_runtime_cc_library(
         "//experimental/runtime/src:runtime_defines",
         "//experimental/runtime/src/iree/hal/drivers/hexagon",
         "//runtime/src/iree/base",
+        "//runtime/src/iree/base/tooling:flags",
         "//runtime/src/iree/hal",
     ],
 )

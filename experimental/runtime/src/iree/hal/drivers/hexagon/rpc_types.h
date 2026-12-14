@@ -15,4 +15,10 @@
 // Handle of a FastRPC session with the DSP (remote_handle64).
 typedef unsigned long rpc_session_handle_t;
 
+// Handle of an executable loaded on the DSP (int64).
+typedef long long rpc_executable_handle_t;
+
+// Handle of a function exported by an executable loaded on the DSP (int64).
+typedef long long rpc_function_handle_t;
+
 #endif  // IREE_HAL_DRIVERS_HEXAGON_RPC_TYPES_H_

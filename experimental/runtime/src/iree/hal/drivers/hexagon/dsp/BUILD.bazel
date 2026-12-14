@@ -18,7 +18,17 @@ exports_files(["rt/executable_library.h"])
 # <bin>/../lib/hexagon/libhexagon_dsp_skel.so next to the tools.
 iree_hexagon_dsp_library(
     name = "hexagon_dsp_skel",
-    srcs = ["device.c"],
+    srcs = [
+        "buffer.c",
+        "cache_state.c",
+        "cache_state.h",
+        "device.c",
+        "device.h",
+        "executable.c",
+        "residency.c",
+        "residency.h",
+        "rt/executable_library.h",
+    ],
     arch = "v79",
     interface = "//experimental/runtime/src/iree/hal/drivers/hexagon/interface:hexagon_dsp",
 )
