@@ -81,9 +81,8 @@ static_assert(
 // destroyed at the end of serialization.
 using TemporaryFiles = llvm::SmallVector<std::unique_ptr<llvm::FileRemover>>;
 
-// LLVM only knows a function's final frame size, including register spills,
-// after register allocation. Use its `warn-stack-size` diagnostic to enforce a
-// per-function frame limit during object generation.
+// LLVM's `warn-stack-size` diagnostic measures the fixed-size part of each
+// function's frame after register allocation, including spill slots.
 //
 // This is not a whole-call-chain stack analysis: it does not add the frames of
 // callers and callees that can be live at the same time. Module-local call
@@ -92,10 +91,10 @@ using TemporaryFiles = llvm::SmallVector<std::unique_ptr<llvm::FileRemover>>;
 static llvm::cl::opt<unsigned> clHexagonFailOnStackFramesLargerThan(
     "iree-hexagon-fail-on-stack-frames-larger-than",
     llvm::cl::desc(
-        "Fail compilation if any individual Hexagon function's final stack "
-        "frame (locals and register spills measured after register allocation) "
-        "exceeds the specified byte count. This is a per-frame check; it does "
-        "not sum frames across a call chain. Set to 0 to disable."),
+        "Fail compilation if the fixed-size part of a Hexagon function's stack "
+        "frame exceeds the specified byte count after register allocation. "
+        "The count includes spill slots and excludes runtime-sized allocations "
+        "and callees' frames. Set to 0 to disable."),
     llvm::cl::init(12 * 1024));
 
 // Records the per-function stack-size diagnostics LLVM emits during codegen.

@@ -29,5 +29,7 @@ optimized `*.opt.ll` and `*.opt.bc`.
 
 `--iree-hexagon-fail-on-stack-frames-larger-than` sets the per-function
 limit in bytes (12 KiB by default, zero to disable). LLVM measures the
-frame after register allocation, including spills. Frames of callers and
-callees can still exceed the DSP stack when added together.
+fixed-size part of each frame after register allocation, including spill
+slots. Stack allocations whose size is determined at runtime are outside
+this limit. Frames of callers and callees can still exceed the DSP stack
+when added together.
