@@ -3436,6 +3436,30 @@ static LogicalResult setRootConfig(mlir::FunctionOpInterface entryPointFn,
       getCPUTranslationInfo(op.getContext(), CPUPipeline::Mmt4dTilingExpert));
 }
 
+/// Returns the OW vector tile size of a data-tiled convolution generic with
+/// inner OC tile size `k0`: the number of output columns that the kernel
+/// computes at a time.
+/// TODO(phemashekar): Derive this directly from the target register budget
+/// instead.
+static int64_t getDataTiledConvOWVectorSize(linalg::GenericOp convOp,
+                                            int64_t k0) {
+  auto targetAttr = IREE::HAL::ExecutableTargetAttr::lookup(convOp);
+  if (targetAttr && isAArch64(targetAttr.getConfiguration())) {
+    Type inputElem = getElementTypeOrSelf(convOp.getDpsInputOperand(0)->get());
+    Type filterElem = getElementTypeOrSelf(convOp.getDpsInputOperand(1)->get());
+    Type outputElem = getElementTypeOrSelf(convOp.getDpsInitOperand(0)->get());
+    if (k0 == 16 && inputElem.isSignlessInteger(8) &&
+        filterElem.isSignlessInteger(8) && outputElem.isSignlessInteger(32)) {
+      // The s8s8s32 dotprod kernel computes [OW = 6, k0 = 16] tiles, with
+      // four 4 x i32 accumulators per output column, 24 in total.
+      return 6;
+    }
+  }
+  // Otherwise use k0 output columns: 16 columns of one 16 x f32 accumulator
+  // each on AVX-512, and 8 columns of two 4 x f32 accumulators each on NEON.
+  return k0;
+}
+
 /// Assigns lowering config to the data-tiled convolution generic.
 static LogicalResult
 setConvDataTiledGenericRootConfig(mlir::FunctionOpInterface entryPointFn,
@@ -3454,16 +3478,13 @@ setConvDataTiledGenericRootConfig(mlir::FunctionOpInterface entryPointFn,
   int64_t c0 = loopRanges[8];
 
   // Vectorization strategy:
-  // - Vectorize across OW, the register-blocking dimension: the kernel
-  //   carries one accumulator vector per OW element to hide FMA latency.
-  //   Use k0 as the OW tile size for now; it matches the desired
-  //   accumulator count on current targets (16 for AVX-512, 8 for NEON).
-  //   TODO(phemashekar): Derive this directly from the target register budget
-  //   instead.
+  // - Vectorize across OW, the register-blocking dimension: the kernel keeps
+  //   the accumulators of several output columns in registers to hide the
+  //   multiply-accumulate latency.
   // - Vectorize across the data-tiling inner dims oc_inner (k0) and
   //   ic_inner (c0).
   SmallVector<int64_t> vecTileSizes(9, 1);
-  vecTileSizes[3] = k0;
+  vecTileSizes[3] = getDataTiledConvOWVectorSize(convOp, k0);
   vecTileSizes[7] = k0;
   vecTileSizes[8] = c0;
   setAlwaysVectorizeSizes(convOp, vecTileSizes);
