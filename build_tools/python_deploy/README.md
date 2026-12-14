@@ -109,6 +109,6 @@ Python 3.11.x
 # (to be used when there is Python arcana involved). The result is organized
 # differently from a usual dev flow and may be subsequently more confusing to
 # the uninitiated.
-[root@c8f6d0041d79 iree]# pip wheel compiler/
+[root@c8f6d0041d79 iree]# pip wheel --no-deps core/python/ compiler/
 [root@c8f6d0041d79 iree]# pip wheel runtime/
 ```
