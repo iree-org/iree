@@ -1849,6 +1849,9 @@ struct MatmulTileModel {
   int lhsTypeBits;
   int rhsTypeBits;
   int accTypeBits;
+  /// Batches covered by one workgroup tile. The footprint counts the LHS, RHS
+  /// and accumulator tiles of each of them.
+  int64_t batchTileSize = 1;
 };
 
 /// Cost of a workgroup covering `tilesM x tilesN` inner tiles of `model`: the
@@ -1869,8 +1872,9 @@ static int64_t evalMatmulTileCost(const MatmulTileModel &model, int64_t tilesM,
   return traversalCost * underutilizationCost;
 }
 
-/// Whether a workgroup covering `tilesM x tilesN` inner tiles of `model` keeps
-/// its LHS, RHS and accumulator footprint within the
+/// Whether a workgroup covering `tilesM x tilesN` inner tiles in each of its
+/// `model.batchTileSize` batches keeps its LHS, RHS and accumulator footprint
+/// within the
 /// `--iree-llvmcpu-matmul-tile-bytes` budget. Fitting a whole matrix in a
 /// single workgroup tile is worth going a little over budget, since it removes
 /// re-traversals entirely.
@@ -1893,7 +1897,8 @@ static bool matmulTileFitsBudget(const MatmulTileModel &model, int64_t tilesM,
   if (numWorkgroupsM == 1 && numWorkgroupsN == 1) {
     accBytes *= clMatmulTileUndercountWholeMatrix;
   }
-  return lhsBytes + rhsBytes + accBytes <= clMatmulTileBytes;
+  return model.batchTileSize * (lhsBytes + rhsBytes + accBytes) <=
+         clMatmulTileBytes;
 }
 
 /// Picks how many inner tiles one workgroup should cover along M and N.
@@ -1939,6 +1944,20 @@ selectMatmulWorkgroupTile(const MatmulTileModel &model) {
   return {selectedTilesM, selectedTilesN};
 }
 
+/// Whether a `linalg.unpack` user of `op` moves the batch dim, source dim 0, to
+/// the innermost dim of its destination.
+static bool isBatchUnpackedInnermost(Operation *op) {
+  return llvm::any_of(op->getUsers(), [op](Operation *user) {
+    auto unpackOp = dyn_cast<linalg::UnPackOp>(user);
+    if (!unpackOp || unpackOp.getSource().getDefiningOp() != op) {
+      return false;
+    }
+    ArrayRef<int64_t> outerDimsPerm = unpackOp.getOuterDimsPerm();
+    return !outerDimsPerm.empty() &&
+           outerDimsPerm.front() == unpackOp.getDestRank() - 1;
+  });
+}
+
 static IREE::Codegen::LoweringConfigAttrInterface
 getMmt4dLoweringConfig(Operation *op, Value lhs, Value rhs, Value acc,
                        int mmt4dDimBase, DictionaryAttr targetConfig,
@@ -1953,8 +1972,15 @@ getMmt4dLoweringConfig(Operation *op, Value lhs, Value rhs, Value acc,
 
   auto tilingOp = cast<TilingInterface>(op);
   SmallVector<int64_t> distTileSizes(tilingOp.getLoopIteratorTypes().size(), 0);
+  // If the batch dim is unpacked innermost, do not split it across workgroups.
+  // We don't want multiple workgroups writing a strided part of cache lines.
+  int64_t batchTileSize = 1;
   if (mmt4dDimBase == 1) {
-    distTileSizes[0] = 1;
+    int64_t batchSize = lhsType.getDimSize(0);
+    if (ShapedType::isStatic(batchSize) && isBatchUnpackedInnermost(op)) {
+      batchTileSize = batchSize;
+    }
+    distTileSizes[0] = batchTileSize;
   }
   //
   // Part 1: set the vectorization tile sizes, vecTileSizes.
@@ -2028,6 +2054,7 @@ getMmt4dLoweringConfig(Operation *op, Value lhs, Value rhs, Value acc,
   model.lhsTypeBits = lhsTypeBits;
   model.rhsTypeBits = rhsTypeBits;
   model.accTypeBits = accTypeBits;
+  model.batchTileSize = batchTileSize;
   auto [selectedTileM, selectedTileN] = selectMatmulWorkgroupTile(model);
 
   // Finally store the preferred tile shape.
