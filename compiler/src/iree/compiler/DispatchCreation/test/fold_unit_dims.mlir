@@ -833,3 +833,160 @@ util.func public @preserve_unknown_dynamic_size(%arg0: tensor<?xf32>, %size: ind
 //       CHECK:   %[[EXPANDED:.+]] = tensor.expand_shape %[[ARG0]] {{\[}}[0, 1]] output_shape [%[[SIZE]], 784] : tensor<?xf32> into tensor<?x784xf32>
 //   CHECK-NOT:   tensor.collapse_shape
 //       CHECK:   util.return %[[EXPANDED]] : tensor<?x784xf32>
+
+// -----
+
+// The 2x4 window with strides 8 and 6 reads rows 0 and 1 of the three input
+// rows into the single output row.
+util.func public @floor_mode_pooling_unit_output_row(%input: tensor<7x3x29x11xf32>, %init: tensor<7x1x5x11xf32>) -> tensor<7x1x5x11xf32> {
+  %window = tensor.empty() : tensor<2x4xf32>
+  %pool = linalg.generic {
+      indexing_maps = [affine_map<(d0, d1, d2, d3, d4, d5) -> (d0, d1 * 8 + d4, d2 * 6 + d5, d3)>,
+                       affine_map<(d0, d1, d2, d3, d4, d5) -> (d4, d5)>,
+                       affine_map<(d0, d1, d2, d3, d4, d5) -> (d0, d1, d2, d3)>],
+      iterator_types = ["parallel", "parallel", "parallel", "parallel", "reduction", "reduction"]}
+      ins(%input, %window : tensor<7x3x29x11xf32>, tensor<2x4xf32>)
+      outs(%init : tensor<7x1x5x11xf32>) {
+  ^bb0(%in: f32, %w: f32, %out: f32):
+    %sum = arith.addf %in, %out : f32
+    linalg.yield %sum : f32
+  } -> tensor<7x1x5x11xf32>
+  util.return %pool : tensor<7x1x5x11xf32>
+}
+// CHECK-LABEL: util.func public @floor_mode_pooling_unit_output_row
+//   CHECK-NOT:   tensor.collapse_shape
+//       CHECK:   linalg.generic
+//  CHECK-SAME:       affine_map<(d0, d1, d2, d3, d4, d5) -> (d0, d1 * 8 + d4, d2 * 6 + d5, d3)>
+//  CHECK-SAME:       ins(%{{.+}}, %{{.+}} : tensor<7x3x29x11xf32>, tensor<2x4xf32>)
+//  CHECK-SAME:       outs(%{{.+}} : tensor<7x1x5x11xf32>)
+//   CHECK-NOT:   tensor.expand_shape
+
+// -----
+
+// The same reads in a strided convolution.
+util.func public @strided_conv_unit_output_row(%input: tensor<7x3x29x11xf32>, %filter: tensor<2x4x11x13xf32>, %init: tensor<7x1x5x13xf32>) -> tensor<7x1x5x13xf32> {
+  %conv = linalg.generic {
+      indexing_maps = [affine_map<(d0, d1, d2, d3, d4, d5, d6) -> (d0, d1 * 8 + d4, d2 * 6 + d5, d6)>,
+                       affine_map<(d0, d1, d2, d3, d4, d5, d6) -> (d4, d5, d6, d3)>,
+                       affine_map<(d0, d1, d2, d3, d4, d5, d6) -> (d0, d1, d2, d3)>],
+      iterator_types = ["parallel", "parallel", "parallel", "parallel", "reduction", "reduction", "reduction"]}
+      ins(%input, %filter : tensor<7x3x29x11xf32>, tensor<2x4x11x13xf32>)
+      outs(%init : tensor<7x1x5x13xf32>) {
+  ^bb0(%in: f32, %f: f32, %out: f32):
+    %mul = arith.mulf %in, %f : f32
+    %sum = arith.addf %mul, %out : f32
+    linalg.yield %sum : f32
+  } -> tensor<7x1x5x13xf32>
+  util.return %conv : tensor<7x1x5x13xf32>
+}
+// CHECK-LABEL: util.func public @strided_conv_unit_output_row
+//   CHECK-NOT:   tensor.collapse_shape
+//       CHECK:   linalg.generic
+//  CHECK-SAME:       affine_map<(d0, d1, d2, d3, d4, d5, d6) -> (d0, d1 * 8 + d4, d2 * 6 + d5, d6)>
+//  CHECK-SAME:       ins(%{{.+}}, %{{.+}} : tensor<7x3x29x11xf32>, tensor<2x4x11x13xf32>)
+//  CHECK-SAME:       outs(%{{.+}} : tensor<7x1x5x13xf32>)
+//   CHECK-NOT:   tensor.expand_shape
+
+// -----
+
+// The window reads both input rows, so the unit output row folds away.
+util.func public @window_spans_input_rows(%input: tensor<7x2x29x11xf32>, %init: tensor<7x1x5x11xf32>) -> tensor<7x1x5x11xf32> {
+  %window = tensor.empty() : tensor<2x4xf32>
+  %pool = linalg.generic {
+      indexing_maps = [affine_map<(d0, d1, d2, d3, d4, d5) -> (d0, d1 * 8 + d4, d2 * 6 + d5, d3)>,
+                       affine_map<(d0, d1, d2, d3, d4, d5) -> (d4, d5)>,
+                       affine_map<(d0, d1, d2, d3, d4, d5) -> (d0, d1, d2, d3)>],
+      iterator_types = ["parallel", "parallel", "parallel", "parallel", "reduction", "reduction"]}
+      ins(%input, %window : tensor<7x2x29x11xf32>, tensor<2x4xf32>)
+      outs(%init : tensor<7x1x5x11xf32>) {
+  ^bb0(%in: f32, %w: f32, %out: f32):
+    %sum = arith.addf %in, %out : f32
+    linalg.yield %sum : f32
+  } -> tensor<7x1x5x11xf32>
+  util.return %pool : tensor<7x1x5x11xf32>
+}
+// CHECK-LABEL: util.func public @window_spans_input_rows
+//       CHECK:   tensor.collapse_shape %{{.+}} {{\[}}[0, 1], [2], [3]] : tensor<7x1x5x11xf32> into tensor<7x5x11xf32>
+//       CHECK:   linalg.generic
+//  CHECK-SAME:       affine_map<(d0, d1, d2, d3, d4) -> (d0, d3, d1 * 6 + d4, d2)>
+//  CHECK-SAME:       ins(%{{.+}}, %{{.+}} : tensor<7x2x29x11xf32>, tensor<2x4xf32>)
+//  CHECK-SAME:       outs(%{{.+}} : tensor<7x5x11xf32>)
+//       CHECK:   tensor.expand_shape %{{.+}} {{\[}}[0, 1], [2], [3]] output_shape [7, 1, 5, 11]
+
+// -----
+
+// A dynamic row count cannot be compared with the window extent.
+util.func public @floor_mode_pooling_dynamic_input_rows(%input: tensor<7x?x29x11xf32>, %init: tensor<7x1x5x11xf32>) -> tensor<7x1x5x11xf32> {
+  %window = tensor.empty() : tensor<2x4xf32>
+  %pool = linalg.generic {
+      indexing_maps = [affine_map<(d0, d1, d2, d3, d4, d5) -> (d0, d1 * 8 + d4, d2 * 6 + d5, d3)>,
+                       affine_map<(d0, d1, d2, d3, d4, d5) -> (d4, d5)>,
+                       affine_map<(d0, d1, d2, d3, d4, d5) -> (d0, d1, d2, d3)>],
+      iterator_types = ["parallel", "parallel", "parallel", "parallel", "reduction", "reduction"]}
+      ins(%input, %window : tensor<7x?x29x11xf32>, tensor<2x4xf32>)
+      outs(%init : tensor<7x1x5x11xf32>) {
+  ^bb0(%in: f32, %w: f32, %out: f32):
+    %sum = arith.addf %in, %out : f32
+    linalg.yield %sum : f32
+  } -> tensor<7x1x5x11xf32>
+  util.return %pool : tensor<7x1x5x11xf32>
+}
+// CHECK-LABEL: util.func public @floor_mode_pooling_dynamic_input_rows
+//   CHECK-NOT:   tensor.collapse_shape
+//       CHECK:   linalg.generic
+//  CHECK-SAME:       affine_map<(d0, d1, d2, d3, d4, d5) -> (d0, d1 * 8 + d4, d2 * 6 + d5, d3)>
+//  CHECK-SAME:       ins(%{{.+}}, %{{.+}} : tensor<7x?x29x11xf32>, tensor<2x4xf32>)
+//  CHECK-SAME:       outs(%{{.+}} : tensor<7x1x5x11xf32>)
+
+// -----
+
+// Keeping d0 for the read of %x turns the second read into d0 alone, so d1
+// stays as well.
+util.func public @window_kept_loop_exposes_second_read(%x: tensor<?x5xf32>, %y: tensor<2x5xf32>) -> tensor<1x1x3x5xf32> {
+  %init = tensor.empty() : tensor<1x1x3x5xf32>
+  %sum = linalg.generic {
+      indexing_maps = [affine_map<(d0, d1, d2, d3) -> (d0 + d2, d3)>,
+                       affine_map<(d0, d1, d2, d3) -> (d0 + d1, d3)>,
+                       affine_map<(d0, d1, d2, d3) -> (d0, d1, d2, d3)>],
+      iterator_types = ["parallel", "parallel", "parallel", "parallel"]}
+      ins(%x, %y : tensor<?x5xf32>, tensor<2x5xf32>)
+      outs(%init : tensor<1x1x3x5xf32>) {
+  ^bb0(%a: f32, %b: f32, %out: f32):
+    %add = arith.addf %a, %b : f32
+    linalg.yield %add : f32
+  } -> tensor<1x1x3x5xf32>
+  util.return %sum : tensor<1x1x3x5xf32>
+}
+// CHECK-LABEL: util.func public @window_kept_loop_exposes_second_read
+//   CHECK-NOT:   tensor.collapse_shape
+//       CHECK:   linalg.generic
+//  CHECK-SAME:       affine_map<(d0, d1, d2, d3) -> (d0 + d2, d3)>
+//  CHECK-SAME:       affine_map<(d0, d1, d2, d3) -> (d0 + d1, d3)>
+//  CHECK-SAME:       ins(%{{.+}}, %{{.+}} : tensor<?x5xf32>, tensor<2x5xf32>)
+//  CHECK-SAME:       outs(%{{.+}} : tensor<1x1x3x5xf32>)
+//   CHECK-NOT:   tensor.expand_shape
+
+// -----
+
+// A dynamic window extent cannot be shown to span the single input row.
+util.func public @floor_mode_pooling_dynamic_window(%input: tensor<7x1x29x11xf32>, %window: tensor<?x4xf32>, %init: tensor<7x1x5x11xf32>) -> tensor<7x1x5x11xf32> {
+  %pool = linalg.generic {
+      indexing_maps = [affine_map<(d0, d1, d2, d3, d4, d5) -> (d0, d1 * 8 + d4, d2 * 6 + d5, d3)>,
+                       affine_map<(d0, d1, d2, d3, d4, d5) -> (d4, d5)>,
+                       affine_map<(d0, d1, d2, d3, d4, d5) -> (d0, d1, d2, d3)>],
+      iterator_types = ["parallel", "parallel", "parallel", "parallel", "reduction", "reduction"]}
+      ins(%input, %window : tensor<7x1x29x11xf32>, tensor<?x4xf32>)
+      outs(%init : tensor<7x1x5x11xf32>) {
+  ^bb0(%in: f32, %w: f32, %out: f32):
+    %sum = arith.addf %in, %out : f32
+    linalg.yield %sum : f32
+  } -> tensor<7x1x5x11xf32>
+  util.return %pool : tensor<7x1x5x11xf32>
+}
+// CHECK-LABEL: util.func public @floor_mode_pooling_dynamic_window
+//   CHECK-NOT:   tensor.collapse_shape
+//       CHECK:   linalg.generic
+//  CHECK-SAME:       affine_map<(d0, d1, d2, d3, d4, d5) -> (d0, d1 * 8 + d4, d2 * 6 + d5, d3)>
+//  CHECK-SAME:       ins(%{{.+}}, %{{.+}} : tensor<7x1x29x11xf32>, tensor<?x4xf32>)
+//  CHECK-SAME:       outs(%{{.+}} : tensor<7x1x5x11xf32>)
+//   CHECK-NOT:   tensor.expand_shape
