@@ -11,4 +11,6 @@ wheel>=0.36.2
 sympy>=1.14.0
 ml_dtypes>=0.5.4
 pytest>=8.0.0
+# The compiler driver CLI tests use the compiler wheel's Typer dependency.
+typer>=0.16.0
 pyright==1.1.410

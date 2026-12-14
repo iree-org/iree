@@ -550,6 +550,7 @@ setup(
             "iree-import-onnx = iree.compiler.tools.import_onnx.__main__:_cli_main",
             "iree-ir-tool = iree.compiler.tools.ir_tool.__main__:_cli_main",
             "iree-link = iree.compiler.tools.scripts.iree_link.__main__:main",
+            "iree-model = iree.compiler.tools.model_tools.__main__:main",
             "iree-opt = iree.compiler.tools.scripts.iree_opt.__main__:main",
         ],
     },
@@ -557,6 +558,7 @@ setup(
         f"iree-base-core~={CORE_MIN_VERSION}",
         "numpy",
         "sympy",
+        "typer>=0.16.0",
     ],
     extras_require={
         "onnx": [

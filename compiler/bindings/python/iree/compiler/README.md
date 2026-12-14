@@ -77,3 +77,23 @@ or set `IREE_COMPILER_PROFILE` to `0` (off, the default), `1` (phases), or `2`
 Supply a persistent directory with `workdir=` or `IREE_COMPILER_WORKDIR`. The
 driver writes the timing tree to `iree_compiler_profile.json` in that directory.
 With a temporary workdir, the driver logs a warning and skips profiling.
+
+## Model command-line tools
+
+`iree-base-compiler` installs `iree-model`. For example:
+
+```shell
+iree-model import model.onnx imported/
+iree-model compile imported/ compiled/ --backend host-cpu
+iree-model compile model.mlir compiled/
+iree-model dump-profile work/iree_compiler_profile.json
+iree-model create-host-cpu-config host.json
+```
+
+Framework inputs require an installed importer plugin. The `compile` command
+accepts a registered backend name or a JSON file supplied with `--backend-config`.
+Use `-X` once for each extra argument to `iree-compile`.
+
+By default, `create-host-cpu-config` queries both `clang` and `iree-cpuinfo`
+on your path. The latter ships in `iree-base-runtime`. To use just one probe,
+pass `--no-iree-feature-flags` or `--no-clang-feature-flags`.
