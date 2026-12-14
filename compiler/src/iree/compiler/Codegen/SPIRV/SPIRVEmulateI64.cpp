@@ -139,22 +139,15 @@ struct ConvertWideBroadcast final : OpConversionPattern<vector::BroadcastOp> {
   LogicalResult
   matchAndRewrite(vector::BroadcastOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    if (!op.getSource().getType().isInteger(64)) {
-      return failure();
+    auto newResultTy =
+        getTypeConverter()->convertType<VectorType>(op.getResultVectorType());
+    if (!newResultTy) {
+      return rewriter.notifyMatchFailure(
+          op, llvm::formatv("unsupported result type: {}", op.getType()));
     }
-    auto result = dyn_cast_or_null<VectorType>(
-        getTypeConverter()->convertType(op.getType()));
-    if (!result || result.isScalable()) {
-      return rewriter.notifyMatchFailure(op, "expected a fixed-width result");
-    }
-    SmallVector<int64_t> mask;
-    for (int64_t i = 0; i < cast<VectorType>(op.getType()).getNumElements();
-         ++i) {
-      mask.append({0, 1});
-    }
-    Value packed = vector::ShuffleOp::create(
-        rewriter, op.getLoc(), adaptor.getSource(), adaptor.getSource(), mask);
-    rewriter.replaceOpWithNewOp<vector::ShapeCastOp>(op, result, packed);
+    // The trailing dimension holds the low and high words of each i64.
+    rewriter.replaceOpWithNewOp<vector::BroadcastOp>(op, newResultTy,
+                                                     adaptor.getSource());
     return success();
   }
 };
