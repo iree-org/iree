@@ -776,8 +776,7 @@ public:
       ROCDL::TargetInfo targetInfo = *maybeTargetInfo;
       // Perform the translation in a separate context to avoid any
       // multi-threading issues.
-      llvm::LLVMContext context;
-      context.getLibraryOptions().assign(*commandLineOptions);
+      llvm::LLVMContext context(&*commandLineOptions);
       std::unique_ptr<llvm::Module> llvmModule =
           mlir::translateModuleToLLVMIR(innerModuleOp, context, libraryName);
       if (!llvmModule) {
