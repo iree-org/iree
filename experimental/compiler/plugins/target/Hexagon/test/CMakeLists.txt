@@ -21,6 +21,8 @@ iree_lit_test_suite(
     "target/serialization.mlir"
     "target/serialization_invalid.mlir"
     "target/shared_objects_have_correct_type.mlir"
+    "target/stack_frame_diagnostics.mlir"
+    "target/stack_frame_transitive_calls.mlir"
     "target/target_attribute_embedding.mlir"
     "target/target_selection.mlir"
   TOOLS

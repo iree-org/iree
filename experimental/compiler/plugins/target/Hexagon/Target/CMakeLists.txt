@@ -97,6 +97,7 @@ iree_cc_library(
     LLVMBitWriter
     LLVMCore
     LLVMMC
+    LLVMPasses
     LLVMSupport
     LLVMTarget
     LLVMTransformUtils
@@ -107,6 +108,7 @@ iree_cc_library(
     iree::compiler::Dialect::HAL::Target
     iree::compiler::Utils
     iree::experimental::compiler::plugins::target::Hexagon::CodeGen::HexagonRuntimeLinking
+    iree::experimental::compiler::plugins::target::Hexagon::Target::LLVMPasses
     iree::experimental::compiler::plugins::target::Hexagon::Target::Linking::HexagonLinker
   PUBLIC
 )
