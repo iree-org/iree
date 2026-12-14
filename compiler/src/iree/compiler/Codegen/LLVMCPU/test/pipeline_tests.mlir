@@ -544,6 +544,54 @@ func.func @pooling_nchw_max_pack_with_padding_issue_20723() attributes {hal.exec
 
 // -----
 
+// A padded pack below an expand_shape is folded into a map_store that writes
+// the whole output from every tile. The tiled map_store must still update the
+// output in place: copying the dynamically sized output for every tile would
+// need a stack allocation that cannot be hoisted.
+
+#executable_target_embedded_elf_arm_64_ = #hal.executable.target<"llvm-cpu", "embedded-elf-arm_64", {cpu_features = "+neon", max_stack_allocation_size = 32768 : i64, native_vector_size = 16 : index, target_triple = "aarch64-none-elf"}>
+#pipeline_layout = #hal.pipeline.layout<constants = 2, bindings = [#hal.pipeline.binding<storage_buffer, "ReadOnly|Indirect">, #hal.pipeline.binding<storage_buffer, Indirect>], flags = Indirect>
+func.func @expanded_padded_pack_writes_output_in_place() attributes {hal.executable.target = #executable_target_embedded_elf_arm_64_} {
+  %c0 = arith.constant 0 : index
+  %cst = arith.constant 0.0 : f32
+  %p0 = hal.interface.constant.load layout(#pipeline_layout) ordinal(0) : i32
+  %p1 = hal.interface.constant.load layout(#pipeline_layout) ordinal(1) : i32
+  %m0 = arith.index_castui %p0 : i32 to index
+  %n0 = arith.index_castui %p1 : i32 to index
+  %m1:2 = util.assume.int %m0<umin = 9, umax = 36864, udiv = 9>, %n0<umin = 1, umax = 4096> : index, index
+  %m = iree_tensor_ext.dispatch.workload.ordinal %m1#0, 0 : index
+  %n = iree_tensor_ext.dispatch.workload.ordinal %m1#1, 1 : index
+  %mo = affine.apply affine_map<()[s0] -> (s0 ceildiv 8)>()[%n]
+  %0 = hal.interface.binding.subspan layout(#pipeline_layout) binding(0) alignment(64) offset(%c0) flags("ReadOnly|Indirect") : !iree_tensor_ext.dispatch.tensor<readonly:tensor<?x?xf32>>{%m, %n}
+  %1 = hal.interface.binding.subspan layout(#pipeline_layout) binding(1) alignment(64) offset(%c0) flags(Indirect) : !iree_tensor_ext.dispatch.tensor<writeonly:tensor<9x?x?x8x1xf32>>{%mo, %n}
+  %2 = iree_tensor_ext.dispatch.tensor.load %0, offsets = [0, 0], sizes = [%m, %n], strides = [1, 1] : !iree_tensor_ext.dispatch.tensor<readonly:tensor<?x?xf32>>{%m, %n} -> tensor<?x?xf32>
+  %3 = tensor.empty(%m) : tensor<?xf32>
+  %4 = linalg.fill ins(%cst : f32) outs(%3 : tensor<?xf32>) -> tensor<?xf32>
+  %5 = linalg.generic {indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d0)>], iterator_types = ["parallel", "reduction"]} ins(%2 : tensor<?x?xf32>) outs(%4 : tensor<?xf32>) {
+  ^bb0(%in: f32, %out: f32):
+    %9 = arith.addf %in, %out : f32
+    linalg.yield %9 : f32
+  } -> tensor<?xf32>
+  %6 = tensor.empty(%m, %n) : tensor<?x?xf32>
+  %7 = linalg.generic {indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d0)>, affine_map<(d0, d1) -> (d0, d1)>], iterator_types = ["parallel", "parallel"]} ins(%2, %5 : tensor<?x?xf32>, tensor<?xf32>) outs(%6 : tensor<?x?xf32>) {
+  ^bb0(%in: f32, %in_0: f32, %out: f32):
+    %9 = arith.divf %in, %in_0 : f32
+    linalg.yield %9 : f32
+  } -> tensor<?x?xf32>
+  %expanded = tensor.expand_shape %7 [[0, 1], [2]] output_shape [9, %n, %n] : tensor<?x?xf32> into tensor<9x?x?xf32>
+  %8 = tensor.empty(%mo, %n) : tensor<9x?x?x8x1xf32>
+  %pack = linalg.pack %expanded padding_value(%cst : f32) inner_dims_pos = [1, 2] inner_tiles = [8, 1] into %8 : tensor<9x?x?xf32> -> tensor<9x?x?x8x1xf32>
+  iree_tensor_ext.dispatch.tensor.store %pack, %1, offsets = [0, 0, 0, 0, 0], sizes = [9, %mo, %n, 8, 1], strides = [1, 1, 1, 1, 1] : tensor<9x?x?x8x1xf32> -> !iree_tensor_ext.dispatch.tensor<writeonly:tensor<9x?x?x8x1xf32>>{%mo, %n}
+  return
+}
+// CHECK-LABEL: func.func @expanded_padded_pack_writes_output_in_place(
+//   CHECK-NOT:   memref.alloca({{.+}}) {{.+}} : memref<9x?x?x8x1xf32
+//       CHECK:   iree_linalg_ext.map_store
+//   CHECK-NOT:   memref.alloca({{.+}}) {{.+}} : memref<9x?x?x8x1xf32
+//       CHECK:   return
+
+// -----
+
 // Verify that the dispatch can be compiled without creating large vectors.
 
 #executable_target_embedded_elf_x86_64 = #hal.executable.target<"llvm-cpu", "embedded-elf-x86_64", {cpu = "znver4", cpu_features = "", max_stack_allocation_size = 32768 : i64, native_vector_size = 64 : i64, target_triple = "x86_64-unknown-unknown-eabi-elf"}>

@@ -139,3 +139,48 @@ func.func @bubble_up_pack_through_collapse(
 // CHECK:         %[[COLLAPSED:.+]] = tensor.collapse_shape %[[PACK]]
 // CHECK-SAME:      : tensor<320x10x3x3x3x32x1xf32> into tensor<3200x27x32x1xf32>
 // CHECK:         return %[[COLLAPSED]]
+
+// -----
+
+// Each head's rows are padded to a multiple of 8. Packing the collapsed rows
+// instead would pad only once and shift the rows of every head after the
+// first, so the pack must stay below the expand_shape when the row count is
+// dynamic.
+func.func @negative_bubble_up_pack_through_expand_dynamic_padded_dim(
+    %src: tensor<?x?xf32>, %rows: index) -> tensor<9x?x?x8x1xf32> {
+  %cst = arith.constant 0.000000e+00 : f32
+  %expanded = tensor.expand_shape %src [[0, 1], [2]] output_shape [9, %rows, %rows]
+      : tensor<?x?xf32> into tensor<9x?x?xf32>
+  %tiles = affine.apply affine_map<()[s0] -> (s0 ceildiv 8)>()[%rows]
+  %empty = tensor.empty(%tiles, %rows) : tensor<9x?x?x8x1xf32>
+  %pack = linalg.pack %expanded padding_value(%cst : f32)
+      inner_dims_pos = [1, 2] inner_tiles = [8, 1] into %empty
+      : tensor<9x?x?xf32> -> tensor<9x?x?x8x1xf32>
+  return %pack : tensor<9x?x?x8x1xf32>
+}
+// CHECK-LABEL: func.func @negative_bubble_up_pack_through_expand_dynamic_padded_dim(
+// CHECK:         %[[EXPANDED:.+]] = tensor.expand_shape
+// CHECK:         %[[PACK:.+]] = linalg.pack %[[EXPANDED]]
+// CHECK:         return %[[PACK]]
+
+// -----
+
+// A row count divisible by the tile needs no padding, so packing the collapsed
+// rows keeps every element in place.
+func.func @bubble_up_pack_through_expand_divisible_dim(
+    %src: tensor<144x?xf32>, %cols: index) -> tensor<9x2x?x8x1xf32> {
+  %expanded = tensor.expand_shape %src [[0, 1], [2]] output_shape [9, 16, %cols]
+      : tensor<144x?xf32> into tensor<9x16x?xf32>
+  %empty = tensor.empty(%cols) : tensor<9x2x?x8x1xf32>
+  %pack = linalg.pack %expanded
+      inner_dims_pos = [1, 2] inner_tiles = [8, 1] into %empty
+      : tensor<9x16x?xf32> -> tensor<9x2x?x8x1xf32>
+  return %pack : tensor<9x2x?x8x1xf32>
+}
+// CHECK-LABEL: func.func @bubble_up_pack_through_expand_divisible_dim(
+// CHECK-SAME:    %[[SRC:[a-zA-Z0-9]+]]
+// CHECK:         %[[PACK:.+]] = linalg.pack %[[SRC]]
+// CHECK-SAME:      inner_dims_pos = [0, 1] inner_tiles = [8, 1]
+// CHECK-SAME:      : tensor<144x?xf32> -> tensor<18x?x8x1xf32>
+// CHECK:         %[[EXPANDED:.+]] = tensor.expand_shape %[[PACK]]
+// CHECK:         return %[[EXPANDED]]
