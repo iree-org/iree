@@ -52,20 +52,16 @@ static int HardwareConcurrency() {
   return count > 0 ? count : 1;
 }
 
-// Skips benchmarks that request more threads than the machine has cores.
-// Running N threads on M << N cores produces meaningless contention noise.
-static bool ShouldSkipThreadCount(benchmark::State& state) {
-  if (state.threads() > HardwareConcurrency()) {
-    state.SkipWithMessage("thread count exceeds available cores");
-    return true;
-  }
-  return false;
-}
-
-// Thread counts to sweep for contention benchmarks. Powers of two up to 256,
-// filtered at runtime by ShouldSkipThreadCount.
+// Thread counts to sweep for contention benchmarks: powers of two up to 256,
+// limited to the number of cores. Running N threads on M << N cores produces
+// meaningless contention noise. The counts are limited here and not skipped
+// when the benchmark runs, because the benchmark library creates the threads
+// of a registered case before the case can skip itself, and the stacks of
+// hundreds of threads may not fit the address space of a 32-bit target.
 static void ThreadRange(::benchmark::Benchmark* benchmark) {
-  for (int threads = 1; threads <= 256; threads *= 2) {
+  const int max_threads = HardwareConcurrency();
+  for (int threads = 1; threads <= 256 && threads <= max_threads;
+       threads *= 2) {
     benchmark->Threads(threads);
   }
 }
@@ -260,8 +256,6 @@ BENCHMARK(BM_Concat)->Arg(1)->Arg(4)->Arg(16)->Arg(64)->Arg(256)->Arg(1024);
 // and flush between iterations would add noise, so we accept the growing list
 // and report per-operation throughput.
 void BM_ContentionPush(benchmark::State& state) {
-  if (ShouldSkipThreadCount(state)) return;
-
   // Shared list, initialized once by thread 0.
   static bench_slist_t list;
   if (state.thread_index() == 0) {
@@ -299,8 +293,6 @@ BENCHMARK(BM_ContentionPush)
 // immediately pops (which may get its own entry back, or another thread's —
 // that's fine, we're measuring contention cost not correctness).
 void BM_ContentionPushPop(benchmark::State& state) {
-  if (ShouldSkipThreadCount(state)) return;
-
   static bench_slist_t list;
   if (state.thread_index() == 0) {
     bench_slist_initialize(&list);
@@ -339,8 +331,6 @@ BENCHMARK(BM_ContentionPushPop)
 // touch the mutex and should scale perfectly. Without it, every pop would
 // contend on the mutex even though the list is always empty.
 void BM_PopEmptyContention(benchmark::State& state) {
-  if (ShouldSkipThreadCount(state)) return;
-
   static bench_slist_t list;
   if (state.thread_index() == 0) {
     bench_slist_initialize(&list);
@@ -360,8 +350,6 @@ BENCHMARK(BM_PopEmptyContention)->Apply(ThreadRange)->UseRealTime();
 // N threads all flushing an empty list. Same fast-path test as PopEmpty
 // but for the flush path.
 void BM_FlushEmptyContention(benchmark::State& state) {
-  if (ShouldSkipThreadCount(state)) return;
-
   static bench_slist_t list;
   if (state.thread_index() == 0) {
     bench_slist_initialize(&list);
@@ -392,8 +380,6 @@ BENCHMARK(BM_FlushEmptyContention)->Apply(ThreadRange)->UseRealTime();
 // For the single-thread case, the one thread does push+pop (no point in
 // having zero producers or zero consumers).
 void BM_ProducerConsumerPop(benchmark::State& state) {
-  if (ShouldSkipThreadCount(state)) return;
-
   static bench_slist_t list;
   if (state.thread_index() == 0) {
     bench_slist_initialize(&list);
@@ -433,8 +419,6 @@ BENCHMARK(BM_ProducerConsumerPop)
 // typical pattern for work-stealing schedulers and batch processing: the
 // flush amortizes mutex cost across all accumulated entries.
 void BM_ProducerConsumerFlush(benchmark::State& state) {
-  if (ShouldSkipThreadCount(state)) return;
-
   static bench_slist_t list;
   if (state.thread_index() == 0) {
     bench_slist_initialize(&list);

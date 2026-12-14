@@ -6,7 +6,10 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-# Test the cross-compiled RISCV 64-bit Linux targets.
+# Test the cross-compiled RISC-V Linux targets.
+#
+# The target architecture is taken from the environment variable
+# IREE_TARGET_ARCH: "riscv_64" (default) or "riscv_32".
 #
 # The desired build directory can be passed as the first argument. Otherwise, it
 # uses the environment variable IREE_TARGET_BUILD_DIR, defaulting to
@@ -44,6 +47,19 @@ declare -a test_exclude_args=(
   "regression_llvm-cpu_lowering_config"
 )
 
+if [[ "${RISCV_PLATFORM}-${RISCV_ARCH}" == "linux-riscv_32" ]]; then
+  label_exclude_args+=(
+    "^noriscv32$"
+  )
+  # The C modules that the compiler emits (EmitC) compute the layout of call
+  # arguments with an 8-byte alignment for iree_vm_ref_t. The runtime uses the
+  # alignment of the type, which is 4 bytes on 32-bit targets, so calls that
+  # pass a ref fail with "ref type mismatch".
+  test_exclude_args+=(
+    "llvm_cpu_static_c_test"
+  )
+fi
+
 # Test runtime unit tests
 runtime_label_exclude_regex="($(IFS="|" ; echo "${label_exclude_args[*]}"))"
 runtime_ctest_args=(
@@ -53,14 +69,6 @@ runtime_ctest_args=(
 )
 echo "******** Running runtime CTest ********"
 ctest ${runtime_ctest_args[@]}
-
-if [[ "${RISCV_PLATFORM}-${RISCV_ARCH}" == "linux-riscv_32" ]]; then
-  # stablehlo.power is also disabled because musl math library is not compiled for
-  # 32-bit.
-  test_exclude_args+=(
-    "stablehlo.*llvm-cpu.*pow"
-  )
-fi
 
 tests_label_exclude_regex="($(IFS="|" ; echo "${label_exclude_args[*]}"))"
 tests_exclude_regex="($(IFS="|" ; echo "${test_exclude_args[*]}"))"

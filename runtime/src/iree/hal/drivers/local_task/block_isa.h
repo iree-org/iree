@@ -129,6 +129,26 @@ typedef struct iree_hal_cmd_header_t {
 static_assert(sizeof(iree_hal_cmd_header_t) == 4,
               "command header must be exactly 4 bytes");
 
+// Layout checks for the structs below. Two configurations are supported:
+// 64-bit pointers with a 64-bit iree_device_size_t, and 32-bit pointers with a
+// 32-bit iree_device_size_t. Mixed widths are rejected: binding lengths are
+// written as size_t, and the alignment of the fixup table assumes that
+// iree_device_size_t is no wider than a pointer.
+static_assert(sizeof(iree_device_size_t) == sizeof(size_t),
+              "iree_device_size_t must have the same size as size_t");
+
+// The exact sizes are those of 64-bit targets. On 32-bit targets the structs
+// are smaller, and only what the command stream needs is checked: the block
+// header and every command are a multiple of 8 bytes, so that commands stay
+// 8-byte aligned and size_qwords can express their size. Structs that hold
+// pointers or device sizes align their first member to 8 bytes to get that on
+// 32-bit targets too.
+#define IREE_HAL_CMD_STATIC_ASSERT_QWORDS(type, qwords_64bit, message)    \
+  static_assert(sizeof(type) % 8 == 0,                                    \
+                #type " must be a multiple of 8 bytes");                  \
+  static_assert(sizeof(void*) != 8 || sizeof(type) == (qwords_64bit) * 8, \
+                message)
+
 //===----------------------------------------------------------------------===//
 // Indirect parameter structs
 //===----------------------------------------------------------------------===//
@@ -212,7 +232,8 @@ typedef struct iree_hal_cmd_fixup_t {
   iree_hal_cmd_fixup_flags_t flags;
 } iree_hal_cmd_fixup_t;
 
-static_assert(sizeof(iree_hal_cmd_fixup_t) == 32, "fixup entries are 4 qwords");
+static_assert(sizeof(void*) != 8 || sizeof(iree_hal_cmd_fixup_t) == 32,
+              "fixup entries are 4 qwords on 64-bit targets");
 
 // Fixup resolution at block entry (single loop, branch-predicted):
 //
@@ -265,7 +286,8 @@ static_assert(sizeof(iree_hal_cmd_fixup_t) == 32, "fixup entries are 4 qwords");
 // we bypass. We manage our own chain via next_block.
 typedef struct iree_hal_cmd_block_header_t {
   // Linked list pointer for the builder's block chain.
-  struct iree_hal_cmd_block_header_t* next_block;
+  // Aligned so that the commands after the header start 8-byte aligned.
+  iree_alignas(8) struct iree_hal_cmd_block_header_t* next_block;
   // Bytes of command stream data (starting at sizeof(header)).
   uint16_t used_bytes;
   // Number of barrier-delimited regions in this block.
@@ -287,8 +309,9 @@ typedef struct iree_hal_cmd_block_header_t {
   uint16_t terminator_offset;
 } iree_hal_cmd_block_header_t;
 
-static_assert(sizeof(iree_hal_cmd_block_header_t) == 24,
-              "block header is 3 qwords (no flexible array member)");
+IREE_HAL_CMD_STATIC_ASSERT_QWORDS(
+    iree_hal_cmd_block_header_t, 3,
+    "block header is 3 qwords (no flexible array member)");
 
 //===----------------------------------------------------------------------===//
 // Region summaries
@@ -360,10 +383,10 @@ static inline uint8_t iree_hal_cmd_region_width_bucket_from_tile_count(
 //           : NULL;
 // No IREE_STRUCT_LAYOUT computation, no translation, no memcpy.
 typedef struct iree_hal_cmd_dispatch_t {
-  iree_hal_cmd_header_t header;  // opcode=DISPATCH
+  iree_alignas(8) iree_hal_cmd_header_t header;  // opcode=DISPATCH
 
-  // Packing: fills the 4-byte gap between the 4-byte header and the 8-byte-
-  // aligned executable pointer.
+  // Packing: on 64-bit targets this fills the 4-byte gap between the 4-byte
+  // header and the 8-byte-aligned executable pointer.
   uint8_t constant_count;
   uint8_t binding_count;
   uint16_t binding_data_base;
@@ -429,15 +452,19 @@ typedef struct iree_hal_cmd_dispatch_t {
   uint32_t constants[];
 } iree_hal_cmd_dispatch_t;
 
-static_assert(offsetof(iree_hal_cmd_dispatch_t, constants) == 68,
-              "dispatch fixed part is 68 bytes; constants[] follows");
+static_assert(sizeof(void*) != 8 ||
+                  offsetof(iree_hal_cmd_dispatch_t, constants) == 68,
+              "dispatch fixed part is 68 bytes on 64-bit targets; constants[] "
+              "follows");
+static_assert(offsetof(iree_hal_cmd_dispatch_t, constants) % 4 == 0,
+              "constants[] must be 4-byte aligned");
 
 //===----------------------------------------------------------------------===//
 // FILL command
 //===----------------------------------------------------------------------===//
 
 typedef struct iree_hal_cmd_fill_t {
-  iree_hal_cmd_header_t header;  // opcode=FILL
+  iree_alignas(8) iree_hal_cmd_header_t header;  // opcode=FILL
 
   // .data binding_ptrs index for the target buffer.
   uint16_t target_binding;
@@ -457,14 +484,15 @@ typedef struct iree_hal_cmd_fill_t {
   } params;
 } iree_hal_cmd_fill_t;
 
-static_assert(sizeof(iree_hal_cmd_fill_t) == 32, "fill command is 4 qwords");
+IREE_HAL_CMD_STATIC_ASSERT_QWORDS(iree_hal_cmd_fill_t, 4,
+                                  "fill command is 4 qwords");
 
 //===----------------------------------------------------------------------===//
 // COPY command
 //===----------------------------------------------------------------------===//
 
 typedef struct iree_hal_cmd_copy_t {
-  iree_hal_cmd_header_t header;  // opcode=COPY
+  iree_alignas(8) iree_hal_cmd_header_t header;  // opcode=COPY
 
   // .data binding_ptrs indices for source and target buffers.
   uint16_t source_binding;
@@ -482,7 +510,8 @@ typedef struct iree_hal_cmd_copy_t {
   } params;
 } iree_hal_cmd_copy_t;
 
-static_assert(sizeof(iree_hal_cmd_copy_t) == 32, "copy command is 4 qwords");
+IREE_HAL_CMD_STATIC_ASSERT_QWORDS(iree_hal_cmd_copy_t, 4,
+                                  "copy command is 4 qwords");
 
 //===----------------------------------------------------------------------===//
 // UPDATE command
@@ -493,7 +522,7 @@ static_assert(sizeof(iree_hal_cmd_copy_t) == 32, "copy command is 4 qwords");
 // the processor does a single memcpy. UPDATE is effectively single-tile because
 // the inline command payload is capped at 2040 bytes.
 typedef struct iree_hal_cmd_update_t {
-  iree_hal_cmd_header_t header;  // opcode=UPDATE
+  iree_alignas(8) iree_hal_cmd_header_t header;  // opcode=UPDATE
 
   // .data binding_ptrs index for the target buffer.
   uint16_t target_binding;
@@ -509,8 +538,9 @@ typedef struct iree_hal_cmd_update_t {
   uint8_t source_data[];
 } iree_hal_cmd_update_t;
 
-static_assert(sizeof(iree_hal_cmd_update_t) == 24,
-              "update command is 3 qwords (plus trailing inline data)");
+IREE_HAL_CMD_STATIC_ASSERT_QWORDS(
+    iree_hal_cmd_update_t, 3,
+    "update command is 3 qwords (plus trailing inline data)");
 
 //===----------------------------------------------------------------------===//
 // BARRIER, BRANCH, RETURN commands
@@ -543,13 +573,13 @@ static_assert(sizeof(iree_hal_cmd_barrier_t) == 8,
 // split_block). The target block has its own header, fixup tables, and
 // command stream.
 typedef struct iree_hal_cmd_branch_t {
-  iree_hal_cmd_header_t header;  // opcode=BRANCH
+  iree_alignas(8) iree_hal_cmd_header_t header;  // opcode=BRANCH
   uint32_t reserved;
   struct iree_hal_cmd_block_header_t* target;
 } iree_hal_cmd_branch_t;
 
-static_assert(sizeof(iree_hal_cmd_branch_t) == 16,
-              "branch command is 2 qwords");
+IREE_HAL_CMD_STATIC_ASSERT_QWORDS(iree_hal_cmd_branch_t, 2,
+                                  "branch command is 2 qwords");
 
 // RETURN: command buffer execution is complete. The processor signals
 // completion and does not advance further.

@@ -247,9 +247,10 @@ static inline iree_status_code_t iree_futex_wait(void* address,
                                                  uint32_t expected_value,
                                                  iree_time_t deadline_ns) {
   uint32_t timeout_ms = iree_absolute_deadline_to_timeout_ms(deadline_ns);
+  // The casts avoid narrowing errors in C++ on targets with a 32-bit long.
   struct timespec timeout = {
-      .tv_sec = timeout_ms / 1000,
-      .tv_nsec = (timeout_ms % 1000) * 1000000,
+      .tv_sec = (time_t)(timeout_ms / 1000),
+      .tv_nsec = (long)((timeout_ms % 1000) * 1000000),
   };
   int rc = syscall(
       SYS_futex, address, FUTEX_WAIT | FUTEX_PRIVATE_FLAG, expected_value,
@@ -273,9 +274,10 @@ static inline void iree_futex_wake(void* address, int32_t count) {
 static inline iree_status_code_t iree_futex_wait_shared(
     void* address, uint32_t expected_value, iree_time_t deadline_ns) {
   uint32_t timeout_ms = iree_absolute_deadline_to_timeout_ms(deadline_ns);
+  // The casts avoid narrowing errors in C++ on targets with a 32-bit long.
   struct timespec timeout = {
-      .tv_sec = timeout_ms / 1000,
-      .tv_nsec = (timeout_ms % 1000) * 1000000,
+      .tv_sec = (time_t)(timeout_ms / 1000),
+      .tv_nsec = (long)((timeout_ms % 1000) * 1000000),
   };
   int rc = syscall(SYS_futex, address, FUTEX_WAIT, expected_value,
                    timeout_ms == IREE_INFINITE_TIMEOUT_MS ? NULL : &timeout,

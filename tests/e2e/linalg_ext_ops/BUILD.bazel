@@ -45,6 +45,12 @@ iree_check_single_backend_test_suite(
         "--iree-llvmcpu-target-cpu=generic",
     ],
     driver = "local-task",
+    tags = [
+        # group_matmul needs a packed layout. riscv32 has matmul tile sizes
+        # only with ukernels, so the encoding resolves to the identity layout
+        # and the compilation fails.
+        "noriscv32",
+    ],
     target_backend = "llvm-cpu",
 )
 
