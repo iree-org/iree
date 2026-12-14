@@ -542,9 +542,8 @@ func.func @pack_dynamic_dim_tile_size_1_no_pad_loop(%source : tensor<16x?x128xf1
 
 // -----
 
-// The source and padded sizes are distinct values that are equal only through
-// the expand_shape output shape, so the zero high padding must be proven by
-// value-bounds analysis rather than by SSA equality.
+// The source and padded sizes are equal through the expand_shape output shape,
+// and the zero high padding is provable by value-bounds analysis.
 
 func.func @pack_expanded_dynamic_dim_tile_size_1_no_pad_loop(%source : tensor<16x?xf16>, %n : index, %result : memref<16x8x?x16x1xf16>) {
   %cst = arith.constant 0.000000e+00 : f16
