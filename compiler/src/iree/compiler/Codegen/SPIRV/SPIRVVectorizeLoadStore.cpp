@@ -352,6 +352,58 @@ public:
   }
 };
 
+// Repack byte and halfword vectors without a bitcast whose width changes
+// when SPIR-V emulates narrow integer arithmetic.
+static Value bitcastStorageVector(PatternRewriter &rewriter, Location loc,
+                                  VectorType dstType, Value value) {
+  auto srcType = cast<VectorType>(value.getType());
+  if (srcType == dstType) {
+    return value;
+  }
+  bool unpack = srcType.getElementType().isSignlessInteger(32);
+  VectorType narrowType = unpack ? dstType : srcType;
+  VectorType wordType = unpack ? srcType : dstType;
+  Type narrowElement = narrowType.getElementType();
+  if (!wordType.getElementType().isSignlessInteger(32) ||
+      !(narrowElement.isSignlessInteger(8) ||
+        narrowElement.isSignlessInteger(16)) ||
+      narrowType.getNumElements() > kMaxVectorNumElements) {
+    return vector::BitCastOp::create(rewriter, loc, dstType, value);
+  }
+
+  int64_t width = narrowType.getElementTypeBitWidth();
+  int64_t lanesPerWord = 32 / width;
+  SmallVector<int32_t> shifts;
+  for (int64_t i = 0; i < narrowType.getNumElements(); ++i) {
+    shifts.push_back((i % lanesPerWord) * width);
+  }
+  Value offsets = arith::ConstantOp::create(rewriter, loc,
+                                            rewriter.getI32VectorAttr(shifts));
+  if (unpack) {
+    SmallVector<int64_t> indices;
+    for (int64_t i = 0; i < narrowType.getNumElements(); ++i) {
+      indices.push_back(i / lanesPerWord);
+    }
+    Value words =
+        vector::ShuffleOp::create(rewriter, loc, value, value, indices);
+    Value shifted = arith::ShRUIOp::create(rewriter, loc, words, offsets);
+    return arith::TruncIOp::create(rewriter, loc, dstType, shifted);
+  }
+
+  Value lanes = arith::ExtUIOp::create(
+      rewriter, loc, narrowType.clone(rewriter.getI32Type()), value);
+  Value shifted = arith::ShLIOp::create(rewriter, loc, lanes, offsets);
+  SmallVector<Value> words;
+  for (int64_t i = 0; i < dstType.getNumElements(); ++i) {
+    Value group = vector::ExtractStridedSliceOp::create(
+        rewriter, loc, shifted, ArrayRef<int64_t>{i * lanesPerWord},
+        ArrayRef<int64_t>{lanesPerWord}, ArrayRef<int64_t>{1});
+    words.push_back(vector::ReductionOp::create(
+        rewriter, loc, vector::CombiningKind::OR, group));
+  }
+  return vector::FromElementsOp::create(rewriter, loc, dstType, words);
+}
+
 class ProcessTransferRead final
     : public MemRefConversionPattern<vector::TransferReadOp> {
 public:
@@ -394,8 +446,8 @@ public:
     if (*vectorMemrefElemSize == *readVecSize) {
       Value newLoad = memref::LoadOp::create(
           rewriter, loc, memrefVectorType, adaptor.getBase(), indices.value());
-      rewriter.replaceOpWithNewOp<vector::BitCastOp>(read, readVectorType,
-                                                     newLoad);
+      rewriter.replaceOp(
+          read, bitcastStorageVector(rewriter, loc, readVectorType, newLoad));
       return success();
     }
 
@@ -416,16 +468,17 @@ public:
     int vectorCount = *readVecSize / *vectorMemrefElemSize;
     SmallVector<Value, 4> vectors;
 
-    VectorType combinedType =
-        VectorType::get(memrefVectorType.getNumElements() * vectorCount,
-                        memrefVectorType.getElementType());
+    int64_t lanesPerLoad = readVectorType.getNumElements() / vectorCount;
+    VectorType loadType =
+        VectorType::get(lanesPerLoad, readVectorType.getElementType());
 
     for (int i = 0; i < vectorCount; ++i) {
       Value iVal = arith::ConstantIndexOp::create(rewriter, loc, i);
       indices->back() = affine::AffineApplyOp::create(
           rewriter, loc, addMap, ValueRange{oldIndex, iVal});
-      vectors.push_back(
-          memref::LoadOp::create(rewriter, loc, adaptor.getBase(), *indices));
+      Value load =
+          memref::LoadOp::create(rewriter, loc, adaptor.getBase(), *indices);
+      vectors.push_back(bitcastStorageVector(rewriter, loc, loadType, load));
     }
 
     // If there is only two component vectors, we can use ShuffleOp, which is a
@@ -433,20 +486,18 @@ public:
     if (vectorCount == 2) {
       SmallVector<int64_t> seqIndices =
           llvm::to_vector(llvm::seq<int64_t>(readVectorType.getNumElements()));
-      auto ShuffleOp = vector::ShuffleOp::create(rewriter, loc, vectors[0],
-                                                 vectors[1], seqIndices);
-      rewriter.replaceOpWithNewOp<vector::BitCastOp>(read, readVectorType,
-                                                     ShuffleOp);
+      rewriter.replaceOpWithNewOp<vector::ShuffleOp>(read, vectors[0],
+                                                     vectors[1], seqIndices);
       return success();
     }
 
-    SmallVector<int64_t> offsets(combinedType.getRank(), 0);
-    SmallVector<int64_t> strides(combinedType.getRank(), 1);
+    SmallVector<int64_t> offsets(readVectorType.getRank(), 0);
+    SmallVector<int64_t> strides(readVectorType.getRank(), 1);
 
     Value newVector = arith::ConstantOp::create(
-        rewriter, loc, combinedType, rewriter.getZeroAttr(combinedType));
+        rewriter, loc, readVectorType, rewriter.getZeroAttr(readVectorType));
     for (int i = 0; i < vectorCount; ++i) {
-      offsets.back() = i * memrefVectorType.getNumElements();
+      offsets.back() = i * lanesPerLoad;
       newVector = vector::InsertStridedSliceOp::create(
           rewriter, loc, vectors[i], newVector, offsets, strides);
     }
@@ -496,8 +547,8 @@ public:
     // If the transfer_write can be replaced by a store after vectorization cast
     // the original value and use StoreOp.
     if (*vectorMemrefElemSize == *writeVecSize) {
-      Value data = vector::BitCastOp::create(rewriter, loc, memrefVectorType,
-                                             adaptor.getValueToStore());
+      Value data = bitcastStorageVector(rewriter, loc, memrefVectorType,
+                                        adaptor.getValueToStore());
       rewriter.replaceOpWithNewOp<memref::StoreOp>(
           write, data, adaptor.getBase(), indices.value());
       return success();
@@ -522,14 +573,14 @@ public:
     SmallVector<int64_t> offsets(writeVectorType.getRank(), 0);
     SmallVector<int64_t> sizes(writeVectorType.getRank(), 1);
     SmallVector<int64_t> strides(writeVectorType.getRank(), 1);
-    sizes.back() = memrefVectorType.getNumElements();
+    sizes.back() = writeVectorType.getNumElements() / vectorCount;
 
     for (int i = 0; i < vectorCount; ++i) {
-      offsets.back() = i * memrefVectorType.getNumElements();
+      offsets.back() = i * sizes.back();
       auto slice = vector::ExtractStridedSliceOp::create(
           rewriter, loc, adaptor.getValueToStore(), offsets, sizes, strides);
       auto component =
-          vector::BitCastOp::create(rewriter, loc, memrefVectorType, slice);
+          bitcastStorageVector(rewriter, loc, memrefVectorType, slice);
       Value iVal = arith::ConstantIndexOp::create(rewriter, loc, i);
       indices->back() = affine::AffineApplyOp::create(
           rewriter, loc, addMap, ValueRange{oldIndex, iVal});
@@ -561,9 +612,9 @@ MemRefConversionPattern<OpTy>::getVectorizedMemRefType(
   Type scalarType = type.getElementType();
   unsigned scalarNumBits = type.getElementTypeBitWidth();
   unsigned vectorNumElements = vectorNumBits / scalarNumBits;
-  // If the vector we need to generate is bigger than the the max vector size
-  // allowed for loads use a larger element type.
-  if (vectorNumElements > kMaxVectorNumElements) {
+  // Pack narrow integers to preserve the storage stride under emulation.
+  if (vectorNumElements > kMaxVectorNumElements ||
+      scalarType.isSignlessInteger(8) || scalarType.isSignlessInteger(16)) {
     scalarType = isa<IntegerType>(scalarType)
                      ? cast<Type>(rewriter.getI32Type())
                      : cast<Type>(rewriter.getF32Type());
