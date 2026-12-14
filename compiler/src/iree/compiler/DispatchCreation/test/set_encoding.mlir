@@ -1551,7 +1551,7 @@ util.func public @conv2d_nhwc_hwcf_i8(
 //  CHECK-CONV-DAG: #[[INP_ENC:.+]] = #iree_encoding.encoding<operand_index = 0 : index, op_type = conv, element_types = [i8, i8, i32], user_indexing_maps = [#[[CMAP0]], #[[CMAP1]], #[[CMAP2]]], iteration_sizes = [1, 14, 14, 8, 3, 3, 4]>
 //  CHECK-CONV-DAG: #[[FLT_ENC:.+]] = #iree_encoding.encoding<operand_index = 1 : index, op_type = conv, element_types = [i8, i8, i32], user_indexing_maps = [#[[CMAP0]], #[[CMAP1]], #[[CMAP2]]], iteration_sizes = [1, 14, 14, 8, 3, 3, 4]>
 //  CHECK-CONV-DAG: #[[OUT_ENC:.+]] = #iree_encoding.encoding<operand_index = 2 : index, op_type = conv, element_types = [i8, i8, i32], user_indexing_maps = [#[[CMAP0]], #[[CMAP1]], #[[CMAP2]]], iteration_sizes = [1, 14, 14, 8, 3, 3, 4]>
-// CHECK-CONV-LABEL: util.func public @conv2d_nhwc_hwcf_i8
+//      CHECK-CONV: util.func public @conv2d_nhwc_hwcf_i8
 //      CHECK-CONV:    iree_encoding.set_encoding %{{.+}} : tensor<1x16x16x4xi8> -> tensor<1x16x16x4xi8, #[[INP_ENC]]>
 //      CHECK-CONV:    iree_encoding.set_encoding %{{.+}} : tensor<3x3x4x8xi8> -> tensor<3x3x4x8xi8, #[[FLT_ENC]]>
 //      CHECK-CONV:    iree_encoding.set_encoding %{{.+}} : tensor<1x14x14x8xi32> -> tensor<1x14x14x8xi32, #[[OUT_ENC]]>
@@ -1591,7 +1591,7 @@ util.func public @conv2d_nhwc_hwcf_u8(
   util.return %0 : tensor<1x14x14x8xi32>
 }
 //  CHECK-CONV-DAG: #[[INP_ENC:.+]] = #iree_encoding.encoding<operand_index = 0 : index, op_type = conv, element_types = [ui8, ui8, i32]
-// CHECK-CONV-LABEL: util.func public @conv2d_nhwc_hwcf_u8
+//      CHECK-CONV: util.func public @conv2d_nhwc_hwcf_u8
 //      CHECK-CONV:    iree_encoding.set_encoding %{{.+}} : tensor<1x16x16x4xi8> -> tensor<1x16x16x4xi8, #[[INP_ENC]]>
 //      CHECK-CONV:    linalg.generic
 //      CHECK-CONV:    iree_encoding.unset_encoding

@@ -1111,8 +1111,9 @@ buildDataTiledConvOp(OpBuilder &builder, Location loc, Value packedInput,
             }
             return arith::ExtSIOp::create(b, l, outElemType, v);
           };
-          Value mul =
-              arith::MulIOp::create(b, l, extend(args[0]), extend(args[1]));
+          Value lhs = extend(args[0]);
+          Value rhs = extend(args[1]);
+          Value mul = arith::MulIOp::create(b, l, lhs, rhs);
           result = arith::AddIOp::create(b, l, mul, args[2]);
         }
         linalg::YieldOp::create(b, l, result);
