@@ -13,10 +13,13 @@
 
 #include "iree/compiler/Dialect/Flow/Conversion/TensorToFlow/Utils.h"
 #include "iree/compiler/Dialect/Flow/Transforms/RegionOpUtils.h"
+#include "iree/compiler/Dialect/HAL/Analysis/DeviceAnalysis.h"
 #include "iree/compiler/Dialect/LinalgExt/IR/LinalgExtOps.h"
 #include "iree/compiler/Dialect/LinalgExt/Transforms/Transforms.h"
+#include "iree/compiler/Dialect/Util/IR/UtilOps.h"
 #include "iree/compiler/GlobalOptimization/Passes.h"
 #include "iree/compiler/GlobalOptimization/TransposePropagationPatterns.h"
+#include "iree/compiler/Utils/PassUtils.h"
 #include "llvm/Support/Debug.h"
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
 #include "mlir/Dialect/Linalg/Transforms/Transforms.h"
@@ -31,6 +34,7 @@
 
 namespace mlir::iree_compiler::GlobalOptimization {
 
+#define GEN_PASS_DEF_PROPAGATELINALGTRANSPOSEFORTARGETSPASS
 #define GEN_PASS_DEF_PROPAGATELINALGTRANSPOSEPASS
 #include "iree/compiler/GlobalOptimization/Passes.h.inc"
 
@@ -359,5 +363,63 @@ createPropagateLinalgTransposePass(bool enableAggressivePropagation) {
   return std::make_unique<PropagateLinalgTransposePass>(
       enableAggressivePropagation);
 }
+
+/// Returns true if a transposed attention value may help the attention kernels
+/// of `targets`. LLVM CPU kernels read the value with the value head innermost,
+/// so they would transpose a transposed value back in every step.
+static bool canTransposedAttentionValueHelp(
+    ArrayRef<IREE::HAL::ExecutableTargetAttr> targets) {
+  return targets.empty() ||
+         llvm::any_of(targets, [](IREE::HAL::ExecutableTargetAttr target) {
+           return target.getBackend() != "llvm-cpu";
+         });
+}
+
+namespace {
+struct PropagateLinalgTransposeForTargetsPass final
+    : impl::PropagateLinalgTransposeForTargetsPassBase<
+          PropagateLinalgTransposeForTargetsPass> {
+  using Base::Base;
+
+  void getDependentDialects(DialectRegistry &registry) const override {
+    OpPassManager pipeline(ModuleOp::getOperationName());
+    buildPropagationPipeline(pipeline, enableAttentionVTranspose);
+    pipeline.getDependentDialects(registry);
+  }
+
+  void runOnOperation() override {
+    ModuleOp moduleOp = getOperation();
+    bool transposeAttentionValue = enableAttentionVTranspose;
+    if (transposeAttentionValue) {
+      IREE::HAL::DeviceAnalysis deviceAnalysis(moduleOp);
+      if (failed(deviceAnalysis.run())) {
+        return signalPassFailure();
+      }
+      SetVector<IREE::HAL::ExecutableTargetAttr> targets;
+      deviceAnalysis.gatherAllExecutableTargets(targets);
+      transposeAttentionValue =
+          canTransposedAttentionValueHelp(targets.getArrayRef());
+    }
+    OpPassManager pipeline(ModuleOp::getOperationName());
+    buildPropagationPipeline(pipeline, transposeAttentionValue);
+    if (failed(runPipeline(pipeline, moduleOp))) {
+      return signalPassFailure();
+    }
+  }
+
+private:
+  void buildPropagationPipeline(OpPassManager &pipeline,
+                                bool transposeAttentionValue) const {
+    PropagateLinalgTransposePassOptions options;
+    options.enableAggressivePropagation = enableAggressivePropagation;
+    options.enableAttentionVTranspose = transposeAttentionValue;
+    options.enableConvolutionPropagation = enableConvolutionPropagation;
+    options.enableEdgeReshapePropagation = enableEdgeReshapePropagation;
+    options.enableSinkTransposeThroughPad = enableSinkTransposeThroughPad;
+    MultiOpNest<IREE::Util::InitializerOp, IREE::Util::FuncOp>(pipeline)
+        .addPass([&]() { return createPropagateLinalgTransposePass(options); });
+  }
+};
+} // namespace
 
 } // namespace mlir::iree_compiler::GlobalOptimization
