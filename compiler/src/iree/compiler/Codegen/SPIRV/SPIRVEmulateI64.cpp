@@ -133,6 +133,25 @@ struct ConvertUtilAssumeIntOp final
   }
 };
 
+struct ConvertWideBroadcast final : OpConversionPattern<vector::BroadcastOp> {
+  using Base::Base;
+
+  LogicalResult
+  matchAndRewrite(vector::BroadcastOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto newResultTy =
+        getTypeConverter()->convertType<VectorType>(op.getResultVectorType());
+    if (!newResultTy) {
+      return rewriter.notifyMatchFailure(
+          op, llvm::formatv("unsupported result type: {}", op.getType()));
+    }
+    // The trailing dimension holds the low and high words of each i64.
+    rewriter.replaceOpWithNewOp<vector::BroadcastOp>(op, newResultTy,
+                                                     adaptor.getSource());
+    return success();
+  }
+};
+
 //===----------------------------------------------------------------------===//
 // Rewrite patterns
 //===----------------------------------------------------------------------===//
@@ -218,8 +237,8 @@ struct FlattenElementwisePattern final : RewritePattern {
 static void
 populateIreeI64EmulationPatterns(arith::WideIntEmulationConverter &converter,
                                  RewritePatternSet &patterns) {
-  patterns.add<ConvertHalInterfaceBindingSubspan, ConvertUtilAssumeIntOp>(
-      converter, patterns.getContext());
+  patterns.add<ConvertHalInterfaceBindingSubspan, ConvertUtilAssumeIntOp,
+               ConvertWideBroadcast>(converter, patterns.getContext());
 }
 
 static bool supportsI64(FunctionOpInterface op) {
