@@ -60,6 +60,7 @@ iree_lit_test_suite(
     "map_memref_storage_class.mlir"
     "materialize_executable_conditions.mlir"
     "physical_storage_buffer_addresses.mlir"
+    "pipeline_attention.mlir"
     "pipeline_full_smoketests.mlir"
     "pipeline_matmul_cooperative_ops.mlir"
     "pipeline_matmul_promotion.mlir"
@@ -87,6 +88,7 @@ iree_lit_test_suite(
     "vectorize_reduction.mlir"
   TOOLS
     FileCheck
+    iree-compile
     iree-opt
 )
 
