@@ -372,8 +372,8 @@ module version, and whether they changed since the previous release:
     git checkout -b release/3.12.1
     ```
 
-    Only release maintainers can create and push to `release/*` branches. Do not
-    name the branch `vX.Y.Z`, because it would conflict with the stable tag.
+    Do not name the branch `vX.Y.Z`, because it would conflict with the stable
+    tag.
 
 2. Apply and commit the patches.
 
