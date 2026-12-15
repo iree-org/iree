@@ -20,6 +20,7 @@ iree_lit_test_suite(
     "constant_ops.mlir"
     "conversion_ops.mlir"
     "conversion_ops_truncate_f64.mlir"
+    "reject_narrow_float_arithmetic.mlir"
   TOOLS
     FileCheck
     iree-opt
