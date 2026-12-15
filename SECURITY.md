@@ -54,6 +54,8 @@ Please include:
   - A workflow that gives pull request code access to secrets.
   - A way to publish to PyPI without a release maintainer approving the
     `pypi` deployment environment.
+  - A way to create a `v*` release tag without being a release maintainer, or
+    to move or delete a `v*` or `iree-*` release tag.
   - A leaked token or credential, or a compromised account of an `iree-org`
     member.
   - A way to run or persist code on a self-hosted CI runner outside the job
@@ -103,8 +105,10 @@ re-file it as a regular issue.
 
 ## Supported versions
 
-IREE publishes nightly candidate releases (`X.Y.ZrcYYYYMMDD`) and promotes selected release to stable releases (`X.Y.Z`), as
-described in [RELEASING.md](RELEASING.md).
+IREE publishes nightly candidate releases (`X.Y.ZrcYYYYMMDD`) and builds stable
+releases (`X.Y.Z`) from the commits of selected candidates, as described in
+[RELEASING.md](RELEASING.md) and the
+[release management guide](https://iree.dev/developers/general/release-management/).
 
 | Version                             | Security fixes                         |
 | ----------------------------------- | -------------------------------------- |
@@ -129,25 +133,24 @@ release. Report suspected tampering through the private channels above.
 ### Verifying release artifacts
 
 IREE's release workflows sign a build provenance attestation with
-[Sigstore](https://www.sigstore.dev/) for every file they publish. The
+[Sigstore](https://www.sigstore.dev/) for every file they publish on
+[GitHub releases](https://github.com/iree-org/iree/releases) and PyPI. The
 attestation records the workflow, commit, and run that produced the file.
 Verification fails if the file was changed afterwards, or if it was produced
 by anything other than IREE's release workflows. Files published before IREE
-introduced attestations have none.
-
-| Files | Signing workflow |
-| --- | --- |
-| Nightly candidate release assets on [GitHub releases](https://github.com/iree-org/iree/releases), such as the `iree-base-compiler` and `iree-base-runtime` wheels and the `iree-dist` tarballs | `build_package.yml` |
-| Stable wheels on PyPI and on the stable GitHub release | `publish_pypi.yml` |
+introduced attestations have none, and neither do the wheels of stable releases
+up to 3.15.0.
 
 Verify a downloaded file with the
-[GitHub CLI](https://cli.github.com/manual/gh_attestation_verify), using the
-signing workflow from the table:
+[GitHub CLI](https://cli.github.com/manual/gh_attestation_verify). `<tag>` is
+the tag of its GitHub release, `vX.Y.Z` for a stable release or
+`iree-X.Y.ZrcYYYYMMDD` for a nightly candidate release:
 
 ```sh
 gh attestation verify <file> \
   --repo iree-org/iree \
-  --signer-workflow iree-org/iree/.github/workflows/<signing workflow>
+  --signer-workflow iree-org/iree/.github/workflows/build_package.yml \
+  --source-ref refs/tags/<tag>
 ```
 
 Stable wheels are uploaded to PyPI with
@@ -341,23 +344,34 @@ workflows and build scripts must preserve these principles:
   or from an upstream project.
 - **Release builds start clean.** Release packages are built from a tagged
   commit on GitHub-hosted runners, without shared build caches.
-- **Published files are attested.** The release workflows sign a build
-  provenance attestation with `actions/attest` for every file they upload to
-  GitHub releases or PyPI. New release files must be attested in the job that
-  produces them, before they are uploaded.
-- **Stable releases are promoted, not rebuilt.** A stable release republishes
-  the wheels of a tested nightly release with only the version changed.
-- **PyPI uploads use trusted publishing.** The `publish_pypi.yml` workflow
-  publishes stable releases with
-  [trusted publishing](https://docs.pypi.org/trusted-publishers/). No PyPI
-  credentials are stored in GitHub: PyPI exchanges the publishing job's OIDC
-  token for a short-lived upload token.
-- **Publishing needs approval.** Publishing jobs run in the protected `pypi`
-  environment, which only a release maintainer can approve and which only
-  accepts runs from `main`. These jobs have no permissions besides
-  `id-token: write`, and they only upload wheels that an earlier job promoted,
-  checked, and attested (see the
-  [release management guide](https://iree.dev/developers/general/release-management/)).
+- **Published files are attested.** The build jobs sign a build provenance
+  attestation with `actions/attest` for every release file. The jobs that upload
+  the files to GitHub releases or PyPI verify these attestations first. New
+  release files must be attested in the job that produces them, before they are
+  uploaded.
+- **Stable releases are built from a release tag.** Pushing a `vX.Y.Z` tag
+  starts `publish_pypi.yml`, which builds, attests, and tests the packages at
+  the tagged commit and publishes only those files. It takes no files from a
+  candidate release. The tagged commit must be on `main` or on a `release/*`
+  patch branch.
+- **Release tags are protected.** Only release maintainers can create `v*` tags
+  and change `release/*` branches. Nobody can move or delete a `v*` or `iree-*`
+  tag.
+- **Published releases are immutable.** The files and the tag of a published
+  GitHub release
+  [cannot be changed](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases).
+  Workflows must upload all files to a draft before they publish the release.
+- **PyPI uploads use trusted publishing.** `publish_pypi.yml` uploads stable
+  releases with [trusted publishing](https://docs.pypi.org/trusted-publishers/).
+  No PyPI credentials are stored in GitHub: PyPI exchanges the publishing job's
+  OIDC token for a short-lived upload token. The trusted publisher of each PyPI
+  project names this repository, `publish_pypi.yml`, and the `pypi` environment,
+  so no other workflow or job can get an upload token.
+- **Publishing needs approval.** The publishing jobs run in the `pypi`
+  environment. It only accepts runs from `v*` tags, and a release maintainer
+  other than the one who pushed the tag must approve them. These jobs run no
+  code from the repository or the built packages, and `id-token: write` is their
+  only write permission.
 - **Two-factor authentication is required.** The `iree-org` GitHub
   organization requires two-factor authentication. GitHub removes members and
   outside collaborators who do not enable it, including bot accounts.
