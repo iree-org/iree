@@ -844,3 +844,163 @@ func.func @mixed_reduction_21988(%aq: tensor<1x21988xi8>, %a_s: f32, %a_z: i8, %
 // CHECK-NOT: iree_linalg_ext.dequantize_affine
 // CHECK: linalg.generic
 // CHECK-SAME: outs(%{{.+}} : tensor<1x1xi32>)
+
+//===----------------------------------------------------------------------===//
+// Integer results
+//
+// With unit scales and no floating-point reduction, an i32 conversion that is
+// the result's only use, as for ONNX MatMulInteger and ConvInteger, is replaced
+// by the integer result without the accumulator bound. QuantizedContractionTest
+// covers the cases that keep the floating-point epilogue.
+//===----------------------------------------------------------------------===//
+
+// -----
+
+// Unit scales: per tensor for `a`, per column as a splat constant for `b`.
+func.func @unit_scales_integer_result(%aq: tensor<4x8xi8>, %a_z: i8, %bq: tensor<8x16xi8>, %b_z: tensor<16xi8>) -> tensor<4x16xi32> {
+  %one = arith.constant 1.000000e+00 : f32
+  %ones = arith.constant dense<1.000000e+00> : tensor<16xf32>
+  %a_i = tensor.empty() : tensor<4x8xf32>
+  %a = iree_linalg_ext.dequantize_affine
+      <indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>,
+                        affine_map<(d0, d1) -> ()>,
+                        affine_map<(d0, d1) -> ()>,
+                        affine_map<(d0, d1) -> (d0, d1)>]>
+      ins(%aq, %one, %a_z : tensor<4x8xi8>, f32, i8)
+      outs(%a_i : tensor<4x8xf32>) -> tensor<4x8xf32>
+  %b_i = tensor.empty() : tensor<8x16xf32>
+  %b = iree_linalg_ext.dequantize_affine
+      <indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>,
+                        affine_map<(d0, d1) -> (d1)>,
+                        affine_map<(d0, d1) -> (d1)>,
+                        affine_map<(d0, d1) -> (d0, d1)>]>
+      ins(%bq, %ones, %b_z : tensor<8x16xi8>, tensor<16xf32>, tensor<16xi8>)
+      outs(%b_i : tensor<8x16xf32>) -> tensor<8x16xf32>
+  %cst = arith.constant 0.000000e+00 : f32
+  %e = tensor.empty() : tensor<4x16xf32>
+  %f = linalg.fill ins(%cst : f32) outs(%e : tensor<4x16xf32>) -> tensor<4x16xf32>
+  %c = linalg.matmul ins(%a, %b : tensor<4x8xf32>, tensor<8x16xf32>)
+      outs(%f : tensor<4x16xf32>) -> tensor<4x16xf32>
+  %r_i = tensor.empty() : tensor<4x16xi32>
+  %r = linalg.generic {indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d0, d1)>], iterator_types = ["parallel", "parallel"]}
+      ins(%c : tensor<4x16xf32>) outs(%r_i : tensor<4x16xi32>) {
+  ^bb0(%in: f32, %out: i32):
+    %i = arith.fptosi %in : f32 to i32
+    linalg.yield %i : i32
+  } -> tensor<4x16xi32>
+  return %r : tensor<4x16xi32>
+}
+// CHECK-LABEL: func.func @unit_scales_integer_result(
+// CHECK-NOT: arith.sitofp
+// CHECK: %[[D:.+]] = linalg.generic {{.*}} outs(%{{.+}} : tensor<4x16xi32>)
+// CHECK-NOT: arith.sitofp
+// CHECK: %[[RESULT:.+]] = linalg.generic {{.*}} ins(%[[D]], %{{.+}} : tensor<4x16xi32>, tensor<4x16xi32>)
+// CHECK-SAME: outs(%{{.+}} : tensor<4x16xi32>)
+// CHECK-NEXT: ^bb0(%[[P:[a-zA-Z0-9_]+]]: i32, %[[C:[a-zA-Z0-9_]+]]: i32, %{{.+}}: i32):
+// CHECK-NEXT: %[[EXACT:.+]] = arith.subi %[[P]], %[[C]] : i32
+// CHECK-NEXT: linalg.yield %[[EXACT]] : i32
+// CHECK-NOT: arith.fptosi
+// CHECK: return %[[RESULT]]
+
+// -----
+
+// Unit-dim folding collapses the conversion of a 1x1 matmul result to rank 0
+// but keeps the matmul. The integer result is collapsed the same way.
+func.func @unit_scales_integer_result_through_collapse(%aq: tensor<1x8xi8>, %a_z: i8, %bq: tensor<8x1xi8>, %b_z: i8) -> tensor<i32> {
+  %one = arith.constant 1.000000e+00 : f32
+  %a_i = tensor.empty() : tensor<1x8xf32>
+  %a = iree_linalg_ext.dequantize_affine
+      <indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>,
+                        affine_map<(d0, d1) -> ()>,
+                        affine_map<(d0, d1) -> ()>,
+                        affine_map<(d0, d1) -> (d0, d1)>]>
+      ins(%aq, %one, %a_z : tensor<1x8xi8>, f32, i8)
+      outs(%a_i : tensor<1x8xf32>) -> tensor<1x8xf32>
+  %b_i = tensor.empty() : tensor<8x1xf32>
+  %b = iree_linalg_ext.dequantize_affine
+      <indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>,
+                        affine_map<(d0, d1) -> ()>,
+                        affine_map<(d0, d1) -> ()>,
+                        affine_map<(d0, d1) -> (d0, d1)>]>
+      ins(%bq, %one, %b_z : tensor<8x1xi8>, f32, i8)
+      outs(%b_i : tensor<8x1xf32>) -> tensor<8x1xf32>
+  %cst = arith.constant 0.000000e+00 : f32
+  %e = tensor.empty() : tensor<1x1xf32>
+  %f = linalg.fill ins(%cst : f32) outs(%e : tensor<1x1xf32>) -> tensor<1x1xf32>
+  %c = linalg.matmul ins(%a, %b : tensor<1x8xf32>, tensor<8x1xf32>)
+      outs(%f : tensor<1x1xf32>) -> tensor<1x1xf32>
+  %collapsed = tensor.collapse_shape %c [] : tensor<1x1xf32> into tensor<f32>
+  %r_i = tensor.empty() : tensor<i32>
+  %r = linalg.generic {indexing_maps = [affine_map<() -> ()>, affine_map<() -> ()>], iterator_types = []}
+      ins(%collapsed : tensor<f32>) outs(%r_i : tensor<i32>) {
+  ^bb0(%in: f32, %out: i32):
+    %i = arith.fptosi %in : f32 to i32
+    linalg.yield %i : i32
+  } -> tensor<i32>
+  return %r : tensor<i32>
+}
+// CHECK-LABEL: func.func @unit_scales_integer_result_through_collapse(
+// CHECK-NOT: arith.sitofp
+// CHECK: %[[D:.+]] = linalg.generic {{.*}} outs(%{{.+}} : tensor<1x1xi32>)
+// CHECK-NOT: arith.sitofp
+// CHECK: %[[RESULT:.+]] = linalg.generic {{.*}} ins(%[[D]], %{{.+}} :
+// CHECK-NEXT: ^bb0(%[[P:[a-zA-Z0-9_]+]]: i32, %[[C:[a-zA-Z0-9_]+]]: i32, %{{.+}}: i32):
+// CHECK-NEXT: arith.subi %[[P]], %[[C]] : i32
+// CHECK: %[[COLLAPSED:.+]] = tensor.collapse_shape %[[RESULT]] [] : tensor<1x1xi32> into tensor<i32>
+// CHECK-NOT: arith.fptosi
+// CHECK: return %[[COLLAPSED]]
+
+// -----
+
+// A reshape chain with a dynamic size defined after the matmul. Each reshape
+// is updated in place, so its output shape stays dominated.
+func.func @unit_scales_integer_result_dynamic_reshapes(%aq: tensor<?x8xi8>, %a_z: i8, %bq: tensor<8x16xi8>, %b_z: i8) -> tensor<?x4xi32> {
+  %one = arith.constant 1.000000e+00 : f32
+  %c0 = arith.constant 0 : index
+  %c4 = arith.constant 4 : index
+  %m = tensor.dim %aq, %c0 : tensor<?x8xi8>
+  %a_i = tensor.empty(%m) : tensor<?x8xf32>
+  %a = iree_linalg_ext.dequantize_affine
+      <indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>,
+                        affine_map<(d0, d1) -> ()>,
+                        affine_map<(d0, d1) -> ()>,
+                        affine_map<(d0, d1) -> (d0, d1)>]>
+      ins(%aq, %one, %a_z : tensor<?x8xi8>, f32, i8)
+      outs(%a_i : tensor<?x8xf32>) -> tensor<?x8xf32>
+  %b_i = tensor.empty() : tensor<8x16xf32>
+  %b = iree_linalg_ext.dequantize_affine
+      <indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>,
+                        affine_map<(d0, d1) -> ()>,
+                        affine_map<(d0, d1) -> ()>,
+                        affine_map<(d0, d1) -> (d0, d1)>]>
+      ins(%bq, %one, %b_z : tensor<8x16xi8>, f32, i8)
+      outs(%b_i : tensor<8x16xf32>) -> tensor<8x16xf32>
+  %cst = arith.constant 0.000000e+00 : f32
+  %e = tensor.empty(%m) : tensor<?x16xf32>
+  %f = linalg.fill ins(%cst : f32) outs(%e : tensor<?x16xf32>) -> tensor<?x16xf32>
+  %c = linalg.matmul ins(%a, %b : tensor<?x8xf32>, tensor<8x16xf32>)
+      outs(%f : tensor<?x16xf32>) -> tensor<?x16xf32>
+  %collapsed = tensor.collapse_shape %c [[0, 1]] : tensor<?x16xf32> into tensor<?xf32>
+  %quads = arith.muli %m, %c4 : index
+  %expanded = tensor.expand_shape %collapsed [[0, 1]] output_shape [%quads, 4] : tensor<?xf32> into tensor<?x4xf32>
+  %r_i = tensor.empty(%quads) : tensor<?x4xi32>
+  %r = linalg.generic {indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d0, d1)>], iterator_types = ["parallel", "parallel"]}
+      ins(%expanded : tensor<?x4xf32>) outs(%r_i : tensor<?x4xi32>) {
+  ^bb0(%in: f32, %out: i32):
+    %i = arith.fptosi %in : f32 to i32
+    linalg.yield %i : i32
+  } -> tensor<?x4xi32>
+  return %r : tensor<?x4xi32>
+}
+// CHECK-LABEL: func.func @unit_scales_integer_result_dynamic_reshapes(
+// CHECK-NOT: arith.sitofp
+// CHECK: %[[D:.+]] = linalg.generic {{.*}} outs(%{{.+}} : tensor<?x16xi32>)
+// CHECK-NOT: arith.sitofp
+// CHECK: %[[RESULT:.+]] = linalg.generic {{.*}} ins(%[[D]], %{{.+}} :
+// CHECK-NEXT: ^bb0(%[[P:[a-zA-Z0-9_]+]]: i32, %[[C:[a-zA-Z0-9_]+]]: i32, %{{.+}}: i32):
+// CHECK-NEXT: arith.subi %[[P]], %[[C]] : i32
+// CHECK: %[[COLLAPSED:.+]] = tensor.collapse_shape %[[RESULT]] {{\[}}[0, 1]] : tensor<?x16xi32> into tensor<?xi32>
+// CHECK: %[[QUADS:.+]] = arith.muli
+// CHECK: %[[EXPANDED:.+]] = tensor.expand_shape %[[COLLAPSED]] {{\[}}[0, 1]] output_shape [%[[QUADS]], 4] : tensor<?xi32> into tensor<?x4xi32>
+// CHECK-NOT: arith.fptosi
+// CHECK: return %[[EXPANDED]]

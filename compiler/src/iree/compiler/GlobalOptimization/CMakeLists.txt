@@ -60,6 +60,7 @@ iree_cc_library(
     MLIRIR
     MLIRLinalgDialect
     MLIRSupport
+    MLIRTensorDialect
     iree::compiler::Dialect::LinalgExt::IR
   PUBLIC
 )

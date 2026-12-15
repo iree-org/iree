@@ -408,6 +408,68 @@ func.func @f16_dequantization_rounding_rewritten() {
   return
 }
 
+// An ONNX ConvInteger: unit scales and a conversion to i32. K = 131076 is
+// beyond the i32 accumulator bound, and the integer dot product wraps. The f32
+// convolution rounds 131075 * 4096 + 1 down in any summation order. The
+// integer rewrite returns it exactly.
+func.func private @compute_unit_scales_integer_result_beyond_bound() -> tensor<1x1x1x1xi32> {
+  %first = util.unfoldable_constant dense<[[[[-63, -128, -128], [-128, -128, -128], [-128, -128, -128]]]]> : tensor<1x1x3x3xi8>
+  %rest = util.unfoldable_constant dense<-128> : tensor<1x14563x3x3xi8>
+  %aq = tensor.concat dim(1) %first, %rest : (tensor<1x1x3x3xi8>, tensor<1x14563x3x3xi8>) -> tensor<1x14564x3x3xi8>
+  %bq = tensor.concat dim(1) %first, %rest : (tensor<1x1x3x3xi8>, tensor<1x14563x3x3xi8>) -> tensor<1x14564x3x3xi8>
+  %za = util.unfoldable_constant -64 : i64
+  %zb = util.unfoldable_constant -64 : i64
+  %scale = arith.constant 1.0 : f32
+  %ai = tensor.empty() : tensor<1x14564x3x3xf32>
+  %a = iree_linalg_ext.dequantize_affine
+      <indexing_maps = [affine_map<(n, c, h, w) -> (n, c, h, w)>,
+                        affine_map<(n, c, h, w) -> ()>,
+                        affine_map<(n, c, h, w) -> ()>,
+                        affine_map<(n, c, h, w) -> (n, c, h, w)>],
+       quant_min = -128, quant_max = 127>
+      ins(%aq, %scale, %za : tensor<1x14564x3x3xi8>, f32, i64)
+      outs(%ai : tensor<1x14564x3x3xf32>) -> tensor<1x14564x3x3xf32>
+  %bi = tensor.empty() : tensor<1x14564x3x3xf32>
+  %b = iree_linalg_ext.dequantize_affine
+      <indexing_maps = [affine_map<(f, c, h, w) -> (f, c, h, w)>,
+                        affine_map<(f, c, h, w) -> ()>,
+                        affine_map<(f, c, h, w) -> ()>,
+                        affine_map<(f, c, h, w) -> (f, c, h, w)>],
+       quant_min = -128, quant_max = 127>
+      ins(%bq, %scale, %zb : tensor<1x14564x3x3xi8>, f32, i64)
+      outs(%bi : tensor<1x14564x3x3xf32>) -> tensor<1x14564x3x3xf32>
+  %zero = arith.constant 0.0 : f32
+  %empty = tensor.empty() : tensor<1x1x1x1xf32>
+  %init = linalg.fill ins(%zero : f32) outs(%empty : tensor<1x1x1x1xf32>) -> tensor<1x1x1x1xf32>
+  %conv = linalg.conv_2d_nchw_fchw {dilations = dense<1> : tensor<2xi64>, strides = dense<1> : tensor<2xi64>}
+      ins(%a, %b : tensor<1x14564x3x3xf32>, tensor<1x14564x3x3xf32>)
+      outs(%init : tensor<1x1x1x1xf32>) -> tensor<1x1x1x1xf32>
+  %result_init = tensor.empty() : tensor<1x1x1x1xi32>
+  %result = linalg.generic {
+      indexing_maps = [affine_map<(n, f, h, w) -> (n, f, h, w)>,
+                       affine_map<(n, f, h, w) -> (n, f, h, w)>],
+      iterator_types = ["parallel", "parallel", "parallel", "parallel"]}
+      ins(%conv : tensor<1x1x1x1xf32>)
+      outs(%result_init : tensor<1x1x1x1xi32>) {
+    ^bb0(%in: f32, %out: i32):
+      %converted = arith.fptosi %in : f32 to i32
+      linalg.yield %converted : i32
+  } -> tensor<1x1x1x1xi32>
+  return %result : tensor<1x1x1x1xi32>
+}
+
+func.func @unit_scales_integer_result_beyond_bound_reference() {
+  %result = call @compute_unit_scales_integer_result_beyond_bound() : () -> tensor<1x1x1x1xi32>
+  check.expect_eq_const(%result, dense<536883200> : tensor<1x1x1x1xi32>) : tensor<1x1x1x1xi32>
+  return
+}
+
+func.func @unit_scales_integer_result_beyond_bound_rewritten() {
+  %result = call @compute_unit_scales_integer_result_beyond_bound() : () -> tensor<1x1x1x1xi32>
+  check.expect_eq_const(%result, dense<536883201> : tensor<1x1x1x1xi32>) : tensor<1x1x1x1xi32>
+  return
+}
+
 // -0 + (0 * -1) = -0. The integer rewrite discards the init sign and
 // returns +0.
 func.func private @compute_negative_zero_init() -> tensor<1x1xf32> {

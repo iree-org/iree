@@ -267,13 +267,22 @@ def ConvertQDQToIntegerMathPass :
       C = sA*sB*(D - zB*RA - zA*RB + N*zA*zB)
 
     Matches a plain floating-point multiply-add body with a zero init. Integer
-    reduction dimensions must have positive static extents whose products and
-    zero point corrections fit in signed i32. Dimensions along which a
-    quantization parameter varies remain floating-point reductions over partial
-    integer contractions. Unsupported cases retain the original computation.
+    reduction dimensions must have positive static extents whose products fit
+    in signed i32, as do the zero point corrections unless an i32 conversion is
+    replaced as described below. Dimensions along which a quantization
+    parameter varies remain floating-point reductions over partial integer
+    contractions. Unsupported cases retain the original computation.
 
     Scaling and partial-result accumulation use at least f32, preserving wider
     scale and output types, before conversion to the output type.
+
+    With unit scales and no floating-point reduction, an elementwise
+    `linalg.generic` that only applies `arith.fptosi` to i32 and is the
+    result's only use, possibly through reshapes, is replaced by the integer
+    result. This skips the rounding to the contraction's floating-point type,
+    so for an f16, bf16 or f32 contraction the i32 result can differ from the
+    rounded floating-point one. The i32 intermediates may wrap, but the result
+    is exact modulo 2^32 and thus exact whenever it fits in i32.
 
     Numerical stability is best effort. Reassociation changes floating-point
     rounding; no fixed error bound or preservation of signed zero, NaNs,

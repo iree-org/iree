@@ -46,8 +46,8 @@ using detail::QuantizedContraction;
 using detail::QuantizedOperand;
 
 /// Type of every integer intermediate: the contraction, the operand sums, and
-/// the zero-point corrections. The legality check bounds all of them against
-/// this width.
+/// the zero-point corrections. Unless the integer result replaces an i32
+/// conversion, the legality check bounds all of them against this width.
 static IntegerType getAccumulatorType(MLIRContext *context) {
   return IntegerType::get(context, kAccumulatorWidth);
 }
@@ -440,6 +440,35 @@ static Value buildOutputConversion(OpBuilder &b, Location loc, Value input,
       .getResult(0);
 }
 
+/// Builds a generic with one iteration per integer partial, the first of
+/// `inputs`. The inverse of the partials' map takes each iteration back to the
+/// caller's domain, filling integer reductions with zero, and every input map
+/// is composed with it. Dimensions omitted by outputMap reduce into `init`.
+static linalg::GenericOp buildPartialsGeneric(
+    OpBuilder &b, Location loc, ArrayRef<IndexedValue> inputs,
+    AffineMap outputMap, Value init,
+    llvm::function_ref<void(OpBuilder &, Location, ValueRange)> bodyBuilder) {
+  AffineMap epilogueMap =
+      inverseAndBroadcastProjectedPermutation(inputs.front().map);
+  SmallVector<Value> values;
+  SmallVector<AffineMap> maps;
+  for (const IndexedValue &input : inputs) {
+    values.push_back(input.value);
+    maps.push_back(input.map.compose(epilogueMap));
+  }
+  AffineMap resultMap = outputMap.compose(epilogueMap);
+  maps.push_back(resultMap);
+  SmallVector<utils::IteratorType> iteratorTypes;
+  for (unsigned dim : llvm::seq<unsigned>(epilogueMap.getNumDims())) {
+    iteratorTypes.push_back(resultMap.isFunctionOfDim(dim)
+                                ? utils::IteratorType::parallel
+                                : utils::IteratorType::reduction);
+  }
+  return linalg::GenericOp::create(b, loc, init.getType(), values,
+                                   ValueRange{init}, maps, iteratorTypes,
+                                   bodyBuilder);
+}
+
 /// Subtracts the integer correction before converting and scaling each partial.
 /// Dimensions omitted by outputMap are reduced after scaling. All input maps
 /// use the domain described by iterationSizes; partials.map is a projected
@@ -449,31 +478,12 @@ static Value buildEpilogue(OpBuilder &b, Location loc, IndexedValue partials,
                            IndexedValue rhsScale, AffineMap outputMap,
                            RankedTensorType outputType,
                            ArrayRef<OpFoldResult> iterationSizes) {
-  // Each integer partial becomes one epilogue iteration. The inverse maps that
-  // iteration back to the caller's domain, filling integer reductions with
-  // zero.
-  AffineMap epilogueMap = inverseAndBroadcastProjectedPermutation(partials.map);
-  unsigned rank = epilogueMap.getNumDims();
-  SmallVector<Value> inputs;
-  SmallVector<AffineMap> maps;
-  for (IndexedValue input : {partials, correction, lhsScale, rhsScale}) {
-    inputs.push_back(input.value);
-    maps.push_back(input.map.compose(epilogueMap));
-  }
-  AffineMap resultMap = outputMap.compose(epilogueMap);
-  maps.push_back(resultMap);
-  SmallVector<utils::IteratorType> iteratorTypes;
-  for (unsigned dim : llvm::seq<unsigned>(rank)) {
-    iteratorTypes.push_back(resultMap.isFunctionOfDim(dim)
-                                ? utils::IteratorType::parallel
-                                : utils::IteratorType::reduction);
-  }
-
   Type outputElementType = outputType.getElementType();
   FloatType computeType = getEpilogueComputeType(
       outputElementType, getElementTypeOrSelf(lhsScale.value.getType()),
       getElementTypeOrSelf(rhsScale.value.getType()));
-  bool isReduction = rank > outputType.getRank();
+  // Dims of the partials beyond the output dims are reduced here.
+  bool isReduction = partials.map.getNumResults() > outputMap.getNumResults();
   Type epilogueElementType = isReduction ? computeType : outputElementType;
 
   // A reduction accumulates into its init; an elementwise epilogue overwrites
@@ -486,8 +496,8 @@ static Value buildEpilogue(OpBuilder &b, Location loc, IndexedValue partials,
           : tensor::EmptyOp::create(b, loc, resultSizes, epilogueElementType)
                 .getResult();
 
-  auto genericOp = linalg::GenericOp::create(
-      b, loc, init.getType(), inputs, ValueRange{init}, maps, iteratorTypes,
+  linalg::GenericOp genericOp = buildPartialsGeneric(
+      b, loc, {partials, correction, lhsScale, rhsScale}, outputMap, init,
       [&](OpBuilder &nested, Location nestedLoc, ValueRange args) {
         Value corrected =
             arith::SubIOp::create(nested, nestedLoc, args[0], args[1]);
@@ -526,6 +536,28 @@ static Value buildEpilogue(OpBuilder &b, Location loc, IndexedValue partials,
                                resultSizes);
 }
 
+/// Builds the integer result `partials - correction` in the accumulator type.
+/// Requires no remaining reduction dimensions.
+static Value buildIntegerEpilogue(OpBuilder &b, Location loc,
+                                  IndexedValue partials,
+                                  IndexedValue correction, AffineMap outputMap,
+                                  ArrayRef<OpFoldResult> iterationSizes) {
+  assert(partials.map.getNumResults() == outputMap.getNumResults() &&
+         "expected no remaining reduction dimensions");
+  SmallVector<OpFoldResult> resultSizes =
+      applyPermutationMap<OpFoldResult>(outputMap, iterationSizes);
+  Value init = tensor::EmptyOp::create(b, loc, resultSizes,
+                                       getAccumulatorType(b.getContext()));
+  return buildPartialsGeneric(
+             b, loc, {partials, correction}, outputMap, init,
+             [](OpBuilder &nested, Location nestedLoc, ValueRange args) {
+               Value corrected =
+                   arith::SubIOp::create(nested, nestedLoc, args[0], args[1]);
+               linalg::YieldOp::create(nested, nestedLoc, corrected);
+             })
+      .getResult(0);
+}
+
 /// Rewrite contractions over affine-dequantized operands as integer
 /// contractions with zero-point corrections and a scaling epilogue:
 ///
@@ -547,6 +579,8 @@ static Value buildEpilogue(OpBuilder &b, Location loc, IndexedValue partials,
 ///
 /// Here C is one scaled partial; the epilogue sums these partials over any
 /// remaining reduction dims. With no remaining reductions, C is the output.
+/// With unit scales, an i32 conversion of C is replaced by the integer result
+/// D - zB * RA - zA * RB + N * zA * zB instead.
 ///
 /// Compose storage and parameter maps into contraction coordinates. Reduce
 /// in integer arithmetic where parameters are invariant; retain the other
@@ -561,7 +595,7 @@ struct ConvertQDQToIntegerMath : OpInterfaceRewritePattern<linalg::LinalgOp> {
     // Match a zero-initialized multiply-add contraction of two dequantized
     // inputs. Separate reductions with invariant quantization parameters from
     // those requiring floating-point accumulation, and prove that the integer
-    // intermediates fit in i32 before constructing the replacement.
+    // intermediates fit in i32 unless the result is only converted to i32.
     FailureOr<QuantizedContraction> maybeDetail = getQuantizedContraction(op);
     if (failed(maybeDetail)) {
       return failure();
@@ -593,6 +627,26 @@ struct ConvertQDQToIntegerMath : OpInterfaceRewritePattern<linalg::LinalgOp> {
     // zero.
     IndexedValue correction =
         buildZeroPointCorrection(rewriter, loc, detail, iterationSizes);
+
+    if (detail.integerOutput) {
+      Value result = buildIntegerEpilogue(rewriter, loc, partials, correction,
+                                          detail.outputMap, iterationSizes);
+      // Retype the reshapes in place: their output sizes may be defined after
+      // `op`.
+      Type accumulatorType = getAccumulatorType(rewriter.getContext());
+      for (Operation *reshape : detail.integerOutput->reshapes) {
+        rewriter.modifyOpInPlace(reshape, [&] {
+          reshape->setOperand(0, result);
+          reshape->getResult(0).setType(
+              cast<RankedTensorType>(reshape->getResult(0).getType())
+                  .clone(accumulatorType));
+        });
+        result = reshape->getResult(0);
+      }
+      rewriter.replaceOp(detail.integerOutput->conversion, result);
+      rewriter.eraseOp(op);
+      return success();
+    }
 
     // Subtract the correction in integer arithmetic before converting to float
     // to preserve cancellation in large partials. Apply both scales, sum any
