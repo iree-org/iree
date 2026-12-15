@@ -318,6 +318,31 @@ func.func @unsupported_ukernel_fallback_to_vectorization() attributes {hal.execu
 
 // -----
 
+// An i8 unpack is not a ukernel. Reducing it to 4-D for the ukernel keeps its
+// lowering config, so it is still tiled to 8x8 vectors.
+#pipeline_layout = #hal.pipeline.layout<bindings = [
+  #hal.pipeline.binding<storage_buffer>,
+  #hal.pipeline.binding<storage_buffer>
+]>
+#executable_target_embedded_elf_x86_64_ = #hal.executable.target<"llvm-cpu", "embedded-elf-x86_64", {cpu = "generic", cpu_features = "+fma,+avx512f", data_layout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128", native_vector_size = 64 : index, target_triple = "x86_64-unknown-unknown-eabi-elf", ukernels = "all"}>
+func.func @unsupported_unpack_ukernel_with_unit_dim() attributes {hal.executable.target = #executable_target_embedded_elf_x86_64_} {
+  %c0 = arith.constant 0 : index
+  %0 = hal.interface.binding.subspan layout(#pipeline_layout) binding(0) alignment(64) offset(%c0) flags(ReadOnly) : !iree_tensor_ext.dispatch.tensor<readonly:tensor<1x125x88x8x8xi8>>
+  %1 = hal.interface.binding.subspan layout(#pipeline_layout) binding(1) alignment(64) offset(%c0) : !iree_tensor_ext.dispatch.tensor<writeonly:tensor<1x1000x700xi8>>
+  %2 = iree_tensor_ext.dispatch.tensor.load %0, offsets = [0, 0, 0, 0, 0], sizes = [1, 125, 88, 8, 8], strides = [1, 1, 1, 1, 1] : !iree_tensor_ext.dispatch.tensor<readonly:tensor<1x125x88x8x8xi8>> -> tensor<1x125x88x8x8xi8>
+  %3 = tensor.empty() : tensor<1x1000x700xi8>
+  %4 = linalg.unpack %2 inner_dims_pos = [1, 2] inner_tiles = [8, 8] into %3 : tensor<1x125x88x8x8xi8> -> tensor<1x1000x700xi8>
+  iree_tensor_ext.dispatch.tensor.store %4, %1, offsets = [0, 0, 0], sizes = [1, 1000, 700], strides = [1, 1, 1] : tensor<1x1000x700xi8> -> !iree_tensor_ext.dispatch.tensor<writeonly:tensor<1x1000x700xi8>>
+  return
+}
+// CHECK-LABEL: func.func @unsupported_unpack_ukernel_with_unit_dim
+// CHECK:         scf.for
+// CHECK:           scf.for
+// CHECK-COUNT-8:     vector.load {{.+}} vector<8xi8>
+// CHECK-COUNT-8:     vector.maskedstore {{.+}} vector<8xi8>
+
+// -----
+
 #pipeline_layout = #hal.pipeline.layout<bindings = [
   #hal.pipeline.binding<storage_buffer>,
   #hal.pipeline.binding<storage_buffer>,
