@@ -126,17 +126,13 @@ typedef struct iree_hal_amdgpu_virtual_queue_t {
   const iree_hal_amdgpu_virtual_queue_vtable_t* vtable;
 } iree_hal_amdgpu_virtual_queue_t;
 
-// GNUC #define's alloca!
-// <michael> Why should I change, they're the ones that suck! </michael>
-#undef alloca
-
 typedef struct iree_hal_amdgpu_virtual_queue_vtable_t {
   // Deinitializes the queue on shutdown.
   void(IREE_API_PTR* deinitialize)(iree_hal_amdgpu_virtual_queue_t* queue);
 
   void(IREE_API_PTR* trim)(iree_hal_amdgpu_virtual_queue_t* queue);
 
-  iree_status_t(IREE_API_PTR* alloca)(
+  iree_status_t(IREE_API_PTR* allocate)(
       iree_hal_amdgpu_virtual_queue_t* queue,
       const iree_hal_semaphore_list_t wait_semaphore_list,
       const iree_hal_semaphore_list_t signal_semaphore_list,
