@@ -55,12 +55,30 @@ struct FuseElementWiseGenericOps : OpRewritePattern<linalg::GenericOp> {
       }
       FailureOr<linalg::ElementwiseOpFusionResult> fusionResult =
           linalg::fuseElementwiseOps(rewriter, &opOperand);
-      if (succeeded(fusionResult)) {
-        auto replacements = fusionResult->fusedOp->getResults().take_back(
-            genericOp.getNumResults());
-        rewriter.replaceOp(genericOp, replacements);
-        return success();
+      if (failed(fusionResult)) {
+        continue;
       }
+      // The fused op preserves producer results that have uses besides this
+      // consumer. Other generic consumers keep reading the producer, so fusion
+      // can also clone it into them. Every other use moves to the preserved
+      // result; otherwise the producer survives only for that use, outside
+      // any later tile-and-fuse of the decomposed softmax. Only an all-parallel
+      // fused op takes these uses: a reduction would index the preserved
+      // result by its reduction dimension.
+      Operation *fusedOp = fusionResult->fusedOp;
+      bool canTakeProducerUses =
+          cast<linalg::LinalgOp>(fusedOp).getNumParallelLoops() ==
+          cast<linalg::LinalgOp>(fusedOp).getNumLoops();
+      for (auto [original, replacement] : fusionResult->replacements) {
+        rewriter.replaceUsesWithIf(original, replacement, [&](OpOperand &use) {
+          if (original.getDefiningOp() == genericOp) {
+            return true;
+          }
+          return canTakeProducerUses && !isa<linalg::GenericOp>(use.getOwner());
+        });
+      }
+      rewriter.eraseOp(genericOp);
+      return success();
     }
     return failure();
   }

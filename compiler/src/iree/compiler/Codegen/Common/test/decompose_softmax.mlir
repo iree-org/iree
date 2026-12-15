@@ -103,3 +103,34 @@ func.func @do_not_fuse_gather(%arg0: tensor<4096x64xi64>, %arg1: tensor<4096x64x
 //         CHECK:    linalg.generic {{.*}}
 //         CHECK:      tensor.extract {{.*}} : tensor<4096x64xf32>
 // CHECK-COUNT-3:    linalg.generic
+
+// -----
+
+// The scores feed the softmax and are also returned. After fusion the
+// all-parallel normalization yields them as an extra result instead of the
+// original producer surviving for the return alone.
+
+#map = affine_map<(d0, d1) -> (d0, d1)>
+#map1 = affine_map<(d0, d1) -> (d1)>
+func.func @fuse_producer_with_external_use(%arg0: tensor<9x?xf32>, %bias: tensor<?xf32>) -> (tensor<9x?xf32>, tensor<9x?xf32>) {
+  %c1 = arith.constant 1 : index
+  %cst = arith.constant 1.250000e-01 : f32
+  %dim = tensor.dim %arg0, %c1 : tensor<9x?xf32>
+  %empty = tensor.empty(%dim) : tensor<9x?xf32>
+  %scores = linalg.generic {indexing_maps = [#map, #map1, #map], iterator_types = ["parallel", "parallel"]} ins(%arg0, %bias : tensor<9x?xf32>, tensor<?xf32>) outs(%empty : tensor<9x?xf32>) {
+  ^bb0(%in: f32, %b: f32, %out: f32):
+    %0 = arith.mulf %in, %cst : f32
+    %1 = arith.addf %0, %b : f32
+    linalg.yield %1 : f32
+  } -> tensor<9x?xf32>
+  %softmax = linalg.softmax dimension(1) ins(%scores : tensor<9x?xf32>) outs(%empty : tensor<9x?xf32>) -> tensor<9x?xf32>
+  return %softmax, %scores : tensor<9x?xf32>, tensor<9x?xf32>
+}
+// CHECK-LABEL: func @fuse_producer_with_external_use(
+//   CHECK-NOT:   iterator_types = ["parallel", "parallel"]
+//       CHECK:   linalg.generic {{.*}} iterator_types = ["parallel", "reduction"]
+//       CHECK:   linalg.generic {{.*}} iterator_types = ["parallel", "reduction"]
+//       CHECK:   %[[NORMALIZED:.+]]:2 = linalg.generic {{.*}} iterator_types = ["parallel", "parallel"]
+//       CHECK:     %[[SCORE:.+]] = arith.addf
+//       CHECK:     linalg.yield %[[SCORE]], %{{.+}} : f32, f32
+//       CHECK:   return %[[NORMALIZED]]#1, %[[NORMALIZED]]#0
