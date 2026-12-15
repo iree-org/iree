@@ -33,3 +33,35 @@ def add_importer():
 `ExampleImporter` subclasses `iree.compiler.importer.Importer`. Its
 `import_model` method writes the model artifact and returns an
 `iree.core.result.ImportResult`.
+
+## Compile a model
+
+```python
+from pathlib import Path
+from iree.compiler import driver
+
+result = driver.compile(Path("model.mlir"), output_dir=Path("compiled"))
+print(result.vmfb)
+```
+
+For a framework model, install an importer plugin and pass its framework name
+with `framework=`. To keep the import artifact, call `driver.import_model` with
+its own output directory. Pass the resulting `ImportResult` or its
+`metadata.json` path to `driver.compile`. Pass `backend_config=` to select a
+registered backend or a configuration file. The default is the host CPU.
+
+Set `enable_parameter_encoding=True` to compile and run a host-side encoder
+when the compiler generates one. The returned `CompileResult.encoded_irpa`
+gives the path to the encoded weights. Compiling an externalized import artifact
+consumes its input parameter archive.
+
+The driver accepts `workdir=` for intermediate files. By default it uses a
+temporary directory. During compilation the process changes into the workdir,
+so concurrent compilations should run in separate processes.
+
+Environment overrides take precedence over the corresponding Python options:
+`IREE_COMPILER_WORKDIR`, `IREE_COMPILER_DUMP_COMPILATION_PHASES`,
+`IREE_COMPILER_ELIDE_WEIGHTS`, `IREE_COMPILER_PRINT_DEBUG_INFO`, and
+`IREE_COMPILER_DUMP_PASS_PIPELINE`. For boolean overrides, use `1` or `0`,
+`true` or `false`, `yes` or `no`, or `on` or `off` (case-insensitive). Other values raise
+`ValueError`.
