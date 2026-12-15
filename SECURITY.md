@@ -354,9 +354,8 @@ workflows and build scripts must preserve these principles:
   the tagged commit and publishes only those files. It takes no files from a
   candidate release. The tagged commit must be on `main` or on a `release/*`
   patch branch.
-- **Release tags are protected.** Only release maintainers can create `v*` tags
-  and change `release/*` branches. Nobody can move or delete a `v*` or `iree-*`
-  tag.
+- **Release tags are protected.** Only release maintainers can create `v*` tags.
+  Nobody can move or delete a `v*` or `iree-*` tag.
 - **Published releases are immutable.** The files and the tag of a published
   GitHub release
   [cannot be changed](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases).
