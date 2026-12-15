@@ -275,51 +275,56 @@ module version, and whether they changed since the previous release:
 ### :octicons-package-dependents-16: Promoting a candidate to stable
 
 1. Push the stable tag `vX.Y.Z` at the candidate's commit. Only release
-    maintainers can create `v*` tags. Pushing the tag starts the
-    [Publish to PyPI](https://github.com/iree-org/iree/actions/workflows/publish_pypi.yml)
-    workflow, which builds the release from that commit and publishes it to
-    PyPI.
+    maintainers can create `v*` tags.
+
+    Create the tag locally and verify its commit. A
+    [tag ruleset](https://github.com/iree-org/iree/rules) prevents release tags
+    (`iree-*` and `v*`) from being moved or deleted after they are pushed.
 
     ```bash
     git fetch upstream main tag iree-3.1.0rc20241119
     git tag -a v3.1.0 iree-3.1.0rc20241119 -m "Version 3.1.0 release."
-    git rev-parse 'v3.1.0^{commit}'  # Check that this is the candidate's commit.
+    git rev-parse 'v3.1.0^{commit}'  # Must print the candidate's commit.
     git merge-base --is-ancestor 'v3.1.0^{commit}' upstream/main  # Fails if the commit is not on main.
+    ```
+
+    * The commit must be on `main`. The candidate tag does not guarantee this,
+        because anyone with write access can create an `iree-*` tag at any
+        commit.
+    * The commit must contain `publish_pypi.yml`, because GitHub runs the
+        version of the workflow at the tagged commit.
+
+    Push the tag:
+
+    ```bash
     git push upstream refs/tags/v3.1.0  # Pushes only the tag.
     ```
 
-    Release tags (`iree-*` and `v*`) cannot be moved or deleted after they
-    are created, because a
-    [tag ruleset](https://github.com/iree-org/iree/rules) blocks both.
-    Check the commit before you push the tag. Anyone with write access can
-    create an `iree-*` tag at any commit, so only the `merge-base` check
-    shows that the release builds a reviewed commit from `main`.
+    This starts the
+    [Publish to PyPI](https://github.com/iree-org/iree/actions/workflows/publish_pypi.yml)
+    workflow, which performs the following steps:
 
-    The workflow builds and attests all packages at the tagged commit with the
-    stable version, in the same way as the candidates. This takes about four
-    hours. It then runs the same package tests as for a candidate, and creates
-    the draft GitHub release `v3.1.0` with the files and their attestation
-    bundles. A patch release only gets the packages that changed. The
-    `publish` jobs, one for each PyPI package, then wait until a release
-    maintainer approves the `pypi` environment. The maintainer who pushed the
-    tag cannot approve it. Check the run before approving. Each job checks the
-    attestations of its wheels and uploads them with
-    [trusted publishing](https://docs.pypi.org/trusted-publishers/), which
-    needs no PyPI credentials and attaches an attestation to every file.
+    * Build and attest all packages with the stable version, which takes about
+        four hours
+    * Run the package tests
+    * Create the draft GitHub release `v3.1.0` with the files and their
+        attestation bundles
+    * Wait for approval, then upload the wheels to PyPI with
+        [trusted publishing](https://docs.pypi.org/trusted-publishers/)
 
-    If the run fails, re-run only the failed jobs. If the release job then
-    reports that the release exists already, delete the draft release that the
-    earlier attempt left behind and re-run the release job. The build artifacts
-    are kept for five days, so approve the `pypi` environment within that time.
+    Review the run, then approve the `pypi` environment. The approval must come
+    from a release maintainer other than the one who pushed the tag. Approve
+    within five days, before the build artifacts expire.
 
-    The workflow runs as it is at the tagged commit, so it cannot release a
-    commit from before the workflow existed.
+    If the run fails, re-run only the failed jobs. Files that are already on
+    PyPI are skipped.
 
-2. Finish the draft release `v3.1.0` that the workflow created, after the
-    packages are on PyPI:
+2. Complete the draft release `v3.1.0` after the packages are available on
+    PyPI:
 
-    * Paste the release notes from the release tracking issue. You can also
-        extract them to `notes.md` and set them from the command line:
+    * Paste the release notes from the release tracking issue.
+
+        The release notes can also be set from the command line:
 
         ```bash
         gh issue view <issue number> --repo iree-org/iree --json body --jq .body \
@@ -330,8 +335,10 @@ module version, and whether they changed since the previous release:
         ```
 
     * Publish the release. Uncheck the option for "pre-release", and check the
-        option for "latest" and hit publish. Releases are immutable: after
-        publishing, files cannot be added, replaced or deleted.
+        option for "latest" and hit publish.
+
+        Published releases are immutable. Their files cannot be added, replaced
+        or deleted.
 
         ![promote_release](./release-latest.png)
 
@@ -356,9 +363,7 @@ module version, and whether they changed since the previous release:
 1. Create a new branch.
 
     Checkout the corresponding stable release and create a branch
-    for the patch release. Do not name the branch like the stable tag
-    `vX.Y.Z`, which the release needs. Only release maintainers can create
-    and push to `release/*` branches.
+    for the patch release:
 
     <!-- TODO(scotttodd): Does this need a branch, or would just a tag work? -->
 
@@ -366,6 +371,9 @@ module version, and whether they changed since the previous release:
     git checkout v3.12.0
     git checkout -b release/3.12.1
     ```
+
+    Only release maintainers can create and push to `release/*` branches. Do not
+    name the branch `vX.Y.Z`, because it would conflict with the stable tag.
 
 2. Apply and commit the patches.
 
@@ -386,21 +394,24 @@ module version, and whether they changed since the previous release:
 
     * Select to run the workflow from the patch branch.
 
-    * Keep the type of build version to produce at "rc".
+    * Set the type of build version to produce to "rc".
 
-6. Release the candidate as in
-    [Promoting a candidate to stable](#promoting-a-candidate-to-stable),
-    but check that the commit is on the patch branch instead of `main`:
+6. Promote the candidate as described in
+    [Promoting a candidate to stable](#promoting-a-candidate-to-stable), with
+    the following differences:
 
-    ```bash
-    git merge-base --is-ancestor 'v3.12.1^{commit}' upstream/release/3.12.1
-    ```
+    * The commit must be on the patch branch instead of `main`:
 
-    The workflow publishes only the packages at version `X.Y.Z`. The other
-    packages did not change.
+        ```bash
+        git merge-base --is-ancestor 'v3.12.1^{commit}' upstream/release/3.12.1
+        ```
 
-    When you publish the GitHub release, check "latest" only if no newer
-    minor version is released, e.g. not for 3.12.1 after 3.13.0.
+    * The workflow publishes only the packages at version `X.Y.Z`. The other
+        packages are unchanged.
+
+    * Mark the GitHub release as "latest" only if no newer minor version has
+        been released. For example, 3.12.1 is not the latest release after
+        3.13.0.
 
 ## :octicons-cross-reference-16: Useful references
 
