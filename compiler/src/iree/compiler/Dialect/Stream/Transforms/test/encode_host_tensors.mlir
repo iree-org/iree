@@ -361,3 +361,55 @@ util.func public @denseTensorLoadComplexF32(%buffer: !stream.resource<staging>, 
   %value = stream.tensor.load %buffer[%index] : tensor<4xcomplex<f32>> in !stream.resource<staging>{%size} -> complex<f32>
   util.return %value : complex<f32>
 }
+
+// -----
+
+// Unencoded f6 elements occupy one byte each, so the byte offset of an element
+// is its index.
+
+// CHECK-LABEL: @denseTensorLoadF6
+// CHECK-SAME: (%[[BUFFER:.+]]: !stream.resource<staging>, %[[INDEX:.+]]: index, %[[SIZE:.+]]: index)
+// CHECK: %[[BITS:.+]] = stream.async.load %[[BUFFER]][%[[INDEX]]] : !stream.resource<staging>{%[[SIZE]]} -> i8
+// CHECK: %[[TRUNC:.+]] = arith.trunci %[[BITS]] : i8 to i6
+// CHECK: %[[VALUE:.+]] = arith.bitcast %[[TRUNC]] : i6 to f6E3M2FN
+// CHECK: util.return %[[VALUE]]
+util.func public @denseTensorLoadF6(%buffer: !stream.resource<staging>, %index: index, %size: index) -> f6E3M2FN {
+  %value = stream.tensor.load %buffer[%index] : tensor<16xf6E3M2FN> in !stream.resource<staging>{%size} -> f6E3M2FN
+  util.return %value : f6E3M2FN
+}
+
+// -----
+
+// CHECK-LABEL: @denseTensorStoreF6
+// CHECK-SAME: (%[[BUFFER:.+]]: !stream.resource<staging>, %[[INDEX:.+]]: index, %[[SIZE:.+]]: index, %[[VALUE:.+]]: f6E3M2FN)
+// CHECK: %[[BITS:.+]] = arith.bitcast %[[VALUE]] : f6E3M2FN to i6
+// CHECK: %[[EXT:.+]] = arith.extui %[[BITS]] : i6 to i8
+// CHECK: %[[RESULT:.+]] = stream.async.store %[[EXT]], %[[BUFFER]][%[[INDEX]]] : i8 -> %[[BUFFER]] as !stream.resource<staging>{%[[SIZE]]}
+// CHECK: util.return %[[RESULT]]
+util.func public @denseTensorStoreF6(%buffer: !stream.resource<staging>, %index: index, %size: index, %value: f6E3M2FN) -> !stream.resource<staging> {
+  %result = stream.tensor.store %value, %buffer[%index] : f6E3M2FN -> tensor<16xf6E3M2FN> in %buffer as !stream.resource<staging>{%size}
+  util.return %result : !stream.resource<staging>
+}
+
+// -----
+
+// Signed and unsigned integers cannot be converted to and from their storage
+// containers, so their accesses remain unencoded.
+
+// CHECK-LABEL: @denseTensorLoadSI12
+// CHECK-NOT: stream.async.load
+// CHECK: stream.tensor.load {{.+}} -> si12
+util.func public @denseTensorLoadSI12(%buffer: !stream.resource<staging>, %index: index, %size: index) -> si12 {
+  %value = stream.tensor.load %buffer[%index] : tensor<16xsi12> in !stream.resource<staging>{%size} -> si12
+  util.return %value : si12
+}
+
+// -----
+
+// CHECK-LABEL: @denseTensorStoreUI3
+// CHECK-NOT: stream.async.store
+// CHECK: stream.tensor.store {{.+}} : ui3 -> tensor<16xui3>
+util.func public @denseTensorStoreUI3(%buffer: !stream.resource<staging>, %index: index, %size: index, %value: ui3) -> !stream.resource<staging> {
+  %result = stream.tensor.store %value, %buffer[%index] : ui3 -> tensor<16xui3> in %buffer as !stream.resource<staging>{%size}
+  util.return %result : !stream.resource<staging>
+}

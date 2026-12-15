@@ -136,6 +136,13 @@ struct BitcastEncodingInfo {
   Attribute encoding;
 };
 
+/// Returns the container that stores one `elementType` value in the smallest
+/// power-of-two number of bytes. Element types that already fill their
+/// container are returned unchanged. Other integers use an integer container
+/// with the same signedness; other floating-point types use a signless integer
+/// container. Non-scalar types are returned unchanged.
+Type getByteAlignedStorageElementType(Type elementType);
+
 /// Maps logical indices to row-major byte offsets using `storageBits` per
 /// element and optional trailing padding per dimension. Symbols are dynamic
 /// extents in tensor dimension order. Returns null for negative padding or a

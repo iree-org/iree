@@ -108,7 +108,7 @@ def PackedStorageAttr :
   let description = [{
     This attribute indicates this is a back-to-back packed storage in memory.
     This attribute takes no arguments.
-    Elements must be signless integers or floating-point types with a
+    Elements must be integers or floating-point types with a
     power-of-two bit-width of at most 64. Sub-byte elements share bytes; a final
     partial byte is rounded up. Byte-aligned elements retain their natural width.
     No padding is inserted between elements.

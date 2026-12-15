@@ -36,43 +36,41 @@ Type legalizeStorageElementType(RankedTensorType tensorType) {
       return storageType;
     }
   }
-  // Floats retain their logical type unless an encoding specifies a container.
-  auto intType = dyn_cast<IntegerType>(elementType);
-  if (!intType) {
+  // Sub-byte elements are packed into bytes by default.
+  if (elementType.isIntOrFloat() &&
+      needsDefaultSubBytePacking(elementType.getIntOrFloatBitWidth())) {
     return elementType;
   }
+  return IREE::Encoding::getByteAlignedStorageElementType(elementType);
+}
 
-  // For sub-byte elements, default to pack them into bytes.
-  unsigned bitWidth = intType.getWidth();
-  if (needsDefaultSubBytePacking(bitWidth)) {
-    return elementType;
+bool canConvertStorageElementType(Type sourceType, Type targetType) {
+  if (sourceType == targetType) {
+    return true;
   }
-
-  // Otherwise, extend them to the next power-of-two bit width.
-  unsigned alignedBitWidth =
-      IREE::Util::getRoundedElementByteWidth(intType) * 8;
-  if (alignedBitWidth == bitWidth) {
-    return elementType;
-  }
-  return IntegerType::get(elementType.getContext(), alignedBitWidth,
-                          intType.getSignedness());
+  Type sourceElementType = getElementTypeOrSelf(sourceType);
+  Type targetElementType = getElementTypeOrSelf(targetType);
+  // Floating-point values are converted through their bit patterns.
+  auto isBitsCompatible = [](Type type) {
+    return type.isSignlessInteger() || isa<FloatType>(type);
+  };
+  return isBitsCompatible(sourceElementType) &&
+         isBitsCompatible(targetElementType) &&
+         (sourceElementType.isSignlessInteger() ||
+          targetElementType.isSignlessInteger());
 }
 
 Value convertStorageElementType(Location loc, Value source, Type targetType,
                                 OpBuilder &builder) {
   Type sourceType = source.getType();
+  if (!canConvertStorageElementType(sourceType, targetType)) {
+    return {};
+  }
   if (sourceType == targetType) {
     return source;
   }
   Type sourceElementType = getElementTypeOrSelf(sourceType);
   Type targetElementType = getElementTypeOrSelf(targetType);
-  if (!(sourceElementType.isSignlessInteger() &&
-        (targetElementType.isSignlessInteger() ||
-         isa<FloatType>(targetElementType))) &&
-      !(isa<FloatType>(sourceElementType) &&
-        targetElementType.isSignlessInteger())) {
-    return {};
-  }
 
   // Keep shape and encoding when expressing a float's bits as integers.
   auto getBitsType = [&builder](Type type) -> Type {

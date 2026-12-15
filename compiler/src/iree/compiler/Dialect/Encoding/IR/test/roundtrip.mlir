@@ -9,6 +9,18 @@ func.func @unpacked_i64(%arg0: tensor<4xi64, #iree_encoding.unpacked_storage>) -
 
 // -----
 
+// Packed storage keeps elements in their logical type, so signedness is
+// allowed.
+
+// CHECK-LABEL: func.func @packed_signed_and_unsigned_i4
+// CHECK-SAME: tensor<8xsi4, #iree_encoding.packed_storage>
+// CHECK-SAME: tensor<8xui4, #iree_encoding.packed_storage>
+func.func @packed_signed_and_unsigned_i4(%arg0: tensor<8xsi4, #iree_encoding.packed_storage>, %arg1: tensor<8xui4, #iree_encoding.packed_storage>) {
+  return
+}
+
+// -----
+
 #encoding = #iree_encoding.testing<>
 func.func @set_encoding_ops(%arg0: tensor<?x?xf32>) -> tensor<?x?xf32, #encoding> {
   %0 = iree_encoding.set_encoding %arg0 : tensor<?x?xf32> -> tensor<?x?xf32, #encoding>

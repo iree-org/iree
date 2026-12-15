@@ -157,6 +157,25 @@ TEST_F(EncodingAttrsTest, FloatingPointStorageOffsets) {
             5);
 }
 
+// Padding and identity layouts store one element per byte-aligned container,
+// so their storage element types must match that container.
+TEST_F(EncodingAttrsTest, ByteAlignedLayoutStorageElementTypes) {
+  Builder builder(getContext());
+  auto padding = PaddingAttr::get(getContext(), ArrayRef<int64_t>{0});
+  auto identity = IdentityAttr::get(getContext());
+  Type si12Type = builder.getIntegerType(12, /*isSigned=*/true);
+  SmallVector<std::pair<Type, Type>> expectedStorageTypes = {
+      {Float4E2M1FNType::get(getContext()), builder.getI8Type()},
+      {Float6E3M2FNType::get(getContext()), builder.getI8Type()},
+      {builder.getIntegerType(3), builder.getI8Type()},
+      {si12Type, builder.getIntegerType(16, /*isSigned=*/true)},
+      {builder.getF16Type(), builder.getF16Type()}};
+  for (auto [elementType, storageType] : expectedStorageTypes) {
+    EXPECT_EQ(padding.getStorageElementType(elementType), storageType);
+    EXPECT_EQ(identity.getStorageElementType(elementType), storageType);
+  }
+}
+
 TEST_F(EncodingAttrsTest, PaddingOffsetUsesPhysicalStrides) {
   Builder builder(getContext());
   auto padding = PaddingAttr::get(getContext(), ArrayRef<int64_t>{0, 1});

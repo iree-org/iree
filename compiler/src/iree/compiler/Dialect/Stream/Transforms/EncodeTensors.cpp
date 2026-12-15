@@ -639,6 +639,10 @@ struct EncodeTensorLoadOp final : OpRewritePattern<IREE::Stream::TensorLoadOp> {
     }
     if (isa<IntegerType, FloatType>(op.getType())) {
       loadType = legalizeStorageElementType(sourceType);
+      if (!canConvertStorageElementType(loadType, op.getType())) {
+        return rewriter.notifyMatchFailure(
+            op, "unsupported storage element conversion");
+      }
     }
 
     // Dense:
@@ -687,17 +691,21 @@ struct EncodeTensorStoreOp final
       return rewriter.notifyMatchFailure(op,
                                          "unsupported storage element offset");
     }
+    Value value = op.getValue();
+    Type storageType = value.getType();
+    if (isa<IntegerType, FloatType>(storageType)) {
+      storageType = legalizeStorageElementType(targetType);
+      if (!canConvertStorageElementType(value.getType(), storageType)) {
+        return rewriter.notifyMatchFailure(
+            op, "unsupported storage element conversion");
+      }
+    }
 
     // Dense:
     auto targetOffset = calculateStorageElementOffsetInBytes(
         op.getLoc(), targetType, targetDims, op.getIndices(), rewriter);
-    Value value = op.getValue();
-    Type storageType = legalizeStorageElementType(targetType);
-    if (isa<IntegerType, FloatType>(value.getType()) &&
-        storageType != value.getType()) {
-      value =
-          convertStorageElementType(op.getLoc(), value, storageType, rewriter);
-    }
+    value =
+        convertStorageElementType(op.getLoc(), value, storageType, rewriter);
     rewriter.replaceOpWithNewOp<IREE::Stream::AsyncStoreOp>(
         op, op.getTarget(), op.getTargetSize(), targetOffset, value);
 
@@ -882,6 +890,12 @@ struct EncodeBindingSubspanOp
     if (originalType == alignedType) {
       return failure(); // already aligned.
     }
+    // Loads and stores through the binding must be able to convert values.
+    if (!canConvertStorageElementType(originalType.getBoundElementType(),
+                                      alignedType.getBoundElementType())) {
+      return rewriter.notifyMatchFailure(
+          op, "unsupported storage element conversion");
+    }
 
     // Directly swap the type with the one, changing all uses in the IR.
     // This works because
@@ -913,6 +927,10 @@ struct EncodeDispatchTensorLoadOp
     assert(targetType.getElementTypeBitWidth() <
                alignedType.getElementTypeBitWidth() &&
            "loads must truncate");
+    if (!canConvertStorageElementType(alignedType, targetType)) {
+      return rewriter.notifyMatchFailure(
+          op, "unsupported storage element conversion");
+    }
 
     // Load containers, then restore the logical element bit patterns.
     auto loadOp =
@@ -947,6 +965,10 @@ struct EncodeDispatchTensorStoreOp
     assert(sourceType.getElementTypeBitWidth() <
                alignedType.getElementTypeBitWidth() &&
            "stores must extend");
+    if (!canConvertStorageElementType(sourceType, alignedType)) {
+      return rewriter.notifyMatchFailure(
+          op, "unsupported storage element conversion");
+    }
 
     // Zero-extend the logical element bit patterns into containers.
     Value value = convertStorageElementType(op.getLoc(), op.getValue(),

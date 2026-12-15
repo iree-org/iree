@@ -59,6 +59,23 @@ static int32_t getRoundedElementByteWidth(Type type) {
   return llvm::PowerOf2Ceil(byteAligned);
 }
 
+Type getByteAlignedStorageElementType(Type elementType) {
+  if (!elementType.isIntOrFloat()) {
+    return elementType;
+  }
+  unsigned widthInBits = elementType.getIntOrFloatBitWidth();
+  unsigned storageWidthInBits = getRoundedElementByteWidth(elementType) * 8;
+  if (widthInBits == storageWidthInBits) {
+    return elementType;
+  }
+  auto signedness = IntegerType::Signless;
+  if (auto integerType = dyn_cast<IntegerType>(elementType)) {
+    signedness = integerType.getSignedness();
+  }
+  return IntegerType::get(elementType.getContext(), storageWidthInBits,
+                          signedness);
+}
+
 //===---------------------------------------------------------------------===//
 // iree_encoding.layout
 //===---------------------------------------------------------------------===//
@@ -161,15 +178,13 @@ LogicalResult LayoutAttr::verifyEncoding(
   return success();
 }
 
-// Arithmetic lowering uses signless integers; signedness belongs to the
-// consuming operation. Both encodings use containers of at most 64 bits.
+// Both encodings use containers of at most 64 bits.
 static LogicalResult
 verifyStorageElementType(Type elementType, StringRef encodingName,
                          function_ref<InFlightDiagnostic()> emitError) {
-  if (!elementType.isSignlessInteger() && !isa<FloatType>(elementType)) {
-    return emitError()
-           << encodingName
-           << " requires signless integer or floating-point elements";
+  if (!elementType.isIntOrFloat()) {
+    return emitError() << encodingName
+                       << " requires integer or floating-point elements";
   }
   unsigned widthInBits = elementType.getIntOrFloatBitWidth();
   if (widthInBits == 0 || widthInBits > 64) {
@@ -274,11 +289,7 @@ Attribute PackedStorageAttr::getCollapsedEncoding(ArrayRef<int64_t>,
 bool UnpackedStorageAttr::isSerialized() const { return true; }
 
 Type UnpackedStorageAttr::getStorageElementType(Type elementType) const {
-  int64_t storageWidthInBits = getRoundedElementByteWidth(elementType) * 8;
-  if (elementType.getIntOrFloatBitWidth() == storageWidthInBits) {
-    return elementType;
-  }
-  return IntegerType::get(getContext(), storageWidthInBits);
+  return getByteAlignedStorageElementType(elementType);
 }
 
 AffineMap
@@ -318,7 +329,17 @@ UnpackedStorageAttr::convertForBitcast(ArrayRef<int64_t> shape,
 LogicalResult UnpackedStorageAttr::verifyEncoding(
     ArrayRef<int64_t>, Type elementType,
     function_ref<InFlightDiagnostic()> emitError) const {
-  return verifyStorageElementType(elementType, "unpacked_storage", emitError);
+  if (failed(verifyStorageElementType(elementType, "unpacked_storage",
+                                      emitError))) {
+    return failure();
+  }
+  // Container conversions use arithmetic on signless integers.
+  if (isa<IntegerType>(elementType) && !elementType.isSignlessInteger()) {
+    return emitError()
+           << "unpacked_storage requires signless integer or floating-point "
+              "elements";
+  }
+  return success();
 }
 
 //===---------------------------------------------------------------------===//
@@ -641,12 +662,7 @@ bool PaddingAttr::isIdentityLayout() const {
 }
 
 Type PaddingAttr::getStorageElementType(Type elementType) const {
-  if (auto integerType = dyn_cast<IntegerType>(elementType)) {
-    return IntegerType::get(getContext(),
-                            getRoundedElementByteWidth(elementType) * 8,
-                            integerType.getSignedness());
-  }
-  return elementType;
+  return getByteAlignedStorageElementType(elementType);
 }
 
 AffineMap PaddingAttr::getStorageElementOffsetMap(RankedTensorType type) const {
@@ -739,12 +755,7 @@ bool IdentityAttr::isIdentityLayout() const { return true; }
 bool IdentityAttr::isSerialized() const { return true; }
 
 Type IdentityAttr::getStorageElementType(Type elementType) const {
-  if (auto integerType = dyn_cast<IntegerType>(elementType)) {
-    return IntegerType::get(getContext(),
-                            getRoundedElementByteWidth(elementType) * 8,
-                            integerType.getSignedness());
-  }
-  return elementType;
+  return getByteAlignedStorageElementType(elementType);
 }
 
 AffineMap

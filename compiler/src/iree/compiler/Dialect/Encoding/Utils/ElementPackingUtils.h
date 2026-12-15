@@ -28,12 +28,17 @@ bool needToPackSubByteElements(RankedTensorType shapedType);
 /// cases.
 Type legalizeStorageElementType(RankedTensorType shapedType);
 
+/// Returns true if `convertStorageElementType` can convert values of
+/// `sourceType` to `targetType`: the types are identical, or both element types
+/// are signless integers or floating-point types and at least one is a signless
+/// integer. Source and target must have the same shape.
+bool canConvertStorageElementType(Type sourceType, Type targetType);
+
 /// Converts a scalar or ranked tensor between logical and storage element types
 /// without numerical floating-point conversion. Integer containers are
 /// truncated or zero-extended; floating-point values are bitcast through
-/// signless integers. Returns null without emitting IR for unsupported element
-/// types. Source and target must have the same shape, with at least one
-/// signless integer element type unless the types are identical.
+/// signless integers. Returns null without emitting IR unless
+/// `canConvertStorageElementType` holds for the source and target types.
 Value convertStorageElementType(Location loc, Value source, Type targetType,
                                 OpBuilder &builder);
 

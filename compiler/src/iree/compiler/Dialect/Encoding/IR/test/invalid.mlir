@@ -280,13 +280,6 @@ func.func @negative_unpacked_signed(%arg0: tensor<4xsi4, #iree_encoding.unpacked
 
 // -----
 
-// expected-error @+1 {{packed_storage requires signless integer or floating-point elements}}
-func.func @negative_packed_unsigned(%arg0: tensor<4xui4, #iree_encoding.packed_storage>) {
-  return
-}
-
-// -----
-
 // expected-error @+1 {{packed_storage requires a power-of-two element bit-width}}
 func.func @negative_packed_fp6(%arg0: tensor<4xf6E3M2FN, #iree_encoding.packed_storage>) {
   return
