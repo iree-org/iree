@@ -14,6 +14,7 @@
 // RUN:   --iree-llvmcpu-target-triple=wasm32-unknown-unknown \
 // RUN:   --iree-llvmcpu-target-cpu=generic --iree-llvmcpu-target-cpu-features=+simd128 \
 // RUN:   --iree-opt-level=O3 --iree-opt-data-tiling --iree-llvmcpu-enable-ukernels=all \
+// RUN:   --iree-llvmcpu-link-static --iree-llvmcpu-static-library-output-path=%t/wasm32.o \
 // RUN:   --iree-hal-dump-executable-intermediates-to=%t/wasm32 %s -o /dev/null
 // RUN: cat %t/wasm32/*.linked.ll | FileCheck %s --check-prefix=WASM-LINKED
 // RUN: cat %t/wasm32/*.optimized.ll | FileCheck %s --check-prefix=OPT
@@ -22,6 +23,7 @@
 // RUN:   --iree-llvmcpu-target-triple=wasm64-unknown-unknown \
 // RUN:   --iree-llvmcpu-target-cpu=generic --iree-llvmcpu-target-cpu-features=+simd128 \
 // RUN:   --iree-opt-level=O3 --iree-opt-data-tiling --iree-llvmcpu-enable-ukernels=all \
+// RUN:   --iree-llvmcpu-link-static --iree-llvmcpu-static-library-output-path=%t/wasm64.o \
 // RUN:   --iree-hal-dump-executable-intermediates-to=%t/wasm64 %s -o /dev/null
 // RUN: cat %t/wasm64/*.linked.ll | FileCheck %s --check-prefix=WASM-LINKED
 // RUN: cat %t/wasm64/*.optimized.ll | FileCheck %s --check-prefix=OPT
