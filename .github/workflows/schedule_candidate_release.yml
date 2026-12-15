@@ -21,13 +21,14 @@ jobs:
     name: "Tag candidate release"
     runs-on: ubuntu-24.04
     permissions:
-      contents: read
-      actions: read  # get_latest_green.sh lists ci.yml runs.
+      contents: write # Push the candidate tag.
+      # Start candidate_release.yml. Write includes the read that
+      # get_latest_green.sh needs to list ci.yml runs.
+      actions: write
     steps:
       - name: Checking out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          token: ${{ secrets.WRITE_ACCESS_TOKEN }}
           persist-credentials: false
           fetch-depth: 0
 
@@ -63,7 +64,7 @@ jobs:
 
       - name: Pushing changes
         env:
-          GH_TOKEN: ${{ secrets.WRITE_ACCESS_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "${tag_name}"
 
       # Runs the release at the tag, so that it builds the tagged commit.
@@ -71,7 +72,7 @@ jobs:
         uses: benc-uk/workflow-dispatch@d004979be141727c7a17c28f603e2facc40d0855 # v1.3.3
         with:
           workflow: candidate_release.yml
-          token: ${{ secrets.WRITE_ACCESS_TOKEN }}
+          token: ${{ github.token }}
           ref: "${{ env.tag_name }}"
           inputs: |
             {
