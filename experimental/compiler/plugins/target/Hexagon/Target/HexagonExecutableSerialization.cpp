@@ -482,8 +482,7 @@ mlir::LogicalResult serializeHexagonExecutable(
     return variantOp.emitOpError()
            << "missing executable target attribute configuration";
 
-  llvm::LLVMContext context;
-  context.getLibraryOptions().assign(*commandLineOptions);
+  llvm::LLVMContext context(&*commandLineOptions);
   auto libraryName =
       variantOp->getParentOfType<HAL::ExecutableOp>().getName().str();
 

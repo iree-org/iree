@@ -294,8 +294,7 @@ public:
                                     OpBuilder &executableBuilder) final {
     // Perform the translation in a separate context to avoid any
     // multi-threading issues.
-    llvm::LLVMContext context;
-    context.getLibraryOptions().assign(*commandLineOptions);
+    llvm::LLVMContext context(&*commandLineOptions);
     auto maybeTarget = getVariantTarget(variantOp);
     if (!maybeTarget) {
       return failure();

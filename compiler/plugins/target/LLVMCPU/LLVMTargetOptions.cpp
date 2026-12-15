@@ -448,8 +448,7 @@ void LLVMTarget::populateDefaultsFromTargetMachine() {
     //
     // If anyone comes across this: it'd be great if getTargetTransformInfo
     // could be called without requiring a function.
-    llvm::LLVMContext llvmContext;
-    llvmContext.getLibraryOptions().assign(*commandLineOptions);
+    llvm::LLVMContext llvmContext(&*commandLineOptions);
     auto llvmModule =
         std::make_unique<llvm::Module>("dummy_module", llvmContext);
     llvmModule->setDataLayout(dataLayout);
