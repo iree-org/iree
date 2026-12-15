@@ -4,7 +4,7 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-load("//build_tools/bazel:build_defs.oss.bzl", "iree_compiler_cc_library")
+load("//build_tools/bazel:build_defs.oss.bzl", "iree_cmake_extra_content", "iree_compiler_cc_library")
 
 package(
     default_visibility = ["//visibility:public"],
@@ -98,6 +98,7 @@ iree_compiler_cc_library(
         "//compiler/src/iree/compiler/Dialect/HAL/Target",
         "//compiler/src/iree/compiler/Utils",
         "//experimental/compiler/plugins/target/Hexagon/CodeGen:HexagonRuntimeLinking",
+        "//experimental/compiler/plugins/target/Hexagon/CodeGen/IR:HexagonIR",
         "//experimental/compiler/plugins/target/Hexagon/Target/LLVMPasses",
         "//experimental/compiler/plugins/target/Hexagon/Target/Linking:HexagonLinker",
         "@llvm-project//llvm:BitWriter",
@@ -127,6 +128,8 @@ iree_compiler_cc_library(
         ":HexagonOptions",
         "//compiler/src/iree/compiler/Dialect/HAL/IR",
         "//compiler/src/iree/compiler/Dialect/HAL/Target",
+        "//experimental/compiler/plugins/target/Hexagon/CodeGen/IR:HexagonIR",
+        "@llvm-project//mlir:AsyncDialect",
         "@llvm-project//mlir:BuiltinToLLVMIRTranslation",
         "@llvm-project//mlir:IR",
         "@llvm-project//mlir:LLVMDialect",
@@ -150,5 +153,22 @@ iree_compiler_cc_library(
         "//compiler/src/iree/compiler/Dialect/HAL/Target",
         "//compiler/src/iree/compiler/PluginAPI",
         "//compiler/src/iree/compiler/Utils",
+        "//experimental/compiler/plugins/target/Hexagon/CodeGen/IR:HexagonIR",
+        "@llvm-project//mlir:ArithTransforms",
+        "@llvm-project//mlir:AsyncDialect",
+        "@llvm-project//mlir:MemRefAllocationOpInterfaceImpl",
+        "@llvm-project//mlir:SCFTransforms",
     ],
+)
+
+# LLVM builds the Arith and SCF interfaces separately in CMake.
+iree_cmake_extra_content(
+    content = """
+target_link_libraries(iree_experimental_compiler_plugins_target_Hexagon_Target_HexagonSession PUBLIC
+    MLIRArithBufferDeallocationOpInterfaceImpl
+    MLIRSCFBufferDeallocationOpInterfaceImpl
+    MLIRSCFBufferizableOpInterfaceImpl
+)
+""",
+    inline = True,
 )

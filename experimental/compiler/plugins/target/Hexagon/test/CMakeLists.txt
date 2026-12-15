@@ -15,6 +15,7 @@ iree_lit_test_suite(
   NAME
     lit
   SRCS
+    "target/dispatch_attrs_binding_masks.mlir"
     "target/executable_generation_and_dumping.mlir"
     "target/native_runtime_linking_keeps_undefined_symbols.mlir"
     "target/query_function_generation_and_visibility.mlir"

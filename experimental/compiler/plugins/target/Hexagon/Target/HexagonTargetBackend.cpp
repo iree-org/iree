@@ -8,8 +8,10 @@
 
 #include <string>
 
+#include "experimental/compiler/plugins/target/Hexagon/CodeGen/IR/HexagonDialect.h"
 #include "experimental/compiler/plugins/target/Hexagon/Target/HexagonExecutableSerialization.h"
 #include "experimental/compiler/plugins/target/Hexagon/Target/HexagonLLVMTarget.h"
+#include "mlir/Dialect/Async/IR/Async.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinAttributes.h"
@@ -70,7 +72,8 @@ class HexagonTargetBackend final : public HAL::TargetBackend {
   }
 
   void getDependentDialects(mlir::DialectRegistry& registry) const override {
-    registry.insert<LLVM::LLVMDialect>();
+    registry.insert<LLVM::LLVMDialect, IREE::Hexagon::IREEHexagonDialect,
+                    mlir::async::AsyncDialect>();
     registerBuiltinDialectTranslation(registry);
     registerLLVMDialectTranslation(registry);
   }

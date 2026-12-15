@@ -21,7 +21,8 @@ if(IREE_TARGET_BACKEND_CUDA)
 endif()
 
 if(IREE_TARGET_BACKEND_HEXAGON)
-  add_subdirectory("${IREE_SOURCE_DIR}/experimental/compiler/plugins/target/Hexagon" target/Hexagon)
+  add_subdirectory("${IREE_SOURCE_DIR}/experimental/compiler/plugins/target/Hexagon"
+                   "${IREE_BINARY_DIR}/experimental/compiler/plugins/target/Hexagon")
 endif()
 
 if(IREE_TARGET_BACKEND_LLVM_CPU)

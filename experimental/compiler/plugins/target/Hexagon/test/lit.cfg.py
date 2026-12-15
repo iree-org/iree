@@ -15,3 +15,7 @@ config.test_format = lit.formats.ShTest()
 config.test_exec_root = os.path.join(
     os.environ.get("TEST_TMPDIR", tempfile.gettempdir()), "iree-hexagon-lit"
 )
+
+# Enable this staging test alongside CodeGen/Passes.cpp, which registers
+# --iree-hexagon-configuration-pipeline. Target selection already tests the CLI flags.
+config.excludes.add("plugin_registration.mlir")
