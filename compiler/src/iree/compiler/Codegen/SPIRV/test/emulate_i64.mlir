@@ -123,7 +123,7 @@ func.func @emulate_1d_vector() attributes {hal.executable.target = #executable_t
 
 // CHECK-LABEL: func.func @broadcast_i64_1
 // CHECK: %[[PAIR1:.*]] = memref.load {{.*}} : memref<1xvector<2xi32>
-// CHECK: %[[LOW1:.*]] = vector.extract_strided_slice %[[PAIR1]] {offsets = [0], sizes = [1], strides = [1]} : vector<2xi32> to vector<1xi32>
+// CHECK: %[[LOW1:.*]] = vector.extract_strided_slice %[[PAIR1]] offsets = [0], sizes = [1], strides = [1] : vector<2xi32> to vector<1xi32>
 // CHECK: vector.store %[[LOW1]],
 func.func @broadcast_i64_1() attributes {hal.executable.target = #executable_target_vulkan_spirv_fb} {
   %c0 = arith.constant 0 : index
@@ -138,7 +138,7 @@ func.func @broadcast_i64_1() attributes {hal.executable.target = #executable_tar
 
 // CHECK-LABEL: func.func @broadcast_i64_2
 // CHECK: %[[PAIR2:.*]] = memref.load {{.*}} : memref<1xvector<2xi32>
-// CHECK: %[[LOW2:.*]] = vector.extract_strided_slice %[[PAIR2]] {offsets = [0], sizes = [1], strides = [1]} : vector<2xi32> to vector<1xi32>
+// CHECK: %[[LOW2:.*]] = vector.extract_strided_slice %[[PAIR2]] offsets = [0], sizes = [1], strides = [1] : vector<2xi32> to vector<1xi32>
 // CHECK: %[[BROADCAST2:.*]] = vector.broadcast %[[LOW2]] : vector<1xi32> to vector<2xi32>
 // CHECK: vector.store %[[BROADCAST2]],
 func.func @broadcast_i64_2() attributes {hal.executable.target = #executable_target_vulkan_spirv_fb} {
@@ -154,7 +154,7 @@ func.func @broadcast_i64_2() attributes {hal.executable.target = #executable_tar
 
 // CHECK-LABEL: func.func @broadcast_i64_4
 // CHECK: %[[PAIR4:.*]] = memref.load {{.*}} : memref<1xvector<2xi32>
-// CHECK: %[[LOW4:.*]] = vector.extract_strided_slice %[[PAIR4]] {offsets = [0], sizes = [1], strides = [1]} : vector<2xi32> to vector<1xi32>
+// CHECK: %[[LOW4:.*]] = vector.extract_strided_slice %[[PAIR4]] offsets = [0], sizes = [1], strides = [1] : vector<2xi32> to vector<1xi32>
 // CHECK: %[[BROADCAST4:.*]] = vector.broadcast %[[LOW4]] : vector<1xi32> to vector<4xi32>
 // CHECK: vector.store %[[BROADCAST4]],
 func.func @broadcast_i64_4() attributes {hal.executable.target = #executable_target_vulkan_spirv_fb} {
@@ -170,7 +170,7 @@ func.func @broadcast_i64_4() attributes {hal.executable.target = #executable_tar
 
 // CHECK-LABEL: func.func @broadcast_i64_2_3
 // CHECK: %[[PAIR2_3:.*]] = memref.load {{.*}} : memref<1xvector<2xi32>
-// CHECK: %[[LOW2_3:.*]] = vector.extract_strided_slice %[[PAIR2_3]] {offsets = [0], sizes = [1], strides = [1]} : vector<2xi32> to vector<1xi32>
+// CHECK: %[[LOW2_3:.*]] = vector.extract_strided_slice %[[PAIR2_3]] offsets = [0], sizes = [1], strides = [1] : vector<2xi32> to vector<1xi32>
 // CHECK: %[[BROADCAST2_3:.*]] = vector.broadcast %[[LOW2_3]] : vector<1xi32> to vector<2x3xi32>
 // CHECK: vector.store %[[BROADCAST2_3]],
 func.func @broadcast_i64_2_3() attributes {hal.executable.target = #executable_target_vulkan_spirv_fb} {
