@@ -1,4 +1,5 @@
 // RUN: iree-opt --split-input-file --iree-codegen-flatten-memref-subspan --canonicalize --allow-unregistered-dialect %s | FileCheck %s
+// RUN: iree-opt --split-input-file --iree-codegen-flatten-memref-subspan --allow-unregistered-dialect %s | FileCheck %s --check-prefix=SCF
 
 #pipeline_layout = #hal.pipeline.layout<bindings = [
   #hal.pipeline.binding<storage_buffer>
@@ -650,3 +651,88 @@ func.func @reinterpret_cast_lowering_dynamic_zero_offset() -> f32 {
 // CHECK-LABEL: func @reinterpret_cast_lowering_dynamic_zero_offset()
 //       CHECK:   %[[C0:.+]] = arith.constant 0 : index
 //       CHECK:   memref.reinterpret_cast %{{.+}} to offset: [0], sizes: [], strides: [] : memref<?xf32> to memref<f32, strided<[]>>
+
+// -----
+
+
+func.func @select_memref(%cond: i1) -> i32 {
+  %c1 = arith.constant 1 : index
+  %c2 = arith.constant 2 : index
+  %a = memref.alloca() : memref<2x3xi32>
+  %b = memref.alloca() : memref<2x3xi32>
+  %v11 = arith.constant 11 : i32
+  %v22 = arith.constant 22 : i32
+  memref.store %v11, %a[%c1, %c2] : memref<2x3xi32>
+  memref.store %v22, %b[%c1, %c2] : memref<2x3xi32>
+  %selected = scf.if %cond -> (memref<2x3xi32>) {
+    %v33 = arith.constant 33 : i32
+    memref.store %v33, %a[%c1, %c2] : memref<2x3xi32>
+    scf.yield %a : memref<2x3xi32>
+  } else {
+    scf.yield %b : memref<2x3xi32>
+  }
+  %v = memref.load %selected[%c1, %c2] : memref<2x3xi32>
+  return %v : i32
+}
+// SCF-LABEL: func.func @select_memref(
+// SCF: %[[SELECTED:.*]] = scf.if %{{.*}} -> (memref<6xi32>) {
+// SCF: scf.yield %{{.*}} : memref<6xi32>
+// SCF: } else {
+// SCF: scf.yield %{{.*}} : memref<6xi32>
+// SCF: memref.load %[[SELECTED]]{{.*}} : memref<6xi32>
+
+// -----
+
+func.func @for_memref(%n: index) -> i32 {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %c2 = arith.constant 2 : index
+  %v10 = arith.constant 10 : i32
+  %a = memref.alloca() : memref<2x3xi32>
+  memref.store %v10, %a[%c1, %c2] : memref<2x3xi32>
+  %result = scf.for %i = %c0 to %n step %c1 iter_args(%buf = %a) -> (memref<2x3xi32>) {
+    %iv = arith.index_cast %i : index to i32
+    %v = arith.addi %iv, %v10 : i32
+    memref.store %v, %buf[%c1, %c2] : memref<2x3xi32>
+    scf.yield %buf : memref<2x3xi32>
+  }
+  %v = memref.load %result[%c1, %c2] : memref<2x3xi32>
+  return %v : i32
+}
+// SCF-LABEL: func.func @for_memref(
+// SCF: %[[RESULT:.*]] = scf.for %{{.*}} iter_args(%[[BUF:.*]] = %{{.*}}) -> (memref<6xi32>) {
+// SCF: memref.store %{{.*}}, %[[BUF]]{{.*}} : memref<6xi32>
+// SCF: scf.yield %[[BUF]] : memref<6xi32>
+// SCF: memref.load %[[RESULT]]{{.*}} : memref<6xi32>
+
+// -----
+
+func.func @while_memref(%n: index) -> i32 {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %c2 = arith.constant 2 : index
+  %v20 = arith.constant 20 : i32
+  %a = memref.alloca() : memref<2x3xi32>
+  memref.store %v20, %a[%c1, %c2] : memref<2x3xi32>
+  %result:2 = scf.while (%i = %c0, %buf = %a) : (index, memref<2x3xi32>) -> (index, memref<2x3xi32>) {
+    %cond = arith.cmpi slt, %i, %n : index
+    scf.condition(%cond) %i, %buf : index, memref<2x3xi32>
+  } do {
+  ^bb0(%i: index, %buf: memref<2x3xi32>):
+    %iv = arith.index_cast %i : index to i32
+    %v = arith.addi %iv, %v20 : i32
+    memref.store %v, %buf[%c1, %c2] : memref<2x3xi32>
+    %next = arith.addi %i, %c1 : index
+    scf.yield %next, %buf : index, memref<2x3xi32>
+  }
+  %v = memref.load %result#1[%c1, %c2] : memref<2x3xi32>
+  return %v : i32
+}
+// SCF-LABEL: func.func @while_memref(
+// SCF: %[[RESULT:.*]]:2 = scf.while (%{{.*}}) : (index, memref<6xi32>) -> (index, memref<6xi32>) {
+// SCF: scf.condition(%{{.*}}) %{{.*}} : index, memref<6xi32>
+// SCF: } do {
+// SCF: ^bb0(%{{.*}}: index, %[[BUF:.*]]: memref<6xi32>):
+// SCF: memref.store %{{.*}}, %[[BUF]]{{.*}} : memref<6xi32>
+// SCF: scf.yield %{{.*}}, %[[BUF]] : index, memref<6xi32>
+// SCF: memref.load %[[RESULT]]#1{{.*}} : memref<6xi32>
