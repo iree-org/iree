@@ -344,3 +344,59 @@ func.func @unpack_5d_to_4d_in_forall(%arg0: tensor<32x8x16x16x16xi32>, %arg1: te
 // CHECK-SAME:        tensor<1x1x16x16xi32> -> tensor<16x16xi32>
 // CHECK:           tensor.parallel_insert_slice %[[UNPACK]] into %[[OUT]]
 // CHECK-SAME:        [16, 16, 1] [1, 1, 1] : tensor<16x16xi32> into tensor<128x256x32xi32>
+
+// -----
+
+func.func @memref_pack_batch_1(%src: memref<1x4x4xf32>, %dst: memref<1x2x2x2x2xf32>) attributes {
+  hal.executable.target = #hal.executable.target<"llvm-cpu", "xyz", {ukernels = "pack", target_triple="x86_64-xyz-xyz", cpu_features=""}>
+} {
+  linalg.pack %src inner_dims_pos = [1, 2] inner_tiles = [2, 2] into %dst : memref<1x4x4xf32> -> memref<1x2x2x2x2xf32>
+  return
+}
+// CHECK-LABEL: func.func @memref_pack_batch_1
+// CHECK-NOT: tensor.
+// CHECK-NOT: scf.for
+// CHECK: linalg.pack {{.*}} : memref<1x4x4xf32> -> memref<1x2x2x2x2xf32>
+// CHECK: return
+
+// -----
+
+func.func @memref_pack_batch_2(%src: memref<2x4x4xf32>, %dst: memref<2x2x2x2x2xf32>) attributes {
+  hal.executable.target = #hal.executable.target<"llvm-cpu", "xyz", {ukernels = "pack", target_triple="x86_64-xyz-xyz", cpu_features=""}>
+} {
+  linalg.pack %src inner_dims_pos = [1, 2] inner_tiles = [2, 2] into %dst : memref<2x4x4xf32> -> memref<2x2x2x2x2xf32>
+  return
+}
+// CHECK-LABEL: func.func @memref_pack_batch_2
+// CHECK-NOT: tensor.
+// CHECK-NOT: scf.for
+// CHECK: linalg.pack {{.*}} : memref<2x4x4xf32> -> memref<2x2x2x2x2xf32>
+// CHECK: return
+
+// -----
+
+func.func @memref_unpack_batch_1(%src: memref<1x2x2x2x2xf32>, %dst: memref<1x4x4xf32>) attributes {
+  hal.executable.target = #hal.executable.target<"llvm-cpu", "xyz", {ukernels = "unpack", target_triple="x86_64-xyz-xyz", cpu_features=""}>
+} {
+  linalg.unpack %src inner_dims_pos = [1, 2] inner_tiles = [2, 2] into %dst : memref<1x2x2x2x2xf32> -> memref<1x4x4xf32>
+  return
+}
+// CHECK-LABEL: func.func @memref_unpack_batch_1
+// CHECK-NOT: tensor.
+// CHECK-NOT: scf.for
+// CHECK: linalg.unpack {{.*}} : memref<1x2x2x2x2xf32> -> memref<1x4x4xf32>
+// CHECK: return
+
+// -----
+
+func.func @memref_unpack_batch_2(%src: memref<2x2x2x2x2xf32>, %dst: memref<2x4x4xf32>) attributes {
+  hal.executable.target = #hal.executable.target<"llvm-cpu", "xyz", {ukernels = "unpack", target_triple="x86_64-xyz-xyz", cpu_features=""}>
+} {
+  linalg.unpack %src inner_dims_pos = [1, 2] inner_tiles = [2, 2] into %dst : memref<2x2x2x2x2xf32> -> memref<2x4x4xf32>
+  return
+}
+// CHECK-LABEL: func.func @memref_unpack_batch_2
+// CHECK-NOT: tensor.
+// CHECK-NOT: scf.for
+// CHECK: linalg.unpack {{.*}} : memref<2x2x2x2x2xf32> -> memref<2x4x4xf32>
+// CHECK: return

@@ -46,7 +46,8 @@ static void tileBatchDimsForBatchMmt4dOp(RewriterBase &rewriter,
 static void tileNonPackedDimsFor3DPackOps(RewriterBase &rewriter,
                                           FunctionOpInterface funcOp) {
   funcOp.walk([&](linalg::PackOp packOp) {
-    if (packOp.getSourceRank() != 3 || packOp.getDestRank() != 5) {
+    if (!packOp.hasPureTensorSemantics() || packOp.getSourceRank() != 3 ||
+        packOp.getDestRank() != 5) {
       return;
     }
 
@@ -82,7 +83,8 @@ static void tileNonPackedDimsFor3DPackOps(RewriterBase &rewriter,
 static void tileNonPackedDimsFor5DPUnpackOps(RewriterBase &rewriter,
                                              FunctionOpInterface funcOp) {
   funcOp.walk([&](linalg::UnPackOp unpackOp) {
-    if (unpackOp.getSourceRank() != 5 || unpackOp.getDestRank() != 3) {
+    if (!unpackOp.hasPureTensorSemantics() || unpackOp.getSourceRank() != 5 ||
+        unpackOp.getDestRank() != 3) {
       return;
     }
 
@@ -257,7 +259,8 @@ struct Convert3DPackto2DPackPattern : OpRewritePattern<linalg::PackOp> {
 
   LogicalResult matchAndRewrite(linalg::PackOp packOp,
                                 PatternRewriter &rewriter) const override {
-    if (packOp.getSourceRank() != 3 || packOp.getDestRank() != 5) {
+    if (!packOp.hasPureTensorSemantics() || packOp.getSourceRank() != 3 ||
+        packOp.getDestRank() != 5) {
       return failure();
     }
 
@@ -331,7 +334,8 @@ struct Convert5DUnPackto4DUnPackPattern : OpRewritePattern<linalg::UnPackOp> {
 
   LogicalResult matchAndRewrite(linalg::UnPackOp unpackOp,
                                 PatternRewriter &rewriter) const override {
-    if (unpackOp.getSourceRank() != 5 || unpackOp.getDestRank() != 3) {
+    if (!unpackOp.hasPureTensorSemantics() || unpackOp.getSourceRank() != 5 ||
+        unpackOp.getDestRank() != 3) {
       return failure();
     }
 
