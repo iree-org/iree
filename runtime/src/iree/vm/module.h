@@ -247,6 +247,33 @@ typedef struct iree_vm_function_call_t {
 #define IREE_VM_CCONV_TYPE_SPAN_START 'C'
 #define IREE_VM_CCONV_TYPE_SPAN_END 'D'
 
+// Alignment, in bytes, of an i64 or f64 value in the argument and result
+// buffers of a call (the cconv fragments). The native shims read these buffers
+// as the structs of iree/vm/shims.h, which are not packed, so each value sits
+// where the C compiler puts a struct member of its type. That is not always the
+// alignment the compiler reports for the type itself: on 32-bit x86 (SysV),
+// GNU __alignof__(int64_t) is 8 while an int64_t member is aligned to 4. So the
+// defaults measure the member offset.
+//
+// A target can define either macro before it includes the runtime headers,
+// together with a matching layout of the shims.h structs; shims.c checks the
+// two against each other. module.c, invocation.c, bytecode/dispatch.c and the
+// C code that iree-compile emits for --output-format=vm-c all align with these.
+typedef struct iree_vm_abi_alignof_i64_t {
+  uint8_t pad;
+  int64_t value;
+} iree_vm_abi_alignof_i64_t;
+typedef struct iree_vm_abi_alignof_f64_t {
+  uint8_t pad;
+  double value;
+} iree_vm_abi_alignof_f64_t;
+#if !defined(IREE_VM_ABI_ALIGNOF_I64)
+#define IREE_VM_ABI_ALIGNOF_I64 offsetof(iree_vm_abi_alignof_i64_t, value)
+#endif  // !IREE_VM_ABI_ALIGNOF_I64
+#if !defined(IREE_VM_ABI_ALIGNOF_F64)
+#define IREE_VM_ABI_ALIGNOF_F64 offsetof(iree_vm_abi_alignof_f64_t, value)
+#endif  // !IREE_VM_ABI_ALIGNOF_F64
+
 // Returns the arguments and results fragments from the function signature.
 // Either may be empty if they have no values.
 //

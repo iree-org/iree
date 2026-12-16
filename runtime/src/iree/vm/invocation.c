@@ -46,7 +46,7 @@ static void iree_vm_invoke_release_io_refs(iree_string_view_t cconv_fragment,
         break;
       case IREE_VM_CCONV_TYPE_I64:
       case IREE_VM_CCONV_TYPE_F64:
-        p = iree_vm_invoke_align_ptr(p, sizeof(int64_t));
+        p = iree_vm_invoke_align_ptr(p, IREE_VM_ABI_ALIGNOF_I64);
         p += sizeof(int64_t);
         break;
       case IREE_VM_CCONV_TYPE_REF:
@@ -117,7 +117,7 @@ static iree_status_t iree_vm_invoke_marshal_inputs(
         p += sizeof(int32_t);
       } break;
       case IREE_VM_CCONV_TYPE_I64: {
-        p = iree_vm_invoke_align_ptr(p, sizeof(int64_t));
+        p = iree_vm_invoke_align_ptr(p, IREE_VM_ABI_ALIGNOF_I64);
         iree_vm_value_t value;
         IREE_RETURN_IF_ERROR(iree_vm_list_get_value_as(
             inputs, arg_i, IREE_VM_VALUE_TYPE_I64, &value));
@@ -132,7 +132,7 @@ static iree_status_t iree_vm_invoke_marshal_inputs(
         p += sizeof(float);
       } break;
       case IREE_VM_CCONV_TYPE_F64: {
-        p = iree_vm_invoke_align_ptr(p, sizeof(double));
+        p = iree_vm_invoke_align_ptr(p, IREE_VM_ABI_ALIGNOF_F64);
         iree_vm_value_t value;
         IREE_RETURN_IF_ERROR(iree_vm_list_get_value_as(
             inputs, arg_i, IREE_VM_VALUE_TYPE_F64, &value));
@@ -189,7 +189,7 @@ static iree_status_t iree_vm_invoke_marshal_outputs(
         p += sizeof(int32_t);
       } break;
       case IREE_VM_CCONV_TYPE_I64: {
-        p = iree_vm_invoke_align_ptr(p, sizeof(int64_t));
+        p = iree_vm_invoke_align_ptr(p, IREE_VM_ABI_ALIGNOF_I64);
         iree_vm_value_t value = iree_vm_value_make_i64(*(int64_t*)p);
         IREE_RETURN_IF_ERROR(iree_vm_list_set_value(outputs, arg_i, &value));
         p += sizeof(int64_t);
@@ -200,7 +200,7 @@ static iree_status_t iree_vm_invoke_marshal_outputs(
         p += sizeof(float);
       } break;
       case IREE_VM_CCONV_TYPE_F64: {
-        p = iree_vm_invoke_align_ptr(p, sizeof(double));
+        p = iree_vm_invoke_align_ptr(p, IREE_VM_ABI_ALIGNOF_F64);
         iree_vm_value_t value = iree_vm_value_make_f64(*(double*)p);
         IREE_RETURN_IF_ERROR(iree_vm_list_set_value(outputs, arg_i, &value));
         p += sizeof(double);

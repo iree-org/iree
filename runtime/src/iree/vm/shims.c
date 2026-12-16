@@ -6,6 +6,30 @@
 
 #include "iree/vm/shims.h"
 
+// The callers size and fill the argument and result buffers aligning i64 and
+// f64 values to IREE_VM_ABI_ALIGNOF_I64 and IREE_VM_ABI_ALIGNOF_F64
+// (iree/vm/module.h), and the shims below read them as the shims.h structs, so
+// the two layouts must agree. A target that defines these macros differently
+// from its struct layout fails here instead of with a size mismatch at run
+// time.
+#define IREE_VM_ABI_ROUND_UP(value, alignment) \
+  (((value) + (alignment) - 1) / (alignment) * (alignment))
+// An i64 after an i32 starts at the next multiple of its alignment.
+static_assert(offsetof(iree_vm_abi_iI_t, i1) ==
+                  IREE_VM_ABI_ROUND_UP(sizeof(int32_t),
+                                       IREE_VM_ABI_ALIGNOF_I64),
+              "IREE_VM_ABI_ALIGNOF_I64 does not match the shims.h layout");
+// The trailing padding rounds an {i64, i32} struct to the same alignment.
+static_assert(sizeof(iree_vm_abi_Ii_t) ==
+                  IREE_VM_ABI_ROUND_UP(sizeof(int64_t) + sizeof(int32_t),
+                                       IREE_VM_ABI_ALIGNOF_I64),
+              "IREE_VM_ABI_ALIGNOF_I64 does not match the shims.h layout");
+// The callers share one code path for i64 and f64 values where only the size
+// matters (both are 8 bytes), which assumes one alignment for both.
+static_assert(IREE_VM_ABI_ALIGNOF_F64 == IREE_VM_ABI_ALIGNOF_I64,
+              "the cconv code paths shared by i64 and f64 need one alignment");
+#undef IREE_VM_ABI_ROUND_UP
+
 IREE_VM_ABI_DEFINE_SHIM(irIi, v);
 IREE_VM_ABI_DEFINE_SHIM(i, i);
 IREE_VM_ABI_DEFINE_SHIM(i, r);

@@ -268,7 +268,7 @@ static iree_status_t iree_vm_bytecode_external_enter(
       } break;
       case IREE_VM_CCONV_TYPE_I64:
       case IREE_VM_CCONV_TYPE_F64: {
-        p = iree_vm_bytecode_align_ptr((uint8_t*)p, sizeof(int64_t));
+        p = iree_vm_bytecode_align_ptr((uint8_t*)p, IREE_VM_ABI_ALIGNOF_I64);
         i32_reg = iree_host_align(i32_reg, 2);  // ensure aligned
         uint16_t dst_reg = i32_reg;
         i32_reg += 2;
@@ -319,7 +319,7 @@ static iree_status_t iree_vm_bytecode_external_leave(
       } break;
       case IREE_VM_CCONV_TYPE_I64:
       case IREE_VM_CCONV_TYPE_F64: {
-        p = iree_vm_bytecode_align_ptr(p, sizeof(int64_t));
+        p = iree_vm_bytecode_align_ptr(p, IREE_VM_ABI_ALIGNOF_I64);
         memcpy(p, &callee_registers->i32[src_reg], sizeof(int64_t));
         p += sizeof(int64_t);
       } break;
@@ -514,7 +514,7 @@ static void iree_vm_bytecode_populate_import_cconv_arguments(
       } break;
       case IREE_VM_CCONV_TYPE_I64:
       case IREE_VM_CCONV_TYPE_F64: {
-        p = iree_vm_bytecode_align_ptr(p, sizeof(int64_t));
+        p = iree_vm_bytecode_align_ptr(p, IREE_VM_ABI_ALIGNOF_I64);
         memcpy(p, &caller_registers.i32[src_reg_list->registers[reg_i++]],
                sizeof(int64_t));
         p += sizeof(int64_t);
@@ -582,7 +582,7 @@ static void iree_vm_bytecode_populate_import_cconv_arguments(
               } break;
               case IREE_VM_CCONV_TYPE_I64:
               case IREE_VM_CCONV_TYPE_F64: {
-                p = iree_vm_bytecode_align_ptr(p, sizeof(int64_t));
+                p = iree_vm_bytecode_align_ptr(p, IREE_VM_ABI_ALIGNOF_I64);
                 memcpy(p,
                        &caller_registers.i32[src_reg_list->registers[reg_i++]],
                        sizeof(int64_t));
@@ -624,7 +624,7 @@ static void iree_vm_bytecode_release_import_cconv_arguments(
         break;
       case IREE_VM_CCONV_TYPE_I64:
       case IREE_VM_CCONV_TYPE_F64:
-        p = iree_vm_bytecode_align_ptr(p, sizeof(int64_t));
+        p = iree_vm_bytecode_align_ptr(p, IREE_VM_ABI_ALIGNOF_I64);
         p += sizeof(int64_t);
         break;
       case IREE_VM_CCONV_TYPE_REF:
@@ -680,7 +680,7 @@ static void iree_vm_bytecode_release_import_cconv_arguments(
                 break;
               case IREE_VM_CCONV_TYPE_I64:
               case IREE_VM_CCONV_TYPE_F64:
-                p = iree_vm_bytecode_align_ptr(p, sizeof(int64_t));
+                p = iree_vm_bytecode_align_ptr(p, IREE_VM_ABI_ALIGNOF_I64);
                 p += sizeof(int64_t);
                 break;
               case IREE_VM_CCONV_TYPE_REF:
@@ -751,7 +751,7 @@ static iree_status_t iree_vm_bytecode_issue_import_call(
         break;
       case IREE_VM_CCONV_TYPE_I64:
       case IREE_VM_CCONV_TYPE_F64:
-        p = iree_vm_bytecode_align_ptr(p, sizeof(int64_t));
+        p = iree_vm_bytecode_align_ptr(p, IREE_VM_ABI_ALIGNOF_I64);
         memcpy(&caller_registers.i32[dst_reg], p, sizeof(int64_t));
         p += sizeof(int64_t);
         break;
@@ -972,7 +972,7 @@ static iree_status_t iree_vm_bytecode_call_import_yieldable(
         break;
       case IREE_VM_CCONV_TYPE_I64:
       case IREE_VM_CCONV_TYPE_F64:
-        p = iree_vm_bytecode_align_ptr(p, sizeof(int64_t));
+        p = iree_vm_bytecode_align_ptr(p, IREE_VM_ABI_ALIGNOF_I64);
         memcpy(&regs.i32[dst_reg], p, sizeof(int64_t));
         p += sizeof(int64_t);
         break;
@@ -1085,7 +1085,7 @@ static iree_status_t iree_vm_bytecode_call_import_variadic_yieldable(
         break;
       case IREE_VM_CCONV_TYPE_I64:
       case IREE_VM_CCONV_TYPE_F64:
-        p = iree_vm_bytecode_align_ptr(p, sizeof(int64_t));
+        p = iree_vm_bytecode_align_ptr(p, IREE_VM_ABI_ALIGNOF_I64);
         memcpy(&regs.i32[dst_reg], p, sizeof(int64_t));
         p += sizeof(int64_t);
         break;
