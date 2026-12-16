@@ -27,6 +27,7 @@ struct TOSASession : PluginSession<TOSASession, EmptyPluginOptions,
                                    PluginActivationPolicy::DefaultActivated> {
   static void registerPasses() {
     registerTOSAConversionPasses();
+    tosa::registerTosaInferShapesPass();
     registerTosaToArithPass();
     registerTosaToLinalg();
     registerTosaToTensorPass();
