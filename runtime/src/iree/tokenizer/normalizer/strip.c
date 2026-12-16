@@ -347,8 +347,8 @@ static iree_status_t iree_tokenizer_normalizer_strip_state_process(
     in_ptr += seq_length;
   }
 
-  // Phase 3: Handle segment end.
-  if (is_segment_end) {
+  // Phase 3: Handle segment end, once all of its input is taken.
+  if (is_segment_end && in_ptr == in_end) {
     // Pending whitespace is trailing - discard it.
     iree_tokenizer_normalizer_strip_clear_pending(state);
     state->at_start = true;

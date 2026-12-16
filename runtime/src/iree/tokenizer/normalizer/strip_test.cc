@@ -695,5 +695,31 @@ TEST_F(StripNormalizerTest, MalformedSequenceAtEndOfInput) {
                         /*expect_pending_after_process=*/false);
 }
 
+TEST_F(StripNormalizerTest, SegmentEndWithFullOutput) {
+  // The output fills before "b", so the segment does not end yet and the
+  // buffered spaces are still emitted before "b".
+  auto normalizer = CreateStrip(true, true);
+  ScopedNormalizerState state(normalizer.get());
+  std::string result;
+  char output[8];
+  iree_host_size_t consumed = 0;
+  iree_host_size_t written = 0;
+  IREE_ASSERT_OK(iree_tokenizer_normalizer_state_process(
+      state.get(), IREE_SV("a  "), iree_make_mutable_string_view(output, 8),
+      IREE_TOKENIZER_NORMALIZER_FLAG_NONE, &consumed, &written));
+  EXPECT_EQ(consumed, 3u);
+  result.append(output, written);
+  for (size_t capacity : {0, 1, 8}) {
+    IREE_ASSERT_OK(iree_tokenizer_normalizer_state_process(
+        state.get(), IREE_SV("b "),
+        iree_make_mutable_string_view(output, capacity),
+        IREE_TOKENIZER_NORMALIZER_FLAG_SEGMENT_END, &consumed, &written));
+    result.append(output, written);
+    if (consumed == 2) break;
+    EXPECT_EQ(consumed, 0u);
+  }
+  EXPECT_EQ(result, "a  b");
+}
+
 }  // namespace
 }  // namespace iree::tokenizer

@@ -751,7 +751,9 @@ iree_status_t iree_tokenizer_regex_exec_feed(
     iree_host_size_t base_offset, const iree_tokenizer_regex_stride_t* stride,
     iree_tokenizer_regex_match_callback_fn_t callback, void* user_data);
 
-// Finalizes execution, flushing any pending match at end of input.
+// Finalizes execution, flushing any pending match at end of input. Bytes after
+// that match, or after the start of a partial match that fails at the end of
+// input, are scanned again for further matches.
 //
 // Must be called after all chunks have been fed to ensure the final match
 // (if any) is emitted. After this call, the state should not be reused
@@ -763,7 +765,9 @@ iree_status_t iree_tokenizer_regex_exec_feed(
 // |callback| is invoked if there's a pending match (may be NULL).
 // |user_data| is passed to the callback.
 //
-// Returns status from callback if it returns non-OK.
+// Returns status from callback if it returns non-OK, or
+// IREE_STATUS_OUT_OF_RANGE if the bytes to scan again are no longer in the
+// rewind buffer.
 iree_status_t iree_tokenizer_regex_exec_finalize(
     const iree_tokenizer_regex_dfa_t* dfa,
     iree_tokenizer_regex_exec_state_t* state, iree_host_size_t total_length,

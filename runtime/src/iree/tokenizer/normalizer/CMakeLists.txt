@@ -291,6 +291,7 @@ iree_cc_library(
     "regex_replace.c"
   DEPS
     iree::base
+    iree::base::internal::unicode
     iree::tokenizer::normalizer
     iree::tokenizer::regex::compile
     iree::tokenizer::regex::exec
@@ -333,6 +334,7 @@ iree_cc_test(
     "sequence_test.cc"
   DEPS
     ::deferred
+    ::lowercase
     ::nfc
     ::normalizer_test_util
     ::passthrough

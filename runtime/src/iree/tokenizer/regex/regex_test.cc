@@ -585,6 +585,23 @@ TEST(Regex, AlternationMultiple) {
   EXPECT_EQ(matches[2], "a");
 }
 
+TEST(Regex, FailedMatchAtEndOfInput) {
+  // "ab" cannot become "abc", so "b" is scanned again and matches.
+  CompiledPattern pat("abc|b");
+  ASSERT_TRUE(pat.ok()) << pat.error_message();
+  EXPECT_EQ(pat.FindMatchTexts("ab"), std::vector<std::string>({"b"}));
+  EXPECT_EQ(pat.FindMatchTexts("abab"), std::vector<std::string>({"b", "b"}));
+}
+
+TEST(Regex, ShorterMatchAtEndOfInput) {
+  // "a" matches while "abc" is still possible; once that fails at the end,
+  // "b" after the match is scanned again.
+  CompiledPattern pat("abc|a|b");
+  ASSERT_TRUE(pat.ok()) << pat.error_message();
+  EXPECT_EQ(pat.FindMatchTexts("ab"), std::vector<std::string>({"a", "b"}));
+  EXPECT_EQ(pat.FindMatchTexts("abx"), std::vector<std::string>({"a", "b"}));
+}
+
 TEST(Regex, AlternationWithQuantifier) {
   CompiledPattern pat("(cat|dog)+");
   ASSERT_TRUE(pat.ok()) << pat.error_message();
