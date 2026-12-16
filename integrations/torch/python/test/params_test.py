@@ -17,7 +17,7 @@ from iree.importers.torch.exporter import export
 from iree.importers.torch.params import (
     ParameterArchive,
     ParameterArchiveBuilder,
-    externalize_module_parameters,
+    externalize_exported_programs,
     save_module_parameters,
 )
 from iree.importers.torch.support.tensor_traits import ExternalTensorTrait
@@ -93,8 +93,12 @@ class ParamsTest(unittest.TestCase):
 
     def testExportExternalized(self):
         m = SimpleParamsModule()
-        externalize_module_parameters(m)
-        output = export(m, args=(torch.empty([128, 20]),))
+        with tempfile.TemporaryDirectory() as td:
+            output = export(
+                m,
+                args=(torch.empty([128, 20]),),
+                parameter_archive=Path(td) / "params.irpa",
+            )
         asm = str(output.mlir_module)
         self.assertIn(
             'util.global private @__auto.classifier.weight = #flow.parameter.named<"model"::"classifier.weight">',
@@ -118,6 +122,76 @@ class ExternalTensorTest(unittest.TestCase):
         self.assertIsNone(trait.get(t))
         trait.set(t)
         self.assertIs(ExternalTensorTrait.get(t), trait)
+
+
+def _decomposed(model: nn.Module, *args) -> torch.export.ExportedProgram:
+    return torch.export.export(model, args, strict=True).run_decompositions()
+
+
+def test_externalize_exported_programs_marks_and_restores(tmp_path: Path):
+    model = nn.Linear(4, 4)
+    program = _decomposed(model, torch.randn(2, 4))
+    previous = ExternalTensorTrait("user", "keep-me")
+    previous.set(model.bias)
+
+    with externalize_exported_programs(
+        {"main": program}, tmp_path / "w.irpa"
+    ) as written_archive:
+        assert written_archive == tmp_path / "w.irpa"
+        assert ExternalTensorTrait.get(program.state_dict["weight"]).external_name == (
+            "weight"
+        )
+        assert ExternalTensorTrait.get(program.state_dict["bias"]).external_name == (
+            "bias"
+        )
+    assert ExternalTensorTrait.get(model.weight) is None
+    assert ExternalTensorTrait.get(model.bias) is previous
+    stored = {
+        k: v.as_tensor()
+        for k, v in ParameterArchive(tmp_path / "w.irpa", mmap=False).items()
+    }
+    assert torch.equal(stored["weight"], model.weight)
+
+
+def test_externalize_exported_programs_restores_when_the_import_fails(tmp_path: Path):
+    model = nn.Linear(4, 4)
+    program = _decomposed(model, torch.randn(2, 4))
+
+    with pytest.raises(RuntimeError, match="import failed"):
+        with externalize_exported_programs({"main": program}, tmp_path / "w.irpa"):
+            raise RuntimeError("import failed")
+
+    assert ExternalTensorTrait.get(model.weight) is None
+
+
+def test_externalize_exported_programs_marks_without_an_archive():
+    model = nn.Linear(4, 4)
+    program = _decomposed(model, torch.randn(2, 4))
+
+    with externalize_exported_programs({"main": program}, None) as written_archive:
+        assert written_archive is None
+        assert ExternalTensorTrait.get(program.state_dict["weight"]).external_name == (
+            "weight"
+        )
+
+
+def test_externalize_exported_programs_rejects_conflicting_values(tmp_path: Path):
+    first = _decomposed(nn.Linear(4, 4), torch.randn(2, 4))
+    second = _decomposed(nn.Linear(4, 4), torch.randn(2, 4))
+    with pytest.raises(ValueError, match="different values"):
+        with externalize_exported_programs(
+            {"first": first, "second": second}, tmp_path / "w.irpa"
+        ):
+            pass
+
+
+def test_externalize_exported_programs_rejects_meta_tensors(tmp_path: Path):
+    with torch.device("meta"):
+        model = nn.Linear(4, 4)
+        program = _decomposed(model, torch.randn(2, 4))
+    with pytest.raises(ValueError, match="meta tensor"):
+        with externalize_exported_programs({"main": program}, tmp_path / "w.irpa"):
+            pass
 
 
 if __name__ == "__main__":

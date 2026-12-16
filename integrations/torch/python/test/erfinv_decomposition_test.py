@@ -12,13 +12,9 @@ polynomial approximation. PyTorch's own erfinv is the reference.
 
 import math
 
-import ml_dtypes
-import numpy as np
 import pytest
 import torch
-from iree.compiler import tools as iree_tools
-from iree.importers.torch import import_programs
-from iree.runtime import load_vm_flatbuffer
+from compile_utils import compile_programs
 
 
 class Erfinv(torch.nn.Module):
@@ -26,31 +22,9 @@ class Erfinv(torch.nn.Module):
         return torch.erfinv(x)
 
 
-def _to_numpy(tensor: torch.Tensor) -> np.ndarray:
-    if tensor.dtype == torch.bfloat16:
-        # NumPy has no bfloat16 of its own, so torch cannot convert it.
-        return tensor.view(torch.int16).numpy().view(ml_dtypes.bfloat16)
-    return tensor.numpy()
-
-
-def _to_torch(array: np.ndarray) -> torch.Tensor:
-    if array.dtype == ml_dtypes.bfloat16:
-        return torch.from_numpy(array.view(np.int16).copy()).view(torch.bfloat16)
-    return torch.from_numpy(array.copy())
-
-
 def _compile_and_run_erfinv(x: torch.Tensor) -> torch.Tensor:
-    output = import_programs({"main": torch.export.export(Erfinv(), (x,))})
-    output.lower_to_iree()
-    vmfb = iree_tools.compile_str(
-        str(output.mlir_module),
-        extra_args=[
-            "--iree-hal-target-device=local",
-            "--iree-hal-local-target-device-backends=llvm-cpu",
-        ],
-    )
-    module = load_vm_flatbuffer(vmfb, driver="local-sync")
-    return _to_torch(np.asarray(module.main(_to_numpy(x))))
+    call = compile_programs({"main": torch.export.export(Erfinv(), (x,))})
+    return call("main", x)
 
 
 def test_erfinv_matches_torch_over_the_open_interval():

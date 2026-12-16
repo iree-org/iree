@@ -44,6 +44,8 @@ PY_TESTS = enforce_glob(
     [
         "test/aot_decompositions_test.py",
         "test/api_test.py",
+        "test/compile_and_run_test.py",
+        "test/compile_utils.py",
         "test/compiled_exported_program_test.py",
         "test/conversions_test.py",
         "test/dynamic_shape_export_test.py",
@@ -55,8 +57,11 @@ PY_TESTS = enforce_glob(
         "test/import_decompositions_test.py",
         "test/main_test.py",
         "test/non_strict_export_test.py",
+        "test/op_lowering_test.py",
         "test/params_test.py",
         "test/pt2_test.py",
+        "test/tensor_subclass_params_test.py",
+        "test/torchao_quantization_test.py",
     ],
     include = ["test/**/*.py"],
 )

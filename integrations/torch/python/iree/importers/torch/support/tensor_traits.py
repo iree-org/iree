@@ -29,3 +29,9 @@ class ExternalTensorTrait:
 
     def set(self, to_tensor: torch.Tensor):
         to_tensor._iree_external_tensor_trait = self  # type: ignore
+
+    @staticmethod
+    def clear(from_tensor: torch.Tensor):
+        """Removes the trait, if any, so the tensor is no longer external."""
+        if hasattr(from_tensor, "_iree_external_tensor_trait"):
+            del from_tensor._iree_external_tensor_trait  # type: ignore

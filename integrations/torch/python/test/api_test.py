@@ -6,13 +6,14 @@
 
 import logging
 import sys
+import tempfile
 import unittest
+from pathlib import Path
 
 import pytest
 import torch
 import torch.nn as nn
 from iree.importers.torch.exporter import export
-from iree.importers.torch.params import externalize_module_parameters
 
 
 class ExportAPI(unittest.TestCase):
@@ -38,8 +39,12 @@ class ExportAPI(unittest.TestCase):
 
     def testExternalParamsNNModule(self):
         mdl = SimpleParams()
-        externalize_module_parameters(mdl)
-        exported = export(mdl, args=(torch.empty([128, 20]),))
+        with tempfile.TemporaryDirectory() as td:
+            exported = export(
+                mdl,
+                args=(torch.empty([128, 20]),),
+                parameter_archive=Path(td) / "params.irpa",
+            )
         exported.print_readable()
         asm = str(exported.mlir_module)
         self.assertNotIn("dense_resource", asm)
@@ -47,9 +52,9 @@ class ExportAPI(unittest.TestCase):
 
     def testTorchExportedProgram(self):
         mdl = SimpleParams()
-        externalize_module_parameters(mdl)
         prg = torch.export.export(mdl, args=(torch.empty([128, 20]),))
-        exported = export(prg)
+        with tempfile.TemporaryDirectory() as td:
+            exported = export(prg, parameter_archive=Path(td) / "params.irpa")
         exported.print_readable()
         asm = str(exported.mlir_module)
         self.assertNotIn("dense_resource", asm)

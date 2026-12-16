@@ -6,6 +6,7 @@
 
 """Import of programs that were saved with ``torch.export.save``."""
 
+import contextlib
 from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 
@@ -14,14 +15,11 @@ import torch
 from iree.importers.torch.exporter import ExportOutput, export
 from iree.importers.torch.fx_programs import FxPrograms
 from iree.importers.torch.import_decompositions import import_decompositions
-from iree.importers.torch.params import ParameterArchiveBuilder
-from iree.importers.torch.support.tensor_traits import ExternalTensorTrait
+from iree.importers.torch.params import externalize_exported_programs
 
 __all__ = [
-    "externalize_program_parameters",
     "import_programs",
     "load_pt2",
-    "save_program_parameters",
     "share_program_tensors",
 ]
 
@@ -77,57 +75,6 @@ def share_program_tensors(
     return replaced
 
 
-def _named_program_tensors(
-    programs: Mapping[str, torch.export.ExportedProgram],
-) -> Iterator[tuple[str, torch.Tensor]]:
-    """Yield each distinct tensor of the programs with an unambiguous name."""
-    names: dict[str, torch.Tensor] = {}
-    visited: set[int] = set()
-    for program_name, program in programs.items():
-        for _, name, tensor in _program_tensors(program):
-            if id(tensor) in visited:
-                continue
-            visited.add(id(tensor))
-            if name in names:
-                name = f"{program_name}.{name}"
-            if name in names:
-                raise ValueError(f"cannot name tensor {name!r} unambiguously")
-            names[name] = tensor
-            yield name, tensor
-
-
-def externalize_program_parameters(
-    programs: Mapping[str, torch.export.ExportedProgram],
-    *,
-    external_scope: str = "",
-) -> dict[str, torch.Tensor]:
-    """Mark the parameters and buffers of programs as external.
-
-    Marked tensors are imported as named references into a parameter archive
-    instead of having their contents embedded in the module.
-
-    Returns:
-        The marked tensors by the name they are referenced under.
-    """
-    marked = dict(_named_program_tensors(programs))
-    for name, tensor in marked.items():
-        ExternalTensorTrait(external_scope=external_scope, external_name=name).set(
-            tensor
-        )
-    return marked
-
-
-def save_program_parameters(
-    file_path: str | Path, tensors: Mapping[str, torch.Tensor]
-) -> None:
-    """Write tensors, as ``externalize_program_parameters`` returns them, to a
-    parameter archive."""
-    builder = ParameterArchiveBuilder()
-    for name, tensor in tensors.items():
-        builder.add_tensor(name, tensor)
-    builder.save(file_path)
-
-
 def import_programs(
     programs: Mapping[str, torch.export.ExportedProgram],
     *,
@@ -151,9 +98,11 @@ def import_programs(
             lowering for.
         share_tensors: Whether to share the tensors that programs have in
             common, see ``share_program_tensors``.
-        externalize_parameters: Whether to keep the parameters and buffers out
-            of the module, see ``externalize_program_parameters``.
-        save_parameters_to: Parameter archive to write the external parameters
+        externalize_parameters: Whether to reference the weights of the
+            decomposed programs by name instead of embedding them in the
+            module, see ``externalize_exported_programs``. Buffers that a
+            program mutates are state and stay in the module.
+        save_parameters_to: Parameter archive to write the external weights
             to. Requires ``externalize_parameters`` and ``iree.runtime``.
         import_symbolic_shape_expressions: Whether to import the relations
             between dynamic dimensions.
@@ -179,15 +128,19 @@ def import_programs(
         }
     if share_tensors and len(programs) > 1:
         share_program_tensors(programs)
-    if externalize_parameters:
-        external = externalize_program_parameters(programs)
-        if save_parameters_to is not None:
-            save_program_parameters(save_parameters_to, external)
 
     fx_programs = FxPrograms()
     fx_programs.programs.update(programs)
-    return export(
-        fx_programs,
-        module_name=module_name,
-        import_symbolic_shape_expressions=import_symbolic_shape_expressions,
+    externalization = (
+        externalize_exported_programs(programs, save_parameters_to)
+        if externalize_parameters
+        else contextlib.nullcontext(None)
     )
+    with externalization as written_archive:
+        output = export(
+            fx_programs,
+            module_name=module_name,
+            import_symbolic_shape_expressions=import_symbolic_shape_expressions,
+        )
+    output.parameter_archive = written_archive
+    return output

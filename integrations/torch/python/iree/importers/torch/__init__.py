@@ -26,14 +26,12 @@ from iree.importers.torch.params import (
     ParameterArchive,
     ParameterArchiveBuilder,
     ParameterArchiveEntry,
-    externalize_module_parameters,
+    externalize_exported_programs,
     save_module_parameters,
 )
 from iree.importers.torch.pt2 import (
-    externalize_program_parameters,
     import_programs,
     load_pt2,
-    save_program_parameters,
     share_program_tensors,
 )
 
@@ -49,14 +47,12 @@ __all__ = [
     "current_aot_decompositions",
     "export",
     "extend_aot_decompositions",
-    "externalize_module_parameters",
-    "externalize_program_parameters",
+    "externalize_exported_programs",
     "import_decomposition_table",
     "import_decompositions",
     "import_programs",
     "load_pt2",
     "register_import_decomposition",
     "save_module_parameters",
-    "save_program_parameters",
     "share_program_tensors",
 ]

@@ -13,6 +13,7 @@ services for handling multiple modules, save/load, and state management.
 import functools
 import json
 import os
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -228,6 +229,7 @@ class FxProgramsBuilder(FxPrograms):
         if current_decomps:
             program = program.run_decompositions(current_decomps)
 
+        _alias_shared_state(fx_builder.programs.values(), program)
         fx_builder.programs[name] = program
         return program
 
@@ -315,3 +317,46 @@ def _unsharify_state_dict(shared_dict: dict, local_dict: dict):
         else:
             # Remember this one for later.
             shared_dict[key] = local_value
+
+
+def _alias_shared_state(
+    earlier_programs: Iterable[torch.export.ExportedProgram],
+    program: torch.export.ExportedProgram,
+):
+    """Makes `program` use the state tensors earlier programs hold under the same
+    name.
+
+    Programs exported from one root module share its state, and the importer and
+    `FxPrograms.save` rely on a state name meaning the same tensor object in
+    every program. `run_decompositions` breaks that for tensor subclass
+    parameters (e.g. torchao quantized weights): each call unwraps them into new
+    tensor objects over the same storage. Only exact views of the same storage
+    are aliased, so tensors that merely share a name are left alone.
+    """
+    shared: dict[str, torch.Tensor] = {}
+    for earlier in earlier_programs:
+        for key, value in earlier.state_dict.items():
+            if isinstance(value, torch.Tensor):
+                shared.setdefault(key, value)
+    for key, value in list(program.state_dict.items()):
+        existing = shared.get(key)
+        if (
+            isinstance(value, torch.Tensor)
+            and existing is not None
+            and existing is not value
+            and _is_same_view(existing, value)
+        ):
+            program.state_dict[key] = existing
+
+
+def _is_same_view(a: torch.Tensor, b: torch.Tensor) -> bool:
+    if a.is_meta or b.is_meta or type(a) is not type(b):
+        return False
+    return (
+        a.dtype == b.dtype
+        and a.device == b.device
+        and a.shape == b.shape
+        and a.stride() == b.stride()
+        and a.storage_offset() == b.storage_offset()
+        and a.untyped_storage().data_ptr() == b.untyped_storage().data_ptr()
+    )

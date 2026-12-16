@@ -16,12 +16,10 @@ from iree.importers.torch import register_import_decomposition
 from iree.importers.torch.import_decompositions import _CUSTOM_DECOMPOSITIONS
 from iree.importers.torch.params import ParameterArchive
 from iree.importers.torch.pt2 import (
-    externalize_program_parameters,
     import_programs,
     load_pt2,
     share_program_tensors,
 )
-from iree.importers.torch.support.tensor_traits import ExternalTensorTrait
 
 
 class Prefill(torch.nn.Module):
@@ -111,37 +109,6 @@ class ShareProgramTensorsTest(unittest.TestCase):
 
         self.assertEqual(replaced, 0)
         self.assertIsNot(program.state_dict["a"], program.state_dict["b"])
-
-
-class ExternalizeProgramParametersTest(unittest.TestCase):
-    def test_marks_tensors_with_their_name(self):
-        program = _export(Prefill())
-
-        marked = externalize_program_parameters({"main": program})
-
-        self.assertEqual(
-            sorted(marked), ["cache", "projection.bias", "projection.weight"]
-        )
-        trait = ExternalTensorTrait.get(program.state_dict["projection.weight"])
-        self.assertEqual(trait.external_name, "projection.weight")
-
-    def test_prefixes_the_program_name_when_names_collide(self):
-        prefill = _export(Prefill())
-        decode = _export(Decode())
-
-        marked = externalize_program_parameters({"prefill": prefill, "decode": decode})
-
-        self.assertEqual(
-            sorted(marked),
-            [
-                "cache",
-                "decode.cache",
-                "decode.projection.bias",
-                "decode.projection.weight",
-                "projection.bias",
-                "projection.weight",
-            ],
-        )
 
 
 class RegisterImportDecompositionTest(unittest.TestCase):
@@ -254,14 +221,17 @@ class ImportProgramsTest(unittest.TestCase):
             self.assertIn("func.func @decode(", text)
             self.assertEqual(text.count("util.global private"), 3)
             self.assertIn(
-                'util.global private mutable @__auto.cache = #flow.parameter.named<"model"::"cache">',
+                'util.global private @__auto.projection.weight = #flow.parameter.named<"model"::"projection.weight">',
                 text,
             )
+            self.assertEqual(text.count("util.global private mutable"), 1)
+            self.assertEqual(text.count("util.global.load"), 5)
             self.assertIn("util.global.store", text)
+            self.assertEqual(output.parameter_archive, archive_path)
             archive = ParameterArchive(archive_path, mmap=False)
             self.assertEqual(
                 sorted(name for name, _ in archive.items()),
-                ["cache", "projection.bias", "projection.weight"],
+                ["projection.bias", "projection.weight"],
             )
 
     def test_keeps_separate_state_when_tensors_are_not_shared(self):
@@ -274,7 +244,10 @@ class ImportProgramsTest(unittest.TestCase):
                 externalize_parameters=True,
             )
 
-            self.assertEqual(str(output.mlir_module).count("util.global private"), 6)
+            text = str(output.mlir_module)
+            self.assertIn("util.global private @__auto.projection.weight =", text)
+            self.assertIn("util.global private @__auto.projection.weight$1 =", text)
+            self.assertEqual(text.count("util.global.load"), 4)
 
     def test_lowers_to_iree_input(self):
         output = import_programs({"main": _export(Prefill())})

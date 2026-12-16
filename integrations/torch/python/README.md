@@ -28,7 +28,9 @@ iree-import-torch prefill=prefill.pt2 decode=decode.pt2 -o model.mlirbc \
 
 `--externalize-params` keeps the weights out of the module and references them
 by name; `--save-params-to` writes them to a parameter archive, which needs
-`iree.runtime`.
+`iree.runtime`. The weights are the parameters and buffers of the decomposed
+programs, so a quantized weight is stored as its integer data and scales.
+Buffers that a program writes to are state and stay in the module.
 
 A program that uses custom operators or pytree types needs them registered
 before it is loaded. Name the module that registers them with `--import-module`.

@@ -6,3 +6,5 @@ ml_dtypes>=0.5.4
 numpy
 pytest
 torch>=2.13
+# Provides the quantized weights of the tensor subclass tests.
+torchao

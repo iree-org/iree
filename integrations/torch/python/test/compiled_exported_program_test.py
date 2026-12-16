@@ -6,14 +6,15 @@
 
 import logging
 import sys
+import tempfile
 import unittest
+from pathlib import Path
 
 import pytest
 import torch
 import torch.nn as nn
 from iree.importers.torch.exporter import export
 from iree.importers.torch.fx_programs import FxProgramsBuilder
-from iree.importers.torch.params import externalize_module_parameters
 
 
 class TorchExportTests(unittest.TestCase):
@@ -48,10 +49,8 @@ class TorchExportTests(unittest.TestCase):
         self.assertIn("func.func @_compute1", module_str)
         self.assertIn("func.func @_compute2", module_str)
 
-    def testParametersAsGlobalsViaExternalizeModuleParameters(self):
+    def testParametersAsGlobalsViaParameterArchive(self):
         mdl = SimpleParams()
-        externalize_module_parameters(mdl)
-
         fxb = FxProgramsBuilder(mdl)
 
         @fxb.export_program(
@@ -66,17 +65,22 @@ class TorchExportTests(unittest.TestCase):
         def _compute2(module, x):
             return module.forward(x)
 
-        exported = export(fxb)
+        with tempfile.TemporaryDirectory() as td:
+            exported = export(fxb, parameter_archive=Path(td) / "params.irpa")
         module_str = str(exported.mlir_module)
         print(module_str)
-        self.assertIn("util.global private @__auto.classifier.weight", module_str)
-        self.assertIn("util.global private @__auto.classifier.bias", module_str)
+        # FxProgramsBuilder exports the module as `root`, so the archived names
+        # carry that prefix.
+        self.assertIn("util.global private @__auto.root.classifier.weight", module_str)
+        self.assertIn("util.global private @__auto.root.classifier.bias", module_str)
 
         # It's clunky to verify ordering, but we explicitly guarantee that
         # implicitly exported globals are emitted in order of declaration,
         # preceding all functions.
-        g1_index = module_str.index("util.global private @__auto.classifier.weight")
-        g2_index = module_str.index("util.global private @__auto.classifier.bias")
+        g1_index = module_str.index(
+            "util.global private @__auto.root.classifier.weight"
+        )
+        g2_index = module_str.index("util.global private @__auto.root.classifier.bias")
         f_index = module_str.index("func")
         self.assertGreater(g2_index, g1_index)
         self.assertGreater(f_index, g2_index)
@@ -85,10 +89,10 @@ class TorchExportTests(unittest.TestCase):
         self.assertEqual(2, module_str.count("util.global private"))
         # And two loads each loads.
         self.assertEqual(
-            2, module_str.count("util.global.load @__auto.classifier.weight")
+            2, module_str.count("util.global.load @__auto.root.classifier.weight")
         )
         self.assertEqual(
-            2, module_str.count("util.global.load @__auto.classifier.bias")
+            2, module_str.count("util.global.load @__auto.root.classifier.bias")
         )
 
 

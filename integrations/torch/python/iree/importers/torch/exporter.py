@@ -4,6 +4,7 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+import contextlib
 import platform
 import warnings
 from pathlib import Path
@@ -20,6 +21,7 @@ from iree.importers.torch.export_context import (
     ModuleBuilderOptions,
 )
 from iree.importers.torch.fx_programs import FxPrograms
+from iree.importers.torch.params import externalize_exported_programs
 from iree.importers.torch.support.ir_imports import (
     Context,
     Operation,
@@ -44,8 +46,12 @@ class ExportOutput:
     def __init__(
         self,
         module: Operation,
+        parameter_archive: Path | None = None,
     ):
         self.module = module
+        # The archive that the module's named parameters refer to, if `export`
+        # wrote one (see its `parameter_archive` argument).
+        self.parameter_archive = parameter_archive
 
     @property
     def mlir_module(self) -> Operation:
@@ -84,9 +90,7 @@ class ExportOutput:
         """
         async_option = "true" if emit_async_entry_points else "false"
         pipeline = (
-            "builtin.module("
-            "func.func(torch-match-quantized-custom-ops),"
-            f"torch-to-iree{{emit-async-entry-points={async_option}}})"
+            f"builtin.module(torch-to-iree{{emit-async-entry-points={async_option}}})"
         )
         with self.mlir_module.context:
             PassManager.parse(pipeline).run(self.mlir_module)
@@ -112,6 +116,7 @@ def export(
     function_name: str | None = None,
     strict_export: bool = True,
     import_symbolic_shape_expressions: bool = False,
+    parameter_archive: str | Path | None = None,
 ) -> ExportOutput:
     """Exports a torch.nn.Module.
 
@@ -128,6 +133,7 @@ def export(
     *,
     module_name: str | None = None,
     function_name: str | None = None,
+    parameter_archive: str | Path | None = None,
 ) -> ExportOutput:
     """Exports a single entry-point module consisting of an ExportedProgram."""
     ...
@@ -139,6 +145,8 @@ def export(
     /,
     *,
     module_name: str | None = None,
+    import_symbolic_shape_expressions: bool = False,
+    parameter_archive: str | Path | None = None,
 ) -> ExportOutput:
     """Exports a multi entry-point ExportedProgram."""
     ...
@@ -154,6 +162,7 @@ def export(
     function_name: str | None = None,
     strict_export: bool = True,
     import_symbolic_shape_expressions: bool = False,
+    parameter_archive: str | Path | None = None,
 ) -> ExportOutput:
     """Generic export of supported entities.
 
@@ -179,6 +188,12 @@ def export(
         arguments. On what devices should the program expect its arguments.
         It is a mapping of argument index to device affinity of the flattened
         arguments.
+      parameter_archive: If set, the parameters and persistent buffers of the
+        final, decomposed programs are written to this IRPA file and the IR
+        references them by name instead of embedding them (see
+        `externalize_exported_programs`). Archiving after decomposition stores
+        plain tensors, e.g. the int8 data and scales of torchao quantized
+        weights rather than the tensor subclass wrapping them.
 
     Returns:
       An ExportOutput object that wraps the compilation and provides
@@ -198,13 +213,14 @@ def export(
         ),
     )
     current_decomps = decompositions.current_aot_decompositions()
+    programs: dict[str, torch.export.ExportedProgram]
     if isinstance(mdl, torch.export.ExportedProgram):
         if current_decomps:
             mdl = mdl.run_decompositions(current_decomps)
-        ctx.add_exported_program(function_name or "main", mdl)
+        programs = {function_name or "main": mdl}
     elif isinstance(mdl, FxPrograms):
-        for name, prog in mdl.programs.items():
-            ctx.add_exported_program(name, prog)
+        # Programs built by FxProgramsBuilder are already decomposed.
+        programs = dict(mdl.programs)
     elif isinstance(mdl, torch.nn.Module):
         assert args
         nn_module = mdl
@@ -217,10 +233,25 @@ def export(
         )
         if current_decomps:
             exported_program = exported_program.run_decompositions(current_decomps)
-        ctx.add_exported_program(function_name or "main", exported_program)
+        programs = {function_name or "main": exported_program}
     else:
         raise TypeError(f"mdl argument (type: {type(mdl)}) is not a supported type")
 
+    # Decomposition (above, or in FxProgramsBuilder) has unwrapped traceable
+    # tensor subclasses such as torchao's quantized weights into plain tensors
+    # (int8 data, scale, zero point). Archiving here, right before the MLIR
+    # import, stores exactly the tensors that the imported IR references. The
+    # import has to run inside the block: the tensors are only marked as
+    # external there.
+    externalization = (
+        externalize_exported_programs(programs, parameter_archive)
+        if parameter_archive is not None
+        else contextlib.nullcontext(None)
+    )
+    with externalization as written_archive:
+        for name, prog in programs.items():
+            ctx.add_exported_program(name, prog)
+
     module = ctx.get_mlir_module()
     assert module
-    return ExportOutput(module)
+    return ExportOutput(module, parameter_archive=written_archive)

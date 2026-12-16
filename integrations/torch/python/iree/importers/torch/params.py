@@ -6,25 +6,31 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
+import time
 import warnings
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import numpy as np
 import torch
 import torch.nn as nn
+from torch.export import ExportedProgram
+from torch.export.graph_signature import InputKind
+from torch.utils._python_dispatch import is_traceable_wrapper_subclass
 
 if TYPE_CHECKING:
     from iree.runtime import ParameterIndex, ParameterIndexEntry
 
+from iree.importers.torch.support._logging import logger
 from iree.importers.torch.support.tensor_traits import (
     ExternalTensorTrait,
 )
 
 __all__ = [
-    "externalize_module_parameters",
+    "externalize_exported_programs",
     "save_module_parameters",
     "ParameterArchiveEntry",
     "ParameterArchive",
@@ -43,16 +49,130 @@ def _new_parameter_index() -> ParameterIndex:
 ################################################################################
 
 
-def externalize_module_parameters(
-    module: nn.Module, *, external_scope: str = "", prefix: str = ""
-):
-    """Externalizes parameters and persistent buffers in a module by name."""
+@contextlib.contextmanager
+def externalize_exported_programs(
+    programs: Mapping[str, ExportedProgram],
+    archive_path: str | Path | None,
+    *,
+    external_scope: str = "",
+) -> Iterator[Path | None]:
+    """References the weights of exported programs by name and archives them.
 
-    for tensor_name, tensor in _yield_saveable_tensors(module, prefix=prefix):
-        trait = ExternalTensorTrait(
-            external_scope=external_scope, external_name=tensor_name
+    Call this after traceable tensor subclasses (e.g. torchao quantized weights)
+    have been decomposed into plain tensors, and import the programs inside the
+    block.
+
+    Every parameter and every persistent buffer of the programs is marked with
+    an `ExternalTensorTrait` under its original PyTorch name. For a marked
+    tensor, the importer emits a reference to the named archive entry instead
+    of embedding the values in the IR. With an `archive_path`, the marked
+    tensors are also written to that archive, which needs `iree.runtime`.
+
+    Buffers that any of the programs mutates are runtime state, not weights:
+    they keep inline initial values. Bool tensors are skipped because the
+    importer converts them to uint8 copies, which never carry the trait.
+
+    A name shared by several programs must hold the same values in each of them;
+    it is archived once. When the block exits, each marked tensor gets back the
+    trait it had before, or none, so the marks do not leak into later imports of
+    the same tensors.
+
+    Yields the path of the written archive, or None when no archive was asked
+    for or there was nothing to externalize (no file is written then).
+    """
+    mutated_buffers = {
+        target
+        for program in programs.values()
+        for target in program.graph_signature.buffers_to_mutate.values()
+    }
+    archived: dict[str, torch.Tensor] = {}
+    key_by_object: dict[int, str] = {}
+    marked: list[torch.Tensor] = []
+    for program in programs.values():
+        for spec in program.graph_signature.input_specs:
+            is_weight = spec.kind == InputKind.PARAMETER or (
+                spec.kind == InputKind.BUFFER
+                and spec.persistent
+                and spec.target not in mutated_buffers
+            )
+            if not is_weight:
+                continue
+            key = spec.target
+            assert key is not None
+            tensor = program.state_dict[key]
+            _check_externalizable(key, tensor)
+            if tensor.dtype == torch.bool or id(tensor) in key_by_object:
+                continue
+            first = archived.setdefault(key, tensor)
+            if first is not tensor and not _hold_same_values(first, tensor):
+                raise ValueError(
+                    f"Cannot externalize '{key}': the programs hold different "
+                    "values under this name, and one archive entry can only "
+                    "hold one of them."
+                )
+            key_by_object[id(tensor)] = key
+            marked.append(tensor)
+
+    written_archive: Path | None = None
+    if archived and archive_path is not None:
+        written_archive = Path(archive_path)
+        _write_archive(written_archive, archived)
+
+    previous_traits: list[tuple[torch.Tensor, ExternalTensorTrait | None]] = []
+    try:
+        for tensor in marked:
+            previous_traits.append((tensor, ExternalTensorTrait.get(tensor)))
+            ExternalTensorTrait(
+                external_scope=external_scope,
+                external_name=key_by_object[id(tensor)],
+            ).set(tensor)
+        yield written_archive
+    finally:
+        for tensor, previous in reversed(previous_traits):
+            if previous is None:
+                ExternalTensorTrait.clear(tensor)
+            else:
+                previous.set(tensor)
+
+
+def _check_externalizable(key: str, tensor: torch.Tensor) -> None:
+    if is_traceable_wrapper_subclass(tensor):
+        raise ValueError(
+            f"Cannot externalize '{key}': it is a {type(tensor).__name__} tensor "
+            "subclass. Externalize after run_decompositions, which unwraps "
+            "tensor subclasses into plain tensors."
         )
-        trait.set(tensor)
+    if tensor.is_meta:
+        raise ValueError(f"Cannot externalize '{key}': it is a meta tensor.")
+
+
+def _hold_same_values(a: torch.Tensor, b: torch.Tensor) -> bool:
+    """Whether two tensors that share a state_dict key hold the same values."""
+    if (a.dtype, a.shape, a.device) != (b.dtype, b.shape, b.device):
+        return False
+    same_view = (
+        a.stride() == b.stride()
+        and a.storage_offset() == b.storage_offset()
+        and a.untyped_storage().data_ptr() == b.untyped_storage().data_ptr()
+    )
+    return same_view or torch.equal(a, b)
+
+
+def _write_archive(archive_path: Path, tensors: Mapping[str, torch.Tensor]):
+    archive_path.parent.mkdir(parents=True, exist_ok=True)
+    start = time.perf_counter()
+    builder = ParameterArchiveBuilder()
+    for key, tensor in tensors.items():
+        builder.add_tensor(key, tensor)
+    builder.save(archive_path)
+    size_bytes = sum(t.numel() * t.element_size() for t in tensors.values())
+    logger.info(
+        "Wrote %d parameters (%d bytes) to %s in %.2fs",
+        len(tensors),
+        size_bytes,
+        archive_path,
+        time.perf_counter() - start,
+    )
 
 
 ################################################################################
@@ -275,6 +395,15 @@ class ParameterArchiveBuilder:
 
     def add_tensor(self, name: str, tensor: torch.Tensor):
         """Adds an named tensor to the archive."""
+        if is_traceable_wrapper_subclass(tensor):
+            # Its logical dtype and shape don't describe its storage (e.g. a
+            # torchao Int8Tensor reports float32 but holds int8 data plus scales).
+            raise TypeError(
+                f"Cannot archive '{name}': {type(tensor).__name__} is a tensor "
+                "subclass whose data lives in its inner tensors. Export and "
+                "decompose the program first and archive the unwrapped tensors, "
+                "e.g. with export(..., parameter_archive=...)."
+            )
         metadata = _make_tensor_metadata(tensor)
         # 0d arrays are special in both torch/numpy in different ways that makes
         # it hard to reliably get a memory view of their contents. Since we
