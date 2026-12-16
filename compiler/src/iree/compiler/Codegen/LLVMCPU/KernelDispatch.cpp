@@ -3545,21 +3545,22 @@ setConvDataTiledGenericRootConfig(mlir::FunctionOpInterface entryPointFn,
   // alongside tile-and-fuse and the generic vectorization passes.
   // TODO: factor out a data-tiled pipeline that can be shared
   // between mmt4d/inner_tiled/conv.
-  if (useUkernel) {
-    return setOpConfigAndEntryPointFnTranslation(
-        entryPointFn, convOp, loweringConfig,
-        getCPUTranslationInfo(convOp.getContext(),
-                              CPUPipeline::Mmt4dTilingExpert));
-  }
-
-  // Enable loop peeling so the OW tile yields a static-shaped main loop that
-  // vectorizes cleanly, leaving the remainder to a scalar epilogue.
-  DictionaryAttr pipelineConfig =
-      getPipelineConfWithPeelingAttr(convOp.getContext());
+  CPUPipeline pipeline = useUkernel ? CPUPipeline::Mmt4dTilingExpert
+                                    : CPUPipeline::DoubleTilingExpert;
+  // Peel the OW vector tiles, so that the full tiles get a static OW, and so
+  // does the tail if OW is static. Skip peeling with an unpack producer,
+  // because adjustTileSizesForRootUnPackOp would otherwise switch to
+  // DoubleTilingExpert and lose the ukernel.
+  bool hasUnPackProducer = llvm::any_of(convOp.getDpsInputs(), [](Value input) {
+    return isa_and_present<linalg::UnPackOp>(input.getDefiningOp());
+  });
+  MLIRContext *ctx = convOp.getContext();
+  DictionaryAttr pipelineConfig = hasUnPackProducer
+                                      ? DictionaryAttr()
+                                      : getPipelineConfWithPeelingAttr(ctx);
   return setOpConfigAndEntryPointFnTranslation(
       entryPointFn, convOp, loweringConfig,
-      getCPUTranslationInfo(convOp.getContext(),
-                            CPUPipeline::DoubleTilingExpert, pipelineConfig));
+      getCPUTranslationInfo(ctx, pipeline, pipelineConfig));
 }
 
 /// Redirects to methods that set the configuration based on operation type.
