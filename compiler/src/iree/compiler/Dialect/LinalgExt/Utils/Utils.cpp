@@ -12,6 +12,7 @@
 #include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/DebugLog.h"
+#include "llvm/Support/MathExtras.h"
 #include "mlir/Analysis/SliceAnalysis.h"
 #include "mlir/Dialect/Affine/IR/AffineOps.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -1708,6 +1709,19 @@ Value computeSubAndExp(OpBuilder &builder, Location loc, AffineMap inputMap,
         linalg::YieldOp::create(b, loc, weight);
       });
   return genericOp.getResult(0);
+}
+
+bool isRepresentableQuantizationRange(Type storageType, int64_t quantMin,
+                                      int64_t quantMax, bool isUnsigned) {
+  auto integerType = dyn_cast<IntegerType>(storageType);
+  if (!integerType || integerType.getWidth() >= 64) {
+    return true;
+  }
+  unsigned width = integerType.getWidth();
+  int64_t typeMin = isUnsigned ? 0 : llvm::minIntN(width);
+  int64_t typeMax = isUnsigned ? static_cast<int64_t>(llvm::maxUIntN(width))
+                               : llvm::maxIntN(width);
+  return quantMin >= typeMin && quantMax <= typeMax;
 }
 
 } // namespace mlir::iree_compiler::IREE::LinalgExt

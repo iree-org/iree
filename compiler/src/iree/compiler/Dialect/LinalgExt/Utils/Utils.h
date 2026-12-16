@@ -341,5 +341,11 @@ Value computeSubAndExp(OpBuilder &builder, Location loc, AffineMap inputMap,
                        AffineMap outputMap, Value input, Value output,
                        bool useExp2);
 
+/// Returns whether the inclusive range `[quantMin, quantMax]` is representable
+/// in `storageType` with the given signedness. Non-integer and 64-bit or wider
+/// storage types hold every range.
+bool isRepresentableQuantizationRange(Type storageType, int64_t quantMin,
+                                      int64_t quantMax, bool isUnsigned);
+
 } // namespace mlir::iree_compiler::IREE::LinalgExt
 #endif // IREE_COMPILER_DIALECT_LINALGEXT_UTILS_UTILS_H_
