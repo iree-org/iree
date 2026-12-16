@@ -84,3 +84,108 @@ util.func public @zero_extent_reduction_dynamic(
 //  CHECK-NOT:   linalg.generic
 //  CHECK-NOT:   linalg.fill
 //      CHECK:   util.return %[[INIT]]
+
+// -----
+
+util.func public @zero_extent_matmul(
+    %lhs : tensor<3x?xf32>, %rhs : tensor<0x2xf32>, %init : tensor<3x2xf32>) -> tensor<3x2xf32> {
+  %result = linalg.matmul ins(%lhs, %rhs : tensor<3x?xf32>, tensor<0x2xf32>)
+    outs(%init : tensor<3x2xf32>) -> tensor<3x2xf32>
+  util.return %result : tensor<3x2xf32>
+}
+// CHECK-LABEL: util.func public @zero_extent_matmul
+//  CHECK-SAME: %[[INIT:[a-zA-Z0-9_]+]]: tensor<3x2xf32>
+//   CHECK-NOT: linalg.matmul
+//       CHECK: util.return %[[INIT]]
+
+// -----
+
+util.func public @zero_extent_dot(
+    %lhs : tensor<0xf64>, %rhs : tensor<0xf64>, %init : tensor<f64>) -> tensor<f64> {
+  %result = linalg.dot ins(%lhs, %rhs : tensor<0xf64>, tensor<0xf64>)
+    outs(%init : tensor<f64>) -> tensor<f64>
+  util.return %result : tensor<f64>
+}
+// CHECK-LABEL: util.func public @zero_extent_dot
+//  CHECK-SAME: %[[INIT:[a-zA-Z0-9_]+]]: tensor<f64>
+//   CHECK-NOT: linalg.dot
+//       CHECK: util.return %[[INIT]]
+
+// -----
+
+util.func public @zero_extent_batch_matmul(
+    %lhs : tensor<2x3x0xi32>, %rhs : tensor<2x0x4xi32>,
+    %init : tensor<2x3x4xi32>) -> tensor<2x3x4xi32> {
+  %result = linalg.batch_matmul
+    ins(%lhs, %rhs : tensor<2x3x0xi32>, tensor<2x0x4xi32>)
+    outs(%init : tensor<2x3x4xi32>) -> tensor<2x3x4xi32>
+  util.return %result : tensor<2x3x4xi32>
+}
+// CHECK-LABEL: util.func public @zero_extent_batch_matmul
+//  CHECK-SAME: %[[INIT:[a-zA-Z0-9_]+]]: tensor<2x3x4xi32>
+//   CHECK-NOT: linalg.batch_matmul
+//       CHECK: util.return %[[INIT]]
+
+// -----
+
+#input = affine_map<(m, k, l) -> (m, k, l)>
+#output = affine_map<(m, k, l) -> (m)>
+util.func public @zero_extent_multiple_results(
+    %input : tensor<?x2x0xf32>, %sum : tensor<?xf32>, %count : tensor<?xi32>)
+    -> (tensor<?xf32>, tensor<?xi32>) {
+  %results:2 = linalg.generic {
+      indexing_maps = [#input, #output, #output],
+      iterator_types = ["parallel", "reduction", "reduction"]}
+      ins(%input : tensor<?x2x0xf32>)
+      outs(%sum, %count : tensor<?xf32>, tensor<?xi32>) {
+  ^bb0(%value: f32, %acc: f32, %n: i32):
+    %one = arith.constant 1 : i32
+    %new_sum = arith.addf %value, %acc : f32
+    %new_count = arith.addi %n, %one : i32
+    linalg.yield %new_sum, %new_count : f32, i32
+  } -> (tensor<?xf32>, tensor<?xi32>)
+  util.return %results#0, %results#1 : tensor<?xf32>, tensor<?xi32>
+}
+// CHECK-LABEL: util.func public @zero_extent_multiple_results
+//  CHECK-SAME: %[[SUM:[a-zA-Z0-9_]+]]: tensor<?xf32>
+//  CHECK-SAME: %[[COUNT:[a-zA-Z0-9_]+]]: tensor<?xi32>
+//   CHECK-NOT: linalg.generic
+//       CHECK: util.return %[[SUM]], %[[COUNT]]
+
+// -----
+
+util.func public @nonzero_extent_matmul(
+    %lhs : tensor<3x2xf32>, %rhs : tensor<2x4xf32>, %init : tensor<3x4xf32>)
+    -> tensor<3x4xf32> {
+  %result = linalg.matmul ins(%lhs, %rhs : tensor<3x2xf32>, tensor<2x4xf32>)
+    outs(%init : tensor<3x4xf32>) -> tensor<3x4xf32>
+  util.return %result : tensor<3x4xf32>
+}
+// CHECK-LABEL: util.func public @nonzero_extent_matmul
+//       CHECK: %[[RESULT:.+]] = linalg.matmul
+//       CHECK: util.return %[[RESULT]]
+
+// -----
+
+util.func public @dynamic_extent_matmul(
+    %lhs : tensor<3x?xf32>, %rhs : tensor<?x4xf32>, %init : tensor<3x4xf32>)
+    -> tensor<3x4xf32> {
+  %result = linalg.matmul ins(%lhs, %rhs : tensor<3x?xf32>, tensor<?x4xf32>)
+    outs(%init : tensor<3x4xf32>) -> tensor<3x4xf32>
+  util.return %result : tensor<3x4xf32>
+}
+// CHECK-LABEL: util.func public @dynamic_extent_matmul
+//       CHECK: %[[RESULT:.+]] = linalg.matmul
+//       CHECK: util.return %[[RESULT]]
+
+// -----
+
+util.func public @zero_extent_buffer_matmul(
+    %lhs : memref<3x0xf32>, %rhs : memref<0x4xf32>, %init : memref<3x4xf32>) {
+  linalg.matmul ins(%lhs, %rhs : memref<3x0xf32>, memref<0x4xf32>)
+    outs(%init : memref<3x4xf32>)
+  util.return
+}
+// CHECK-LABEL: util.func public @zero_extent_buffer_matmul
+//       CHECK: linalg.matmul
+//       CHECK: util.return

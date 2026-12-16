@@ -77,51 +77,35 @@ struct FoldZeroExtentInserts : OpRewritePattern<tensor::InsertSliceOp> {
   }
 };
 
-struct FoldZeroExtentReduction : OpRewritePattern<linalg::GenericOp> {
-  using OpRewritePattern<linalg::GenericOp>::OpRewritePattern;
+struct FoldZeroExtentReduction : OpInterfaceRewritePattern<linalg::LinalgOp> {
+  using OpInterfaceRewritePattern<linalg::LinalgOp>::OpInterfaceRewritePattern;
 
-  LogicalResult matchAndRewrite(linalg::GenericOp genericOp,
+  LogicalResult matchAndRewrite(linalg::LinalgOp linalgOp,
                                 PatternRewriter &rewriter) const override {
-    // Must be a single-result reduction on tensors.
-    if (genericOp.getNumReductionLoops() == 0) {
-      return failure();
-    }
-    if (genericOp.getNumDpsInits() != 1) {
-      return failure();
-    }
-    if (!genericOp.hasPureTensorSemantics()) {
+    if (linalgOp.getNumReductionLoops() == 0 ||
+        !linalgOp.hasPureTensorSemantics()) {
       return failure();
     }
 
-    auto resultType = dyn_cast<RankedTensorType>(genericOp.getResultTypes()[0]);
-    if (!resultType) {
-      return failure();
-    }
-
-    // Output must be non-empty; the zero-sized dim is on the (reduced) input.
-    if (isZeroExtent(resultType)) {
-      return failure();
-    }
-
-    // Require at least one zero-extent input operand.
-    bool hasZeroExtentInput = false;
-    for (Value in : genericOp.getDpsInputs()) {
-      if (isZeroExtent(in.getType())) {
-        hasZeroExtentInput = true;
-        break;
+    auto loopTypes = linalgOp.getIteratorTypesArray();
+    for (OpOperand *input : linalgOp.getDpsInputOperands()) {
+      auto type = isZeroExtent(input->get().getType());
+      if (!type) {
+        continue;
+      }
+      auto map = linalgOp.getMatchingIndexingMap(input);
+      // One operand can establish the zero extent for a shared reduction loop.
+      for (auto [extent, expr] :
+           llvm::zip_equal(type->getShape(), map.getResults())) {
+        auto dim = dyn_cast<AffineDimExpr>(expr);
+        if (extent == 0 && dim &&
+            loopTypes[dim.getPosition()] == utils::IteratorType::reduction) {
+          rewriter.replaceOp(linalgOp, linalgOp.getDpsInits());
+          return success();
+        }
       }
     }
-    if (!hasZeroExtentInput) {
-      return failure();
-    }
-
-    // With a zero-sized reduction dimension, no input element is combined,
-    // so the result equals the init operand. Forward it directly; this
-    // preserves the semantics of any initial accumulator value (identity or
-    // not) without materializing a new fill.
-    Value init = genericOp.getDpsInitOperand(0)->get();
-    rewriter.replaceOp(genericOp, init);
-    return success();
+    return failure();
   }
 };
 
