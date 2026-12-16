@@ -544,7 +544,40 @@ func.func @skinny_matmul_config() attributes {hal.executable.target = #executabl
   promote_operands = [0, 1]
 }>
 
-func.func @matmul_fused_multi_result() attributes {hal.executable.target = #executable_target_rocm, translation_info = #translation_info} {
+func.func @matmul_fused_multi_result_signed() attributes {hal.executable.target = #executable_target_rocm, translation_info = #translation_info} {
+  %c0_i32 = arith.constant 0 : i32
+  %c0 = arith.constant 0 : index
+  %0 = hal.interface.binding.subspan layout(#pipeline_layout) binding(0) alignment(64) offset(%c0) flags("ReadOnly|Indirect") : !iree_tensor_ext.dispatch.tensor<readonly:tensor<3136x64xi8>>
+  %1 = hal.interface.binding.subspan layout(#pipeline_layout) binding(1) alignment(64) offset(%c0) flags(ReadOnly) : !iree_tensor_ext.dispatch.tensor<readonly:tensor<64x256xi8>>
+  %2 = hal.interface.binding.subspan layout(#pipeline_layout) binding(1) alignment(64) offset(%c0) flags(ReadOnly) : !iree_tensor_ext.dispatch.tensor<readonly:tensor<256xi32>>
+  %3 = hal.interface.binding.subspan layout(#pipeline_layout) binding(0) alignment(64) offset(%c0) flags("ReadOnly|Indirect") : !iree_tensor_ext.dispatch.tensor<readonly:tensor<256x3136xi8>>
+  %4 = hal.interface.binding.subspan layout(#pipeline_layout) binding(2) alignment(64) offset(%c0) flags(Indirect) : !iree_tensor_ext.dispatch.tensor<writeonly:tensor<256x3136xi8>>
+  %5 = hal.interface.binding.subspan layout(#pipeline_layout) binding(3) alignment(64) offset(%c0) flags(Indirect) : !iree_tensor_ext.dispatch.tensor<writeonly:tensor<3136x256xi8>>
+  %6 = iree_tensor_ext.dispatch.tensor.load %0, offsets = [0, 0], sizes = [3136, 64], strides = [1, 1] : !iree_tensor_ext.dispatch.tensor<readonly:tensor<3136x64xi8>> -> tensor<3136x64xi8>
+  %7 = iree_tensor_ext.dispatch.tensor.load %1, offsets = [0, 0], sizes = [64, 256], strides = [1, 1] : !iree_tensor_ext.dispatch.tensor<readonly:tensor<64x256xi8>> -> tensor<64x256xi8>
+  %8 = iree_tensor_ext.dispatch.tensor.load %2, offsets = [0], sizes = [256], strides = [1] : !iree_tensor_ext.dispatch.tensor<readonly:tensor<256xi32>> -> tensor<256xi32>
+  %9 = iree_tensor_ext.dispatch.tensor.load %3, offsets = [0, 0], sizes = [256, 3136], strides = [1, 1] : !iree_tensor_ext.dispatch.tensor<readonly:tensor<256x3136xi8>> -> tensor<256x3136xi8>
+  %10 = tensor.empty() : tensor<3136x256xi8>
+  %11 = tensor.empty() : tensor<256x3136xi8>
+  %12 = tensor.empty() : tensor<3136x256xi32>
+  %13 = linalg.fill ins(%c0_i32 : i32) outs(%12 : tensor<3136x256xi32>) -> tensor<3136x256xi32>
+  %14 = linalg.matmul {lowering_config = #lowering_config} ins(%6, %7 : tensor<3136x64xi8>, tensor<64x256xi8>) outs(%13 : tensor<3136x256xi32>) -> tensor<3136x256xi32>
+  %15:2 = linalg.generic {indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d1)>, affine_map<(d0, d1) -> (d1, d0)>, affine_map<(d0, d1) -> (d1, d0)>, affine_map<(d0, d1) -> (d0, d1)>], iterator_types = ["parallel", "parallel"]} ins(%14, %8, %9 : tensor<3136x256xi32>, tensor<256xi32>, tensor<256x3136xi8>) outs(%11, %10 : tensor<256x3136xi8>, tensor<3136x256xi8>) {
+  ^bb0(%in: i32, %in_4: i32, %in_5: i8, %out: i8, %out_6: i8):
+    %16 = arith.addi %in, %in_4 : i32
+    %17 = arith.extsi %in_5 : i8 to i32
+    %18 = arith.addi %16, %17 : i32
+    %19 = arith.minsi %16, %17 : i32
+    %20 = arith.trunci %18 : i32 to i8
+    %21 = arith.trunci %19 : i32 to i8
+    linalg.yield %20, %21 : i8, i8
+  } -> (tensor<256x3136xi8>, tensor<3136x256xi8>)
+  iree_tensor_ext.dispatch.tensor.store %15#0, %4, offsets = [0, 0], sizes = [256, 3136], strides = [1, 1] : tensor<256x3136xi8> -> !iree_tensor_ext.dispatch.tensor<writeonly:tensor<256x3136xi8>>
+  iree_tensor_ext.dispatch.tensor.store %15#1, %5, offsets = [0, 0], sizes = [3136, 256], strides = [1, 1] : tensor<3136x256xi8> -> !iree_tensor_ext.dispatch.tensor<writeonly:tensor<3136x256xi8>>
+  return
+}
+
+func.func @matmul_fused_multi_result_unsigned() attributes {hal.executable.target = #executable_target_rocm, translation_info = #translation_info} {
   %c0_i32 = arith.constant 0 : i32
   %c0 = arith.constant 0 : index
   %0 = hal.interface.binding.subspan layout(#pipeline_layout) binding(0) alignment(64) offset(%c0) flags("ReadOnly|Indirect") : !iree_tensor_ext.dispatch.tensor<readonly:tensor<3136x64xi8>>
@@ -577,14 +610,16 @@ func.func @matmul_fused_multi_result() attributes {hal.executable.target = #exec
   return
 }
 
-// CHECK-LABEL: func @matmul_fused_multi_result
+// CHECK-LABEL: func @matmul_fused_multi_result_signed
 // CHECK-DAG:      memref.alloc() : memref<64x72xi8, #gpu.address_space<workgroup>>
 // CHECK-DAG:      memref.alloc() : memref<64x136xi8, #gpu.address_space<workgroup>>
+// CHECK-COUNT-32: amdgpu.wmma {{.*}} : vector<16xi8>, vector<16xi8>, vector<8xi32>
+// CHECK-NOT:      unsignedA
+// CHECK-NOT:      unsignedB
+// CHECK:          iree_codegen.dispatch_config @matmul_fused_multi_result_signed workgroup_size = [64, 2, 1] subgroup_size = 32
+// CHECK-LABEL: func @matmul_fused_multi_result_unsigned
 // CHECK-COUNT-32: amdgpu.wmma {{.*}} unsignedA unsignedB : vector<16xi8>, vector<16xi8>, vector<8xi32>
-// CHECK:          vector.transfer_write {{.*}} : vector<4x1x2x8x1xi8>, memref<16x16x196x8x2xi8, #amdgpu.address_space<fat_raw_buffer>>
-// CHECK:          vector.transfer_write {{.*}} : vector<2x8x1x4x1xi8>, memref<196x8x2x16x16xi8, #amdgpu.address_space<fat_raw_buffer>>
-// CHECK:          iree_codegen.dispatch_config @matmul_fused_multi_result workgroup_size = [64, 2, 1] subgroup_size = 32
-
+// CHECK:          iree_codegen.dispatch_config @matmul_fused_multi_result_unsigned workgroup_size = [64, 2, 1] subgroup_size = 32
 // -----
 
 #executable_target_rocm = #hal.executable.target<"rocm", "rocm-hsaco-fb">

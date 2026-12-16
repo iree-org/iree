@@ -1281,6 +1281,13 @@ FailureOr<IREE::Codegen::InnerTiledOp> convertContractionToInnerTiledMma(
       matmulOp && matmulOp.getCast() == linalg::TypeFn::cast_unsigned) {
     auto mma = dyn_cast<IREE::GPU::MMAAttr>(kind);
     if (!mma) {
+      matmulOp.emitOpError()
+          << "unsigned i8 matmul requires an AMDGPU WMMA intrinsic";
+      return failure();
+    }
+    if (!mma.supportsUnsignedI8()) {
+      matmulOp.emitOpError()
+          << "unsigned i8 matmul does not support MMA kind " << mma;
       return failure();
     }
     kind = IREE::GPU::MMAAttr::get(rewriter.getContext(), mma.getIntrinsic(),
