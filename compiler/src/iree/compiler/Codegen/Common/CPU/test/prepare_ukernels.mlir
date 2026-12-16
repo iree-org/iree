@@ -356,7 +356,7 @@ func.func @memref_pack_batch_1(%src: memref<1x4x4xf32>, %dst: memref<1x2x2x2x2xf
 // CHECK-LABEL: func.func @memref_pack_batch_1
 // CHECK-NOT: tensor.
 // CHECK-NOT: scf.for
-// CHECK: linalg.pack {{.*}} : memref<{{.*}}> -> memref<{{.*}}>
+// CHECK: linalg.pack {{.*}} : memref<1x4x4xf32> -> memref<1x2x2x2x2xf32>
 // CHECK: return
 
 // -----
@@ -370,7 +370,7 @@ func.func @memref_pack_batch_2(%src: memref<2x4x4xf32>, %dst: memref<2x2x2x2x2xf
 // CHECK-LABEL: func.func @memref_pack_batch_2
 // CHECK-NOT: tensor.
 // CHECK-NOT: scf.for
-// CHECK: linalg.pack {{.*}} : memref<{{.*}}> -> memref<{{.*}}>
+// CHECK: linalg.pack {{.*}} : memref<2x4x4xf32> -> memref<2x2x2x2x2xf32>
 // CHECK: return
 
 // -----
@@ -384,7 +384,7 @@ func.func @memref_unpack_batch_1(%src: memref<1x2x2x2x2xf32>, %dst: memref<1x4x4
 // CHECK-LABEL: func.func @memref_unpack_batch_1
 // CHECK-NOT: tensor.
 // CHECK-NOT: scf.for
-// CHECK: linalg.unpack {{.*}} : memref<{{.*}}> -> memref<{{.*}}>
+// CHECK: linalg.unpack {{.*}} : memref<1x2x2x2x2xf32> -> memref<1x4x4xf32>
 // CHECK: return
 
 // -----
@@ -398,5 +398,5 @@ func.func @memref_unpack_batch_2(%src: memref<2x2x2x2x2xf32>, %dst: memref<2x4x4
 // CHECK-LABEL: func.func @memref_unpack_batch_2
 // CHECK-NOT: tensor.
 // CHECK-NOT: scf.for
-// CHECK: linalg.unpack {{.*}} : memref<{{.*}}> -> memref<{{.*}}>
+// CHECK: linalg.unpack {{.*}} : memref<2x2x2x2x2xf32> -> memref<2x4x4xf32>
 // CHECK: return
