@@ -56,6 +56,63 @@ util.func public @denseTensorConstantI1() -> !stream.resource<constant> {
 
 // -----
 
+// Tests that an i1 resource constant, which already stores one byte per
+// element, is passed through unchanged.
+
+// CHECK-LABEL: @denseResourceTensorConstantI1
+util.func public @denseResourceTensorConstantI1() -> !stream.resource<constant> {
+  // CHECK: %[[STATIC_SIZE:.+]] = arith.constant 4 : index
+  // CHECK: %[[RESULT:.+]] = stream.async.constant : !stream.resource<constant>{%[[STATIC_SIZE]]} = dense_resource<mask_i1> : tensor<4xi1>
+  %result = stream.tensor.constant : tensor<4xi1> in !stream.resource<constant> = dense_resource<mask_i1> : tensor<4xi1>
+  // CHECK: util.return %[[RESULT]]
+  util.return %result : !stream.resource<constant>
+}
+
+{-#
+  dialect_resources: {
+    builtin: {
+      mask_i1: "0x0100000001010001"
+    }
+  }
+#-}
+
+// -----
+
+// Tests that an i1 parameter, which stores one byte per element, is passed
+// through unchanged.
+
+// CHECK-LABEL: @namedParameterTensorConstantI1
+util.func public @namedParameterTensorConstantI1() -> !stream.resource<constant> {
+  // CHECK: %[[STATIC_SIZE:.+]] = arith.constant 4 : index
+  // CHECK: %[[RESULT:.+]] = stream.async.constant : !stream.resource<constant>{%[[STATIC_SIZE]]} = #stream.parameter.named<"scope"::"mask"> : tensor<4xi1>
+  %result = stream.tensor.constant : tensor<4xi1> in !stream.resource<constant> = #stream.parameter.named<"scope"::"mask"> : tensor<4xi1>
+  // CHECK: util.return %[[RESULT]]
+  util.return %result : !stream.resource<constant>
+}
+
+// -----
+
+// Tests that a resource constant is not encoded when its payload does not
+// store one byte per element.
+
+// CHECK-LABEL: @denseResourceTensorConstantI3
+util.func public @denseResourceTensorConstantI3() -> !stream.resource<constant> {
+  // CHECK: stream.tensor.constant : tensor<4xi3>
+  // CHECK-NOT: stream.async.constant
+  %result = stream.tensor.constant : tensor<4xi3> in !stream.resource<constant> = dense_resource<values_i3> : tensor<4xi3>
+  util.return %result : !stream.resource<constant>
+}
+
+{-#
+  dialect_resources: {
+    builtin: {
+      values_i3: "0x010000000102"
+    }
+  }
+#-}
+
+// -----
+
 // CHECK-LABEL: @denseTensorSplatI32
 util.func public @denseTensorSplatI32(%arg0: i32, %arg1: index, %arg2: index) -> !stream.resource<*> {
   // CHECK: %[[RESULT:.+]] = stream.async.splat %arg0 : i32 -> !stream.resource<*>{%arg2}

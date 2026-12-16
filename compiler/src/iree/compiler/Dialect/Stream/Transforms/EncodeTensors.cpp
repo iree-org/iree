@@ -336,6 +336,22 @@ struct EncodeTensorEmptyOp : OpRewritePattern<IREE::Stream::TensorEmptyOp> {
 // stream.tensor.constant
 //===----------------------------------------------------------------------===//
 
+// Returns true if `attr` declares a payload that already stores one element of
+// `storageType` per element. Payloads that cannot be rewritten here, such as
+// resource blobs and parameters, are usable only when they already match.
+static bool hasMatchingStoragePayload(Attribute attr,
+                                      RankedTensorType storageType) {
+  auto sizedAttr = dyn_cast<IREE::Util::SizedStorageAttr>(attr);
+  if (!sizedAttr || storageType.getEncoding() ||
+      !storageType.hasStaticShape()) {
+    return false;
+  }
+  int64_t storageSizeInBytes =
+      storageType.getNumElements() *
+      IREE::Util::getRoundedElementByteWidth(storageType.getElementType());
+  return sizedAttr.getStorageSize() == storageSizeInBytes;
+}
+
 struct EncodeTensorConstantOp final
     : OpRewritePattern<IREE::Stream::TensorConstantOp> {
   using Base::Base;
@@ -381,7 +397,7 @@ struct EncodeTensorConstantOp final
               // elements.
               return sourceValue.zext(alignedBitWidth);
             });
-      } else {
+      } else if (!hasMatchingStoragePayload(encodedAttr, alignedType)) {
         return rewriter.notifyMatchFailure(
             op, "storage widening requires dense integer or float elements");
       }
