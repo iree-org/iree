@@ -337,15 +337,24 @@ static iree_status_t iree_io_vec_stream_read(
     }
   }
 
+  // Nothing to read (at end of stream). The stream may have no blocks
+  // allocated so we must not touch block_pos.
+  if (read_bytes == 0) {
+    IREE_TRACE_ZONE_END(z0);
+    return iree_ok_status();
+  }
+
   // Copy bytes from blocks for the entire read length.
   uint8_t* buffer_ptr = (uint8_t*)buffer;
   iree_host_size_t read_offset = 0;
   iree_io_stream_pos_t new_offset = stream->offset;
   iree_io_vec_block_t* block = stream->block_pos;
-  iree_io_stream_pos_t block_offset = new_offset - block->offset;
+  IREE_ASSERT(block);
+  iree_host_size_t block_offset =
+      (iree_host_size_t)(new_offset - block->offset);
   while (read_offset < read_bytes) {
     IREE_ASSERT(block);
-    if (new_offset >= block->offset + block->length) {
+    if (block_offset >= block->length) {
       IREE_ASSERT(block->next,
                   "should have verified length and have a next block");
       block = block->next;
@@ -353,10 +362,11 @@ static iree_status_t iree_io_vec_stream_read(
     }
     IREE_ASSERT(block);
     iree_host_size_t block_bytes =
-        iree_min(read_bytes - read_offset, block->length);
+        iree_min(read_bytes - read_offset, block->length - block_offset);
     memcpy(buffer_ptr, &block->contents[block_offset], block_bytes);
     buffer_ptr += block_bytes;
     read_offset += block_bytes;
+    block_offset += block_bytes;
     new_offset += block_bytes;
   }
   stream->offset = new_offset;
