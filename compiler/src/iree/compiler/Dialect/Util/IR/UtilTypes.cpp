@@ -16,8 +16,10 @@
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/DialectImplementation.h"
 #include "mlir/IR/Dominance.h"
+#include "mlir/IR/Matchers.h"
 #include "mlir/IR/OpDefinition.h"
 #include "mlir/IR/OpImplementation.h"
+#include "mlir/IR/SymbolTable.h"
 #include "mlir/IR/TypeSupport.h"
 #include "mlir/IR/TypeUtilities.h"
 #include "mlir/Interfaces/CastInterfaces.h"
@@ -374,6 +376,31 @@ lookupGlobalOp(Operation *accessorOp, SymbolRefAttr globalRefAttr,
                SymbolTableCollection &symbolTable) {
   return symbolTable.lookupNearestSymbolFrom<IREE::Util::GlobalOpInterface>(
       accessorOp->getParentOp(), globalRefAttr);
+}
+
+IREE::Util::GlobalOpInterface
+getLoadedGlobal(Value value, SymbolTableCollection *symbolTable) {
+  auto loadOp = value.getDefiningOp<IREE::Util::GlobalLoadOpInterface>();
+  if (!loadOp) {
+    return {};
+  }
+  if (symbolTable) {
+    return lookupGlobalOp(loadOp, loadOp.getGlobalAttr(), *symbolTable);
+  }
+  return SymbolTable::lookupNearestSymbolFrom<IREE::Util::GlobalOpInterface>(
+      loadOp, loadOp.getGlobalAttr());
+}
+
+Attribute getConstantAttr(Value value, SymbolTableCollection *symbolTable) {
+  Attribute attr;
+  if (matchPattern(value, m_Constant(&attr))) {
+    return attr;
+  }
+  IREE::Util::GlobalOpInterface globalOp = getLoadedGlobal(value, symbolTable);
+  if (!globalOp || globalOp.isGlobalMutable()) {
+    return {};
+  }
+  return globalOp.getGlobalInitialValue();
 }
 
 //===----------------------------------------------------------------------===//

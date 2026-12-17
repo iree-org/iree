@@ -26,7 +26,6 @@
 #include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinAttributes.h"
-#include "mlir/IR/Matchers.h"
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/Interfaces/FunctionInterfaces.h"
 
@@ -39,6 +38,8 @@ namespace mlir::iree_compiler::GlobalOptimization {
 
 using IREE::LinalgExt::DequantizeAffineOp;
 using IREE::LinalgExt::getReshapeSource;
+using IREE::Util::getConstantAttr;
+using IREE::Util::getLoadedGlobal;
 using ConstValueInfo = IREE::Util::ConstExprAnalysis::ConstValueInfo;
 
 namespace {
@@ -46,33 +47,6 @@ namespace {
 /// Bit widths quantized values can be packed into, narrowest first. Each
 /// divides 8, so a byte holds a whole number of values.
 constexpr unsigned kPackedBitWidths[] = {2, 4};
-
-/// Returns the global that `value` loads, or null if it is not a global load.
-static IREE::Util::GlobalOpInterface
-getLoadedGlobal(Value value, SymbolTableCollection &symbolTables) {
-  auto loadOp = value.getDefiningOp<IREE::Util::GlobalLoadOpInterface>();
-  if (!loadOp) {
-    return {};
-  }
-  return IREE::Util::lookupGlobalOp(loadOp, loadOp.getGlobalAttr(),
-                                    symbolTables);
-}
-
-/// Returns the attribute holding `value` when it is a constant or a load of an
-/// immutable global, or null otherwise. For a global this is its initial
-/// value, which may be a parameter reference rather than data.
-static Attribute getConstantAttr(Value value,
-                                 SymbolTableCollection &symbolTables) {
-  Attribute attr;
-  if (matchPattern(value, m_Constant(&attr))) {
-    return attr;
-  }
-  IREE::Util::GlobalOpInterface globalOp = getLoadedGlobal(value, symbolTables);
-  if (!globalOp || globalOp.isGlobalMutable()) {
-    return {};
-  }
-  return globalOp.getGlobalInitialValue();
-}
 
 /// Returns the integers in `attr`, read as unsigned if `isUnsigned`, or nullopt
 /// when `attr` holds no readable integers. A splat gives a single value.
@@ -138,7 +112,8 @@ getPackedBitWidth(DequantizeAffineOp op, SymbolTableCollection &symbolTables) {
   SmallVector<APSInt> zeroPointValues;
   if (Value zeroPoint = op.getZeroPoint()) {
     // The check reads only the zero point values, which reshapes keep.
-    Attribute attr = getConstantAttr(getReshapeSource(zeroPoint), symbolTables);
+    Attribute attr =
+        getConstantAttr(getReshapeSource(zeroPoint), &symbolTables);
     std::optional<SmallVector<APSInt>> values =
         attr ? getIntegerValues(attr, op.getZpUnsigned()) : std::nullopt;
     if (!values) {
@@ -178,7 +153,7 @@ static bool isComputedFromInlineData(const ConstValueInfo &info,
   }
   return llvm::all_of(info.roots, [&](Value root) {
     return isa_and_present<ElementsAttr, IntegerAttr, FloatAttr>(
-        getConstantAttr(root, symbolTables));
+        getConstantAttr(root, &symbolTables));
   });
 }
 
@@ -236,7 +211,7 @@ getUsesOfSameData(Value value, const SymbolUserMap &symbolUsers,
   Value source = getReshapeSource(value);
   SmallVector<Value> worklist;
   if (IREE::Util::GlobalOpInterface globalOp =
-          getLoadedGlobal(source, symbolTables)) {
+          getLoadedGlobal(source, &symbolTables)) {
     if (!globalOp.isGlobalPrivate()) {
       return std::nullopt;
     }
@@ -481,7 +456,7 @@ static void packCandidates(MutableArrayRef<PackingCandidate> candidates,
   // Returns the widest bit width for the data that `input` reads.
   auto getBitWidth = [&](Value input) -> unsigned & {
     if (IREE::Util::GlobalOpInterface globalOp =
-            getLoadedGlobal(getReshapeSource(input), symbolTables)) {
+            getLoadedGlobal(getReshapeSource(input), &symbolTables)) {
       return globalBitWidths[globalOp.getOperation()];
     }
     return inputBitWidths[input];

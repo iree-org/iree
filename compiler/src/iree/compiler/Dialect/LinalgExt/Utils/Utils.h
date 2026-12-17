@@ -299,6 +299,9 @@ Value getReshapeSource(Value value);
 /// that is zero in every element.
 bool isKnownZero(Value value);
 
+/// True when the attribute `constant` is zero in every element.
+bool isKnownZero(Attribute constant);
+
 /// If the value is defined by a chain of unary side effect-free ops, go up the
 /// use-def chain until the first value that isn't defined by such an op.
 // TODO: relax to multi-operands with constants, which are technically unary ops

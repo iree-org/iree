@@ -9,6 +9,7 @@
 #include "iree/compiler/Dialect/LinalgExt/IR/LinalgExtDialect.h"
 #include "iree/compiler/Dialect/LinalgExt/IR/LinalgExtOps.h"
 #include "iree/compiler/Dialect/LinalgExt/Utils/Utils.h"
+#include "iree/compiler/Dialect/Util/IR/UtilTypes.h"
 #include "llvm/ADT/APSInt.h"
 #include "llvm/ADT/Sequence.h"
 #include "llvm/ADT/bit.h"
@@ -224,14 +225,15 @@ static double readFloat(FloatType type, ArrayRef<char> data, int64_t index) {
 }
 
 // Returns the i32 values of a constant float zero point that holds integers
-// within the bounds, and fails for other float zero points. Requires the bounds
-// of `quantization` to be set.
+// within the bounds, and fails for other float zero points. `constantZeroPoint`
+// is the value of the zero point, or null if it is not constant. Requires the
+// bounds of `quantization` to be set.
 static FailureOr<DenseElementsAttr>
-readIntegralFloatZeroPoint(Operation *op, Value torchZeroPoint,
+readIntegralFloatZeroPoint(Operation *op, Attribute constantZeroPoint,
                            const PT2EQuantization &quantization,
                            ConversionPatternRewriter &rewriter) {
-  ElementsAttr zeroPointAttr;
-  if (!matchPattern(torchZeroPoint, m_Constant(&zeroPointAttr))) {
+  auto zeroPointAttr = dyn_cast_if_present<ElementsAttr>(constantZeroPoint);
+  if (!zeroPointAttr) {
     return rewriter.notifyMatchFailure(
         op, "expected integer or constant float zero points");
   }
@@ -266,10 +268,14 @@ readIntegralFloatZeroPoint(Operation *op, Value torchZeroPoint,
 
 // Returns whether a dense integer zero point holds a value outside the bounds
 // of `quantization`, reading its values as unsigned if `isUnsigned`.
-static bool hasOutOfBoundsZeroPoint(Value torchZeroPoint, bool isUnsigned,
+// `constantZeroPoint` is the value of the zero point, or null if it is not
+// constant.
+static bool hasOutOfBoundsZeroPoint(Attribute constantZeroPoint,
+                                    bool isUnsigned,
                                     const PT2EQuantization &quantization) {
-  DenseIntElementsAttr zeroPointAttr;
-  if (!matchPattern(torchZeroPoint, m_Constant(&zeroPointAttr))) {
+  auto zeroPointAttr =
+      dyn_cast_if_present<DenseIntElementsAttr>(constantZeroPoint);
+  if (!zeroPointAttr) {
     return false;
   }
   APSInt lowerBound = APSInt::get(quantization.quantMin);
@@ -281,14 +287,26 @@ static bool hasOutOfBoundsZeroPoint(Value torchZeroPoint, bool isUnsigned,
   });
 }
 
+// Returns the value of a Torch zero point that is a literal or a load of an
+// immutable global, which is how iree-turbine imports large literals, or null
+// for other zero points. Reading the global is why this pass runs on the
+// module.
+static Attribute getConstantZeroPoint(Value torchZeroPoint) {
+  Value zeroPoint = torchZeroPoint;
+  if (auto fromBuiltin =
+          zeroPoint.getDefiningOp<TorchConversion::FromBuiltinTensorOp>()) {
+    zeroPoint = fromBuiltin.getOperand();
+  }
+  return IREE::Util::getConstantAttr(zeroPoint);
+}
+
 // Sets the zero point of `quantization` from `torchZeroPoint` and its converted
-// value `zeroPoint`. A None zero point and a float one known to be zero leave
-// it unset, which denotes symmetric quantization. Other float zero points
-// convert only if they hold integers, which are kept in `integralZeroPoint`.
-// Float zero points of PT2E per-channel, per-channel-group and per-token
-// dequantize ops must not widen the scale. Float zero points and dense integer
-// zero points must lie within the bounds. Requires the scale and bounds of
-// `quantization` to be set.
+// value `zeroPoint`. A None zero point and one known to be zero leave it unset,
+// which denotes symmetric quantization. Other float zero points convert only if
+// they hold integers, which are kept in `integralZeroPoint`. Float zero points
+// of PT2E per-channel, per-channel-group and per-token dequantize ops must not
+// widen the scale. Float zero points and dense integer zero points must lie
+// within the bounds. Requires the scale and bounds of `quantization` to be set.
 static LogicalResult matchZeroPoint(Operation *op, Value torchZeroPoint,
                                     Value zeroPoint,
                                     PT2EQuantization &quantization,
@@ -296,6 +314,7 @@ static LogicalResult matchZeroPoint(Operation *op, Value torchZeroPoint,
   if (isa<Torch::NoneType>(torchZeroPoint.getType())) {
     return success();
   }
+  Attribute constantZeroPoint = getConstantZeroPoint(torchZeroPoint);
   if (auto floatType = dyn_cast<FloatType>(getElementTypeOrSelf(zeroPoint))) {
     // PT2E dequantizes in the promoted type of a float zero point and the
     // scale, whatever the values of the zero point, so the zero point must not
@@ -310,11 +329,11 @@ static LogicalResult matchZeroPoint(Operation *op, Value torchZeroPoint,
       return rewriter.notifyMatchFailure(
           op, "expected float zero points that do not widen the scales");
     }
-    if (IREE::LinalgExt::isKnownZero(torchZeroPoint)) {
+    if (constantZeroPoint && IREE::LinalgExt::isKnownZero(constantZeroPoint)) {
       return success();
     }
-    FailureOr<DenseElementsAttr> integralZeroPoint =
-        readIntegralFloatZeroPoint(op, torchZeroPoint, quantization, rewriter);
+    FailureOr<DenseElementsAttr> integralZeroPoint = readIntegralFloatZeroPoint(
+        op, constantZeroPoint, quantization, rewriter);
     if (failed(integralZeroPoint)) {
       return failure();
     }
@@ -322,10 +341,15 @@ static LogicalResult matchZeroPoint(Operation *op, Value torchZeroPoint,
     return success();
   }
   bool zeroPointUnsigned = isUnsignedZeroPoint(torchZeroPoint.getType());
-  if (hasOutOfBoundsZeroPoint(torchZeroPoint, zeroPointUnsigned,
+  if (hasOutOfBoundsZeroPoint(constantZeroPoint, zeroPointUnsigned,
                               quantization)) {
     return rewriter.notifyMatchFailure(
         op, "expected constant zero points within the bounds");
+  }
+  // Later passes cannot see the value of a zero point in a global, so a known
+  // zero is dropped here.
+  if (constantZeroPoint && IREE::LinalgExt::isKnownZero(constantZeroPoint)) {
+    return success();
   }
   quantization.zeroPoint = zeroPoint;
   quantization.zeroPointUnsigned = zeroPointUnsigned;
