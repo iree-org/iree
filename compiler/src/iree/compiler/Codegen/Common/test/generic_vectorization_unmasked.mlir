@@ -167,3 +167,30 @@ func.func @swap_extract_slice_of_transfer_write(
       : tensor<?x?xf32> into tensor<27x37xf32>
   return %r : tensor<27x37xf32>
 }
+
+// -----
+
+func.func @linalg_ext_gather(%source : tensor<1024x128xi32>, %indices : tensor<10xi32>) -> (tensor<10x128xi32>) {
+  %empty = tensor.empty() : tensor<10x128xi32>
+  %result = iree_linalg_ext.gather dimension_map = [0]
+                          ins(%source, %indices : tensor<1024x128xi32>, tensor<10xi32>)
+                          outs(%empty: tensor<10x128xi32>) -> tensor<10x128xi32>
+  return %result : tensor<10x128xi32>
+}
+
+// CHECK-LABEL: @linalg_ext_gather
+//       CHECK:   iree_vector_ext.transfer_gather
+
+// -----
+
+// Without masking, a gather with a dynamic output shape stays scalar.
+func.func @linalg_ext_gather_dynamic(%source : tensor<900x?xf16>, %indices : tensor<1xi64>, %init : tensor<1x?xf16>) -> (tensor<1x?xf16>) {
+  %result = iree_linalg_ext.gather dimension_map = [0]
+                          ins(%source, %indices : tensor<900x?xf16>, tensor<1xi64>)
+                          outs(%init: tensor<1x?xf16>) -> tensor<1x?xf16>
+  return %result : tensor<1x?xf16>
+}
+
+// CHECK-LABEL: @linalg_ext_gather_dynamic
+//       CHECK:   iree_linalg_ext.gather
+//   CHECK-NOT:   transfer_gather
