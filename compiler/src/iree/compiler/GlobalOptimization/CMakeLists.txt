@@ -100,6 +100,7 @@ iree_cc_library(
     "RaiseSpecialOps.cpp"
     "RemoveZeroExtentTensors.cpp"
     "SimplifyPackUnpack.cpp"
+    "SplitLargeComputedTensors.cpp"
     "SplitLargeConstants.cpp"
     "TransposePropagationPatterns.cpp"
     "Utils.cpp"
