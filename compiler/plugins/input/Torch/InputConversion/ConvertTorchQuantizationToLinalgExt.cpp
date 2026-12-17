@@ -1040,12 +1040,14 @@ static bool computesInInputType(Type inputType) {
   }
 }
 
-// Replaces `op` with a LinalgExt `choose_qparams_affine` of `input`, whose
-// parameters are indexed by `params.parameterDims`. The results are expanded
-// into `keptShape`, which may only add unit dimensions, and then cast to
+// Replaces `op` with a LinalgExt `choose_qparams_affine` of the input that
+// `createInput` builds, of `inputType`, once all checks pass. Its parameters
+// are indexed by `params.parameterDims`. The results are expanded into
+// `keptShape`, which may only add unit dimensions, and then cast to
 // `scaleType` and `zeroPointType`.
 static LogicalResult replaceWithChooseQParams(
-    Operation *op, Value input, const PT2EChooseQParams &params,
+    Operation *op, RankedTensorType inputType,
+    function_ref<Value()> createInput, const PT2EChooseQParams &params,
     bool zeroPointUnsigned, RankedTensorType scaleType,
     RankedTensorType zeroPointType, ArrayRef<int64_t> keptShape,
     ConversionPatternRewriter &rewriter) {
@@ -1054,7 +1056,6 @@ static LogicalResult replaceWithChooseQParams(
   if (!(params.eps >= 0.0)) {
     return rewriter.notifyMatchFailure(op, "expected a non-negative eps");
   }
-  auto inputType = cast<RankedTensorType>(input.getType());
   ArrayRef<unsigned> parameterDims = params.parameterDims;
   SmallVector<int64_t> parameterShape = llvm::map_to_vector(
       parameterDims, [&](unsigned dim) { return inputType.getDimSize(dim); });
@@ -1091,6 +1092,7 @@ static LogicalResult replaceWithChooseQParams(
   }
 
   Location location = op->getLoc();
+  Value input = createInput();
   SmallVector<OpFoldResult> inputSizes =
       tensor::getMixedSizes(rewriter, location, input);
   SmallVector<OpFoldResult> parameterSizes = llvm::map_to_vector(
@@ -1185,9 +1187,9 @@ struct ConvertChooseQParams final : OpConversionPattern<OpTy> {
       return rewriter.notifyMatchFailure(
           op, "expected scale and zero point of the same shape");
     }
-    return replaceWithChooseQParams(op, input, *params, zeroPointUnsigned,
-                                    scaleType, zeroPointType,
-                                    scaleType.getShape(), rewriter);
+    return replaceWithChooseQParams(
+        op, inputType, [&] { return input; }, *params, zeroPointUnsigned,
+        scaleType, zeroPointType, scaleType.getShape(), rewriter);
   }
 };
 
@@ -1204,6 +1206,59 @@ getLinalgExtMapping(Torch::TorchaoMappingType mapping) {
     return IREE::LinalgExt::QuantizationMapping::SymmetricNoClippingErr;
   }
   llvm_unreachable("unknown torchao mapping type");
+}
+
+// Reads the mapping, bounds and eps of torchao's `choose_qparams_affine`,
+// which LinalgExt takes as attributes. A None eps becomes torchao's default,
+// the smallest normal f32.
+static FailureOr<PT2EChooseQParams>
+readTorchaoChooseQParams(Torch::TorchaoChooseQparamsAffineOp op,
+                         ConversionPatternRewriter &rewriter) {
+  std::string mappingName;
+  if (!matchPattern(op.getMappingType(),
+                    Torch::m_TorchConstantStr(mappingName))) {
+    return rewriter.notifyMatchFailure(op, "expected a constant mapping_type");
+  }
+  std::optional<Torch::TorchaoMappingType> torchaoMapping =
+      Torch::getTorchaoMappingType(mappingName);
+  if (!torchaoMapping) {
+    return rewriter.notifyMatchFailure(
+        op, "expected an ASYMMETRIC, SYMMETRIC or SYMMETRIC_NO_CLIPPING_ERR "
+            "mapping_type");
+  }
+  PT2EChooseQParams params;
+  params.mapping = getLinalgExtMapping(*torchaoMapping);
+
+  FailureOr<std::pair<int64_t, int64_t>> bounds = matchTorchaoBounds(
+      op, op.getQuantMin(), op.getQuantMax(), op.getTargetDtype(), rewriter);
+  if (failed(bounds)) {
+    return failure();
+  }
+  std::tie(params.quantMin, params.quantMax) = *bounds;
+  // Unlike PT2E, torchao accepts bounds that exclude 0.
+  if (params.quantMin >= params.quantMax || params.quantMin > 0 ||
+      params.quantMax < 0) {
+    return rewriter.notifyMatchFailure(
+        op, "expected an ordered quantization range including 0");
+  }
+  // torchao truncates the middle of the range, and LinalgExt rounds it down.
+  if (params.mapping != IREE::LinalgExt::QuantizationMapping::Asymmetric &&
+      IREE::LinalgExt::ChooseQParamsAffineOp::getSymmetricZeroPoint(
+          params.quantMin, params.quantMax) !=
+          static_cast<int64_t>(
+              std::trunc((params.quantMin + params.quantMax + 1) / 2.0))) {
+    return rewriter.notifyMatchFailure(
+        op, "expected the torchao zero point at the middle of the range");
+  }
+
+  if (isa<Torch::NoneType>(op.getEps().getType())) {
+    params.eps =
+        APFloat::getSmallestNormalized(APFloat::IEEEsingle()).convertToDouble();
+  } else if (!matchPattern(op.getEps(),
+                           Torch::m_TorchConstantFloat(&params.eps))) {
+    return rewriter.notifyMatchFailure(op, "expected a constant or None eps");
+  }
+  return params;
 }
 
 // Converts torchao's `choose_qparams_affine`. Each dimension that a block
@@ -1229,11 +1284,9 @@ struct ConvertTorchaoChooseQParams final
       return rewriter.notifyMatchFailure(op,
                                          "expected tensors with known dtypes");
     }
-    if (!inputType.getElementType().isF32() ||
-        !isa<FloatType>(scaleType.getElementType())) {
+    if (!inputType.getElementType().isF32()) {
       return rewriter.notifyMatchFailure(
-          op, "expected an f32 input, in which torchao computes, and a float "
-              "scale");
+          op, "expected an f32 input, in which torchao computes");
     }
     auto zeroPointElementType =
         dyn_cast<IntegerType>(zeroPointType.getElementType());
@@ -1243,34 +1296,12 @@ struct ConvertTorchaoChooseQParams final
               "a float one unless zero_point_dtype is set");
     }
 
-    std::string mappingName;
-    if (!matchPattern(op.getMappingType(),
-                      Torch::m_TorchConstantStr(mappingName))) {
-      return rewriter.notifyMatchFailure(op,
-                                         "expected a constant mapping_type");
-    }
-    std::optional<Torch::TorchaoMappingType> torchaoMapping =
-        Torch::getTorchaoMappingType(mappingName);
-    if (!torchaoMapping) {
-      return rewriter.notifyMatchFailure(
-          op, "expected an ASYMMETRIC, SYMMETRIC or SYMMETRIC_NO_CLIPPING_ERR "
-              "mapping_type");
-    }
-    PT2EChooseQParams params;
-    params.mapping = getLinalgExtMapping(*torchaoMapping);
-
-    FailureOr<std::pair<int64_t, int64_t>> bounds = matchTorchaoBounds(
-        op, op.getQuantMin(), op.getQuantMax(), op.getTargetDtype(), rewriter);
-    if (failed(bounds)) {
+    FailureOr<PT2EChooseQParams> maybeParams =
+        readTorchaoChooseQParams(op, rewriter);
+    if (failed(maybeParams)) {
       return failure();
     }
-    std::tie(params.quantMin, params.quantMax) = *bounds;
-    // Unlike PT2E, torchao accepts bounds that exclude 0.
-    if (params.quantMin >= params.quantMax || params.quantMin > 0 ||
-        params.quantMax < 0) {
-      return rewriter.notifyMatchFailure(
-          op, "expected an ordered quantization range including 0");
-    }
+    PT2EChooseQParams &params = *maybeParams;
     bool zeroPointUnsigned = isUnsignedZeroPoint(op.getZeroPoint().getType());
     if (!IREE::LinalgExt::isRepresentableQuantizationRange(
             zeroPointElementType, params.quantMin, params.quantMax,
@@ -1278,23 +1309,7 @@ struct ConvertTorchaoChooseQParams final
       return rewriter.notifyMatchFailure(
           op, "expected a zero point dtype that holds the quantization range");
     }
-    // torchao truncates the middle of the range, and LinalgExt rounds it down.
-    if (params.mapping != IREE::LinalgExt::QuantizationMapping::Asymmetric &&
-        IREE::LinalgExt::ChooseQParamsAffineOp::getSymmetricZeroPoint(
-            params.quantMin, params.quantMax) !=
-            static_cast<int64_t>(
-                std::trunc((params.quantMin + params.quantMax + 1) / 2.0))) {
-      return rewriter.notifyMatchFailure(
-          op, "expected the torchao zero point at the middle of the range");
-    }
 
-    if (isa<Torch::NoneType>(op.getEps().getType())) {
-      params.eps = APFloat::getSmallestNormalized(APFloat::IEEEsingle())
-                       .convertToDouble();
-    } else if (!matchPattern(op.getEps(),
-                             Torch::m_TorchConstantFloat(&params.eps))) {
-      return rewriter.notifyMatchFailure(op, "expected a constant or None eps");
-    }
     bool keepdim;
     if (!matchPattern(op.getKeepdim(), Torch::m_TorchConstantBool(&keepdim))) {
       return rewriter.notifyMatchFailure(op, "expected a constant keepdim");
@@ -1333,11 +1348,11 @@ struct ConvertTorchaoChooseQParams final
           op, "expected results of the shape given by block_size and keepdim");
     }
 
-    Value blockedInput =
-        createBlockedInput(rewriter, op.getLoc(), quantization);
-    return replaceWithChooseQParams(op, blockedInput, params, zeroPointUnsigned,
-                                    scaleType, zeroPointType, keptShape,
-                                    rewriter);
+    return replaceWithChooseQParams(
+        op, blockedType,
+        [&] { return createBlockedInput(rewriter, op.getLoc(), quantization); },
+        params, zeroPointUnsigned, scaleType, zeroPointType, keptShape,
+        rewriter);
   }
 };
 

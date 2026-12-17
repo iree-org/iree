@@ -2161,7 +2161,8 @@ def IREELinalgExt_ChooseQParamsAffineOp
     // The input dimensions that the scale map does not index are reduced.
     SmallVector<utils::IteratorType> getLoopIteratorTypes();
 
-    // Returns the zero point of the `symmetric` mapping, the middle of
+    // Returns the zero point of the `symmetric` and
+    // `symmetric_no_clipping_err` mappings, the middle of
     // `[quantMin, quantMax]`.
     static int64_t getSymmetricZeroPoint(int64_t quantMin, int64_t quantMax) {
       return llvm::divideFloorSigned(quantMin + quantMax + 1, 2);

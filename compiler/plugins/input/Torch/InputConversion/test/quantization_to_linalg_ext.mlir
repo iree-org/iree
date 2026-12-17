@@ -1437,6 +1437,36 @@ func.func @torchao_choose_qparams_per_tensor_dynamic(
 
 // -----
 
+// A dynamic block entry gets past the torchao verifier's shape check, but these
+// per-tensor parameters cannot fill results of 4 values.
+// CHECK-LABEL: func.func @torchao_choose_qparams_dynamic_block_wrong_shape(
+// CHECK: torch.torchao.choose_qparams_affine
+// CHECK-NOT: iree_linalg_ext.choose_qparams_affine
+func.func @torchao_choose_qparams_dynamic_block_wrong_shape(
+    %input: !torch.vtensor<[?,32],f32>)
+    -> (!torch.vtensor<[4],f32>, !torch.vtensor<[4],si8>) {
+  %int0 = torch.constant.int 0
+  %int32 = torch.constant.int 32
+  %dtype = torch.constant.int 1
+  %none = torch.constant.none
+  %false = torch.constant.bool false
+  %mapping = torch.constant.str "ASYMMETRIC"
+  %size = torch.aten.size.int %input, %int0
+      : !torch.vtensor<[?,32],f32>, !torch.int -> !torch.int
+  %block_size = torch.prim.ListConstruct %size, %int32
+      : (!torch.int, !torch.int) -> !torch.list<int>
+  %scale, %zero_point = torch.torchao.choose_qparams_affine
+      %input, %mapping, %block_size, %dtype, %none, %none, %none, %none,
+      %dtype, %false
+      : !torch.vtensor<[?,32],f32>, !torch.str, !torch.list<int>, !torch.int,
+        !torch.none, !torch.none, !torch.none, !torch.none, !torch.int,
+        !torch.bool -> !torch.vtensor<[4],f32>, !torch.vtensor<[4],si8>
+  return %scale, %zero_point
+      : !torch.vtensor<[4],f32>, !torch.vtensor<[4],si8>
+}
+
+// -----
+
 // CHECK-LABEL: func.func @torchao_choose_qparams_no_clipping_err(
 // CHECK: iree_linalg_ext.choose_qparams_affine
 // CHECK-SAME: mapping = symmetric_no_clipping_err, quant_min = -128, quant_max = 127
@@ -1592,6 +1622,66 @@ func.func @torchao_choose_qparams_range_without_zero(
   %dtype = torch.constant.int 1
   %min = torch.constant.int 1
   %max = torch.constant.int 127
+  %eps = torch.constant.float 1.000000e-08
+  %none = torch.constant.none
+  %false = torch.constant.bool false
+  %mapping = torch.constant.str "ASYMMETRIC"
+  %block_size = torch.prim.ListConstruct %int1, %int8
+      : (!torch.int, !torch.int) -> !torch.list<int>
+  %scale, %zero_point = torch.torchao.choose_qparams_affine
+      %input, %mapping, %block_size, %dtype, %min, %max, %eps, %none,
+      %dtype, %false
+      : !torch.vtensor<[4,8],f32>, !torch.str, !torch.list<int>, !torch.int,
+        !torch.int, !torch.int, !torch.float, !torch.none, !torch.int,
+        !torch.bool -> !torch.vtensor<[4],f32>, !torch.vtensor<[4],si8>
+  return %scale, %zero_point
+      : !torch.vtensor<[4],f32>, !torch.vtensor<[4],si8>
+}
+
+// -----
+
+// Bounds below 0 exclude it as well.
+// CHECK-LABEL: func.func @torchao_choose_qparams_negative_range(
+// CHECK: torch.torchao.choose_qparams_affine
+// CHECK-NOT: iree_linalg_ext.choose_qparams_affine
+func.func @torchao_choose_qparams_negative_range(
+    %input: !torch.vtensor<[4,8],f32>)
+    -> (!torch.vtensor<[4],f32>, !torch.vtensor<[4],si8>) {
+  %int1 = torch.constant.int 1
+  %int8 = torch.constant.int 8
+  %dtype = torch.constant.int 1
+  %min = torch.constant.int -8
+  %max = torch.constant.int -1
+  %eps = torch.constant.float 1.000000e-08
+  %none = torch.constant.none
+  %false = torch.constant.bool false
+  %mapping = torch.constant.str "ASYMMETRIC"
+  %block_size = torch.prim.ListConstruct %int1, %int8
+      : (!torch.int, !torch.int) -> !torch.list<int>
+  %scale, %zero_point = torch.torchao.choose_qparams_affine
+      %input, %mapping, %block_size, %dtype, %min, %max, %eps, %none,
+      %dtype, %false
+      : !torch.vtensor<[4,8],f32>, !torch.str, !torch.list<int>, !torch.int,
+        !torch.int, !torch.int, !torch.float, !torch.none, !torch.int,
+        !torch.bool -> !torch.vtensor<[4],f32>, !torch.vtensor<[4],si8>
+  return %scale, %zero_point
+      : !torch.vtensor<[4],f32>, !torch.vtensor<[4],si8>
+}
+
+// -----
+
+// LinalgExt also requires quant_min < quant_max.
+// CHECK-LABEL: func.func @torchao_choose_qparams_empty_range(
+// CHECK: torch.torchao.choose_qparams_affine
+// CHECK-NOT: iree_linalg_ext.choose_qparams_affine
+func.func @torchao_choose_qparams_empty_range(
+    %input: !torch.vtensor<[4,8],f32>)
+    -> (!torch.vtensor<[4],f32>, !torch.vtensor<[4],si8>) {
+  %int1 = torch.constant.int 1
+  %int8 = torch.constant.int 8
+  %dtype = torch.constant.int 1
+  %min = torch.constant.int 0
+  %max = torch.constant.int 0
   %eps = torch.constant.float 1.000000e-08
   %none = torch.constant.none
   %false = torch.constant.bool false

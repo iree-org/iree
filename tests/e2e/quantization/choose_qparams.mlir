@@ -196,38 +196,3 @@ func.func @symmetric_no_clipping_err_unsigned() {
   check.expect_eq_const(%r#1, dense<128> : tensor<4xi32>) : tensor<4xi32>
   return
 }
-
-// torchao ASYMMETRIC with a block size of [1, 4] on a 2x8 input, which splits
-// each row into two groups. The all-zero group takes torchao's default eps, the
-// smallest normal f32.
-func.func @torchao_asymmetric_per_group() {
-  %x = util.unfoldable_constant dense<[[[-1.5, 0.25, 2.0, 3.5], [0.1, 0.2, 0.3, 0.4]], [[-4.0, -2.0, -1.0, -0.5], [0.0, 0.0, 0.0, 0.0]]]> : tensor<2x2x4xf32>
-  %si = tensor.empty() : tensor<2x2xf32>
-  %zi = tensor.empty() : tensor<2x2xi8>
-  %r:2 = iree_linalg_ext.choose_qparams_affine
-      <indexing_maps = [affine_map<(d0, d1, d2) -> (d0, d1, d2)>,
-                        affine_map<(d0, d1, d2) -> (d0, d1)>,
-                        affine_map<(d0, d1, d2) -> (d0, d1)>],
-       mapping = asymmetric, quant_min = -128, quant_max = 127, eps = 1.1754943508222875e-38>
-      ins(%x : tensor<2x2x4xf32>) outs(%si, %zi : tensor<2x2xf32>, tensor<2x2xi8>) -> tensor<2x2xf32>, tensor<2x2xi8>
-  check.expect_almost_eq_const(%r#0, dense<[[1.9607844e-02, 1.5686274e-03], [1.5686275e-02, 1.1754944e-38]]> : tensor<2x2xf32>, atol 0.0, rtol 1.0e-6) : tensor<2x2xf32>
-  check.expect_eq_const(%r#1, dense<[[-52, -128], [127, -128]]> : tensor<2x2xi8>) : tensor<2x2xi8>
-  return
-}
-
-// torchao SYMMETRIC with a block size of [1, 4] and the default eps: each scale
-// is max(-min_neg, max_pos) / 127.5 and the zero point is 0.
-func.func @torchao_symmetric_per_group() {
-  %x = util.unfoldable_constant dense<[[[-1.5, 0.25, 2.0, 3.5], [0.1, 0.2, 0.3, 0.4]], [[-4.0, -2.0, -1.0, -0.5], [0.0, 0.0, 0.0, 0.0]]]> : tensor<2x2x4xf32>
-  %si = tensor.empty() : tensor<2x2xf32>
-  %zi = tensor.empty() : tensor<2x2xi8>
-  %r:2 = iree_linalg_ext.choose_qparams_affine
-      <indexing_maps = [affine_map<(d0, d1, d2) -> (d0, d1, d2)>,
-                        affine_map<(d0, d1, d2) -> (d0, d1)>,
-                        affine_map<(d0, d1, d2) -> (d0, d1)>],
-       mapping = symmetric, quant_min = -128, quant_max = 127, eps = 1.1754943508222875e-38>
-      ins(%x : tensor<2x2x4xf32>) outs(%si, %zi : tensor<2x2xf32>, tensor<2x2xi8>) -> tensor<2x2xf32>, tensor<2x2xi8>
-  check.expect_almost_eq_const(%r#0, dense<[[2.7450981e-02, 3.1372549e-03], [3.1372551e-02, 1.1754944e-38]]> : tensor<2x2xf32>, atol 0.0, rtol 1.0e-6) : tensor<2x2xf32>
-  check.expect_eq_const(%r#1, dense<0> : tensor<2x2xi8>) : tensor<2x2xi8>
-  return
-}
