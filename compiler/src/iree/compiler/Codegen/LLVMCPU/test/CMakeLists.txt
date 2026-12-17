@@ -62,6 +62,7 @@ iree_lit_test_suite(
     "select_riscv_v_lowering_strategy.mlir"
     "select_x86_64_lowering_strategy.mlir"
     "split_reduction.mlir"
+    "strided_gather_lowering.mlir"
     "synchronize_symbol_visibility.mlir"
     "tile.mlir"
     "tile_and_fuse_invariant_reduction.mlir"
