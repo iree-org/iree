@@ -498,7 +498,9 @@ getIntrinsicMNKShape(MMAIntrinsic intrinsic, int64_t vlen) {
   case MMAIntrinsic::MMA_RISCV_V_VFMACC_1x8VLsx1_F16_F16_WIDENF32:
   case MMAIntrinsic::MMA_RISCV_V_VFMACC_8VLsx1x1_F16_F16_WIDENF32:
   case MMAIntrinsic::MMA_RISCV_V_VFWMACCBF16_1x8VLsx1_F32_BF16:
-  case MMAIntrinsic::MMA_RISCV_V_VFWMACCBF16_8VLsx1x1_F32_BF16: {
+  case MMAIntrinsic::MMA_RISCV_V_VFWMACCBF16_8VLsx1x1_F32_BF16:
+  case MMAIntrinsic::MMA_RISCV_V_VWMACC_1x8VLsx1_I32_I8_CASTI16:
+  case MMAIntrinsic::MMA_RISCV_V_VWMACC_8VLsx1x1_I32_I8_CASTI16: {
     int64_t vl = vlen / 8;
     return isMNSwapped(intrinsic) ? Tuple{vl, 1, 1} : Tuple{1, vl, 1};
   }
@@ -783,6 +785,8 @@ std::tuple<Type, Type, Type> getABCElementTypes(MLIRContext *ctx,
   case MMAIntrinsic::MMA_X86_AVX512_16x1x2_I32_I8_CASTI16:
   case MMAIntrinsic::MMA_X86_AVX512VNNI_16x1x2_I32_I8_CASTI16:
   case MMAIntrinsic::MMA_X86_AVX512VNNI_16x16x2_I32_I8_CASTI16:
+  case MMAIntrinsic::MMA_RISCV_V_VWMACC_1x8VLsx1_I32_I8_CASTI16:
+  case MMAIntrinsic::MMA_RISCV_V_VWMACC_8VLsx1x1_I32_I8_CASTI16:
     return {i8, i8, i32};
   // vpdpbusd: returned types preserve signedness for the cost model to
   // match against the encoding's `element_types`; tile types in IR are
@@ -1017,15 +1021,15 @@ static Value extractNxv8ToFixed(OpBuilder &b, Location loc, Value v,
   return vector::ScalableExtractOp::create(b, loc, fixedTy, v, /*pos=*/0);
 }
 
-// RVV `.vf` FMA (`vfmacc` / `vfwmacc` / `vfwmaccbf16`). Enum bit 0 selects
-// which operand is the scalar (swapped => RHS). The vector operand is inserted
-// into nxv8 so 8 * vscale == vlen/8 lanes. ACC is left scalable when the caller
-// already legalized it (hoisted out of K). frm=7 is DYN; policy=1 is
-// tail-agnostic.
-static Value lowerRiscvVFmaccLike(OpBuilder &b, Location loc,
-                                  MMAIntrinsic intrinsic, int64_t vlen,
-                                  Value lhs, Value rhs, Value acc,
-                                  StringRef llvmName) {
+// RVV scalar-vector MAC (`vfmacc` / `vfwmacc` / `vfwmaccbf16` / `vwmacc`).
+// Enum bit 0 selects which operand is the scalar (swapped => RHS).
+// The vector operand is inserted into nxv8 so 8 * vscale == vlen/8 lanes.
+// ACC is left scalable when the caller already legalized it (hoisted out of K).
+// Floating-point MACs use frm=7 (DYN); all MACs use policy=1 (tail-agnostic).
+static Value lowerRiscvVMaccLike(OpBuilder &b, Location loc,
+                                 MMAIntrinsic intrinsic, int64_t vlen,
+                                 Value lhs, Value rhs, Value acc,
+                                 StringRef llvmName) {
   bool lhsIsScalar = !isMNSwapped(intrinsic);
   Value scalarSrc = lhsIsScalar ? lhs : rhs;
   Value vec = lhsIsScalar ? rhs : lhs;
@@ -1051,15 +1055,34 @@ static Value lowerRiscvVFmaccLike(OpBuilder &b, Location loc,
   bool accWasScalable = cast<VectorType>(acc.getType()).isScalable();
 
   int64_t lanes = vlen / 8;
-  Value frm = arith::ConstantOp::create(b, loc, b.getI64IntegerAttr(7));
+  bool isInteger = llvmName == "llvm.riscv.vwmacc";
+  Value frm;
+  if (!isInteger) {
+    frm = arith::ConstantOp::create(b, loc, b.getI64IntegerAttr(7));
+  }
   Value vl = arith::ConstantOp::create(b, loc, b.getI64IntegerAttr(lanes));
   // RISC-V vector policy: bit0 = tail (0=tu, 1=ta), bit1 = mask (0=mu, 1=ma).
   // 1 = tail-agnostic. The intrinsic is unmasked, so the mask bit stays 0.
   Value policy = arith::ConstantOp::create(b, loc, b.getI64IntegerAttr(1));
+  SmallVector<Value> operands{accScalable};
+  if (isInteger) {
+    // RVV has no i8×i8→i32 MAC. Widen both operands to i16, then use
+    // vwmacc.vx. Widen the scalable vector explicitly so LLVM emits vsext.vf2.
+    scalar = arith::ExtSIOp::create(b, loc, b.getI16Type(), scalar);
+    auto wideTy = VectorType::get({8}, b.getI16Type(), {true});
+    Value passthru = ub::PoisonOp::create(b, loc, wideTy);
+    vecScalable = LLVM::CallIntrinsicOp::create(
+                      b, loc, wideTy, b.getStringAttr("llvm.riscv.vsext"),
+                      ValueRange{passthru, vecScalable, vl})
+                      .getResult(0);
+    llvm::append_range(operands, ValueRange{scalar, vecScalable});
+  } else {
+    llvm::append_range(operands, ValueRange{scalar, vecScalable, frm});
+  }
+  llvm::append_range(operands, ValueRange{vl, policy});
   Value resultScalable =
-      LLVM::CallIntrinsicOp::create(
-          b, loc, accScalable.getType(), b.getStringAttr(llvmName),
-          ValueRange{accScalable, scalar, vecScalable, frm, vl, policy})
+      LLVM::CallIntrinsicOp::create(b, loc, accScalable.getType(),
+                                    b.getStringAttr(llvmName), operands)
           .getResult(0);
   if (accWasScalable) {
     return resultScalable;
@@ -1084,18 +1107,23 @@ static Value createCpuMmaIntrinsicCall(OpBuilder &builder, Location loc,
       intrinsic == MMAIntrinsic::MMA_RISCV_V_VFMACC_8VLsx1x1_F32_F32 ||
       intrinsic == MMAIntrinsic::MMA_RISCV_V_VFMACC_1x8VLsx1_F16_F16 ||
       intrinsic == MMAIntrinsic::MMA_RISCV_V_VFMACC_8VLsx1x1_F16_F16) {
-    return lowerRiscvVFmaccLike(builder, loc, intrinsic, vlen, lhs, rhs, acc,
-                                "llvm.riscv.vfmacc");
+    return lowerRiscvVMaccLike(builder, loc, intrinsic, vlen, lhs, rhs, acc,
+                               "llvm.riscv.vfmacc");
   }
   if (intrinsic == MMAIntrinsic::MMA_RISCV_V_VFWMACC_1x8VLsx1_F32_F16 ||
       intrinsic == MMAIntrinsic::MMA_RISCV_V_VFWMACC_8VLsx1x1_F32_F16) {
-    return lowerRiscvVFmaccLike(builder, loc, intrinsic, vlen, lhs, rhs, acc,
-                                "llvm.riscv.vfwmacc");
+    return lowerRiscvVMaccLike(builder, loc, intrinsic, vlen, lhs, rhs, acc,
+                               "llvm.riscv.vfwmacc");
   }
   if (intrinsic == MMAIntrinsic::MMA_RISCV_V_VFWMACCBF16_1x8VLsx1_F32_BF16 ||
       intrinsic == MMAIntrinsic::MMA_RISCV_V_VFWMACCBF16_8VLsx1x1_F32_BF16) {
-    return lowerRiscvVFmaccLike(builder, loc, intrinsic, vlen, lhs, rhs, acc,
-                                "llvm.riscv.vfwmaccbf16");
+    return lowerRiscvVMaccLike(builder, loc, intrinsic, vlen, lhs, rhs, acc,
+                               "llvm.riscv.vfwmaccbf16");
+  }
+  if (intrinsic == MMAIntrinsic::MMA_RISCV_V_VWMACC_1x8VLsx1_I32_I8_CASTI16 ||
+      intrinsic == MMAIntrinsic::MMA_RISCV_V_VWMACC_8VLsx1x1_I32_I8_CASTI16) {
+    return lowerRiscvVMaccLike(builder, loc, intrinsic, vlen, lhs, rhs, acc,
+                               "llvm.riscv.vwmacc");
   }
   // Sign-/float-extend a vector to a wider element type. Used by the
   // *_CASTF32 (f16 → f32) and *_CASTI16 (i8 → i16) variants where the
@@ -1116,8 +1144,8 @@ static Value createCpuMmaIntrinsicCall(OpBuilder &builder, Location loc,
     Type f32 = builder.getF32Type();
     Value wideLhs = widen(lhs, f32);
     Value wideRhs = widen(rhs, f32);
-    return lowerRiscvVFmaccLike(builder, loc, intrinsic, vlen, wideLhs, wideRhs,
-                                acc, "llvm.riscv.vfmacc");
+    return lowerRiscvVMaccLike(builder, loc, intrinsic, vlen, wideLhs, wideRhs,
+                               acc, "llvm.riscv.vfmacc");
   }
 
   // For *_CAST* intrinsics, widen lhs/rhs to the intrinsic's element type
@@ -1403,7 +1431,9 @@ LogicalResult DataTiledMMAAttr::buildUnderlyingOperations(
       intrinsic == MMAIntrinsic::MMA_RISCV_V_VFMACC_1x8VLsx1_F32_F16_CASTF32 ||
       intrinsic == MMAIntrinsic::MMA_RISCV_V_VFMACC_8VLsx1x1_F32_F16_CASTF32 ||
       intrinsic == MMAIntrinsic::MMA_RISCV_V_VFMACC_1x8VLsx1_F16_F16_WIDENF32 ||
-      intrinsic == MMAIntrinsic::MMA_RISCV_V_VFMACC_8VLsx1x1_F16_F16_WIDENF32) {
+      intrinsic == MMAIntrinsic::MMA_RISCV_V_VFMACC_8VLsx1x1_F16_F16_WIDENF32 ||
+      intrinsic == MMAIntrinsic::MMA_RISCV_V_VWMACC_1x8VLsx1_I32_I8_CASTI16 ||
+      intrinsic == MMAIntrinsic::MMA_RISCV_V_VWMACC_8VLsx1x1_I32_I8_CASTI16) {
     int64_t lanes = getVlen() / 8;
     bool widenF16Acc =
         intrinsic ==
