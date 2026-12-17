@@ -1,6 +1,6 @@
 # Tests the Linux packages that build_package.yml built in the calling run, to
-# make sure that they are stable. candidate_release.yml calls this workflow
-# before it publishes a release.
+# make sure that they are stable. candidate_release.yml and publish_pypi.yml
+# call this workflow before they publish a release.
 name: Validate Packages
 
 on:

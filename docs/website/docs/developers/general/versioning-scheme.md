@@ -55,8 +55,6 @@ A release number is in the format of `X.Y.Z` (MAJOR.MAJOR.PATCH)
 * The intent is to promote a recent, high quality release candidate to a final
   version.
 
-Binary stamps and tools will continue to report the original release candidate version.
-
 ## Semantics
 
 The following semantics apply:

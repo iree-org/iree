@@ -274,77 +274,71 @@ module version, and whether they changed since the previous release:
 
 ### :octicons-package-dependents-16: Promoting a candidate to stable
 
-1. (Authorized users only) Push to PyPI using
-    [pypi_deploy.sh](https://github.com/iree-org/iree/blob/main//build_tools/python_deploy/pypi_deploy.sh).
-    The script is a dry run by default. Check its output, then pass
-    `--publish` to upload. Keep the whl folder for upload to GitHub.
+1. Push the stable tag `vX.Y.Z` at the candidate's commit. Only release
+    maintainers can create `v*` tags.
 
-2. Create a new release on GitHub:
+    Create the tag locally and verify its commit. A
+    [tag ruleset](https://github.com/iree-org/iree/rules) prevents release tags
+    (`iree-*` and `v*`) from being moved or deleted after they are pushed.
 
-    * Create a new GitHub draft release (via the WebUI or CLI). Set the tag to
-        be created and select a target commit. For example, if the candidate
-        release was tagged `iree-3.1.0rc20241119` at commit `3ed07da`, set the
-        new release tag `v3.1.0` and use the same commit. GitHub creates the
-        tag when the release is published, so nothing needs to be pushed
-        beforehand.
+    ```bash
+    git fetch upstream main tag iree-3.1.0rc20241119
+    git tag -a v3.1.0 iree-3.1.0rc20241119 -m "Version 3.1.0 release."
+    git rev-parse 'v3.1.0^{commit}'  # Must print the candidate's commit.
+    git merge-base --is-ancestor 'v3.1.0^{commit}' upstream/main  # Fails if the commit is not on main.
+    ```
 
-        ![rename_tag](./release-tag.png)
+    * The commit must be on `main`. The candidate tag does not guarantee this,
+        because anyone with write access can create an `iree-*` tag at any
+        commit.
+    * The commit must contain `publish_pypi.yml`, because GitHub runs the
+        version of the workflow at the tagged commit.
 
-        The target picker only lists recent commits. If the candidate's commit
-        does not appear there, create and push the tag yourself, then select it
-        as an existing tag:
+    Push the tag:
 
-        ```bash
-        git tag -a v3.1.0 iree-3.1.0rc20241119 -m "Version 3.1.0 release."
-        git rev-parse 'v3.1.0^{commit}'  # Check that this is the candidate's commit.
-        git push upstream refs/tags/v3.1.0  # Pushes only the tag.
-        ```
+    ```bash
+    git push upstream refs/tags/v3.1.0  # Pushes only the tag.
+    ```
 
-        The release can also be created from the command line. `gh` creates
-        the tag on publish, the same way the web UI does. The command also sets
-        the title and release notes from the next two steps. The assets are
-        uploaded to the draft later. You can extract the release notes
-        `notes.md` from the release tracking issue.
+    This starts the
+    [Publish to PyPI](https://github.com/iree-org/iree/actions/workflows/publish_pypi.yml)
+    workflow, which performs the following steps:
+
+    * Build and attest all packages with the stable version, which takes about
+        four hours
+    * Run the package tests
+    * Create the draft GitHub release `v3.1.0` with the files and their
+        attestation bundles
+    * Wait for approval, then upload the wheels to PyPI with
+        [trusted publishing](https://docs.pypi.org/trusted-publishers/)
+
+    Review the run, then approve the `pypi` environment. The approval must come
+    from a release maintainer other than the one who pushed the tag. Approve
+    within five days, before the build artifacts expire.
+
+    If the run fails, re-run only the failed jobs. Files that are already on
+    PyPI are skipped.
+
+2. Complete the draft release `v3.1.0` after the packages are available on
+    PyPI:
+
+    * Paste the release notes from the release tracking issue.
+
+        The release notes can also be set from the command line:
 
         ```bash
         gh issue view <issue number> --repo iree-org/iree --json body --jq .body \
           | tr -d '\r' \
           | awk 'started { print; next } prev == "---" && $0 == "---" { started = 1 } { prev = $0 }' \
           > notes.md
-        gh release create v3.1.0 --repo iree-org/iree \
-          --target "$(git rev-parse 'iree-3.1.0rc20241119^{commit}')" \
-          --draft --title "Release v3.1.0" --notes-file notes.md
-        ```
-
-    * Set the title to `Release vX.Y.Z`.
-
-    * Paste the release notes from the release tracking issue.
-
-    * Upload the `iree-dist-*.tar.xz` files of the release candidate and
-        `.whl` files of `pypi_deploy.sh` to the release draft.
-
-        Download the `iree-dist-*.tar.xz` files from the candidate release.
-
-        ```bash
-        WHEEL_DIR=/tmp/iree_pypi_wheels.XXXXX
-        gh release download iree-3.1.0rc20241119 --repo iree-org/iree \
-          --pattern 'iree-dist-*' --dir "${WHEEL_DIR}"
-        gh release upload v3.1.0 --repo iree-org/iree \
-          "${WHEEL_DIR}"/*.whl "${WHEEL_DIR}"/iree-dist-*.tar.xz
-        ```
-
-    * Upload the candidate's attestation bundles for the `iree-dist-*.tar.xz`
-        files
-
-        ```bash
-        gh release download iree-3.1.0rc20241119 --repo iree-org/iree \
-          --pattern '*-main-dist-linux.sigstore.json' --dir "${WHEEL_DIR}"
-        gh release upload v3.1.0 --repo iree-org/iree \
-          "${WHEEL_DIR}"/*-main-dist-linux.sigstore.json
+        gh release edit v3.1.0 --repo iree-org/iree --notes-file notes.md
         ```
 
     * Publish the release. Uncheck the option for "pre-release", and check the
         option for "latest" and hit publish.
+
+        Published releases are immutable. Their files cannot be added, replaced
+        or deleted.
 
         ![promote_release](./release-latest.png)
 
@@ -375,8 +369,11 @@ module version, and whether they changed since the previous release:
 
     ```shell
     git checkout v3.12.0
-    git checkout -b v3.12.1
+    git checkout -b release/3.12.1
     ```
+
+    Do not name the branch `vX.Y.Z`, because it would conflict with the stable
+    tag.
 
 2. Apply and commit the patches.
 
@@ -393,16 +390,28 @@ module version, and whether they changed since the previous release:
 
 5. Trigger the
     [_Oneshot candidate release_ workflow](https://github.com/iree-org/iree/actions/workflows/oneshot_candidate_release.yml)
-    to create a release.
+    to create a candidate release `iree-X.Y.ZrcYYYYMMDD` for testing.
 
     * Select to run the workflow from the patch branch.
 
-    * Set the type of build version to produce to "stable".
+    * Set the type of build version to produce to "rc".
 
-        ![one_shot_patch](./one-shot-patch.png)
+6. Promote the candidate as described in
+    [Promoting a candidate to stable](#promoting-a-candidate-to-stable), with
+    the following differences:
 
-6. Follow the documentation above to promote to stable.
-   The step to create a new tag can be skipped.
+    * The commit must be on the patch branch instead of `main`:
+
+        ```bash
+        git merge-base --is-ancestor 'v3.12.1^{commit}' upstream/release/3.12.1
+        ```
+
+    * The workflow publishes only the packages at version `X.Y.Z`. The other
+        packages are unchanged.
+
+    * Mark the GitHub release as "latest" only if no newer minor version has
+        been released. For example, 3.12.1 is not the latest release after
+        3.13.0.
 
 ## :octicons-cross-reference-16: Useful references
 
