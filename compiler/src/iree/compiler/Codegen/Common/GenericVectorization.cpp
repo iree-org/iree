@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 #include "iree/compiler/Codegen/Common/Passes.h"
+#include "iree/compiler/Codegen/Common/Transforms.h"
 #include "iree/compiler/Codegen/Dialect/Codegen/IR/IREECodegenAttrs.h"
 #include "iree/compiler/Codegen/Dialect/Codegen/IR/IREECodegenInterfaces.h"
 #include "iree/compiler/Codegen/Dialect/VectorExt/IR/VectorExtDialect.h"
@@ -184,9 +185,7 @@ getVectorSizes(Operation *op, bool useConfiguredVectorSizes,
         }
         std::optional<SizesAndScalableFlags> sizes =
             getMapStoreInputVectorSizes(mapStoreOp);
-        // Scalable map_store inputs are not supported yet; leave them
-        // without vector sizes so that they stay scalar.
-        if (!sizes || llvm::is_contained(sizes->second, true)) {
+        if (!sizes) {
           return;
         }
         vectorSizes = sizes->first;
@@ -397,6 +396,10 @@ void GenericVectorizationPass::runOnOperation() {
                                                         funcOp.getContext());
     vector::TransferWriteOp::getCanonicalizationPatterns(vectorizationPatterns,
                                                          funcOp.getContext());
+    // Vectorizing `linalg.index` of a non-trailing dim with scalable vector
+    // sizes broadcasts to a vector with non-trailing scalable dims and
+    // transposes it; legalize that.
+    populateLegalizeScalableBroadcastTransposePatterns(vectorizationPatterns);
   }
   (void)applyPatternsGreedily(funcOp, std::move(vectorizationPatterns));
 }

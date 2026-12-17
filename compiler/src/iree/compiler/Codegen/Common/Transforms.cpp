@@ -20,7 +20,9 @@
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
+#include "mlir/Dialect/Utils/IndexingUtils.h"
 #include "mlir/Dialect/Utils/StaticValueUtils.h"
+#include "mlir/Dialect/Vector/IR/VectorOps.h"
 
 #define DEBUG_TYPE "iree-codegen-common-transforms"
 
@@ -1432,6 +1434,159 @@ void populateExpandDestinationForallPatterns(RewritePatternSet &patterns) {
 
 void populateCollapseDestinationForallPatterns(RewritePatternSet &patterns) {
   patterns.add<CollapseDestinationForallOp>(patterns.getContext());
+}
+
+//===----------------------------------------------------------------------===//
+// LegalizeScalableBroadcastTranspose
+//===----------------------------------------------------------------------===//
+
+namespace {
+
+/// Returns true if every scalable dim of `type` comes after all its fixed
+/// dims, i.e. the scalable dims form a (possibly empty) trailing group.
+static bool hasOnlyTrailingScalableDims(VectorType type) {
+  ArrayRef<bool> scalableDims = type.getScalableDims();
+  auto firstScalable = llvm::find(scalableDims, true);
+  return std::all_of(firstScalable, scalableDims.end(),
+                     [](bool scalable) { return scalable; });
+}
+
+/// Matches `value` as a broadcast and returns its source and type. Looks
+/// through a `vector.shape_cast` of a `vector.broadcast` that only drops unit
+/// dims (e.g. as left by unit-dim dropping), when the shape_cast result is
+/// still the broadcast of the same source: either the source has a single
+/// element, or every dropped dim is a new leading dim of the broadcast.
+static std::optional<std::pair<Value, VectorType>>
+matchBroadcastLike(Value value) {
+  if (auto broadcastOp = value.getDefiningOp<vector::BroadcastOp>()) {
+    return std::make_pair(broadcastOp.getSource(),
+                          broadcastOp.getResultVectorType());
+  }
+  auto shapeCastOp = value.getDefiningOp<vector::ShapeCastOp>();
+  if (!shapeCastOp) {
+    return std::nullopt;
+  }
+  auto broadcastOp =
+      shapeCastOp.getSource().getDefiningOp<vector::BroadcastOp>();
+  if (!broadcastOp) {
+    return std::nullopt;
+  }
+  VectorType broadcastType = broadcastOp.getResultVectorType();
+  VectorType castType = shapeCastOp.getResultVectorType();
+  auto sourceType = dyn_cast<VectorType>(broadcastOp.getSourceType());
+  const int64_t rankDiff =
+      broadcastType.getRank() - (sourceType ? sourceType.getRank() : 0);
+  // Match the dims of the shape_cast result to the broadcast dims from the
+  // back; every unmatched broadcast dim must be a fixed unit dim.
+  int64_t castDim = castType.getRank() - 1;
+  int64_t lastDroppedDim = -1;
+  for (int64_t dim = broadcastType.getRank() - 1; dim >= 0; --dim) {
+    const bool isScalable = broadcastType.getScalableDims()[dim];
+    const int64_t size = broadcastType.getDimSize(dim);
+    if (castDim >= 0 && castType.getDimSize(castDim) == size &&
+        castType.getScalableDims()[castDim] == isScalable) {
+      --castDim;
+      continue;
+    }
+    if (size != 1 || isScalable) {
+      return std::nullopt;
+    }
+    lastDroppedDim = std::max(lastDroppedDim, dim);
+  }
+  if (castDim >= 0) {
+    return std::nullopt;
+  }
+  const bool isSingleElement =
+      !sourceType ||
+      (!sourceType.isScalable() && sourceType.getNumElements() == 1);
+  if (!isSingleElement && lastDroppedDim >= rankDiff) {
+    return std::nullopt;
+  }
+  if (sourceType && vector::isBroadcastableTo(sourceType, castType) !=
+                        vector::BroadcastableToResult::Success) {
+    return std::nullopt;
+  }
+  return std::make_pair(broadcastOp.getSource(), castType);
+}
+
+/// See `populateLegalizeScalableBroadcastTransposePatterns`.
+struct LegalizeScalableBroadcastTranspose final
+    : OpRewritePattern<vector::TransposeOp> {
+  using Base::Base;
+
+  LogicalResult matchAndRewrite(vector::TransposeOp transposeOp,
+                                PatternRewriter &rewriter) const override {
+    std::optional<std::pair<Value, VectorType>> broadcast =
+        matchBroadcastLike(transposeOp.getVector());
+    if (!broadcast) {
+      return rewriter.notifyMatchFailure(transposeOp,
+                                         "source is not a vector.broadcast");
+    }
+    auto [source, broadcastType] = *broadcast;
+    if (hasOnlyTrailingScalableDims(broadcastType)) {
+      return rewriter.notifyMatchFailure(
+          transposeOp, "broadcast has no non-trailing scalable dims");
+    }
+    VectorType resultType = transposeOp.getResultVectorType();
+    if (!hasOnlyTrailingScalableDims(resultType)) {
+      return rewriter.notifyMatchFailure(
+          transposeOp, "transpose result has non-trailing scalable dims");
+    }
+
+    // Each non-trailing scalable dim of the broadcast must be broadcast from
+    // nothing: either a new leading dim or a unit source dim. Such a dim is
+    // replaced with a unit dim, which the final broadcast stretches again.
+    ArrayRef<bool> scalableDims = broadcastType.getScalableDims();
+    const int64_t rank = broadcastType.getRank();
+    int64_t trailingScalableStart = rank;
+    while (trailingScalableStart > 0 &&
+           scalableDims[trailingScalableStart - 1]) {
+      --trailingScalableStart;
+    }
+    auto sourceType = dyn_cast<VectorType>(source.getType());
+    const int64_t rankDiff = rank - (sourceType ? sourceType.getRank() : 0);
+    SmallVector<int64_t> unitShape(broadcastType.getShape());
+    SmallVector<bool> unitScalableDims(scalableDims);
+    for (int64_t i = 0; i < trailingScalableStart; ++i) {
+      if (!scalableDims[i]) {
+        continue;
+      }
+      const int64_t sourceDim = i - rankDiff;
+      if (sourceDim >= 0 && (sourceType.getDimSize(sourceDim) != 1 ||
+                             sourceType.getScalableDims()[sourceDim])) {
+        return rewriter.notifyMatchFailure(
+            transposeOp, "non-trailing scalable dim is not a broadcast dim");
+      }
+      unitShape[i] = 1;
+      unitScalableDims[i] = false;
+    }
+    auto unitBroadcastType = VectorType::get(
+        unitShape, broadcastType.getElementType(), unitScalableDims);
+    ArrayRef<int64_t> perm = transposeOp.getPermutation();
+    auto unitTransposeType = VectorType::get(
+        applyPermutation(unitShape, perm), broadcastType.getElementType(),
+        applyPermutation(unitScalableDims, perm));
+    if (!hasOnlyTrailingScalableDims(unitTransposeType)) {
+      return rewriter.notifyMatchFailure(
+          transposeOp, "unit-dim transpose has non-trailing scalable dims");
+    }
+
+    Location loc = transposeOp.getLoc();
+    Value unitBroadcast =
+        vector::BroadcastOp::create(rewriter, loc, unitBroadcastType, source);
+    Value unitTranspose =
+        vector::TransposeOp::create(rewriter, loc, unitBroadcast, perm);
+    rewriter.replaceOpWithNewOp<vector::BroadcastOp>(transposeOp, resultType,
+                                                     unitTranspose);
+    return success();
+  }
+};
+
+} // namespace
+
+void populateLegalizeScalableBroadcastTransposePatterns(
+    RewritePatternSet &patterns) {
+  patterns.add<LegalizeScalableBroadcastTranspose>(patterns.getContext());
 }
 
 } // namespace mlir::iree_compiler

@@ -65,8 +65,9 @@ static llvm::cl::opt<bool> clEnableMapStoreVectorization(
     "iree-llvmcpu-enable-map-store-vectorization",
     llvm::cl::desc(
         "Vectorize iree_linalg_ext.map_store ops whose tensor or memref "
-        "inputs fit in fixed-size vectors (with a masked read for partial "
-        "tiles) and decompose them into vector stores or scatters after "
+        "inputs fit in fixed-size vectors, or in a scalable innermost vector "
+        "size given the target's vscale range (with a masked read for partial "
+        "tiles), and decompose them into vector stores or scatters after "
         "bufferization."),
     llvm::cl::init(false), llvm::cl::Hidden);
 

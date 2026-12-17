@@ -10,6 +10,7 @@
 #include "iree/compiler/Codegen/Dialect/Codegen/IR/IREECodegenOps.h"
 #include "iree/compiler/Codegen/Dialect/VectorExt/IR/VectorExtDialect.h"
 #include "iree/compiler/Codegen/Dialect/VectorExt/IR/VectorExtOps.h"
+#include "iree/compiler/Codegen/Utils/CPUUtils.h"
 #include "iree/compiler/Codegen/Utils/GPUUtils.h"
 #include "iree/compiler/Codegen/Utils/Utils.h"
 #include "iree/compiler/Dialect/LinalgExt/IR/Im2colUtils.h"
@@ -473,14 +474,15 @@ struct MapStoreOpVectorizationModel
     // `vector.transfer_read`; the vector sizes are not used.
     //
     // A dynamically shaped input (e.g. a CPU-tiled partial tile of a
-    // data-tiling relayout, whose input is the un-padded source tensor) is
-    // only vectorized when the `vectorizeDynamicMapStore` option is set. It
-    // must be a tensor, it needs fixed vector sizes for every dim, and every
-    // dim must provably fit in its vector size. `vectorize()` then reads it
-    // with a mask and adds `index < dim` for each dynamic dim to the yielded
-    // mask, so the lanes past the partial tile are never stored. Static dims
-    // must match their vector sizes, and scalable vector sizes are not
-    // supported yet.
+    // data-tiling relayout, whose input is the un-padded source tensor, or a
+    // tile of scalable size) is only vectorized when the
+    // `vectorizeDynamicMapStore` option is set. It must be a tensor, it needs
+    // vector sizes for every dim, and every dim must provably fit in its vector
+    // size. `vectorize()` then reads it with a mask and adds `index < dim` for
+    // each dynamic dim to the yielded mask, so the lanes past the partial tile
+    // are never stored. Static dims must match their (fixed) vector sizes.
+    // Only the innermost vector size may be scalable, so that the
+    // decomposition can flatten the vector to 1-D.
     const bool isStatic = inputType.hasStaticShape();
     if (!isStatic) {
       if (!getBoolOption(options, "vectorizeDynamicMapStore")) {
@@ -489,15 +491,33 @@ struct MapStoreOpVectorizationModel
       if (!isa<RankedTensorType>(inputType)) {
         return false;
       }
-      if (vectorSizes.size() != static_cast<size_t>(inputType.getRank())) {
+      const int64_t rank = inputType.getRank();
+      if (vectorSizes.size() != static_cast<size_t>(rank) ||
+          scalableDims.size() > vectorSizes.size()) {
         return false;
       }
-      if (llvm::is_contained(scalableDims, true)) {
+      SmallVector<bool> scalableFlags(scalableDims);
+      scalableFlags.resize(rank, false);
+      if (llvm::is_contained(ArrayRef(scalableFlags).drop_back(), true)) {
         return false;
       }
       // Sub-byte types are only supported for static inputs.
       if (inputType.getElementTypeBitWidth() < 8) {
         return false;
+      }
+      // A scalable innermost size of 1 in a multi-dim input decomposes into
+      // index vectors (e.g. `vector<8x[1]xindex>`) that the downstream vector
+      // canonicalizations can't handle; keep it scalar.
+      if (rank > 1 && scalableFlags.back() && vectorSizes.back() == 1) {
+        return false;
+      }
+      std::optional<vector::VscaleRange> vscaleRange;
+      if (scalableFlags.back()) {
+        vscaleRange =
+            getVscaleRange(IREE::HAL::ExecutableTargetAttr::lookup(op));
+        if (!vscaleRange) {
+          return false;
+        }
       }
       for (auto [dim, size] : llvm::enumerate(inputType.getShape())) {
         // A vector type needs positive sizes.
@@ -505,14 +525,32 @@ struct MapStoreOpVectorizationModel
           return false;
         }
         if (ShapedType::isStatic(size)) {
-          if (size != vectorSizes[dim]) {
+          if (size != vectorSizes[dim] || scalableFlags[dim]) {
             return false;
           }
           continue;
         }
+        // A fixed vector size `[n]` holds `n` elements, so the dim fits if its
+        // constant upper bound is at most `n`. A scalable vector size `[n]`
+        // holds `n * vscale` elements, so the dim fits if its upper bound is at
+        // most `n * vscale` for every vscale of the target: either a scalable
+        // bound `m * vscale` with `m <= n`, or a constant bound of at most
+        // `n * vscaleMin`. With a vscale range, the bound is computed with
+        // `vector::ScalableValueBoundsConstraintSet`.
         FailureOr<DimBoundSize> ub = computeDimUpperBound(
-            mapStoreOp.getInput(), dim, /*vscaleRange=*/std::nullopt);
-        if (failed(ub) || ub->baseSize > vectorSizes[dim]) {
+            mapStoreOp.getInput(), dim,
+            scalableFlags[dim] ? vscaleRange : std::nullopt);
+        const bool isScalableDim = scalableFlags[dim];
+        const int64_t vectorSize = vectorSizes[dim];
+        auto fitsInVector = [&](const DimBoundSize &bound) {
+          if (!isScalableDim) {
+            return !bound.scalable && bound.baseSize <= vectorSize;
+          }
+          const int64_t maxSize =
+              bound.scalable ? vectorSize : vectorSize * vscaleRange->vscaleMin;
+          return bound.baseSize <= maxSize;
+        };
+        if (failed(ub) || !fitsInVector(*ub)) {
           return false;
         }
       }
@@ -572,12 +610,16 @@ struct MapStoreOpVectorizationModel
     }
 
     // Dynamic input: read it with a mask of the input sizes into a vector of
-    // the given sizes, which `isVectorizable` proved to bound the input.
+    // the given (possibly scalable) sizes, which `isVectorizable` proved to
+    // bound the input.
+    SmallVector<bool> scalableFlags(scalableDims);
+    scalableFlags.resize(vectorSizes.size(), false);
     auto inputVectorType =
-        VectorType::get(vectorSizes, inputType.getElementType());
+        VectorType::get(vectorSizes, inputType.getElementType(), scalableFlags);
     SmallVector<OpFoldResult> inputSizes =
         tensor::getMixedSizes(rewriter, loc, mapStoreOp.getInput());
-    auto maskType = VectorType::get(vectorSizes, rewriter.getI1Type());
+    auto maskType =
+        VectorType::get(vectorSizes, rewriter.getI1Type(), scalableFlags);
     Value readMask =
         vector::CreateMaskOp::create(rewriter, loc, maskType, inputSizes);
     auto readOp = vector::TransferReadOp::create(

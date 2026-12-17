@@ -237,13 +237,33 @@ performIndexAndMaskVectorization(MapStoreOp mapStoreOp, RewriterBase &rewriter,
     mapStoreOp.inlineMapStoreBody(b, nestedLoc, indices, inlineBodyBuilder);
   };
   SmallVector<int64_t> shape(inputType.getShape());
+  SmallVector<bool> scalableDims(inputType.getScalableDims());
   if (disregardInnerDimension) {
-    shape[shape.size() - 1] = 1;
+    shape.back() = 1;
+    scalableDims.back() = false;
   }
-  auto idxInit =
-      tensor::EmptyOp::create(rewriter, loc, shape, rewriter.getIndexType());
-  auto maskInit =
-      tensor::EmptyOp::create(rewriter, loc, shape, rewriter.getIntegerType(1));
+  // A scalable dim `[n]` of the input becomes an `n * vscale` sized dim of the
+  // index and mask tensors, which are vectorized with the matching scalable
+  // vector sizes below.
+  SmallVector<int64_t> tensorShape(shape);
+  SmallVector<Value> dynamicSizes;
+  Value vscale;
+  for (auto [i, isScalable] : llvm::enumerate(scalableDims)) {
+    if (!isScalable) {
+      continue;
+    }
+    if (!vscale) {
+      vscale = vector::VectorScaleOp::create(rewriter, loc);
+    }
+    tensorShape[i] = ShapedType::kDynamic;
+    dynamicSizes.push_back(arith::MulIOp::create(
+        rewriter, loc, vscale,
+        arith::ConstantIndexOp::create(rewriter, loc, shape[i])));
+  }
+  auto idxInit = tensor::EmptyOp::create(rewriter, loc, tensorShape,
+                                         rewriter.getIndexType(), dynamicSizes);
+  auto maskInit = tensor::EmptyOp::create(
+      rewriter, loc, tensorShape, rewriter.getIntegerType(1), dynamicSizes);
   SmallVector<AffineMap> maps(
       2, rewriter.getMultiDimIdentityMap(inputType.getRank()));
   SmallVector<utils::IteratorType> iterTypes(inputType.getRank(),
@@ -275,8 +295,15 @@ performIndexAndMaskVectorization(MapStoreOp mapStoreOp, RewriterBase &rewriter,
     }
   }
 
+  // With scalable dims, the dynamic sizes of the generic are exactly the
+  // scalable vector sizes, so no masking is needed.
   FailureOr<linalg::VectorizationResult> result =
-      linalg::vectorize(rewriter, genericOp);
+      dynamicSizes.empty()
+          ? linalg::vectorize(rewriter, genericOp)
+          : linalg::vectorize(rewriter, genericOp, shape, scalableDims,
+                              /*vectorizeNDExtract=*/false,
+                              /*flatten1DDepthwiseConv=*/false,
+                              /*assumeDynamicDimsMatchVecSizes=*/true);
   if (failed(result)) {
     return rewriter.notifyMatchFailure(mapStoreOp,
                                        "failed to generate index vector");
@@ -329,9 +356,11 @@ static LogicalResult decomposeToLoadStore(MapStoreOp mapStoreOp,
       VectorType::get({flatIndexSize}, rewriter.getIntegerType(1));
   maskVector =
       vector::ShapeCastOp::create(rewriter, loc, flatMaskType, maskVector);
-  auto flatInputType =
-      VectorType::get({flatIndexSize, flatVectorSize / flatIndexSize},
-                      inputType.getElementType());
+  // Only the innermost dim may be scalable, so each stored row is scalable
+  // if the input is.
+  auto flatInputType = VectorType::get(
+      {flatIndexSize, flatVectorSize / flatIndexSize},
+      inputType.getElementType(), {false, inputType.getScalableDims().back()});
   Value inputVector = vector::ShapeCastOp::create(rewriter, loc, flatInputType,
                                                   mapStoreOp.getInput());
   for (int64_t i = 0; i < flatIndexSize; ++i) {
@@ -375,19 +404,22 @@ static LogicalResult decomposeToScatter(MapStoreOp mapStoreOp,
   Value flatOutputBuffer = vectorizationResult->flatOutputBuffer;
 
   // Flatten all the vectors, since the scatter op lowering expects 1D vectors.
+  // Only the innermost dim may be scalable, so e.g. `8x[8]` flattens to
+  // `[64]`.
   auto inputType = cast<VectorType>(mapStoreOp.getInputType());
   const int64_t flatVectorSize = llvm::product_of(inputType.getShape());
+  const bool isScalable = inputType.isScalable();
   Location loc = mapStoreOp.getLoc();
   auto flatIndexType =
-      VectorType::get({flatVectorSize}, rewriter.getIndexType());
+      VectorType::get({flatVectorSize}, rewriter.getIndexType(), {isScalable});
   indexVector =
       vector::ShapeCastOp::create(rewriter, loc, flatIndexType, indexVector);
-  auto flatMaskType =
-      VectorType::get({flatVectorSize}, rewriter.getIntegerType(1));
+  auto flatMaskType = VectorType::get({flatVectorSize},
+                                      rewriter.getIntegerType(1), {isScalable});
   maskVector =
       vector::ShapeCastOp::create(rewriter, loc, flatMaskType, maskVector);
-  auto flatInputType =
-      VectorType::get({flatVectorSize}, inputType.getElementType());
+  auto flatInputType = VectorType::get(
+      {flatVectorSize}, inputType.getElementType(), {isScalable});
   Value inputVector = vector::ShapeCastOp::create(rewriter, loc, flatInputType,
                                                   mapStoreOp.getInput());
 
@@ -418,6 +450,14 @@ static LogicalResult decomposeToScatter(MapStoreOp mapStoreOp,
 ///    computations and generates a single `vector.scatter` operation.
 static LogicalResult decomposeMapStore(MapStoreOp mapStoreOp,
                                        RewriterBase &rewriter) {
+  // Both strategies flatten the input vector, which needs all scalable dims
+  // to be innermost.
+  auto inputType = cast<VectorType>(mapStoreOp.getInputType());
+  if (llvm::is_contained(inputType.getScalableDims().drop_back(), true)) {
+    return mapStoreOp.emitOpError()
+           << "with a scalable input dim that is not the innermost one can't "
+              "be decomposed";
+  }
   Value innermostInputIdx =
       mapStoreOp.getInputIndex(mapStoreOp.getInputRank() - 1);
   Value innermostOutputIdx =
@@ -467,6 +507,16 @@ static LogicalResult decomposeMapStore(MapStoreOp mapStoreOp,
     return mapStoreOp.emitOpError()
            << "map_store on sub-byte type with potentially non "
               "byte aligned transformation";
+  }
+  // The scatter path broadcasts the index of each outer dim to the input
+  // shape. With a scalable innermost dim of base size 1 that is a broadcast
+  // such as `vector<8x1xindex>` to `vector<8x[1]xindex>`, which the vector
+  // canonicalizations turn into an invalid shape_cast.
+  if (inputType.getRank() > 1 && inputType.getScalableDims().back() &&
+      inputType.getShape().back() == 1) {
+    return mapStoreOp.emitOpError()
+           << "with a multi-dimensional input whose scalable innermost dim "
+              "has base size 1 can't be decomposed into a scatter";
   }
   return decomposeToScatter(mapStoreOp, rewriter);
 }
