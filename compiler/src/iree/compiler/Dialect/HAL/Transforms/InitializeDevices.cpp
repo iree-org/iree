@@ -8,12 +8,14 @@
 #include "iree/compiler/Dialect/HAL/IR/HALOps.h"
 #include "iree/compiler/Dialect/HAL/Transforms/Passes.h"
 #include "iree/compiler/Dialect/Util/IR/UtilDialect.h"
+#include "llvm/ADT/STLExtras.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/Attributes.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Diagnostics.h"
+#include "mlir/IR/SymbolTable.h"
 #include "mlir/Pass/Pass.h"
 
 namespace mlir::iree_compiler::IREE::HAL {
@@ -90,6 +92,46 @@ static void initializeDeviceGlobal(
 // --iree-hal-initialize-devices
 //===----------------------------------------------------------------------===//
 
+static void
+foldExecutableFormatQueries(IREE::Util::GlobalOpInterface globalOp,
+                            IREE::HAL::DeviceTargetAttr targetAttr) {
+  auto executableTargets = targetAttr.getExecutableTargets();
+  if (globalOp.isGlobalMutable() || executableTargets.empty()) {
+    return;
+  }
+  auto format = executableTargets.front().getFormat().getValue();
+  // Selection requires any listed format, not all of them.
+  if (!llvm::all_of(executableTargets, [&](auto target) {
+        return target.getFormat().getValue() == format;
+      })) {
+    return;
+  }
+  auto uses = SymbolTable::getSymbolUses(globalOp, globalOp->getParentOp());
+  if (!uses) {
+    return;
+  }
+  for (auto use : *uses) {
+    auto loadOp = dyn_cast<IREE::Util::GlobalLoadOpInterface>(use.getUser());
+    if (!loadOp) {
+      continue;
+    }
+    for (auto *user :
+         llvm::make_early_inc_range(loadOp.getLoadedGlobalValue().getUsers())) {
+      auto queryOp = dyn_cast<IREE::HAL::DeviceQueryOp>(user);
+      if (!queryOp || queryOp.getCategory() != "hal.executable.format" ||
+          queryOp.getKey() != format ||
+          !queryOp.getValue().getType().isSignlessInteger(1)) {
+        continue;
+      }
+      OpBuilder builder(queryOp);
+      Value trueValue =
+          arith::ConstantIntOp::create(builder, queryOp.getLoc(), 1, 1);
+      queryOp.replaceAllUsesWith(ValueRange{trueValue, trueValue});
+      queryOp.erase();
+    }
+  }
+}
+
 struct InitializeDevicesPass
     : IREE::HAL::impl::InitializeDevicesPassBase<InitializeDevicesPass> {
   using IREE::HAL::impl::InitializeDevicesPassBase<
@@ -102,6 +144,10 @@ struct InitializeDevicesPass
               globalOp.getGlobalInitialValue());
       if (initialValue) {
         initializeDeviceGlobal(globalOp, initialValue, *targetRegistry.value);
+        if (auto targetAttr =
+                dyn_cast<IREE::HAL::DeviceTargetAttr>(initialValue)) {
+          foldExecutableFormatQueries(globalOp, targetAttr);
+        }
       }
     }
   }

@@ -117,3 +117,105 @@ util.global private @selected = #hal.device.select<[
 // CHECK-NEXT: scf.if %[[IS_NULL]] {
 //      CHECK:   util.status.check_ok %c18_i32, "HAL device `selected` not found or unavailable: #hal.device.select<{{.+}}>"
 //      CHECK: util.global.store %[[IF_0]], @selected
+
+// -----
+
+util.global private @required = #hal.device.target<"local", [
+  #hal.executable.target<"backend", "required_format">
+]> : !hal.device
+
+// CHECK-LABEL: util.func public @required_format
+// CHECK: %[[TRUE:.+]] = arith.constant true
+// CHECK-NOT: hal.device.query
+// CHECK: util.return %[[TRUE]], %[[TRUE]], %[[TRUE]], %[[TRUE]]
+util.func public @required_format() -> (i1, i1, i1, i1) {
+  %device = util.global.load @required : !hal.device
+  %ok0, %value0 = hal.device.query<%device : !hal.device> key("hal.executable.format" :: "required_format") : i1, i1
+  %ok1, %value1 = hal.device.query<%device : !hal.device> key("hal.executable.format" :: "required_format") : i1, i1 = false
+  util.return %ok0, %value0, %ok1, %value1 : i1, i1, i1, i1
+}
+
+// -----
+
+util.global private @device = #hal.device.target<"local", [
+  #hal.executable.target<"backend0", "format">,
+  #hal.executable.target<"backend1", "format">
+]> : !hal.device
+
+// CHECK-LABEL: util.func public @common_format
+// CHECK: %[[TRUE:.+]] = arith.constant true
+// CHECK-NOT: hal.device.query
+// CHECK: util.return %[[TRUE]]
+util.func public @common_format() -> i1 {
+  %device = util.global.load @device : !hal.device
+  %ok, %value = hal.device.query<%device : !hal.device> key("hal.executable.format" :: "format") : i1, i1 = false
+  util.return %value : i1
+}
+
+// -----
+
+util.global private @device = #hal.device.target<"local", [
+  #hal.executable.target<"backend", "format0">,
+  #hal.executable.target<"backend", "format1">
+]> : !hal.device
+
+// CHECK-LABEL: util.func public @alternative_formats
+// CHECK: %{{.+}}, %[[VALUE:.+]] = hal.device.query<{{.+}}> key("hal.executable.format" :: "format0")
+// CHECK-NEXT: util.return %[[VALUE]]
+util.func public @alternative_formats() -> i1 {
+  %device = util.global.load @device : !hal.device
+  %ok, %value = hal.device.query<%device : !hal.device> key("hal.executable.format" :: "format0") : i1, i1 = false
+  util.return %value : i1
+}
+
+// -----
+
+util.global private @required = #hal.device.target<"local", [
+  #hal.executable.target<"backend", "format">
+]> : !hal.device
+util.global private @empty = #hal.device.target<"local"> : !hal.device
+util.global private @ordinal = #hal.device.ordinal<0> : !hal.device
+util.global private @fallback = #hal.device.fallback<@ordinal> : !hal.device
+util.global private mutable @mutable = #hal.device.target<"local", [
+  #hal.executable.target<"backend", "format">
+]> : !hal.device
+
+// CHECK-LABEL: util.func public @unproven_formats
+// CHECK: hal.device.query<{{.+}}> key("hal.executable.format" :: "unlisted")
+// CHECK: hal.device.query<{{.+}}> key("hal.device.id" :: "format")
+// CHECK: hal.device.query<{{.+}}> key("hal.executable.format" :: "format")
+// CHECK: hal.device.query<{{.+}}> key("hal.executable.format" :: "format")
+// CHECK: hal.device.query<{{.+}}> key("hal.executable.format" :: "format")
+// CHECK: hal.device.query<{{.+}}> key("hal.executable.format" :: "format")
+// CHECK: util.return
+util.func public @unproven_formats() -> (i1, i1, i1, i1, i1, i1) {
+  %required = util.global.load @required : !hal.device
+  %empty = util.global.load @empty : !hal.device
+  %ordinal = util.global.load @ordinal : !hal.device
+  %fallback = util.global.load @fallback : !hal.device
+  %mutable = util.global.load @mutable : !hal.device
+  %ok0, %v0 = hal.device.query<%required : !hal.device> key("hal.executable.format" :: "unlisted") : i1, i1 = false
+  %ok_id, %id = hal.device.query<%required : !hal.device> key("hal.device.id" :: "format") : i1, i1 = false
+  %ok1, %v1 = hal.device.query<%empty : !hal.device> key("hal.executable.format" :: "format") : i1, i1 = false
+  %ok2, %v2 = hal.device.query<%ordinal : !hal.device> key("hal.executable.format" :: "format") : i1, i1 = false
+  %ok3, %v3 = hal.device.query<%fallback : !hal.device> key("hal.executable.format" :: "format") : i1, i1 = false
+  %ok4, %v4 = hal.device.query<%mutable : !hal.device> key("hal.executable.format" :: "format") : i1, i1 = false
+  util.return %v0, %id, %v1, %v2, %v3, %v4 : i1, i1, i1, i1, i1, i1
+}
+
+// -----
+
+util.global private @device = #hal.device.target<"local", [
+  #hal.executable.target<"backend", "format">
+]> : !hal.device
+
+// CHECK-LABEL: util.func public @non_boolean_format
+// CHECK: %{{.+}}, %[[VALUE0:.+]] = hal.device.query<{{.+}}> key("hal.executable.format" :: "format") : i1, i32
+// CHECK: %{{.+}}, %[[VALUE1:.+]] = hal.device.query<{{.+}}> key("hal.executable.format" :: "format") : i1, ui1
+// CHECK-NEXT: util.return %[[VALUE0]], %[[VALUE1]]
+util.func public @non_boolean_format() -> (i32, ui1) {
+  %device = util.global.load @device : !hal.device
+  %ok0, %value0 = hal.device.query<%device : !hal.device> key("hal.executable.format" :: "format") : i1, i32 = 0 : i32
+  %ok1, %value1 = hal.device.query<%device : !hal.device> key("hal.executable.format" :: "format") : i1, ui1
+  util.return %value0, %value1 : i32, ui1
+}
