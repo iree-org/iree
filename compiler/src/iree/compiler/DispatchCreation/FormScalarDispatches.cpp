@@ -6,6 +6,7 @@
 
 #include "iree/compiler/Dialect/Flow/IR/FlowOps.h"
 #include "iree/compiler/Dialect/Flow/Transforms/RegionOpUtils.h"
+#include "iree/compiler/DispatchCreation/FusionUtils.h"
 #include "iree/compiler/DispatchCreation/Passes.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/Support/Debug.h"
@@ -102,7 +103,8 @@ llvm::SetVector<Operation *> computeSliceToMoveIntoDispatch(
   options.filter = [&](Operation *currentOp) {
     assert(currentOp && "current op is null");
     if (opToRootMap.count(currentOp)) {
-      return false;
+      // The backward walk visits its starting op before visiting its operands.
+      return currentOp == rootOp;
     }
     // Operations needs to be in the same block as `rootOp`.
     if (currentOp->getBlock() != rootOp->getBlock()) {
@@ -230,11 +232,22 @@ void FormScalarDispatchesPass::runOnOperation() {
         continue;
       }
 
-      didHorizontalFusion = true;
-      fusedOpsSet.insert(prevOp);
       opToRootMap[prevOp] = op;
       llvm::SetVector<Operation *> currSlice = computeSliceToMoveIntoDispatch(
           scalarWorkloadLimit, prevOp, opToRootMap);
+      SmallVector<Operation *> candidateOps(fusedOpsSet.begin(),
+                                            fusedOpsSet.end());
+      candidateOps.push_back(op);
+      candidateOps.push_back(prevOp);
+      llvm::append_range(candidateOps, currSlice);
+      if (wouldExceedDispatchOperandLimit(candidateOps)) {
+        // Leave this root and its slice for the next dispatch. Stopping here
+        // also preserves the ordering constraints from ineligibleRoots.
+        opToRootMap.erase(prevOp);
+        break;
+      }
+      didHorizontalFusion = true;
+      fusedOpsSet.insert(prevOp);
       for (auto sliceOp : currSlice) {
         assert(!opToRootMap.count(sliceOp) &&
                "trying to add same op to two dispatches");
