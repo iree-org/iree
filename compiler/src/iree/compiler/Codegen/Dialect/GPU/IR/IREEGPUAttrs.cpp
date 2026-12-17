@@ -1031,7 +1031,8 @@ void IREE::GPU::InnerTiledSemanticsAttr::getTileTypes(
 //===----------------------------------------------------------------------===//
 
 MMAAttr MMAAttr::get(MLIRContext *context, MMAIntrinsic type) {
-  return Base::get(context, type, /*colMajor=*/false);
+  return Base::get(context, type, /*colMajor=*/false,
+                   /*unsignedA=*/false, /*unsignedB=*/false);
 }
 
 int64_t MMAAttr::getExpectedNumInputs() const { return 2; }
