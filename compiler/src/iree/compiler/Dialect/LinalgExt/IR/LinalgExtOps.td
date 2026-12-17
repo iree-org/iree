@@ -2082,6 +2082,16 @@ def IREELinalgExt_ChooseQParamsAffineOp
       scale = max(max(-min_neg, max_pos), eps) / quant_max
       zero_point = 0
       ```
+    - `symmetric_no_clipping_err`, which scales each bound by its own side of
+      the range so that neither is clipped:
+      ```
+      scale = max(min_neg / quant_min > max_pos / quant_max
+                    ? min_neg / quant_min : max_pos / quant_max, eps)
+      zero_point = (quant_min + quant_max + 1) floordiv 2
+      ```
+      With `quant_min = 0`, `min_neg / quant_min` is NaN or -inf, so the
+      scale comes from `max_pos / quant_max`. With `quant_max = 0`,
+      `max_pos / quant_max` is +inf or NaN, and so is the scale, as in torchao.
 
     `round` breaks ties to even. The arithmetic is performed in the element
     type of `input`; the results are then converted to the element types of

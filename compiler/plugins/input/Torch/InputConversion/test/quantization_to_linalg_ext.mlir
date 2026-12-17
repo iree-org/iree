@@ -981,6 +981,45 @@ func.func @choose_qparams_tensor_mismatched_shapes(
 
 // -----
 
+// Results that are more than the parameters plus unit dimensions are left for
+// the Torch-to-Linalg lowering.
+// CHECK-LABEL: func.func @choose_qparams_tensor_wrong_shape(
+// CHECK: torch.quantized_decomposed.choose_qparams.tensor
+// CHECK-NOT: iree_linalg_ext.choose_qparams_affine
+func.func @choose_qparams_tensor_wrong_shape(
+    %input: !torch.vtensor<[4,8],f32>)
+    -> (!torch.vtensor<[2],f64>, !torch.vtensor<[2],si64>) {
+  %minimum = torch.constant.int -128
+  %maximum = torch.constant.int 127
+  %eps = torch.constant.float 1.000000e-08
+  %dtype = torch.constant.int 1
+  %scale, %zero_point = torch.quantized_decomposed.choose_qparams.tensor
+      %input, %minimum, %maximum, %eps, %dtype
+      : !torch.vtensor<[4,8],f32>, !torch.int, !torch.int, !torch.float,
+        !torch.int -> !torch.vtensor<[2],f64>, !torch.vtensor<[2],si64>
+  return %scale, %zero_point
+      : !torch.vtensor<[2],f64>, !torch.vtensor<[2],si64>
+}
+
+// -----
+
+// CHECK-LABEL: func.func @choose_qparams_per_token_wrong_shape(
+// CHECK: torch.quantized_decomposed.choose_qparams_per_token_asymmetric
+// CHECK-NOT: iree_linalg_ext.choose_qparams_affine
+func.func @choose_qparams_per_token_wrong_shape(
+    %input: !torch.vtensor<[4,8],f32>)
+    -> (!torch.vtensor<[3],f64>, !torch.vtensor<[3],si64>) {
+  %dtype = torch.constant.int 1
+  %scale, %zero_point =
+      torch.quantized_decomposed.choose_qparams_per_token_asymmetric
+      %input, %dtype : !torch.vtensor<[4,8],f32>, !torch.int
+        -> !torch.vtensor<[3],f64>, !torch.vtensor<[3],si64>
+  return %scale, %zero_point
+      : !torch.vtensor<[3],f64>, !torch.vtensor<[3],si64>
+}
+
+// -----
+
 // Each token has its own parameters, indexed by the leading dimensions,
 // including the dynamic one, and the int8 dtype gives the bounds. The results
 // are expanded into the unit last dimension of PT2E.
@@ -1249,4 +1288,689 @@ func.func @choose_qparams_tensor_rank3(%input: !torch.vtensor<[2,?,8],f32>)
         !torch.int -> !torch.vtensor<[1],f64>, !torch.vtensor<[1],si64>
   return %scale, %zero_point
       : !torch.vtensor<[1],f64>, !torch.vtensor<[1],si64>
+}
+
+// -----
+
+// torchao per-token parameters drop the spanned last dimension without
+// keepdim. None eps is the smallest normal f32.
+// CHECK-DAG: #[[$IDENTITY:.+]] = affine_map<(d0, d1, d2) -> (d0, d1, d2)>
+// CHECK-DAG: #[[$TOKEN:.+]] = affine_map<(d0, d1, d2) -> (d0, d1)>
+// CHECK-LABEL: func.func @torchao_choose_qparams_asymmetric_per_token(
+// CHECK: %[[RESULTS:.+]]:2 = iree_linalg_ext.choose_qparams_affine
+// CHECK-SAME: indexing_maps = [#[[$IDENTITY]], #[[$TOKEN]], #[[$TOKEN]]]
+// CHECK-SAME: mapping = asymmetric, quant_min = -128, quant_max = 127
+// CHECK-SAME: eps = 1.1754943508222875E-38
+// CHECK-SAME: ins({{.*}} : tensor<2x4x8xf32>)
+// CHECK-SAME: -> tensor<2x4xf32>, tensor<2x4xi8>
+// CHECK-NOT: tensor.expand_shape
+// CHECK: return
+func.func @torchao_choose_qparams_asymmetric_per_token(
+    %input: !torch.vtensor<[2,4,8],f32>)
+    -> (!torch.vtensor<[2,4],f32>, !torch.vtensor<[2,4],si8>) {
+  %int1 = torch.constant.int 1
+  %int8 = torch.constant.int 8
+  %dtype = torch.constant.int 1
+  %qmin = torch.constant.int -128
+  %qmax = torch.constant.int 127
+  %none = torch.constant.none
+  %false = torch.constant.bool false
+  %mapping = torch.constant.str "ASYMMETRIC"
+  %block_size = torch.prim.ListConstruct %int1, %int1, %int8
+      : (!torch.int, !torch.int, !torch.int) -> !torch.list<int>
+  %scale, %zero_point = torch.torchao.choose_qparams_affine
+      %input, %mapping, %block_size, %dtype, %qmin, %qmax, %none, %none,
+      %dtype, %false
+      : !torch.vtensor<[2,4,8],f32>, !torch.str, !torch.list<int>, !torch.int,
+        !torch.int, !torch.int, !torch.none, !torch.none, !torch.int,
+        !torch.bool -> !torch.vtensor<[2,4],f32>, !torch.vtensor<[2,4],si8>
+  return %scale, %zero_point
+      : !torch.vtensor<[2,4],f32>, !torch.vtensor<[2,4],si8>
+}
+
+// -----
+
+// Groups split the last dimension into blocks, which index the parameters.
+// CHECK-DAG: #[[$IDENTITY:.+]] = affine_map<(d0, d1, d2) -> (d0, d1, d2)>
+// CHECK-DAG: #[[$GROUP:.+]] = affine_map<(d0, d1, d2) -> (d0, d1)>
+// CHECK-LABEL: func.func @torchao_choose_qparams_symmetric_per_group(
+// CHECK-SAME: %[[INPUT:[a-zA-Z0-9]+]]
+// CHECK: %[[BUILTIN:.+]] = torch_c.to_builtin_tensor %[[INPUT]]
+// CHECK: %[[BLOCKED:.+]] = tensor.expand_shape %[[BUILTIN]] {{\[\[}}0], [1, 2]] output_shape [4, 4, 8]
+// CHECK: iree_linalg_ext.choose_qparams_affine
+// CHECK-SAME: indexing_maps = [#[[$IDENTITY]], #[[$GROUP]], #[[$GROUP]]]
+// CHECK-SAME: mapping = symmetric, quant_min = -8, quant_max = 7
+// CHECK-SAME: eps = 9.9999999999999995E-7
+// CHECK-SAME: ins(%[[BLOCKED]] : tensor<4x4x8xf32>)
+// CHECK-SAME: -> tensor<4x4xf32>, tensor<4x4xi32>
+func.func @torchao_choose_qparams_symmetric_per_group(
+    %input: !torch.vtensor<[4,32],f32>)
+    -> (!torch.vtensor<[4,4],f32>, !torch.vtensor<[4,4],si32>) {
+  %int1 = torch.constant.int 1
+  %int8 = torch.constant.int 8
+  %dtype = torch.constant.int 1
+  %zp_dtype = torch.constant.int 3
+  %qmin = torch.constant.int -8
+  %qmax = torch.constant.int 7
+  %eps = torch.constant.float 1.000000e-06
+  %none = torch.constant.none
+  %true = torch.constant.bool true
+  %mapping = torch.constant.str "SYMMETRIC"
+  %block_size = torch.prim.ListConstruct %int1, %int8
+      : (!torch.int, !torch.int) -> !torch.list<int>
+  %scale, %zero_point = torch.torchao.choose_qparams_affine
+      %input, %mapping, %block_size, %dtype, %qmin, %qmax, %eps, %none,
+      %zp_dtype, %true
+      : !torch.vtensor<[4,32],f32>, !torch.str, !torch.list<int>, !torch.int,
+        !torch.int, !torch.int, !torch.float, !torch.none, !torch.int,
+        !torch.bool -> !torch.vtensor<[4,4],f32>, !torch.vtensor<[4,4],si32>
+  return %scale, %zero_point
+      : !torch.vtensor<[4,4],f32>, !torch.vtensor<[4,4],si32>
+}
+
+// -----
+
+// With keepdim, the spanned last dimension stays as a unit dimension. uint8
+// bounds give an unsigned zero point.
+// CHECK-LABEL: func.func @torchao_choose_qparams_keepdim_uint8(
+// CHECK: %[[RESULTS:.+]]:2 = iree_linalg_ext.choose_qparams_affine
+// CHECK-SAME: quant_min = 0, quant_max = 255
+// CHECK-SAME: zp_unsigned
+// CHECK-SAME: -> tensor<4xf32>, tensor<4xi8>
+// CHECK: tensor.expand_shape %[[RESULTS]]#0 {{\[\[}}0, 1]] output_shape [4, 1]
+// CHECK: tensor.expand_shape %[[RESULTS]]#1 {{\[\[}}0, 1]] output_shape [4, 1]
+func.func @torchao_choose_qparams_keepdim_uint8(
+    %input: !torch.vtensor<[4,8],f32>)
+    -> (!torch.vtensor<[4,1],f32>, !torch.vtensor<[4,1],ui8>) {
+  %int1 = torch.constant.int 1
+  %int8 = torch.constant.int 8
+  %dtype = torch.constant.int 0
+  %none = torch.constant.none
+  %true = torch.constant.bool true
+  %mapping = torch.constant.str "ASYMMETRIC"
+  %block_size = torch.prim.ListConstruct %int1, %int8
+      : (!torch.int, !torch.int) -> !torch.list<int>
+  %scale, %zero_point = torch.torchao.choose_qparams_affine
+      %input, %mapping, %block_size, %dtype, %none, %none, %none, %none,
+      %dtype, %true
+      : !torch.vtensor<[4,8],f32>, !torch.str, !torch.list<int>, !torch.int,
+        !torch.none, !torch.none, !torch.none, !torch.none, !torch.int,
+        !torch.bool -> !torch.vtensor<[4,1],f32>, !torch.vtensor<[4,1],ui8>
+  return %scale, %zero_point
+      : !torch.vtensor<[4,1],f32>, !torch.vtensor<[4,1],ui8>
+}
+
+// -----
+
+// A dynamic block entry spans its dimension, so these parameters are
+// per-tensor.
+// CHECK-DAG: #[[$IDENTITY:.+]] = affine_map<(d0, d1) -> (d0, d1)>
+// CHECK-DAG: #[[$TENSOR:.+]] = affine_map<(d0, d1) -> ()>
+// CHECK-LABEL: func.func @torchao_choose_qparams_per_tensor_dynamic(
+// CHECK: iree_linalg_ext.choose_qparams_affine
+// CHECK-SAME: indexing_maps = [#[[$IDENTITY]], #[[$TENSOR]], #[[$TENSOR]]]
+// CHECK-SAME: ins({{.*}} : tensor<?x16xf32>)
+// CHECK-SAME: -> tensor<f32>, tensor<i32>
+func.func @torchao_choose_qparams_per_tensor_dynamic(
+    %input: !torch.vtensor<[?,16],f32>)
+    -> (!torch.vtensor<[],f32>, !torch.vtensor<[],si32>) {
+  %int0 = torch.constant.int 0
+  %int16 = torch.constant.int 16
+  %dtype = torch.constant.int 1
+  %zp_dtype = torch.constant.int 3
+  %none = torch.constant.none
+  %false = torch.constant.bool false
+  %mapping = torch.constant.str "ASYMMETRIC"
+  %size = torch.aten.size.int %input, %int0
+      : !torch.vtensor<[?,16],f32>, !torch.int -> !torch.int
+  %block_size = torch.prim.ListConstruct %size, %int16
+      : (!torch.int, !torch.int) -> !torch.list<int>
+  %scale, %zero_point = torch.torchao.choose_qparams_affine
+      %input, %mapping, %block_size, %dtype, %none, %none, %none, %none,
+      %zp_dtype, %false
+      : !torch.vtensor<[?,16],f32>, !torch.str, !torch.list<int>, !torch.int,
+        !torch.none, !torch.none, !torch.none, !torch.none, !torch.int,
+        !torch.bool -> !torch.vtensor<[],f32>, !torch.vtensor<[],si32>
+  return %scale, %zero_point
+      : !torch.vtensor<[],f32>, !torch.vtensor<[],si32>
+}
+
+// -----
+
+// CHECK-LABEL: func.func @torchao_choose_qparams_no_clipping_err(
+// CHECK: iree_linalg_ext.choose_qparams_affine
+// CHECK-SAME: mapping = symmetric_no_clipping_err, quant_min = -128, quant_max = 127
+// CHECK-SAME: -> tensor<4xf32>, tensor<4xi8>
+func.func @torchao_choose_qparams_no_clipping_err(
+    %input: !torch.vtensor<[4,8],f32>)
+    -> (!torch.vtensor<[4],f32>, !torch.vtensor<[4],si8>) {
+  %int1 = torch.constant.int 1
+  %int8 = torch.constant.int 8
+  %dtype = torch.constant.int 1
+  %none = torch.constant.none
+  %false = torch.constant.bool false
+  %mapping = torch.constant.str "SYMMETRIC_NO_CLIPPING_ERR"
+  %block_size = torch.prim.ListConstruct %int1, %int8
+      : (!torch.int, !torch.int) -> !torch.list<int>
+  %scale, %zero_point = torch.torchao.choose_qparams_affine
+      %input, %mapping, %block_size, %dtype, %none, %none, %none, %none,
+      %dtype, %false
+      : !torch.vtensor<[4,8],f32>, !torch.str, !torch.list<int>, !torch.int,
+        !torch.none, !torch.none, !torch.none, !torch.none, !torch.int,
+        !torch.bool -> !torch.vtensor<[4],f32>, !torch.vtensor<[4],si8>
+  return %scale, %zero_point
+      : !torch.vtensor<[4],f32>, !torch.vtensor<[4],si8>
+}
+
+// -----
+
+// torchao computes bf16 parameters in f32, rounding each step to bf16, and its
+// None zero point dtype is a float. Both are left for Torch-to-Linalg.
+// CHECK-LABEL: func.func @torchao_choose_qparams_bf16(
+// CHECK: torch.torchao.choose_qparams_affine
+// CHECK-NOT: iree_linalg_ext.choose_qparams_affine
+func.func @torchao_choose_qparams_bf16(%input: !torch.vtensor<[4,32],bf16>)
+    -> (!torch.vtensor<[4,4],bf16>, !torch.vtensor<[4,4],bf16>) {
+  %int1 = torch.constant.int 1
+  %int8 = torch.constant.int 8
+  %dtype = torch.constant.int 1
+  %qmin = torch.constant.int -8
+  %qmax = torch.constant.int 7
+  %none = torch.constant.none
+  %true = torch.constant.bool true
+  %mapping = torch.constant.str "SYMMETRIC"
+  %block_size = torch.prim.ListConstruct %int1, %int8
+      : (!torch.int, !torch.int) -> !torch.list<int>
+  %scale, %zero_point = torch.torchao.choose_qparams_affine
+      %input, %mapping, %block_size, %dtype, %qmin, %qmax, %none, %none,
+      %none, %true
+      : !torch.vtensor<[4,32],bf16>, !torch.str, !torch.list<int>, !torch.int,
+        !torch.int, !torch.int, !torch.none, !torch.none, !torch.none,
+        !torch.bool -> !torch.vtensor<[4,4],bf16>, !torch.vtensor<[4,4],bf16>
+  return %scale, %zero_point
+      : !torch.vtensor<[4,4],bf16>, !torch.vtensor<[4,4],bf16>
+}
+
+// -----
+
+// A float zero point cannot be represented, even with an f32 input. Symmetric
+// mappings get one by default, when zero_point_dtype is None.
+// CHECK-LABEL: func.func @torchao_choose_qparams_float_zero_point(
+// CHECK: torch.torchao.choose_qparams_affine
+// CHECK-NOT: iree_linalg_ext.choose_qparams_affine
+func.func @torchao_choose_qparams_float_zero_point(
+    %input: !torch.vtensor<[4,8],f32>)
+    -> (!torch.vtensor<[4],f32>, !torch.vtensor<[4],f32>) {
+  %int1 = torch.constant.int 1
+  %int8 = torch.constant.int 8
+  %dtype = torch.constant.int 1
+  %none = torch.constant.none
+  %false = torch.constant.bool false
+  %mapping = torch.constant.str "SYMMETRIC"
+  %block_size = torch.prim.ListConstruct %int1, %int8
+      : (!torch.int, !torch.int) -> !torch.list<int>
+  %scale, %zero_point = torch.torchao.choose_qparams_affine
+      %input, %mapping, %block_size, %dtype, %none, %none, %none, %none,
+      %none, %false
+      : !torch.vtensor<[4,8],f32>, !torch.str, !torch.list<int>, !torch.int,
+        !torch.none, !torch.none, !torch.none, !torch.none, !torch.none,
+        !torch.bool -> !torch.vtensor<[4],f32>, !torch.vtensor<[4],f32>
+  return %scale, %zero_point
+      : !torch.vtensor<[4],f32>, !torch.vtensor<[4],f32>
+}
+
+// -----
+
+// With uint8 bounds, SYMMETRIC_NO_CLIPPING_ERR takes the scale of max_pos.
+// CHECK-LABEL: func.func @torchao_choose_qparams_no_clipping_err_uint8(
+// CHECK: iree_linalg_ext.choose_qparams_affine
+// CHECK-SAME: mapping = symmetric_no_clipping_err, quant_min = 0, quant_max = 255
+// CHECK-SAME: zp_unsigned
+func.func @torchao_choose_qparams_no_clipping_err_uint8(
+    %input: !torch.vtensor<[4,8],f32>)
+    -> (!torch.vtensor<[4],f32>, !torch.vtensor<[4],ui8>) {
+  %int1 = torch.constant.int 1
+  %int8 = torch.constant.int 8
+  %dtype = torch.constant.int 0
+  %none = torch.constant.none
+  %false = torch.constant.bool false
+  %mapping = torch.constant.str "SYMMETRIC_NO_CLIPPING_ERR"
+  %block_size = torch.prim.ListConstruct %int1, %int8
+      : (!torch.int, !torch.int) -> !torch.list<int>
+  %scale, %zero_point = torch.torchao.choose_qparams_affine
+      %input, %mapping, %block_size, %dtype, %none, %none, %none, %none,
+      %dtype, %false
+      : !torch.vtensor<[4,8],f32>, !torch.str, !torch.list<int>, !torch.int,
+        !torch.none, !torch.none, !torch.none, !torch.none, !torch.int,
+        !torch.bool -> !torch.vtensor<[4],f32>, !torch.vtensor<[4],ui8>
+  return %scale, %zero_point
+      : !torch.vtensor<[4],f32>, !torch.vtensor<[4],ui8>
+}
+
+// -----
+
+// LinalgExt requires a non-negative eps, so a negative one is left for the
+// Torch-to-Linalg lowering.
+// CHECK-LABEL: func.func @torchao_choose_qparams_negative_eps(
+// CHECK: torch.torchao.choose_qparams_affine
+// CHECK-NOT: iree_linalg_ext.choose_qparams_affine
+func.func @torchao_choose_qparams_negative_eps(
+    %input: !torch.vtensor<[4,8],f32>)
+    -> (!torch.vtensor<[4],f32>, !torch.vtensor<[4],si8>) {
+  %int1 = torch.constant.int 1
+  %int8 = torch.constant.int 8
+  %dtype = torch.constant.int 1
+  %min = torch.constant.int -128
+  %max = torch.constant.int 127
+  %eps = torch.constant.float -1.000000e-08
+  %none = torch.constant.none
+  %false = torch.constant.bool false
+  %mapping = torch.constant.str "ASYMMETRIC"
+  %block_size = torch.prim.ListConstruct %int1, %int8
+      : (!torch.int, !torch.int) -> !torch.list<int>
+  %scale, %zero_point = torch.torchao.choose_qparams_affine
+      %input, %mapping, %block_size, %dtype, %min, %max, %eps, %none,
+      %dtype, %false
+      : !torch.vtensor<[4,8],f32>, !torch.str, !torch.list<int>, !torch.int,
+        !torch.int, !torch.int, !torch.float, !torch.none, !torch.int,
+        !torch.bool -> !torch.vtensor<[4],f32>, !torch.vtensor<[4],si8>
+  return %scale, %zero_point
+      : !torch.vtensor<[4],f32>, !torch.vtensor<[4],si8>
+}
+
+// -----
+
+// Unlike PT2E, torchao accepts bounds that exclude 0, which LinalgExt does not.
+// CHECK-LABEL: func.func @torchao_choose_qparams_range_without_zero(
+// CHECK: torch.torchao.choose_qparams_affine
+// CHECK-NOT: iree_linalg_ext.choose_qparams_affine
+func.func @torchao_choose_qparams_range_without_zero(
+    %input: !torch.vtensor<[4,8],f32>)
+    -> (!torch.vtensor<[4],f32>, !torch.vtensor<[4],si8>) {
+  %int1 = torch.constant.int 1
+  %int8 = torch.constant.int 8
+  %dtype = torch.constant.int 1
+  %min = torch.constant.int 1
+  %max = torch.constant.int 127
+  %eps = torch.constant.float 1.000000e-08
+  %none = torch.constant.none
+  %false = torch.constant.bool false
+  %mapping = torch.constant.str "ASYMMETRIC"
+  %block_size = torch.prim.ListConstruct %int1, %int8
+      : (!torch.int, !torch.int) -> !torch.list<int>
+  %scale, %zero_point = torch.torchao.choose_qparams_affine
+      %input, %mapping, %block_size, %dtype, %min, %max, %eps, %none,
+      %dtype, %false
+      : !torch.vtensor<[4,8],f32>, !torch.str, !torch.list<int>, !torch.int,
+        !torch.int, !torch.int, !torch.float, !torch.none, !torch.int,
+        !torch.bool -> !torch.vtensor<[4],f32>, !torch.vtensor<[4],si8>
+  return %scale, %zero_point
+      : !torch.vtensor<[4],f32>, !torch.vtensor<[4],si8>
+}
+
+// -----
+
+// A NaN eps fails the LinalgExt verifier, so it is left for Torch-to-Linalg.
+// CHECK-LABEL: func.func @torchao_choose_qparams_nan_eps(
+// CHECK: torch.torchao.choose_qparams_affine
+// CHECK-NOT: iree_linalg_ext.choose_qparams_affine
+func.func @torchao_choose_qparams_nan_eps(
+    %input: !torch.vtensor<[4,8],f32>)
+    -> (!torch.vtensor<[4],f32>, !torch.vtensor<[4],si8>) {
+  %int1 = torch.constant.int 1
+  %int8 = torch.constant.int 8
+  %dtype = torch.constant.int 1
+  %zp_dtype = torch.constant.int 1
+  %min = torch.constant.int -128
+  %max = torch.constant.int 127
+  %eps = torch.constant.float 0x7FF8000000000000
+  %none = torch.constant.none
+  %false = torch.constant.bool false
+  %mapping = torch.constant.str "ASYMMETRIC"
+  %block_size = torch.prim.ListConstruct %int1, %int8
+      : (!torch.int, !torch.int) -> !torch.list<int>
+  %scale, %zero_point = torch.torchao.choose_qparams_affine
+      %input, %mapping, %block_size, %dtype, %min, %max, %eps, %none,
+      %zp_dtype, %false
+      : !torch.vtensor<[4,8],f32>, !torch.str, !torch.list<int>, !torch.int,
+        !torch.int, !torch.int, !torch.float, !torch.none, !torch.int,
+        !torch.bool -> !torch.vtensor<[4],f32>, !torch.vtensor<[4],si8>
+  return %scale, %zero_point
+      : !torch.vtensor<[4],f32>, !torch.vtensor<[4],si8>
+}
+
+// -----
+
+// An si8 zero point cannot hold the bounds [0, 255].
+// CHECK-LABEL: func.func @torchao_choose_qparams_unrepresentable_zero_point(
+// CHECK: torch.torchao.choose_qparams_affine
+// CHECK-NOT: iree_linalg_ext.choose_qparams_affine
+func.func @torchao_choose_qparams_unrepresentable_zero_point(
+    %input: !torch.vtensor<[4,8],f32>)
+    -> (!torch.vtensor<[4],f32>, !torch.vtensor<[4],si8>) {
+  %int1 = torch.constant.int 1
+  %int8 = torch.constant.int 8
+  %dtype = torch.constant.int 0
+  %zp_dtype = torch.constant.int 1
+  %min = torch.constant.int 0
+  %max = torch.constant.int 255
+  %eps = torch.constant.float 1.000000e-08
+  %none = torch.constant.none
+  %false = torch.constant.bool false
+  %mapping = torch.constant.str "ASYMMETRIC"
+  %block_size = torch.prim.ListConstruct %int1, %int8
+      : (!torch.int, !torch.int) -> !torch.list<int>
+  %scale, %zero_point = torch.torchao.choose_qparams_affine
+      %input, %mapping, %block_size, %dtype, %min, %max, %eps, %none,
+      %zp_dtype, %false
+      : !torch.vtensor<[4,8],f32>, !torch.str, !torch.list<int>, !torch.int,
+        !torch.int, !torch.int, !torch.float, !torch.none, !torch.int,
+        !torch.bool -> !torch.vtensor<[4],f32>, !torch.vtensor<[4],si8>
+  return %scale, %zero_point
+      : !torch.vtensor<[4],f32>, !torch.vtensor<[4],si8>
+}
+
+// -----
+
+// For [-128, 126], torchao truncates the middle of the range to 0, while
+// LinalgExt rounds it down to -1.
+// CHECK-LABEL: func.func @torchao_choose_qparams_symmetric_off_center(
+// CHECK: torch.torchao.choose_qparams_affine
+// CHECK-NOT: iree_linalg_ext.choose_qparams_affine
+func.func @torchao_choose_qparams_symmetric_off_center(
+    %input: !torch.vtensor<[4,8],f32>)
+    -> (!torch.vtensor<[4],f32>, !torch.vtensor<[4],si8>) {
+  %int1 = torch.constant.int 1
+  %int8 = torch.constant.int 8
+  %dtype = torch.constant.int 1
+  %zp_dtype = torch.constant.int 1
+  %min = torch.constant.int -128
+  %max = torch.constant.int 126
+  %eps = torch.constant.float 1.000000e-08
+  %none = torch.constant.none
+  %false = torch.constant.bool false
+  %mapping = torch.constant.str "SYMMETRIC"
+  %block_size = torch.prim.ListConstruct %int1, %int8
+      : (!torch.int, !torch.int) -> !torch.list<int>
+  %scale, %zero_point = torch.torchao.choose_qparams_affine
+      %input, %mapping, %block_size, %dtype, %min, %max, %eps, %none,
+      %zp_dtype, %false
+      : !torch.vtensor<[4,8],f32>, !torch.str, !torch.list<int>, !torch.int,
+        !torch.int, !torch.int, !torch.float, !torch.none, !torch.int,
+        !torch.bool -> !torch.vtensor<[4],f32>, !torch.vtensor<[4],si8>
+  return %scale, %zero_point
+      : !torch.vtensor<[4],f32>, !torch.vtensor<[4],si8>
+}
+
+// -----
+
+// Blocks of [2, 8] split the first dimension and span the second, so the
+// parameters are indexed by the block of the first dimension.
+// CHECK-LABEL: func.func @torchao_choose_qparams_block_leading(
+// CHECK: tensor.expand_shape %{{.+}} {{\[\[}}0, 1], [2]] output_shape [2, 2, 8]
+// CHECK: %[[RESULTS:.+]]:2 = iree_linalg_ext.choose_qparams_affine
+// CHECK-SAME: -> tensor<2xf32>, tensor<2xi8>
+// CHECK: tensor.expand_shape %[[RESULTS]]#0 {{\[\[}}0, 1]] output_shape [2, 1]
+// CHECK: tensor.expand_shape %[[RESULTS]]#1 {{\[\[}}0, 1]] output_shape [2, 1]
+func.func @torchao_choose_qparams_block_leading(
+    %input: !torch.vtensor<[4,8],f32>)
+    -> (!torch.vtensor<[2,1],f32>, !torch.vtensor<[2,1],si8>) {
+  %int2 = torch.constant.int 2
+  %int8 = torch.constant.int 8
+  %dtype = torch.constant.int 1
+  %none = torch.constant.none
+  %true = torch.constant.bool true
+  %mapping = torch.constant.str "ASYMMETRIC"
+  %block_size = torch.prim.ListConstruct %int2, %int8
+      : (!torch.int, !torch.int) -> !torch.list<int>
+  %scale, %zero_point = torch.torchao.choose_qparams_affine
+      %input, %mapping, %block_size, %dtype, %none, %none, %none, %none,
+      %dtype, %true
+      : !torch.vtensor<[4,8],f32>, !torch.str, !torch.list<int>, !torch.int,
+        !torch.none, !torch.none, !torch.none, !torch.none, !torch.int,
+        !torch.bool -> !torch.vtensor<[2,1],f32>, !torch.vtensor<[2,1],si8>
+  return %scale, %zero_point
+      : !torch.vtensor<[2,1],f32>, !torch.vtensor<[2,1],si8>
+}
+
+// -----
+
+// Blocks of [1, 4, 8] over [2, 8, 16] split the last two dimensions. With
+// keepdim, the parameters keep the rank of the input.
+// CHECK-DAG: #[[$BLOCKED:.+]] = affine_map<(d0, d1, d2, d3, d4) -> (d0, d1, d2, d3, d4)>
+// CHECK-DAG: #[[$PARAMS:.+]] = affine_map<(d0, d1, d2, d3, d4) -> (d0, d1, d3)>
+// CHECK-LABEL: func.func @torchao_choose_qparams_multi_dim_block(
+// CHECK: tensor.expand_shape %{{.+}} {{\[\[}}0], [1, 2], [3, 4]] output_shape [2, 2, 4, 2, 8]
+// CHECK: iree_linalg_ext.choose_qparams_affine
+// CHECK-SAME: indexing_maps = [#[[$BLOCKED]], #[[$PARAMS]], #[[$PARAMS]]]
+// CHECK-SAME: -> tensor<2x2x2xf32>, tensor<2x2x2xi8>
+// CHECK-NOT: tensor.expand_shape
+func.func @torchao_choose_qparams_multi_dim_block(
+    %input: !torch.vtensor<[2,8,16],f32>)
+    -> (!torch.vtensor<[2,2,2],f32>, !torch.vtensor<[2,2,2],si8>) {
+  %int1 = torch.constant.int 1
+  %int4 = torch.constant.int 4
+  %int8 = torch.constant.int 8
+  %dtype = torch.constant.int 1
+  %none = torch.constant.none
+  %true = torch.constant.bool true
+  %mapping = torch.constant.str "ASYMMETRIC"
+  %block_size = torch.prim.ListConstruct %int1, %int4, %int8
+      : (!torch.int, !torch.int, !torch.int) -> !torch.list<int>
+  %scale, %zero_point = torch.torchao.choose_qparams_affine
+      %input, %mapping, %block_size, %dtype, %none, %none, %none, %none,
+      %dtype, %true
+      : !torch.vtensor<[2,8,16],f32>, !torch.str, !torch.list<int>, !torch.int,
+        !torch.none, !torch.none, !torch.none, !torch.none, !torch.int,
+        !torch.bool -> !torch.vtensor<[2,2,2],f32>, !torch.vtensor<[2,2,2],si8>
+  return %scale, %zero_point
+      : !torch.vtensor<[2,2,2],f32>, !torch.vtensor<[2,2,2],si8>
+}
+
+// -----
+
+// An f64 scale_dtype converts the scale after the f32 computation.
+// CHECK-LABEL: func.func @torchao_choose_qparams_f64_scale(
+// CHECK: iree_linalg_ext.choose_qparams_affine
+// CHECK-SAME: ins(%{{.+}} : tensor<4x8xf32>)
+// CHECK-SAME: -> tensor<4xf64>, tensor<4xi8>
+func.func @torchao_choose_qparams_f64_scale(
+    %input: !torch.vtensor<[4,8],f32>)
+    -> (!torch.vtensor<[4],f64>, !torch.vtensor<[4],si8>) {
+  %int1 = torch.constant.int 1
+  %int8 = torch.constant.int 8
+  %dtype = torch.constant.int 1
+  %f64 = torch.constant.int 7
+  %none = torch.constant.none
+  %false = torch.constant.bool false
+  %mapping = torch.constant.str "ASYMMETRIC"
+  %block_size = torch.prim.ListConstruct %int1, %int8
+      : (!torch.int, !torch.int) -> !torch.list<int>
+  %scale, %zero_point = torch.torchao.choose_qparams_affine
+      %input, %mapping, %block_size, %dtype, %none, %none, %none, %f64,
+      %dtype, %false
+      : !torch.vtensor<[4,8],f32>, !torch.str, !torch.list<int>, !torch.int,
+        !torch.none, !torch.none, !torch.none, !torch.int, !torch.int,
+        !torch.bool -> !torch.vtensor<[4],f64>, !torch.vtensor<[4],si8>
+  return %scale, %zero_point
+      : !torch.vtensor<[4],f64>, !torch.vtensor<[4],si8>
+}
+
+// -----
+
+// With keepdim, a dynamic dimension that is not split is expanded next to the
+// unit dimension.
+// CHECK-LABEL: func.func @torchao_choose_qparams_dynamic_keepdim(
+// CHECK: %[[RESULTS:.+]]:2 = iree_linalg_ext.choose_qparams_affine
+// CHECK-SAME: -> tensor<?xf32>, tensor<?xi8>
+// CHECK: %[[DIM:.+]] = tensor.dim %[[RESULTS]]#0
+// CHECK: tensor.expand_shape %[[RESULTS]]#0 {{\[\[}}0, 1]] output_shape [%[[DIM]], 1]
+func.func @torchao_choose_qparams_dynamic_keepdim(
+    %input: !torch.vtensor<[?,8],f32>)
+    -> (!torch.vtensor<[?,1],f32>, !torch.vtensor<[?,1],si8>) {
+  %int1 = torch.constant.int 1
+  %int8 = torch.constant.int 8
+  %dtype = torch.constant.int 1
+  %none = torch.constant.none
+  %true = torch.constant.bool true
+  %mapping = torch.constant.str "ASYMMETRIC"
+  %block_size = torch.prim.ListConstruct %int1, %int8
+      : (!torch.int, !torch.int) -> !torch.list<int>
+  %scale, %zero_point = torch.torchao.choose_qparams_affine
+      %input, %mapping, %block_size, %dtype, %none, %none, %none, %none,
+      %dtype, %true
+      : !torch.vtensor<[?,8],f32>, !torch.str, !torch.list<int>, !torch.int,
+        !torch.none, !torch.none, !torch.none, !torch.none, !torch.int,
+        !torch.bool -> !torch.vtensor<[?,1],f32>, !torch.vtensor<[?,1],si8>
+  return %scale, %zero_point
+      : !torch.vtensor<[?,1],f32>, !torch.vtensor<[?,1],si8>
+}
+
+// -----
+
+// A dynamic input with static results needs only a cast.
+// CHECK-LABEL: func.func @torchao_choose_qparams_dynamic_input_static_result(
+// CHECK: %[[RESULTS:.+]]:2 = iree_linalg_ext.choose_qparams_affine
+// CHECK-SAME: -> tensor<?xf32>, tensor<?xi8>
+// CHECK-NOT: tensor.expand_shape
+// CHECK: tensor.cast %[[RESULTS]]#0 : tensor<?xf32> to tensor<4xf32>
+// CHECK: tensor.cast %[[RESULTS]]#1 : tensor<?xi8> to tensor<4xi8>
+func.func @torchao_choose_qparams_dynamic_input_static_result(
+    %input: !torch.vtensor<[?,8],f32>)
+    -> (!torch.vtensor<[4],f32>, !torch.vtensor<[4],si8>) {
+  %int1 = torch.constant.int 1
+  %int8 = torch.constant.int 8
+  %dtype = torch.constant.int 1
+  %none = torch.constant.none
+  %false = torch.constant.bool false
+  %mapping = torch.constant.str "ASYMMETRIC"
+  %block_size = torch.prim.ListConstruct %int1, %int8
+      : (!torch.int, !torch.int) -> !torch.list<int>
+  %scale, %zero_point = torch.torchao.choose_qparams_affine
+      %input, %mapping, %block_size, %dtype, %none, %none, %none, %none,
+      %dtype, %false
+      : !torch.vtensor<[?,8],f32>, !torch.str, !torch.list<int>, !torch.int,
+        !torch.none, !torch.none, !torch.none, !torch.none, !torch.int,
+        !torch.bool -> !torch.vtensor<[4],f32>, !torch.vtensor<[4],si8>
+  return %scale, %zero_point
+      : !torch.vtensor<[4],f32>, !torch.vtensor<[4],si8>
+}
+
+// -----
+
+// keepdim with an all-ones block_size is left for Torch-to-Linalg.
+// CHECK-LABEL: func.func @torchao_choose_qparams_keepdim_unit_blocks(
+// CHECK: torch.torchao.choose_qparams_affine
+// CHECK-NOT: iree_linalg_ext.choose_qparams_affine
+func.func @torchao_choose_qparams_keepdim_unit_blocks(
+    %input: !torch.vtensor<[4,8],f32>)
+    -> (!torch.vtensor<[4,8],f32>, !torch.vtensor<[4,8],si8>) {
+  %int1 = torch.constant.int 1
+  %dtype = torch.constant.int 1
+  %none = torch.constant.none
+  %true = torch.constant.bool true
+  %mapping = torch.constant.str "ASYMMETRIC"
+  %block_size = torch.prim.ListConstruct %int1, %int1
+      : (!torch.int, !torch.int) -> !torch.list<int>
+  %scale, %zero_point = torch.torchao.choose_qparams_affine
+      %input, %mapping, %block_size, %dtype, %none, %none, %none, %none,
+      %dtype, %true
+      : !torch.vtensor<[4,8],f32>, !torch.str, !torch.list<int>, !torch.int,
+        !torch.none, !torch.none, !torch.none, !torch.none, !torch.int,
+        !torch.bool -> !torch.vtensor<[4,8],f32>, !torch.vtensor<[4,8],si8>
+  return %scale, %zero_point
+      : !torch.vtensor<[4,8],f32>, !torch.vtensor<[4,8],si8>
+}
+
+// -----
+
+// [-7, 0] gives SYMMETRIC_NO_CLIPPING_ERR the non-finite max_pos / 0, as in
+// torchao.
+// CHECK-LABEL: func.func @torchao_choose_qparams_no_clipping_err_nonpositive(
+// CHECK: iree_linalg_ext.choose_qparams_affine
+// CHECK-SAME: mapping = symmetric_no_clipping_err, quant_min = -7, quant_max = 0
+func.func @torchao_choose_qparams_no_clipping_err_nonpositive(
+    %input: !torch.vtensor<[4,8],f32>)
+    -> (!torch.vtensor<[4],f32>, !torch.vtensor<[4],si8>) {
+  %int1 = torch.constant.int 1
+  %int8 = torch.constant.int 8
+  %dtype = torch.constant.int 1
+  %min = torch.constant.int -7
+  %max = torch.constant.int 0
+  %none = torch.constant.none
+  %false = torch.constant.bool false
+  %mapping = torch.constant.str "SYMMETRIC_NO_CLIPPING_ERR"
+  %block_size = torch.prim.ListConstruct %int1, %int8
+      : (!torch.int, !torch.int) -> !torch.list<int>
+  %scale, %zero_point = torch.torchao.choose_qparams_affine
+      %input, %mapping, %block_size, %dtype, %min, %max, %none, %none,
+      %dtype, %false
+      : !torch.vtensor<[4,8],f32>, !torch.str, !torch.list<int>, !torch.int,
+        !torch.int, !torch.int, !torch.none, !torch.none, !torch.int,
+        !torch.bool -> !torch.vtensor<[4],f32>, !torch.vtensor<[4],si8>
+  return %scale, %zero_point
+      : !torch.vtensor<[4],f32>, !torch.vtensor<[4],si8>
+}
+
+// -----
+
+// Without keepdim, the spanned middle dimension of [1, 4, 1] blocks is dropped.
+// CHECK-DAG: #[[$IDENTITY:.+]] = affine_map<(d0, d1, d2) -> (d0, d1, d2)>
+// CHECK-DAG: #[[$OUTER:.+]] = affine_map<(d0, d1, d2) -> (d0, d2)>
+// CHECK-LABEL: func.func @torchao_choose_qparams_block_middle(
+// CHECK: iree_linalg_ext.choose_qparams_affine
+// CHECK-SAME: indexing_maps = [#[[$IDENTITY]], #[[$OUTER]], #[[$OUTER]]]
+// CHECK-SAME: -> tensor<2x8xf32>, tensor<2x8xi8>
+// CHECK-NOT: tensor.expand_shape
+func.func @torchao_choose_qparams_block_middle(
+    %input: !torch.vtensor<[2,4,8],f32>)
+    -> (!torch.vtensor<[2,8],f32>, !torch.vtensor<[2,8],si8>) {
+  %int1 = torch.constant.int 1
+  %int4 = torch.constant.int 4
+  %dtype = torch.constant.int 1
+  %none = torch.constant.none
+  %false = torch.constant.bool false
+  %mapping = torch.constant.str "ASYMMETRIC"
+  %block_size = torch.prim.ListConstruct %int1, %int4, %int1
+      : (!torch.int, !torch.int, !torch.int) -> !torch.list<int>
+  %scale, %zero_point = torch.torchao.choose_qparams_affine
+      %input, %mapping, %block_size, %dtype, %none, %none, %none, %none,
+      %dtype, %false
+      : !torch.vtensor<[2,4,8],f32>, !torch.str, !torch.list<int>, !torch.int,
+        !torch.none, !torch.none, !torch.none, !torch.none, !torch.int,
+        !torch.bool -> !torch.vtensor<[2,8],f32>, !torch.vtensor<[2,8],si8>
+  return %scale, %zero_point
+      : !torch.vtensor<[2,8],f32>, !torch.vtensor<[2,8],si8>
+}
+
+// -----
+
+// With keepdim, the spanned leading dimension stays as a unit dimension.
+// CHECK-DAG: #[[$IDENTITY:.+]] = affine_map<(d0, d1) -> (d0, d1)>
+// CHECK-DAG: #[[$COLUMN:.+]] = affine_map<(d0, d1) -> (d1)>
+// CHECK-LABEL: func.func @torchao_choose_qparams_keepdim_leading(
+// CHECK: %[[RESULTS:.+]]:2 = iree_linalg_ext.choose_qparams_affine
+// CHECK-SAME: indexing_maps = [#[[$IDENTITY]], #[[$COLUMN]], #[[$COLUMN]]]
+// CHECK-SAME: -> tensor<8xf32>, tensor<8xi8>
+// CHECK: tensor.expand_shape %[[RESULTS]]#0 {{\[\[}}0, 1]] output_shape [1, 8]
+// CHECK: tensor.expand_shape %[[RESULTS]]#1 {{\[\[}}0, 1]] output_shape [1, 8]
+func.func @torchao_choose_qparams_keepdim_leading(
+    %input: !torch.vtensor<[4,8],f32>)
+    -> (!torch.vtensor<[1,8],f32>, !torch.vtensor<[1,8],si8>) {
+  %int1 = torch.constant.int 1
+  %int4 = torch.constant.int 4
+  %dtype = torch.constant.int 1
+  %none = torch.constant.none
+  %true = torch.constant.bool true
+  %mapping = torch.constant.str "ASYMMETRIC"
+  %block_size = torch.prim.ListConstruct %int4, %int1
+      : (!torch.int, !torch.int) -> !torch.list<int>
+  %scale, %zero_point = torch.torchao.choose_qparams_affine
+      %input, %mapping, %block_size, %dtype, %none, %none, %none, %none,
+      %dtype, %true
+      : !torch.vtensor<[4,8],f32>, !torch.str, !torch.list<int>, !torch.int,
+        !torch.none, !torch.none, !torch.none, !torch.none, !torch.int,
+        !torch.bool -> !torch.vtensor<[1,8],f32>, !torch.vtensor<[1,8],si8>
+  return %scale, %zero_point
+      : !torch.vtensor<[1,8],f32>, !torch.vtensor<[1,8],si8>
 }

@@ -19,6 +19,9 @@ def IREELinalgExt_QuantizationMappingAsymmetricMinError
     : I32EnumAttrCase<"AsymmetricMinError", 2, "asymmetric_min_error">;
 def IREELinalgExt_QuantizationMappingSymmetricQmax
     : I32EnumAttrCase<"SymmetricQmax", 3, "symmetric_qmax">;
+def IREELinalgExt_QuantizationMappingSymmetricNoClippingErr
+    : I32EnumAttrCase<"SymmetricNoClippingErr", 4,
+                      "symmetric_no_clipping_err">;
 
 def IREELinalgExt_QuantizationMapping : I32EnumAttr<"QuantizationMapping",
     "mapping from the range of the real values to quantization parameters", [
@@ -26,6 +29,7 @@ def IREELinalgExt_QuantizationMapping : I32EnumAttr<"QuantizationMapping",
       IREELinalgExt_QuantizationMappingAsymmetric,
       IREELinalgExt_QuantizationMappingAsymmetricMinError,
       IREELinalgExt_QuantizationMappingSymmetricQmax,
+      IREELinalgExt_QuantizationMappingSymmetricNoClippingErr,
     ]> {
   let cppNamespace = "::mlir::iree_compiler::IREE::LinalgExt";
   let genSpecializedAttr = 0;
