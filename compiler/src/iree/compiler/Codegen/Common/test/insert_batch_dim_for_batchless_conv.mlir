@@ -4,12 +4,18 @@
 #map1 = affine_map<(d0, d1, d2, d3, d4, d5) -> (d3, d4, d5, d2)>
 #map2 = affine_map<(d0, d1, d2, d3, d4, d5) -> (d0, d1, d2)>
 
+#config = #iree_cpu.lowering_config<
+  cache_reduction = [],
+  distribution = {sizes = [7, 14, 16, 0, 0, 0], interchange = [1, 0, 2, 3, 4, 5]},
+  vector_common_parallel = [1, 2, [4], 0, 0, 0],
+  vector_reduction = [0, 0, 0, 1, 1, 4]>
+
 func.func @batchless_conv_2d_nhwc_hwcf(%input: tensor<16x16x4xf32>, %filter: tensor<3x3x4x16xf32>, %output: tensor<14x14x16xf32>) -> tensor<14x14x16xf32> {
   %0 = linalg.generic {
     indexing_maps = [#map0, #map1, #map2],
     iterator_types = ["parallel", "parallel", "parallel", "reduction", "reduction", "reduction"]
   } ins(%input, %filter : tensor<16x16x4xf32>, tensor<3x3x4x16xf32>)
-    outs(%output : tensor<14x14x16xf32>) {
+    outs(%output : tensor<14x14x16xf32>) attrs = {lowering_config = #config} {
   ^bb0(%in: f32, %f: f32, %out: f32):
     %mul = arith.mulf %in, %f : f32
     %add = arith.addf %out, %mul : f32
@@ -18,6 +24,11 @@ func.func @batchless_conv_2d_nhwc_hwcf(%input: tensor<16x16x4xf32>, %filter: ten
   return %0 : tensor<14x14x16xf32>
 }
 
+// CHECK:       #[[CONFIG:.+]] = #iree_cpu.lowering_config<
+// CHECK-SAME:    cache_reduction = []
+// CHECK-SAME:    distribution = {sizes = [0, 7, 14, 16, 0, 0, 0], interchange = [0, 2, 1, 3, 4, 5, 6]}
+// CHECK-SAME:    vector_common_parallel = [0, 1, 2, [4], 0, 0, 0]
+// CHECK-SAME:    vector_reduction = [0, 0, 0, 0, 1, 1, 4]
 // CHECK-LABEL: func.func @batchless_conv_2d_nhwc_hwcf
 // CHECK-SAME:    %[[INPUT:[a-zA-Z0-9]+]]: tensor<16x16x4xf32>
 // CHECK-SAME:    %[[FILTER:[a-zA-Z0-9]+]]: tensor<3x3x4x16xf32>
@@ -28,6 +39,7 @@ func.func @batchless_conv_2d_nhwc_hwcf(%input: tensor<16x16x4xf32>, %filter: ten
 // CHECK-SAME:    iterator_types = ["parallel", "parallel", "parallel", "parallel", "reduction", "reduction", "reduction"]
 // CHECK-SAME:    ins(%[[EXPANDED_INPUT]], %[[FILTER]] : tensor<1x16x16x4xf32>, tensor<3x3x4x16xf32>)
 // CHECK-SAME:    outs(%[[EXPANDED_OUTPUT]] : tensor<1x14x14x16xf32>)
+// CHECK-SAME:    attrs = {lowering_config = #[[CONFIG]]}
 // CHECK:       %[[RESULT:.+]] = tensor.collapse_shape %[[CONV]] {{\[}}[0, 1], [2], [3]{{\]}} : tensor<1x14x14x16xf32> into tensor<14x14x16xf32>
 // CHECK:       return %[[RESULT]] : tensor<14x14x16xf32>
 
