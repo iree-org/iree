@@ -2,6 +2,8 @@
 // RUN:   --split-input-file --verify-diagnostics %s | FileCheck --check-prefix=CHECK %s
 // RUN: iree-opt --pass-pipeline="builtin.module(func.func(iree-linalg-ext-decompose-map-store{test-preprocessing-patterns=true},canonicalize,cse))" \
 // RUN:   --split-input-file %s | FileCheck --check-prefix=PREPROCESSING %s
+// RUN: iree-opt --pass-pipeline="builtin.module(func.func(iree-linalg-ext-decompose-map-store))" \
+// RUN:   --split-input-file --verify-diagnostics %s | FileCheck --check-prefix=NOFOLD %s
 
 func.func @identity_map_store(
     %input: vector<4x16xf32>, %output: memref<4x16xf32>
@@ -214,6 +216,9 @@ func.func @map_store_into_collapsible_subview(
 
 // -----
 
+// The innermost output stride is unknown, so the rows may not be contiguous
+// and the map_store becomes a scatter with strided indices. The flat output
+// covers the physical span of the strided output.
 func.func @map_store_into_strided_output(
     %input: vector<4x16xf32>, %output: memref<?x?xf32, strided<[?, ?], offset: ?>>
 ) {
@@ -224,7 +229,7 @@ func.func @map_store_into_strided_output(
   } : vector<4x16xf32> into memref<?x?xf32, strided<[?, ?], offset: ?>>
   return
 }
-//       CHECK: #[[$MAP:.+]] = affine_map<()[s0, s1] -> (s0 * s1)>
+//       CHECK: #[[$SPAN:.+]] = affine_map<()[s0, s1, s2, s3] -> ((s0 - 1) * s1 + (s2 - 1) * s3 + 1, 0)>
 // CHECK-LABEL: func.func @map_store_into_strided_output(
 //  CHECK-SAME:     %[[INPUT:[a-zA-Z0-9_]+]]
 //  CHECK-SAME:     %[[OUTPUT:[a-zA-Z0-9_]+]]
@@ -232,23 +237,122 @@ func.func @map_store_into_strided_output(
 //   CHECK-DAG:   %[[C1:.+]] = arith.constant 1 : index
 //   CHECK-DAG:   %[[D0:.+]] = memref.dim %[[OUTPUT]], %[[C0]]
 //   CHECK-DAG:   %[[D1:.+]] = memref.dim %[[OUTPUT]], %[[C1]]
-//   CHECK-DAG:   %{{.*}}, %[[OFFSET:.+]], %{{.*}}:2, %{{.*}}:2 = memref.extract_strided_metadata %[[OUTPUT]]
-//   CHECK-DAG:   %[[FLAT_SIZE:.+]] = affine.apply #[[$MAP]]()[%[[D0]], %[[D1]]]
+//   CHECK-DAG:   %{{.*}}, %[[OFFSET:.+]], %{{.*}}:2, %[[STRIDES:.+]]:2 = memref.extract_strided_metadata %[[OUTPUT]]
+//   CHECK-DAG:   %[[FLAT_SIZE:.+]] = affine.max #[[$SPAN]]()[%[[D0]], %[[STRIDES]]#0, %[[D1]], %[[STRIDES]]#1]
 //       CHECK:   %[[FLAT_OUTPUT:.+]] = memref.reinterpret_cast %[[OUTPUT]]
 //  CHECK-SAME:     to offset: [%[[OFFSET]]], sizes: [%[[FLAT_SIZE]]], strides: [1]
 //  CHECK-SAME:     : memref<?x?xf32, strided<[?, ?], offset: ?>> to memref<?xf32, strided<[1], offset: ?>>
-//       CHECK:   %[[EXTRACT_IDX_0:.+]] = vector.extract %{{.*}}[0, 0] : index from vector<4x1xindex>
-//       CHECK:   %[[EXTRACT_0:.+]] = vector.extract %[[INPUT]][0] : vector<16xf32> from vector<4x16xf32>
-//       CHECK:   vector.store %[[EXTRACT_0]], %[[FLAT_OUTPUT]][%[[EXTRACT_IDX_0]]] : memref<?xf32, strided<[1], offset: ?>>, vector<16xf32>
-//       CHECK:   %[[EXTRACT_IDX_1:.+]] = vector.extract %{{.*}}[1, 0] : index from vector<4x1xindex>
-//       CHECK:   %[[EXTRACT_1:.+]] = vector.extract %[[INPUT]][1] : vector<16xf32> from vector<4x16xf32>
-//       CHECK:   vector.store %[[EXTRACT_1]], %[[FLAT_OUTPUT]][%[[EXTRACT_IDX_1]]] : memref<?xf32, strided<[1], offset: ?>>, vector<16xf32>
-//       CHECK:   %[[EXTRACT_IDX_2:.+]] = vector.extract %{{.*}}[2, 0] : index from vector<4x1xindex>
-//       CHECK:   %[[EXTRACT_2:.+]] = vector.extract %[[INPUT]][2] : vector<16xf32> from vector<4x16xf32>
-//       CHECK:   vector.store %[[EXTRACT_2]], %[[FLAT_OUTPUT]][%[[EXTRACT_IDX_2]]] : memref<?xf32, strided<[1], offset: ?>>, vector<16xf32>
-//       CHECK:   %[[EXTRACT_IDX_3:.+]] = vector.extract %{{.*}}[3, 0] : index from vector<4x1xindex>
-//       CHECK:   %[[EXTRACT_3:.+]] = vector.extract %[[INPUT]][3] : vector<16xf32> from vector<4x16xf32>
-//       CHECK:   vector.store %[[EXTRACT_3]], %[[FLAT_OUTPUT]][%[[EXTRACT_IDX_3]]] : memref<?xf32, strided<[1], offset: ?>>, vector<16xf32>
+//   CHECK-NOT:   vector.store
+//       CHECK:   vector.scatter %[[FLAT_OUTPUT]]
+//  CHECK-SAME:     : memref<?xf32, strided<[1], offset: ?>>, vector<64xindex>, vector<64xi1>, vector<64xf32>
+
+// -----
+
+// A dynamically strided output with a dynamic offset. The flattened output
+// reinterprets the base buffer of the output's strided metadata, which the
+// metadata offset is relative to (NOFOLD, without canonicalization).
+// Canonicalization folds the base buffer back into the output (CHECK).
+func.func @map_store_into_dynamically_strided_output(
+    %input: vector<4xf32>,
+    %output: memref<?x64x?x1xf32, strided<[?, ?, 1, 1], offset: ?>>
+) {
+  %c0 = arith.constant 0 : index
+  iree_linalg_ext.map_store %input into %output {
+    ^bb0(%idx0: index):
+      %mask = arith.constant true
+      iree_linalg_ext.yield %idx0, %c0, %c0, %c0, %mask : index, index, index, index, i1
+  } : vector<4xf32> into memref<?x64x?x1xf32, strided<[?, ?, 1, 1], offset: ?>>
+  return
+}
+// CHECK-LABEL: func.func @map_store_into_dynamically_strided_output(
+//  CHECK-SAME:     %[[INPUT:[a-zA-Z0-9_]+]]
+//  CHECK-SAME:     %[[OUTPUT:[a-zA-Z0-9_]+]]
+//       CHECK:   %[[FLAT_OUTPUT:.+]] = memref.reinterpret_cast %[[OUTPUT]]
+//       CHECK:   vector.scatter %[[FLAT_OUTPUT]]
+//  CHECK-SAME:     %[[INPUT]] : memref<?xf32, strided<[1], offset: ?>>, vector<4xindex>, vector<4xi1>, vector<4xf32>
+
+// NOFOLD-LABEL: func.func @map_store_into_dynamically_strided_output(
+//  NOFOLD-SAME:     %{{[a-zA-Z0-9_]+}}
+//  NOFOLD-SAME:     %[[OUTPUT:[a-zA-Z0-9_]+]]
+//       NOFOLD:   %[[BASE:.+]], %[[OFFSET:.+]], %{{.+}}:4, %{{.+}}:4 = memref.extract_strided_metadata %[[OUTPUT]]
+//       NOFOLD:   %[[FLAT_OUTPUT:.+]] = memref.reinterpret_cast %[[BASE]] to offset: [%[[OFFSET]]]
+//  NOFOLD-SAME:     : memref<f32> to memref<?xf32, strided<[1], offset: ?>>
+//       NOFOLD:   vector.scatter %[[FLAT_OUTPUT]]
+//  NOFOLD-SAME:     : memref<?xf32, strided<[1], offset: ?>>, vector<4xindex>, vector<4xi1>, vector<4xf32>
+
+// -----
+
+// Rows padded to a stride of 24: the rows are contiguous, so the map_store is
+// stored row by row, and the flat output covers the physical span of the
+// output, 2 * 24 + 2 * 1 + 1 = 51 elements, not 3 * 3.
+func.func @map_store_into_padded_rows(
+    %input: vector<3x3xf32>, %output: memref<3x3xf32, strided<[24, 1]>>
+) {
+  iree_linalg_ext.map_store %input into %output {
+    ^bb0(%idx0: index, %idx1: index):
+      %mask = arith.constant true
+      iree_linalg_ext.yield %idx0, %idx1, %mask : index, index, i1
+  } : vector<3x3xf32> into memref<3x3xf32, strided<[24, 1]>>
+  return
+}
+// CHECK-LABEL: func.func @map_store_into_padded_rows(
+//       CHECK:   %[[FLAT_OUTPUT:.+]] = memref.reinterpret_cast
+//  CHECK-SAME:     sizes: [51], strides: [1]
+//  CHECK-SAME:     to memref<51xf32, strided<[1]>>
+//   CHECK-NOT:   vector.scatter
+//       CHECK:   vector.store %{{.+}}, %[[FLAT_OUTPUT]][%{{.+}}] : memref<51xf32, strided<[1]>>, vector<3xf32>
+//       CHECK:   vector.store %{{.+}}, %[[FLAT_OUTPUT]][%{{.+}}] : memref<51xf32, strided<[1]>>, vector<3xf32>
+//       CHECK:   vector.store %{{.+}}, %[[FLAT_OUTPUT]][%{{.+}}] : memref<51xf32, strided<[1]>>, vector<3xf32>
+
+// -----
+
+// The innermost output stride is 3, so the columns of a row are not
+// contiguous: the map_store becomes a scatter with indices i * 24 + j * 3 into
+// a flat output of 2 * 24 + 2 * 3 + 1 = 55 elements.
+func.func @map_store_into_strided_rows(
+    %input: vector<3x3xf32>, %output: memref<3x3xf32, strided<[24, 3]>>
+) {
+  iree_linalg_ext.map_store %input into %output {
+    ^bb0(%idx0: index, %idx1: index):
+      %mask = arith.constant true
+      iree_linalg_ext.yield %idx0, %idx1, %mask : index, index, i1
+  } : vector<3x3xf32> into memref<3x3xf32, strided<[24, 3]>>
+  return
+}
+// CHECK-LABEL: func.func @map_store_into_strided_rows(
+//  CHECK-SAME:     %[[INPUT:[a-zA-Z0-9_]+]]
+//   CHECK-DAG:   %[[COL_STRIDE:.+]] = arith.constant dense<3> : vector<3xindex>
+//   CHECK-DAG:   %[[ROW_STRIDE:.+]] = arith.constant dense<24> : vector<3x3xindex>
+//       CHECK:   memref.reinterpret_cast
+//  CHECK-SAME:     sizes: [55], strides: [1]
+//   CHECK-NOT:   vector.store
+//       CHECK:   arith.muli %{{.+}}, %[[ROW_STRIDE]] : vector<3x3xindex>
+//       CHECK:   arith.muli %{{.+}}, %[[COL_STRIDE]] : vector<3xindex>
+//       CHECK:   %[[FLAT_INPUT:.+]] = vector.shape_cast %[[INPUT]] : vector<3x3xf32> to vector<9xf32>
+//       CHECK:   vector.scatter %{{.+}}[%{{.+}}] [%{{.+}}], %{{.+}}, %[[FLAT_INPUT]]
+//  CHECK-SAME:     : memref<55xf32, strided<[1], offset: ?>>, vector<9xindex>, vector<9xi1>, vector<9xf32>
+
+// -----
+
+// The outer output index also depends on the innermost input index
+// ((i, j) -> (i + j, j)), so an input row is not stored to contiguous
+// addresses, even though the innermost output index is the innermost input
+// index: the map_store becomes a scatter.
+func.func @map_store_outer_index_depends_on_inner_index(
+    %input: vector<2x4xf32>, %output: memref<8x4xf32>
+) {
+  iree_linalg_ext.map_store %input into %output {
+    ^bb0(%idx0: index, %idx1: index):
+      %mask = arith.constant true
+      %0 = affine.apply affine_map<(d0, d1) -> (d0 + d1)>(%idx0, %idx1)
+      iree_linalg_ext.yield %0, %idx1, %mask : index, index, i1
+  } : vector<2x4xf32> into memref<8x4xf32>
+  return
+}
+// CHECK-LABEL: func.func @map_store_outer_index_depends_on_inner_index(
+//   CHECK-NOT:   vector.store
+//       CHECK:   vector.scatter
+//  CHECK-SAME:     : memref<32xf32>, vector<8xindex>, vector<8xi1>, vector<8xf32>
 
 // -----
 

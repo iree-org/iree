@@ -126,12 +126,51 @@ static Value createFlatOutputBuffer(RewriterBase &rewriter, Location loc,
   strides.append(stridedMetadataOp.getStrides().begin(),
                  stridedMetadataOp.getStrides().end());
   Value offset = stridedMetadataOp.getOffset();
-  OpFoldResult collapsedSize =
-      IREE::LinalgExt::computeProductUsingAffine(rewriter, loc, sizes);
+  // The flat indices are computed with the output's strides, so the flat view
+  // must cover the physical span of the output, 1 + sum((size_i - 1) *
+  // stride_i) elements, not just the number of elements. An empty output has
+  // no valid indices, so its span is clamped to be non-negative.
+  SmallVector<int64_t> staticStrides =
+      outputBufferType.getStridesAndOffset().first;
+  AffineExpr spanExpr = rewriter.getAffineConstantExpr(1);
+  SmallVector<OpFoldResult> spanOperands;
+  for (auto [size, staticStride, dynamicStride] :
+       llvm::zip_equal(sizes, staticStrides, stridedMetadataOp.getStrides())) {
+    OpFoldResult stride = ShapedType::isDynamic(staticStride)
+                              ? OpFoldResult(dynamicStride)
+                              : rewriter.getIndexAttr(staticStride);
+    AffineExpr sizeExpr = rewriter.getAffineSymbolExpr(spanOperands.size());
+    AffineExpr strideExpr =
+        rewriter.getAffineSymbolExpr(spanOperands.size() + 1);
+    spanExpr = spanExpr + (sizeExpr - 1) * strideExpr;
+    spanOperands.push_back(size);
+    spanOperands.push_back(stride);
+  }
+  OpFoldResult span = affine::makeComposedFoldedAffineApply(
+      rewriter, loc, AffineMap::get(0, spanOperands.size(), spanExpr),
+      spanOperands);
+  AffineExpr s0 = rewriter.getAffineSymbolExpr(0);
+  OpFoldResult collapsedSize = affine::makeComposedFoldedAffineMax(
+      rewriter, loc,
+      AffineMap::get(0, 1, {s0, rewriter.getAffineConstantExpr(0)},
+                     rewriter.getContext()),
+      {span});
   SmallVector<OpFoldResult> collapsedShape = {collapsedSize};
   SmallVector<OpFoldResult> collapsedStrides = {rewriter.getIndexAttr(1)};
-  return memref::ReinterpretCastOp::create(rewriter, loc, outputBuffer, offset,
-                                           collapsedShape, collapsedStrides);
+  // The offset from the metadata is relative to the base buffer, so
+  // reinterpret the base buffer rather than `outputBuffer`. Note that upstream
+  // canonicalization (`ReinterpretCastOpExtractStridedMetadataFolder`) folds
+  // `reinterpret_cast(extract_strided_metadata(x).base)` back into
+  // `reinterpret_cast(x)`. With the LLVMCPU HAL ABI that is wrong for a
+  // `hal.interface.binding.subspan` with a non-zero byte offset, whose lowered
+  // pointer already includes the offset, so the offset would be applied
+  // twice. LLVMCPU pipelines therefore resolve the `extract_strided_metadata`
+  // (with `iree-codegen-expand-strided-metadata`) before running a
+  // canonicalizer, and this pass does not run any greedy rewrite after the
+  // decomposition.
+  return memref::ReinterpretCastOp::create(
+      rewriter, loc, stridedMetadataOp.getBaseBuffer(), offset, collapsedShape,
+      collapsedStrides);
 }
 
 /// Result of performIndexAndMaskVectorization containing the vectorized
@@ -368,8 +407,10 @@ static LogicalResult decomposeToScatter(MapStoreOp mapStoreOp,
 ///
 /// Decomposition strategies (in order of preference):
 /// 1. `decomposeToLoadStore`: Used when the innermost dimension mapping is unit
-///    (identity) function from input to output and the mask doesn't depend on
-///    the innermost input index. This vectorizes the index and mask
+///    (identity) function from input to output, the mask doesn't depend on
+///    the innermost input index, no other output index depends on it, and the
+///    innermost output stride is 1, so each input row is stored to contiguous
+///    addresses. This vectorizes the index and mask
 ///    computations and generates a sequence of `vector.extract`
 ///    and `vector.store` operations.
 /// 2. `decomposeToScatter`: The fallback. Used for regular scatter patterns
@@ -387,7 +428,29 @@ static LogicalResult decomposeMapStore(MapStoreOp mapStoreOp,
   const bool isMaskForwardSlice = maskOp && slice.contains(maskOp);
   const bool isUnitFunctionOfInnermostInputIdx =
       isUnitFunctionOf(innermostOutputIdx, innermostInputIdx);
-  if (!isMaskForwardSlice && isUnitFunctionOfInnermostInputIdx) {
+  // The row stores write each input row contiguously, so advancing the
+  // innermost input index must advance the physical output address by exactly
+  // one element: no other output index may depend on it, and the innermost
+  // output stride must be 1.
+  auto dependsOnInnermostInputIdx = [&](Value v) {
+    if (v == innermostInputIdx) {
+      return true;
+    }
+    Operation *defOp = v.getDefiningOp();
+    return defOp && slice.contains(defOp);
+  };
+  const bool isOuterOutputIdxIndependent = llvm::none_of(
+      llvm::seq<int64_t>(mapStoreOp.getOutputRank() - 1), [&](int64_t dim) {
+        return dependsOnInnermostInputIdx(mapStoreOp.getOutputIndex(dim));
+      });
+  auto outputType = cast<MemRefType>(mapStoreOp.getOutputType());
+  SmallVector<int64_t> outputStrides;
+  int64_t outputOffset;
+  const bool hasUnitInnermostStride =
+      succeeded(outputType.getStridesAndOffset(outputStrides, outputOffset)) &&
+      !outputStrides.empty() && outputStrides.back() == 1;
+  if (!isMaskForwardSlice && isUnitFunctionOfInnermostInputIdx &&
+      isOuterOutputIdxIndependent && hasUnitInnermostStride) {
     return decomposeToLoadStore(mapStoreOp, rewriter);
   }
   // In case of a sub-byte map_store that hasn't been decomposed into a
@@ -439,6 +502,9 @@ struct DecomposeMapStorePass final
         candidates.push_back(op);
       }
     });
+    // No greedy rewrite may run after the decomposition: see
+    // `createFlatOutputBuffer` for why the flattened output buffer must reach
+    // strided-metadata resolution unfolded.
     IRRewriter rewriter(context);
     for (auto mapStoreOp : candidates) {
       if (failed(decomposeMapStore(mapStoreOp, rewriter))) {

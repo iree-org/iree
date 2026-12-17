@@ -11,6 +11,7 @@
 #include "iree/compiler/Codegen/Dialect/VectorExt/IR/VectorExtDialect.h"
 #include "iree/compiler/Codegen/Dialect/VectorExt/IR/VectorExtOps.h"
 #include "iree/compiler/Codegen/Utils/GPUUtils.h"
+#include "iree/compiler/Codegen/Utils/Utils.h"
 #include "iree/compiler/Dialect/LinalgExt/IR/Im2colUtils.h"
 #include "iree/compiler/Dialect/LinalgExt/IR/LinalgExtDialect.h"
 #include "iree/compiler/Dialect/LinalgExt/IR/LinalgExtOps.h"
@@ -462,22 +463,63 @@ struct MapStoreOpVectorizationModel
       return false;
     }
     ShapedType inputType = mapStoreOp.getInputType();
-    // `vectorize()` below emits an unmasked, full-tile `vector.transfer_read`,
-    // so the input must be statically shaped. A `map_store` iterates its
-    // *input*, so it only vectorizes when that input is already statically
-    // tiled. For a data-tiling encoding relayout the input is the un-padded
-    // source tensor, which has no static tile structure -- so a CPU-tiled
-    // `map_store` reaches here dynamically shaped and is left to scalarize.
-    // The padded, statically-tiled side of an encoding relayout is its
-    // *output*; a relayout rooted there -- a `map_load`, which iterates its
-    // result -- tiles into complete static tiles by construction. So a CPU
-    // encoding relayout should be combined into a `map_load`, not a
-    // `map_store`. (GPU also forms `map_store` for these but tiles them
-    // statically via its thread-grid distribution, so it does not hit this.)
-    if (!inputType.hasStaticShape()) {
+    // The bit width checks below (and the decomposition) only support integer
+    // and floating-point elements; keep other element types (e.g. complex)
+    // scalar.
+    if (!inputType.getElementType().isIntOrFloat()) {
       return false;
     }
-    const int64_t innerSize = inputType.getShape()[inputType.getRank() - 1];
+    // A statically shaped input is read with an unmasked, full-tile
+    // `vector.transfer_read`; the vector sizes are not used.
+    //
+    // A dynamically shaped input (e.g. a CPU-tiled partial tile of a
+    // data-tiling relayout, whose input is the un-padded source tensor) is
+    // only vectorized when the `vectorizeDynamicMapStore` option is set. It
+    // must be a tensor, it needs fixed vector sizes for every dim, and every
+    // dim must provably fit in its vector size. `vectorize()` then reads it
+    // with a mask and adds `index < dim` for each dynamic dim to the yielded
+    // mask, so the lanes past the partial tile are never stored. Static dims
+    // must match their vector sizes, and scalable vector sizes are not
+    // supported yet.
+    const bool isStatic = inputType.hasStaticShape();
+    if (!isStatic) {
+      if (!getBoolOption(options, "vectorizeDynamicMapStore")) {
+        return false;
+      }
+      if (!isa<RankedTensorType>(inputType)) {
+        return false;
+      }
+      if (vectorSizes.size() != static_cast<size_t>(inputType.getRank())) {
+        return false;
+      }
+      if (llvm::is_contained(scalableDims, true)) {
+        return false;
+      }
+      // Sub-byte types are only supported for static inputs.
+      if (inputType.getElementTypeBitWidth() < 8) {
+        return false;
+      }
+      for (auto [dim, size] : llvm::enumerate(inputType.getShape())) {
+        // A vector type needs positive sizes.
+        if (vectorSizes[dim] <= 0) {
+          return false;
+        }
+        if (ShapedType::isStatic(size)) {
+          if (size != vectorSizes[dim]) {
+            return false;
+          }
+          continue;
+        }
+        FailureOr<DimBoundSize> ub = computeDimUpperBound(
+            mapStoreOp.getInput(), dim, /*vscaleRange=*/std::nullopt);
+        if (failed(ub) || ub->baseSize > vectorSizes[dim]) {
+          return false;
+        }
+      }
+    }
+    const int64_t innerSize =
+        isStatic ? inputType.getShape()[inputType.getRank() - 1]
+                 : vectorSizes.back();
     const int64_t bitWidth = inputType.getElementTypeBitWidth();
     if ((innerSize * bitWidth % 8) != 0) {
       return false;
@@ -516,15 +558,60 @@ struct MapStoreOpVectorizationModel
     ShapedType inputType = mapStoreOp.getInputType();
     Value zero = arith::ConstantIndexOp::create(rewriter, loc, 0);
     llvm::Repeated<Value> zeros(inputType.getRank(), zero);
+    if (inputType.hasStaticShape()) {
+      auto inputVectorType =
+          VectorType::get(inputType.getShape(), inputType.getElementType());
+      Value inputVector = vector::TransferReadOp::create(
+          rewriter, loc, inputVectorType, mapStoreOp.getInput(),
+          /*indices=*/zeros,
+          /*padding=*/std::nullopt);
+      auto vectorizedMapStoreOp =
+          clone(rewriter, mapStoreOp, mapStoreOp.getResultTypes(),
+                {inputVector, mapStoreOp.getOutput()});
+      return SmallVector<Value>(vectorizedMapStoreOp->getResults());
+    }
+
+    // Dynamic input: read it with a mask of the input sizes into a vector of
+    // the given sizes, which `isVectorizable` proved to bound the input.
     auto inputVectorType =
-        VectorType::get(inputType.getShape(), inputType.getElementType());
-    Value inputVector = vector::TransferReadOp::create(
+        VectorType::get(vectorSizes, inputType.getElementType());
+    SmallVector<OpFoldResult> inputSizes =
+        tensor::getMixedSizes(rewriter, loc, mapStoreOp.getInput());
+    auto maskType = VectorType::get(vectorSizes, rewriter.getI1Type());
+    Value readMask =
+        vector::CreateMaskOp::create(rewriter, loc, maskType, inputSizes);
+    auto readOp = vector::TransferReadOp::create(
         rewriter, loc, inputVectorType, mapStoreOp.getInput(),
         /*indices=*/zeros,
-        /*padding=*/std::nullopt);
+        /*padding=*/std::nullopt,
+        /*inBounds=*/SmallVector<bool>(inputType.getRank(), true));
+    Value inputVector =
+        vector::maskOperation(rewriter, readOp, readMask)->getResult(0);
     auto vectorizedMapStoreOp =
         clone(rewriter, mapStoreOp, mapStoreOp.getResultTypes(),
               {inputVector, mapStoreOp.getOutput()});
+
+    // The vectorized map_store iterates the whole vector, so lanes past the
+    // input sizes must not be stored: AND `index < size` for every dynamic
+    // dim into the yielded mask.
+    Block &body = vectorizedMapStoreOp.getTransformationRegion().front();
+    auto yieldOp = cast<IREE::LinalgExt::YieldOp>(body.getTerminator());
+    OpBuilder::InsertionGuard guard(rewriter);
+    rewriter.setInsertionPoint(yieldOp);
+    Value mask = yieldOp.getOperands().back();
+    for (auto [dim, size] : llvm::enumerate(inputSizes)) {
+      auto dynamicSize = dyn_cast<Value>(size);
+      if (!dynamicSize) {
+        continue;
+      }
+      Value inBounds =
+          arith::CmpIOp::create(rewriter, loc, arith::CmpIPredicate::ult,
+                                body.getArgument(dim), dynamicSize);
+      mask = arith::AndIOp::create(rewriter, loc, mask, inBounds);
+    }
+    rewriter.modifyOpInPlace(yieldOp, [&]() {
+      yieldOp->setOperand(yieldOp.getNumOperands() - 1, mask);
+    });
     return SmallVector<Value>(vectorizedMapStoreOp->getResults());
   }
 };
