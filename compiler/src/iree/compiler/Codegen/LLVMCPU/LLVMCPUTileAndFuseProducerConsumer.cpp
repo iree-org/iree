@@ -421,6 +421,9 @@ void LLVMCPUTileAndFuseProducerConsumer::runOnOperation() {
   linalg::populateLinalgTilingCanonicalizationPatterns(patterns);
   scf::populateSCFForLoopCanonicalizationPatterns(patterns);
   scf::ForallOp::getCanonicalizationPatterns(patterns, context);
+  // Fold casts introduced for loop yields before the next tiling level uses
+  // dominance to decide which producer results need replacements.
+  tensor::ParallelInsertSliceOp::getCanonicalizationPatterns(patterns, context);
   tensor::populateFoldTensorEmptyPatterns(patterns);
   memref::populateResolveRankedShapedTypeResultDimsPatterns(patterns);
   // Pull in tensor dialect canonicalization patterns to fold tensor.cast
