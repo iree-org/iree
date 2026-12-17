@@ -29,7 +29,8 @@ static llvm::cl::opt<bool> clConvertQDQToIntegerMath(
     llvm::cl::desc("Rewrites contractions over dequantized operands into "
                    "integer contractions with zero point corrections ("
                    "changes floating-point rounding and exceptional-value "
-                   "behavior)."),
+                   "behavior), and runs max pooling of dequantized operands "
+                   "on the quantized values."),
     llvm::cl::init(true));
 static llvm::cl::opt<bool> clEnableSubByteQuantizedStorage(
     "iree-global-opt-enable-sub-byte-quantized-storage",

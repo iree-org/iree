@@ -431,6 +431,772 @@ func.func @pad_permuted_output(%q: tensor<2x3xi8>, %scale: tensor<2xf32>,
 
 // -----
 
+#id3 = affine_map<(d0, d1, d2) -> (d0, d1, d2)>
+#scalar3 = affine_map<(d0, d1, d2) -> ()>
+#win = affine_map<(d0, d1, d2, d3, d4) -> (d3, d4)>
+#out = affine_map<(d0, d1, d2, d3, d4) -> (d0, d1, d2)>
+// A max pooling with stride 2 over (channel, height, width).
+#pool = {indexing_maps = [affine_map<(d0, d1, d2, d3, d4) -> (d0, d1 * 2 + d3, d2 * 2 + d4)>, #win, #out],
+         iterator_types = ["parallel", "parallel", "parallel", "reduction", "reduction"]}
+// The same pooling with stride 1, which keeps the size of an image padded by 1.
+#same_pool = {indexing_maps = [affine_map<(d0, d1, d2, d3, d4) -> (d0, d1 + d3, d2 + d4)>, #win, #out],
+              iterator_types = ["parallel", "parallel", "parallel", "reduction", "reduction"]}
+
+// The pooling and its pad run on the quantized values, and the result is
+// dequantized. The -inf pad and init become the storage minimum, and each pad
+// amount keeps its side.
+func.func @sink_dequantize_through_padded_max_pool(%q: tensor<4x8x8xi8>, %init: tensor<4x8x8xf32>,
+    %window: tensor<3x3xf32>, %empty: tensor<4x4x4xf32>) -> tensor<4x4x4xf32> {
+  %scale = arith.constant 2.500000e-01 : f32
+  %ninf = arith.constant 0xFF800000 : f32
+  %dq = iree_linalg_ext.dequantize_affine
+      <indexing_maps = [#id3, #scalar3, #id3], quant_min = 0, quant_max = 255, input_unsigned>
+      ins(%q, %scale : tensor<4x8x8xi8>, f32) outs(%init : tensor<4x8x8xf32>) -> tensor<4x8x8xf32>
+  %padded = tensor.pad %dq low[0, 1, 0] high[0, 1, 2] {
+  ^bb0(%i: index, %j: index, %k: index):
+    tensor.yield %ninf : f32
+  } : tensor<4x8x8xf32> to tensor<4x10x10xf32>
+  %fill = linalg.fill ins(%ninf : f32) outs(%empty : tensor<4x4x4xf32>) -> tensor<4x4x4xf32>
+  %pool = linalg.generic #pool
+      ins(%padded, %window : tensor<4x10x10xf32>, tensor<3x3xf32>) outs(%fill : tensor<4x4x4xf32>) {
+  ^bb0(%in: f32, %w: f32, %acc: f32):
+    %max = arith.maximumf %acc, %in : f32
+    linalg.yield %max : f32
+  } -> tensor<4x4x4xf32>
+  return %pool : tensor<4x4x4xf32>
+}
+// CHECK-LABEL: func.func @sink_dequantize_through_padded_max_pool(
+//  CHECK-SAME:     %[[Q:[a-zA-Z0-9_]+]]: tensor<4x8x8xi8>
+//  CHECK-SAME:     %[[EMPTY:[a-zA-Z0-9_]+]]: tensor<4x4x4xf32>
+//   CHECK-DAG:   %[[SCALE:.+]] = arith.constant 2.500000e-01 : f32
+//   CHECK-DAG:   %[[QMIN:.+]] = arith.constant 0 : i8
+//       CHECK:   %[[PADDED:.+]] = tensor.pad %[[Q]] low[0, 1, 0] high[0, 1, 2]
+//       CHECK:     tensor.yield %[[QMIN]] : i8
+//       CHECK:   %[[FILL:.+]] = linalg.fill ins(%[[QMIN]] : i8)
+//       CHECK:   %[[POOL:.+]] = linalg.generic
+//  CHECK-SAME:     ins(%[[PADDED]], %{{.+}} : tensor<4x10x10xi8>, tensor<3x3xf32>) outs(%[[FILL]] :
+//       CHECK:     arith.maxui
+//       CHECK:   iree_linalg_ext.dequantize_affine
+//  CHECK-SAME:     input_unsigned
+//  CHECK-SAME:     ins(%[[POOL]], %[[SCALE]] : tensor<4x4x4xi8>, f32) outs(%[[EMPTY]] :
+
+// Signed storage takes a signed max and the signed storage minimum, also with
+// a narrower declared quant_min. Per-channel parameters index the channel,
+// which the pooling keeps. The lowest finite init and maxnumf are accepted
+// like -inf and maximumf.
+func.func @sink_dequantize_through_per_channel_max_pool(%q: tensor<4x9x9xi8>, %zp: tensor<4xi8>,
+    %init: tensor<4x9x9xf32>, %window: tensor<3x3xf32>, %empty: tensor<4x4x4xf32>) -> tensor<4x4x4xf32> {
+  %scale = arith.constant dense<[5.000000e-01, 2.500000e-01, 1.000000e+00, 2.000000e+00]> : tensor<4xf32>
+  %lowest = arith.constant -3.40282347E+38 : f32
+  %dq = iree_linalg_ext.dequantize_affine
+      <indexing_maps = [#id3, affine_map<(d0, d1, d2) -> (d0)>, affine_map<(d0, d1, d2) -> (d0)>, #id3],
+       quant_min = -127, quant_max = 127>
+      ins(%q, %scale, %zp : tensor<4x9x9xi8>, tensor<4xf32>, tensor<4xi8>)
+      outs(%init : tensor<4x9x9xf32>) -> tensor<4x9x9xf32>
+  %fill = linalg.fill ins(%lowest : f32) outs(%empty : tensor<4x4x4xf32>) -> tensor<4x4x4xf32>
+  %pool = linalg.generic #pool
+      ins(%dq, %window : tensor<4x9x9xf32>, tensor<3x3xf32>) outs(%fill : tensor<4x4x4xf32>) {
+  ^bb0(%in: f32, %w: f32, %acc: f32):
+    %max = arith.maxnumf %acc, %in : f32
+    linalg.yield %max : f32
+  } -> tensor<4x4x4xf32>
+  return %pool : tensor<4x4x4xf32>
+}
+// CHECK-LABEL: func.func @sink_dequantize_through_per_channel_max_pool(
+//  CHECK-SAME:     %[[Q:[a-zA-Z0-9_]+]]: tensor<4x9x9xi8>
+//  CHECK-SAME:     %[[ZP:[a-zA-Z0-9_]+]]: tensor<4xi8>
+//   CHECK-DAG:   %[[SCALE:.+]] = arith.constant dense<{{.+}}> : tensor<4xf32>
+//   CHECK-DAG:   %[[QMIN:.+]] = arith.constant -128 : i8
+//       CHECK:   %[[FILL:.+]] = linalg.fill ins(%[[QMIN]] : i8)
+//       CHECK:   %[[POOL:.+]] = linalg.generic
+//  CHECK-SAME:     ins(%[[Q]], %{{.+}} : tensor<4x9x9xi8>, tensor<3x3xf32>) outs(%[[FILL]] :
+//       CHECK:     arith.maxsi
+//       CHECK:   iree_linalg_ext.dequantize_affine
+//  CHECK-SAME:     quant_min = -127, quant_max = 127
+//  CHECK-SAME:     ins(%[[POOL]], %[[SCALE]], %[[ZP]] :
+
+// A pooling is matched through its pad, so in a chain each pooling is only
+// rewritten one iteration after the one that feeds its pad. Ten of them are
+// still rewritten, and only the last result is dequantized. The pad of signed
+// storage is its minimum.
+func.func @sink_dequantize_through_chained_padded_max_pools(%q: tensor<4x8x8xi8>, %init: tensor<4x8x8xf32>,
+    %window: tensor<3x3xf32>) -> tensor<4x8x8xf32> {
+  %scale = arith.constant 2.500000e-01 : f32
+  %ninf = arith.constant 0xFF800000 : f32
+  %dq = iree_linalg_ext.dequantize_affine <indexing_maps = [#id3, #scalar3, #id3]>
+      ins(%q, %scale : tensor<4x8x8xi8>, f32) outs(%init : tensor<4x8x8xf32>) -> tensor<4x8x8xf32>
+  %fill = linalg.fill ins(%ninf : f32) outs(%init : tensor<4x8x8xf32>) -> tensor<4x8x8xf32>
+  %padded0 = tensor.pad %dq low[0, 1, 1] high[0, 1, 1] {
+  ^bb0(%i: index, %j: index, %k: index):
+    tensor.yield %ninf : f32
+  } : tensor<4x8x8xf32> to tensor<4x10x10xf32>
+  %pool0 = linalg.generic #same_pool
+      ins(%padded0, %window : tensor<4x10x10xf32>, tensor<3x3xf32>) outs(%fill : tensor<4x8x8xf32>) {
+  ^bb0(%in: f32, %w: f32, %acc: f32):
+    %max = arith.maximumf %acc, %in : f32
+    linalg.yield %max : f32
+  } -> tensor<4x8x8xf32>
+  %padded1 = tensor.pad %pool0 low[0, 1, 1] high[0, 1, 1] {
+  ^bb0(%i: index, %j: index, %k: index):
+    tensor.yield %ninf : f32
+  } : tensor<4x8x8xf32> to tensor<4x10x10xf32>
+  %pool1 = linalg.generic #same_pool
+      ins(%padded1, %window : tensor<4x10x10xf32>, tensor<3x3xf32>) outs(%fill : tensor<4x8x8xf32>) {
+  ^bb0(%in: f32, %w: f32, %acc: f32):
+    %max = arith.maximumf %acc, %in : f32
+    linalg.yield %max : f32
+  } -> tensor<4x8x8xf32>
+  %padded2 = tensor.pad %pool1 low[0, 1, 1] high[0, 1, 1] {
+  ^bb0(%i: index, %j: index, %k: index):
+    tensor.yield %ninf : f32
+  } : tensor<4x8x8xf32> to tensor<4x10x10xf32>
+  %pool2 = linalg.generic #same_pool
+      ins(%padded2, %window : tensor<4x10x10xf32>, tensor<3x3xf32>) outs(%fill : tensor<4x8x8xf32>) {
+  ^bb0(%in: f32, %w: f32, %acc: f32):
+    %max = arith.maximumf %acc, %in : f32
+    linalg.yield %max : f32
+  } -> tensor<4x8x8xf32>
+  %padded3 = tensor.pad %pool2 low[0, 1, 1] high[0, 1, 1] {
+  ^bb0(%i: index, %j: index, %k: index):
+    tensor.yield %ninf : f32
+  } : tensor<4x8x8xf32> to tensor<4x10x10xf32>
+  %pool3 = linalg.generic #same_pool
+      ins(%padded3, %window : tensor<4x10x10xf32>, tensor<3x3xf32>) outs(%fill : tensor<4x8x8xf32>) {
+  ^bb0(%in: f32, %w: f32, %acc: f32):
+    %max = arith.maximumf %acc, %in : f32
+    linalg.yield %max : f32
+  } -> tensor<4x8x8xf32>
+  %padded4 = tensor.pad %pool3 low[0, 1, 1] high[0, 1, 1] {
+  ^bb0(%i: index, %j: index, %k: index):
+    tensor.yield %ninf : f32
+  } : tensor<4x8x8xf32> to tensor<4x10x10xf32>
+  %pool4 = linalg.generic #same_pool
+      ins(%padded4, %window : tensor<4x10x10xf32>, tensor<3x3xf32>) outs(%fill : tensor<4x8x8xf32>) {
+  ^bb0(%in: f32, %w: f32, %acc: f32):
+    %max = arith.maximumf %acc, %in : f32
+    linalg.yield %max : f32
+  } -> tensor<4x8x8xf32>
+  %padded5 = tensor.pad %pool4 low[0, 1, 1] high[0, 1, 1] {
+  ^bb0(%i: index, %j: index, %k: index):
+    tensor.yield %ninf : f32
+  } : tensor<4x8x8xf32> to tensor<4x10x10xf32>
+  %pool5 = linalg.generic #same_pool
+      ins(%padded5, %window : tensor<4x10x10xf32>, tensor<3x3xf32>) outs(%fill : tensor<4x8x8xf32>) {
+  ^bb0(%in: f32, %w: f32, %acc: f32):
+    %max = arith.maximumf %acc, %in : f32
+    linalg.yield %max : f32
+  } -> tensor<4x8x8xf32>
+  %padded6 = tensor.pad %pool5 low[0, 1, 1] high[0, 1, 1] {
+  ^bb0(%i: index, %j: index, %k: index):
+    tensor.yield %ninf : f32
+  } : tensor<4x8x8xf32> to tensor<4x10x10xf32>
+  %pool6 = linalg.generic #same_pool
+      ins(%padded6, %window : tensor<4x10x10xf32>, tensor<3x3xf32>) outs(%fill : tensor<4x8x8xf32>) {
+  ^bb0(%in: f32, %w: f32, %acc: f32):
+    %max = arith.maximumf %acc, %in : f32
+    linalg.yield %max : f32
+  } -> tensor<4x8x8xf32>
+  %padded7 = tensor.pad %pool6 low[0, 1, 1] high[0, 1, 1] {
+  ^bb0(%i: index, %j: index, %k: index):
+    tensor.yield %ninf : f32
+  } : tensor<4x8x8xf32> to tensor<4x10x10xf32>
+  %pool7 = linalg.generic #same_pool
+      ins(%padded7, %window : tensor<4x10x10xf32>, tensor<3x3xf32>) outs(%fill : tensor<4x8x8xf32>) {
+  ^bb0(%in: f32, %w: f32, %acc: f32):
+    %max = arith.maximumf %acc, %in : f32
+    linalg.yield %max : f32
+  } -> tensor<4x8x8xf32>
+  %padded8 = tensor.pad %pool7 low[0, 1, 1] high[0, 1, 1] {
+  ^bb0(%i: index, %j: index, %k: index):
+    tensor.yield %ninf : f32
+  } : tensor<4x8x8xf32> to tensor<4x10x10xf32>
+  %pool8 = linalg.generic #same_pool
+      ins(%padded8, %window : tensor<4x10x10xf32>, tensor<3x3xf32>) outs(%fill : tensor<4x8x8xf32>) {
+  ^bb0(%in: f32, %w: f32, %acc: f32):
+    %max = arith.maximumf %acc, %in : f32
+    linalg.yield %max : f32
+  } -> tensor<4x8x8xf32>
+  %padded9 = tensor.pad %pool8 low[0, 1, 1] high[0, 1, 1] {
+  ^bb0(%i: index, %j: index, %k: index):
+    tensor.yield %ninf : f32
+  } : tensor<4x8x8xf32> to tensor<4x10x10xf32>
+  %pool9 = linalg.generic #same_pool
+      ins(%padded9, %window : tensor<4x10x10xf32>, tensor<3x3xf32>) outs(%fill : tensor<4x8x8xf32>) {
+  ^bb0(%in: f32, %w: f32, %acc: f32):
+    %max = arith.maximumf %acc, %in : f32
+    linalg.yield %max : f32
+  } -> tensor<4x8x8xf32>
+  return %pool9 : tensor<4x8x8xf32>
+}
+// CHECK-LABEL: func.func @sink_dequantize_through_chained_padded_max_pools(
+//       CHECK:   %[[QMIN:.+]] = arith.constant -128 : i8
+//   CHECK-NOT:   iree_linalg_ext.dequantize_affine
+//       CHECK:     tensor.yield %[[QMIN]] : i8
+// CHECK-COUNT-10:   arith.maxsi
+//       CHECK:   %[[DQ:.+]] = iree_linalg_ext.dequantize_affine
+//       CHECK:   return %[[DQ]]
+
+// Each pooling below changes one thing in the valid pooling of a dequantized
+// image above, and stays real-valued.
+
+// An image access with a constant offset is not a pooling window.
+func.func @decline_max_with_shifted_access(%q: tensor<4x10xi8>, %init: tensor<4x10xf32>,
+    %other: tensor<4x9xf32>, %empty: tensor<4x9xf32>) -> tensor<4x9xf32> {
+  %scale = arith.constant 2.500000e-01 : f32
+  %ninf = arith.constant 0xFF800000 : f32
+  %dq = iree_linalg_ext.dequantize_affine
+      <indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> ()>, affine_map<(d0, d1) -> (d0, d1)>]>
+      ins(%q, %scale : tensor<4x10xi8>, f32) outs(%init : tensor<4x10xf32>) -> tensor<4x10xf32>
+  %fill = linalg.fill ins(%ninf : f32) outs(%empty : tensor<4x9xf32>) -> tensor<4x9xf32>
+  %max = linalg.generic {indexing_maps = [affine_map<(d0, d1) -> (d0, d1 + 1)>, affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d0, d1)>],
+      iterator_types = ["parallel", "parallel"]}
+      ins(%dq, %other : tensor<4x10xf32>, tensor<4x9xf32>) outs(%fill : tensor<4x9xf32>) {
+  ^bb0(%in: f32, %o: f32, %acc: f32):
+    %m = arith.maximumf %acc, %in : f32
+    linalg.yield %m : f32
+  } -> tensor<4x9xf32>
+  return %max : tensor<4x9xf32>
+}
+// CHECK-LABEL: func.func @decline_max_with_shifted_access(
+//   CHECK-NOT:   arith.max{{u|s}}i
+//       CHECK:   arith.maximumf
+
+// A third operand is not part of a pooling.
+func.func @decline_max_pool_with_extra_operand(%q: tensor<4x9x9xi8>, %init: tensor<4x9x9xf32>,
+    %window: tensor<3x3xf32>, %extra: tensor<4x4x4xf32>, %empty: tensor<4x4x4xf32>) -> tensor<4x4x4xf32> {
+  %scale = arith.constant 2.500000e-01 : f32
+  %ninf = arith.constant 0xFF800000 : f32
+  %dq = iree_linalg_ext.dequantize_affine <indexing_maps = [#id3, #scalar3, #id3]>
+      ins(%q, %scale : tensor<4x9x9xi8>, f32) outs(%init : tensor<4x9x9xf32>) -> tensor<4x9x9xf32>
+  %fill = linalg.fill ins(%ninf : f32) outs(%empty : tensor<4x4x4xf32>) -> tensor<4x4x4xf32>
+  %pool = linalg.generic {indexing_maps = [affine_map<(d0, d1, d2, d3, d4) -> (d0, d1 * 2 + d3, d2 * 2 + d4)>, #win, #out, #out],
+      iterator_types = ["parallel", "parallel", "parallel", "reduction", "reduction"]}
+      ins(%dq, %window, %extra : tensor<4x9x9xf32>, tensor<3x3xf32>, tensor<4x4x4xf32>) outs(%fill : tensor<4x4x4xf32>) {
+  ^bb0(%in: f32, %w: f32, %e: f32, %acc: f32):
+    %max = arith.maximumf %acc, %in : f32
+    linalg.yield %max : f32
+  } -> tensor<4x4x4xf32>
+  return %pool : tensor<4x4x4xf32>
+}
+// CHECK-LABEL: func.func @decline_max_pool_with_extra_operand(
+//   CHECK-NOT:   arith.max{{u|s}}i
+//       CHECK:   arith.maximumf
+
+// The combiner must be a max, and of the image itself rather than a function
+// of it.
+func.func @decline_pool_with_other_body(%q: tensor<4x9x9xi8>, %init: tensor<4x9x9xf32>,
+    %window: tensor<3x3xf32>, %empty: tensor<4x4x4xf32>) -> (tensor<4x4x4xf32>, tensor<4x4x4xf32>) {
+  %scale = arith.constant 2.500000e-01 : f32
+  %ninf = arith.constant 0xFF800000 : f32
+  %two = arith.constant 2.000000e+00 : f32
+  %dq = iree_linalg_ext.dequantize_affine <indexing_maps = [#id3, #scalar3, #id3]>
+      ins(%q, %scale : tensor<4x9x9xi8>, f32) outs(%init : tensor<4x9x9xf32>) -> tensor<4x9x9xf32>
+  %fill = linalg.fill ins(%ninf : f32) outs(%empty : tensor<4x4x4xf32>) -> tensor<4x4x4xf32>
+  %scaled_pool = linalg.generic #pool
+      ins(%dq, %window : tensor<4x9x9xf32>, tensor<3x3xf32>) outs(%fill : tensor<4x4x4xf32>) {
+  ^bb0(%in: f32, %w: f32, %acc: f32):
+    %scaled = arith.mulf %in, %two : f32
+    %max = arith.maximumf %acc, %scaled : f32
+    linalg.yield %max : f32
+  } -> tensor<4x4x4xf32>
+  %min_pool = linalg.generic #pool
+      ins(%dq, %window : tensor<4x9x9xf32>, tensor<3x3xf32>) outs(%fill : tensor<4x4x4xf32>) {
+  ^bb0(%in: f32, %w: f32, %acc: f32):
+    %min = arith.minimumf %acc, %in : f32
+    linalg.yield %min : f32
+  } -> tensor<4x4x4xf32>
+  return %scaled_pool, %min_pool : tensor<4x4x4xf32>, tensor<4x4x4xf32>
+}
+// CHECK-LABEL: func.func @decline_pool_with_other_body(
+//   CHECK-NOT:   arith.max{{u|s}}i
+//       CHECK:   arith.maximumf
+//       CHECK:   arith.minimumf
+
+// A pooling that also reduces the channels has a result of lower rank than the
+// image, so the dequantize cannot move to the result with its maps.
+func.func @decline_max_pool_across_channels(%q: tensor<4x9x9xi8>, %init: tensor<4x9x9xf32>,
+    %window: tensor<4x3x3xf32>, %empty: tensor<4x4xf32>) -> tensor<4x4xf32> {
+  %scale = arith.constant 2.500000e-01 : f32
+  %ninf = arith.constant 0xFF800000 : f32
+  %dq = iree_linalg_ext.dequantize_affine <indexing_maps = [#id3, #scalar3, #id3]>
+      ins(%q, %scale : tensor<4x9x9xi8>, f32) outs(%init : tensor<4x9x9xf32>) -> tensor<4x9x9xf32>
+  %fill = linalg.fill ins(%ninf : f32) outs(%empty : tensor<4x4xf32>) -> tensor<4x4xf32>
+  %pool = linalg.generic {indexing_maps = [affine_map<(d0, d1, d2, d3, d4) -> (d4, d0 * 2 + d2, d1 * 2 + d3)>, affine_map<(d0, d1, d2, d3, d4) -> (d4, d2, d3)>, affine_map<(d0, d1, d2, d3, d4) -> (d0, d1)>],
+      iterator_types = ["parallel", "parallel", "reduction", "reduction", "reduction"]}
+      ins(%dq, %window : tensor<4x9x9xf32>, tensor<4x3x3xf32>) outs(%fill : tensor<4x4xf32>) {
+  ^bb0(%in: f32, %w: f32, %acc: f32):
+    %max = arith.maximumf %acc, %in : f32
+    linalg.yield %max : f32
+  } -> tensor<4x4xf32>
+  return %pool : tensor<4x4xf32>
+}
+// CHECK-LABEL: func.func @decline_max_pool_across_channels(
+//   CHECK-NOT:   arith.max{{u|s}}i
+//       CHECK:   arith.maximumf
+
+// A window of unknown or zero extent may be empty, which yields the -inf init.
+func.func @decline_max_pool_with_empty_window(%q: tensor<4x9x9xi8>, %init: tensor<4x9x9xf32>,
+    %dyn_window: tensor<?x3xf32>, %zero_window: tensor<3x0xf32>, %empty: tensor<4x4x4xf32>)
+    -> (tensor<4x4x4xf32>, tensor<4x4x4xf32>) {
+  %scale = arith.constant 2.500000e-01 : f32
+  %ninf = arith.constant 0xFF800000 : f32
+  %dq = iree_linalg_ext.dequantize_affine <indexing_maps = [#id3, #scalar3, #id3]>
+      ins(%q, %scale : tensor<4x9x9xi8>, f32) outs(%init : tensor<4x9x9xf32>) -> tensor<4x9x9xf32>
+  %fill = linalg.fill ins(%ninf : f32) outs(%empty : tensor<4x4x4xf32>) -> tensor<4x4x4xf32>
+  %dyn_pool = linalg.generic #pool
+      ins(%dq, %dyn_window : tensor<4x9x9xf32>, tensor<?x3xf32>) outs(%fill : tensor<4x4x4xf32>) {
+  ^bb0(%in: f32, %w: f32, %acc: f32):
+    %max = arith.maximumf %acc, %in : f32
+    linalg.yield %max : f32
+  } -> tensor<4x4x4xf32>
+  %zero_pool = linalg.generic #pool
+      ins(%dq, %zero_window : tensor<4x9x9xf32>, tensor<3x0xf32>) outs(%fill : tensor<4x4x4xf32>) {
+  ^bb0(%in: f32, %w: f32, %acc: f32):
+    %max = arith.maximumf %acc, %in : f32
+    linalg.yield %max : f32
+  } -> tensor<4x4x4xf32>
+  return %dyn_pool, %zero_pool : tensor<4x4x4xf32>, tensor<4x4x4xf32>
+}
+// CHECK-LABEL: func.func @decline_max_pool_with_empty_window(
+//   CHECK-NOT:   arith.max{{u|s}}i
+// CHECK-COUNT-2:   arith.maximumf
+
+// An init other than a filled max identity, such as the largest finite value
+// or earlier maxima, takes part in every maximum.
+func.func @decline_max_pool_with_other_init(%q: tensor<4x9x9xi8>, %init: tensor<4x9x9xf32>,
+    %window: tensor<3x3xf32>, %empty: tensor<4x4x4xf32>, %maxima: tensor<4x4x4xf32>)
+    -> (tensor<4x4x4xf32>, tensor<4x4x4xf32>) {
+  %scale = arith.constant 2.500000e-01 : f32
+  %largest = arith.constant 3.40282347E+38 : f32
+  %dq = iree_linalg_ext.dequantize_affine <indexing_maps = [#id3, #scalar3, #id3]>
+      ins(%q, %scale : tensor<4x9x9xi8>, f32) outs(%init : tensor<4x9x9xf32>) -> tensor<4x9x9xf32>
+  %fill = linalg.fill ins(%largest : f32) outs(%empty : tensor<4x4x4xf32>) -> tensor<4x4x4xf32>
+  %largest_pool = linalg.generic #pool
+      ins(%dq, %window : tensor<4x9x9xf32>, tensor<3x3xf32>) outs(%fill : tensor<4x4x4xf32>) {
+  ^bb0(%in: f32, %w: f32, %acc: f32):
+    %max = arith.maximumf %acc, %in : f32
+    linalg.yield %max : f32
+  } -> tensor<4x4x4xf32>
+  %running_pool = linalg.generic #pool
+      ins(%dq, %window : tensor<4x9x9xf32>, tensor<3x3xf32>) outs(%maxima : tensor<4x4x4xf32>) {
+  ^bb0(%in: f32, %w: f32, %acc: f32):
+    %max = arith.maximumf %acc, %in : f32
+    linalg.yield %max : f32
+  } -> tensor<4x4x4xf32>
+  return %largest_pool, %running_pool : tensor<4x4x4xf32>, tensor<4x4x4xf32>
+}
+// CHECK-LABEL: func.func @decline_max_pool_with_other_init(
+//   CHECK-NOT:   arith.max{{u|s}}i
+// CHECK-COUNT-2:   arith.maximumf
+
+// A pad above the smallest dequantized value can be a window's maximum, also
+// when it is negative like the max identities. A zero pad would first move
+// above the dequantize, so this uses -1.0. A pad value that is not a constant
+// is unknown.
+func.func @decline_max_pool_with_nonzero_pad(%q: tensor<4x8x8xi8>, %init: tensor<4x8x8xf32>,
+    %window: tensor<3x3xf32>, %empty: tensor<4x4x4xf32>) -> (tensor<4x4x4xf32>, tensor<4x4x4xf32>) {
+  %scale = arith.constant 2.500000e-01 : f32
+  %ninf = arith.constant 0xFF800000 : f32
+  %negative_one = arith.constant -1.000000e+00 : f32
+  %dq = iree_linalg_ext.dequantize_affine <indexing_maps = [#id3, #scalar3, #id3]>
+      ins(%q, %scale : tensor<4x8x8xi8>, f32) outs(%init : tensor<4x8x8xf32>) -> tensor<4x8x8xf32>
+  %padded = tensor.pad %dq low[0, 1, 1] high[0, 1, 1] {
+  ^bb0(%i: index, %j: index, %k: index):
+    tensor.yield %negative_one : f32
+  } : tensor<4x8x8xf32> to tensor<4x10x10xf32>
+  %index_padded = tensor.pad %dq low[0, 1, 1] high[0, 1, 1] {
+  ^bb0(%i: index, %j: index, %k: index):
+    %channel = arith.index_cast %i : index to i32
+    %value = arith.sitofp %channel : i32 to f32
+    tensor.yield %value : f32
+  } : tensor<4x8x8xf32> to tensor<4x10x10xf32>
+  %fill = linalg.fill ins(%ninf : f32) outs(%empty : tensor<4x4x4xf32>) -> tensor<4x4x4xf32>
+  %pool = linalg.generic #pool
+      ins(%padded, %window : tensor<4x10x10xf32>, tensor<3x3xf32>) outs(%fill : tensor<4x4x4xf32>) {
+  ^bb0(%in: f32, %w: f32, %acc: f32):
+    %max = arith.maximumf %acc, %in : f32
+    linalg.yield %max : f32
+  } -> tensor<4x4x4xf32>
+  %index_pool = linalg.generic #pool
+      ins(%index_padded, %window : tensor<4x10x10xf32>, tensor<3x3xf32>) outs(%fill : tensor<4x4x4xf32>) {
+  ^bb0(%in: f32, %w: f32, %acc: f32):
+    %max = arith.maximumf %acc, %in : f32
+    linalg.yield %max : f32
+  } -> tensor<4x4x4xf32>
+  return %pool, %index_pool : tensor<4x4x4xf32>, tensor<4x4x4xf32>
+}
+// CHECK-LABEL: func.func @decline_max_pool_with_nonzero_pad(
+//   CHECK-NOT:   arith.max{{u|s}}i
+// CHECK-COUNT-2:   arith.maximumf
+
+// A padded dimension needs a window without dilation, so that the pad amounts
+// bound the padding each window covers. The channel has no window at all, and
+// a height read through the sum of two result loops has one position per
+// result instead of a window.
+func.func @decline_max_pool_with_padding_outside_unit_windows(%q: tensor<4x8x8xi8>, %init: tensor<4x8x8xf32>,
+    %window: tensor<3x3xf32>, %empty: tensor<4x3x3xf32>, %channel_empty: tensor<6x4x4xf32>)
+    -> (tensor<4x3x3xf32>, tensor<6x4x4xf32>, tensor<4x3x3xf32>) {
+  %scale = arith.constant 2.500000e-01 : f32
+  %ninf = arith.constant 0xFF800000 : f32
+  %dq = iree_linalg_ext.dequantize_affine <indexing_maps = [#id3, #scalar3, #id3], input_unsigned>
+      ins(%q, %scale : tensor<4x8x8xi8>, f32) outs(%init : tensor<4x8x8xf32>) -> tensor<4x8x8xf32>
+  %padded = tensor.pad %dq low[0, 1, 1] high[0, 1, 1] {
+  ^bb0(%i: index, %j: index, %k: index):
+    tensor.yield %ninf : f32
+  } : tensor<4x8x8xf32> to tensor<4x10x10xf32>
+  %channel_padded = tensor.pad %dq low[1, 1, 1] high[1, 1, 1] {
+  ^bb0(%i: index, %j: index, %k: index):
+    tensor.yield %ninf : f32
+  } : tensor<4x8x8xf32> to tensor<6x10x10xf32>
+  %height_padded = tensor.pad %dq low[0, 1, 0] high[0, 1, 0] {
+  ^bb0(%i: index, %j: index, %k: index):
+    tensor.yield %ninf : f32
+  } : tensor<4x8x8xf32> to tensor<4x10x8xf32>
+  %fill = linalg.fill ins(%ninf : f32) outs(%empty : tensor<4x3x3xf32>) -> tensor<4x3x3xf32>
+  %channel_fill = linalg.fill ins(%ninf : f32) outs(%channel_empty : tensor<6x4x4xf32>) -> tensor<6x4x4xf32>
+  %dilated_pool = linalg.generic {indexing_maps = [affine_map<(d0, d1, d2, d3, d4) -> (d0, d1 * 2 + d3 * 2, d2 * 2 + d4 * 2)>, #win, #out],
+      iterator_types = ["parallel", "parallel", "parallel", "reduction", "reduction"]}
+      ins(%padded, %window : tensor<4x10x10xf32>, tensor<3x3xf32>) outs(%fill : tensor<4x3x3xf32>) {
+  ^bb0(%in: f32, %w: f32, %acc: f32):
+    %max = arith.maximumf %acc, %in : f32
+    linalg.yield %max : f32
+  } -> tensor<4x3x3xf32>
+  %channel_pool = linalg.generic #pool
+      ins(%channel_padded, %window : tensor<6x10x10xf32>, tensor<3x3xf32>) outs(%channel_fill : tensor<6x4x4xf32>) {
+  ^bb0(%in: f32, %w: f32, %acc: f32):
+    %max = arith.maximumf %acc, %in : f32
+    linalg.yield %max : f32
+  } -> tensor<6x4x4xf32>
+  %result_sum_pool = linalg.generic {indexing_maps = [affine_map<(d0, d1, d2, d3, d4) -> (d0, d1 + d2, d3 + d4)>, #win, #out],
+      iterator_types = ["parallel", "parallel", "parallel", "reduction", "reduction"]}
+      ins(%height_padded, %window : tensor<4x10x8xf32>, tensor<3x3xf32>) outs(%fill : tensor<4x3x3xf32>) {
+  ^bb0(%in: f32, %w: f32, %acc: f32):
+    %max = arith.maximumf %acc, %in : f32
+    linalg.yield %max : f32
+  } -> tensor<4x3x3xf32>
+  return %dilated_pool, %channel_pool, %result_sum_pool : tensor<4x3x3xf32>, tensor<6x4x4xf32>, tensor<4x3x3xf32>
+}
+// CHECK-LABEL: func.func @decline_max_pool_with_padding_outside_unit_windows(
+//   CHECK-NOT:   arith.max{{u|s}}i
+// CHECK-COUNT-3:   arith.maximumf
+
+// A pad as wide as the window, on either side, leaves a window with only
+// padding, whose -inf maximum the quantized pooling cannot represent.
+func.func @decline_max_pool_with_window_of_padding(%q: tensor<4x6x6xi8>, %init: tensor<4x6x6xf32>,
+    %window: tensor<3x3xf32>, %empty: tensor<4x4x4xf32>) -> (tensor<4x4x4xf32>, tensor<4x4x4xf32>) {
+  %scale = arith.constant 2.500000e-01 : f32
+  %ninf = arith.constant 0xFF800000 : f32
+  %dq = iree_linalg_ext.dequantize_affine <indexing_maps = [#id3, #scalar3, #id3], input_unsigned>
+      ins(%q, %scale : tensor<4x6x6xi8>, f32) outs(%init : tensor<4x6x6xf32>) -> tensor<4x6x6xf32>
+  %low_padded = tensor.pad %dq low[0, 3, 3] high[0, 0, 0] {
+  ^bb0(%i: index, %j: index, %k: index):
+    tensor.yield %ninf : f32
+  } : tensor<4x6x6xf32> to tensor<4x9x9xf32>
+  %high_padded = tensor.pad %dq low[0, 0, 0] high[0, 3, 3] {
+  ^bb0(%i: index, %j: index, %k: index):
+    tensor.yield %ninf : f32
+  } : tensor<4x6x6xf32> to tensor<4x9x9xf32>
+  %fill = linalg.fill ins(%ninf : f32) outs(%empty : tensor<4x4x4xf32>) -> tensor<4x4x4xf32>
+  %low_pool = linalg.generic #pool
+      ins(%low_padded, %window : tensor<4x9x9xf32>, tensor<3x3xf32>) outs(%fill : tensor<4x4x4xf32>) {
+  ^bb0(%in: f32, %w: f32, %acc: f32):
+    %max = arith.maximumf %acc, %in : f32
+    linalg.yield %max : f32
+  } -> tensor<4x4x4xf32>
+  %high_pool = linalg.generic #pool
+      ins(%high_padded, %window : tensor<4x9x9xf32>, tensor<3x3xf32>) outs(%fill : tensor<4x4x4xf32>) {
+  ^bb0(%in: f32, %w: f32, %acc: f32):
+    %max = arith.maximumf %acc, %in : f32
+    linalg.yield %max : f32
+  } -> tensor<4x4x4xf32>
+  return %low_pool, %high_pool : tensor<4x4x4xf32>, tensor<4x4x4xf32>
+}
+// CHECK-LABEL: func.func @decline_max_pool_with_window_of_padding(
+//   CHECK-NOT:   arith.max{{u|s}}i
+// CHECK-COUNT-2:   arith.maximumf
+
+// An unknown pad amount, or a source of unknown or zero size, does not bound
+// the padding a window covers.
+func.func @decline_max_pool_with_unbounded_padding(%q: tensor<4x8x8xi8>, %init: tensor<4x8x8xf32>,
+    %low: index, %dyn_q: tensor<4x?x8xi8>, %dyn_init: tensor<4x?x8xf32>, %zero_q: tensor<4x0x8xi8>,
+    %zero_init: tensor<4x0x8xf32>, %window: tensor<3x3xf32>, %empty: tensor<4x?x4xf32>,
+    %one_empty: tensor<4x1x4xf32>) -> (tensor<4x?x4xf32>, tensor<4x?x4xf32>, tensor<4x1x4xf32>) {
+  %scale = arith.constant 2.500000e-01 : f32
+  %ninf = arith.constant 0xFF800000 : f32
+  %dq = iree_linalg_ext.dequantize_affine <indexing_maps = [#id3, #scalar3, #id3]>
+      ins(%q, %scale : tensor<4x8x8xi8>, f32) outs(%init : tensor<4x8x8xf32>) -> tensor<4x8x8xf32>
+  %dyn_dq = iree_linalg_ext.dequantize_affine <indexing_maps = [#id3, #scalar3, #id3]>
+      ins(%dyn_q, %scale : tensor<4x?x8xi8>, f32) outs(%dyn_init : tensor<4x?x8xf32>) -> tensor<4x?x8xf32>
+  %zero_dq = iree_linalg_ext.dequantize_affine <indexing_maps = [#id3, #scalar3, #id3]>
+      ins(%zero_q, %scale : tensor<4x0x8xi8>, f32) outs(%zero_init : tensor<4x0x8xf32>) -> tensor<4x0x8xf32>
+  %amount_padded = tensor.pad %dq low[0, %low, 1] high[0, 1, 1] {
+  ^bb0(%i: index, %j: index, %k: index):
+    tensor.yield %ninf : f32
+  } : tensor<4x8x8xf32> to tensor<4x?x10xf32>
+  %dyn_padded = tensor.pad %dyn_dq low[0, 1, 1] high[0, 1, 1] {
+  ^bb0(%i: index, %j: index, %k: index):
+    tensor.yield %ninf : f32
+  } : tensor<4x?x8xf32> to tensor<4x?x10xf32>
+  %zero_padded = tensor.pad %zero_dq low[0, 2, 1] high[0, 2, 1] {
+  ^bb0(%i: index, %j: index, %k: index):
+    tensor.yield %ninf : f32
+  } : tensor<4x0x8xf32> to tensor<4x4x10xf32>
+  %fill = linalg.fill ins(%ninf : f32) outs(%empty : tensor<4x?x4xf32>) -> tensor<4x?x4xf32>
+  %one_fill = linalg.fill ins(%ninf : f32) outs(%one_empty : tensor<4x1x4xf32>) -> tensor<4x1x4xf32>
+  %amount_pool = linalg.generic #pool
+      ins(%amount_padded, %window : tensor<4x?x10xf32>, tensor<3x3xf32>) outs(%fill : tensor<4x?x4xf32>) {
+  ^bb0(%in: f32, %w: f32, %acc: f32):
+    %max = arith.maximumf %acc, %in : f32
+    linalg.yield %max : f32
+  } -> tensor<4x?x4xf32>
+  %dyn_pool = linalg.generic #pool
+      ins(%dyn_padded, %window : tensor<4x?x10xf32>, tensor<3x3xf32>) outs(%fill : tensor<4x?x4xf32>) {
+  ^bb0(%in: f32, %w: f32, %acc: f32):
+    %max = arith.maximumf %acc, %in : f32
+    linalg.yield %max : f32
+  } -> tensor<4x?x4xf32>
+  %zero_pool = linalg.generic #pool
+      ins(%zero_padded, %window : tensor<4x4x10xf32>, tensor<3x3xf32>) outs(%one_fill : tensor<4x1x4xf32>) {
+  ^bb0(%in: f32, %w: f32, %acc: f32):
+    %max = arith.maximumf %acc, %in : f32
+    linalg.yield %max : f32
+  } -> tensor<4x1x4xf32>
+  return %amount_pool, %dyn_pool, %zero_pool : tensor<4x?x4xf32>, tensor<4x?x4xf32>, tensor<4x1x4xf32>
+}
+// CHECK-LABEL: func.func @decline_max_pool_with_unbounded_padding(
+//   CHECK-NOT:   arith.max{{u|s}}i
+// CHECK-COUNT-3:   arith.maximumf
+
+// An image that is not dequantized stays as it is. The max identity check must
+// not assert on float types without infinity, such as f4E2M1FN, or without a
+// sign, such as f8E8M0FNU.
+func.func @decline_max_pool_of_real_value(%dq: tensor<4x9x9xf32>, %f4: tensor<4x9x9xf4E2M1FN>,
+    %e8m0: tensor<4x9x9xf8E8M0FNU>, %window: tensor<3x3xf32>, %empty: tensor<4x4x4xf32>,
+    %f4_empty: tensor<4x4x4xf4E2M1FN>, %e8m0_empty: tensor<4x4x4xf8E8M0FNU>)
+    -> (tensor<4x4x4xf32>, tensor<4x4x4xf4E2M1FN>, tensor<4x4x4xf8E8M0FNU>) {
+  %ninf = arith.constant 0xFF800000 : f32
+  %f4_lowest = arith.constant -6.000000e+00 : f4E2M1FN
+  %e8m0_one = arith.constant 1.000000e+00 : f8E8M0FNU
+  %fill = linalg.fill ins(%ninf : f32) outs(%empty : tensor<4x4x4xf32>) -> tensor<4x4x4xf32>
+  %f4_fill = linalg.fill ins(%f4_lowest : f4E2M1FN) outs(%f4_empty : tensor<4x4x4xf4E2M1FN>) -> tensor<4x4x4xf4E2M1FN>
+  %e8m0_fill = linalg.fill ins(%e8m0_one : f8E8M0FNU) outs(%e8m0_empty : tensor<4x4x4xf8E8M0FNU>) -> tensor<4x4x4xf8E8M0FNU>
+  %pool = linalg.generic #pool
+      ins(%dq, %window : tensor<4x9x9xf32>, tensor<3x3xf32>) outs(%fill : tensor<4x4x4xf32>) {
+  ^bb0(%in: f32, %w: f32, %acc: f32):
+    %max = arith.maximumf %acc, %in : f32
+    linalg.yield %max : f32
+  } -> tensor<4x4x4xf32>
+  %f4_pool = linalg.generic #pool
+      ins(%f4, %window : tensor<4x9x9xf4E2M1FN>, tensor<3x3xf32>) outs(%f4_fill : tensor<4x4x4xf4E2M1FN>) {
+  ^bb0(%in: f4E2M1FN, %w: f32, %acc: f4E2M1FN):
+    %max = arith.maximumf %acc, %in : f4E2M1FN
+    linalg.yield %max : f4E2M1FN
+  } -> tensor<4x4x4xf4E2M1FN>
+  %e8m0_pool = linalg.generic #pool
+      ins(%e8m0, %window : tensor<4x9x9xf8E8M0FNU>, tensor<3x3xf32>) outs(%e8m0_fill : tensor<4x4x4xf8E8M0FNU>) {
+  ^bb0(%in: f8E8M0FNU, %w: f32, %acc: f8E8M0FNU):
+    %max = arith.maximumf %acc, %in : f8E8M0FNU
+    linalg.yield %max : f8E8M0FNU
+  } -> tensor<4x4x4xf8E8M0FNU>
+  return %pool, %f4_pool, %e8m0_pool : tensor<4x4x4xf32>, tensor<4x4x4xf4E2M1FN>, tensor<4x4x4xf8E8M0FNU>
+}
+// CHECK-LABEL: func.func @decline_max_pool_of_real_value(
+//   CHECK-NOT:   arith.max{{u|s}}i
+// CHECK-COUNT-3:   arith.maximumf
+
+// Pooling sub-byte storage would read values off byte boundaries, an i24 pad
+// has no splat, and the storage range that provides the pad and init value
+// ends below 32 bits.
+func.func @decline_max_pool_unsupported_storage(%q4: tensor<4x9x9xi4>, %q24: tensor<4x9x9xi24>,
+    %q32: tensor<4x9x9xi32>, %init: tensor<4x9x9xf32>, %window: tensor<3x3xf32>, %empty: tensor<4x4x4xf32>)
+    -> (tensor<4x4x4xf32>, tensor<4x4x4xf32>, tensor<4x4x4xf32>) {
+  %scale = arith.constant 2.500000e-01 : f32
+  %ninf = arith.constant 0xFF800000 : f32
+  %dq4 = iree_linalg_ext.dequantize_affine <indexing_maps = [#id3, #scalar3, #id3]>
+      ins(%q4, %scale : tensor<4x9x9xi4>, f32) outs(%init : tensor<4x9x9xf32>) -> tensor<4x9x9xf32>
+  %dq24 = iree_linalg_ext.dequantize_affine <indexing_maps = [#id3, #scalar3, #id3]>
+      ins(%q24, %scale : tensor<4x9x9xi24>, f32) outs(%init : tensor<4x9x9xf32>) -> tensor<4x9x9xf32>
+  %dq32 = iree_linalg_ext.dequantize_affine <indexing_maps = [#id3, #scalar3, #id3]>
+      ins(%q32, %scale : tensor<4x9x9xi32>, f32) outs(%init : tensor<4x9x9xf32>) -> tensor<4x9x9xf32>
+  %fill = linalg.fill ins(%ninf : f32) outs(%empty : tensor<4x4x4xf32>) -> tensor<4x4x4xf32>
+  %pool4 = linalg.generic #pool
+      ins(%dq4, %window : tensor<4x9x9xf32>, tensor<3x3xf32>) outs(%fill : tensor<4x4x4xf32>) {
+  ^bb0(%in: f32, %w: f32, %acc: f32):
+    %max = arith.maximumf %acc, %in : f32
+    linalg.yield %max : f32
+  } -> tensor<4x4x4xf32>
+  %pool24 = linalg.generic #pool
+      ins(%dq24, %window : tensor<4x9x9xf32>, tensor<3x3xf32>) outs(%fill : tensor<4x4x4xf32>) {
+  ^bb0(%in: f32, %w: f32, %acc: f32):
+    %max = arith.maximumf %acc, %in : f32
+    linalg.yield %max : f32
+  } -> tensor<4x4x4xf32>
+  %pool32 = linalg.generic #pool
+      ins(%dq32, %window : tensor<4x9x9xf32>, tensor<3x3xf32>) outs(%fill : tensor<4x4x4xf32>) {
+  ^bb0(%in: f32, %w: f32, %acc: f32):
+    %max = arith.maximumf %acc, %in : f32
+    linalg.yield %max : f32
+  } -> tensor<4x4x4xf32>
+  return %pool4, %pool24, %pool32 : tensor<4x4x4xf32>, tensor<4x4x4xf32>, tensor<4x4x4xf32>
+}
+// CHECK-LABEL: func.func @decline_max_pool_unsupported_storage(
+//   CHECK-NOT:   arith.max{{u|s}}i
+// CHECK-COUNT-3:   arith.maximumf
+
+// A dequantize that transposes its input would need the pooling to read the
+// quantized image through the transposed map.
+func.func @decline_max_pool_of_transposed_dequantize(%q: tensor<4x9x9xi8>, %init: tensor<4x9x9xf32>,
+    %window: tensor<3x3xf32>, %empty: tensor<4x4x4xf32>) -> (tensor<4x4x4xf32>, tensor<4x4x4xf32>) {
+  %scale = arith.constant 2.500000e-01 : f32
+  %ninf = arith.constant 0xFF800000 : f32
+  %input_dq = iree_linalg_ext.dequantize_affine <indexing_maps = [affine_map<(d0, d1, d2) -> (d0, d2, d1)>, #scalar3, #id3]>
+      ins(%q, %scale : tensor<4x9x9xi8>, f32) outs(%init : tensor<4x9x9xf32>) -> tensor<4x9x9xf32>
+  %output_dq = iree_linalg_ext.dequantize_affine <indexing_maps = [#id3, #scalar3, affine_map<(d0, d1, d2) -> (d0, d2, d1)>]>
+      ins(%q, %scale : tensor<4x9x9xi8>, f32) outs(%init : tensor<4x9x9xf32>) -> tensor<4x9x9xf32>
+  %fill = linalg.fill ins(%ninf : f32) outs(%empty : tensor<4x4x4xf32>) -> tensor<4x4x4xf32>
+  %input_pool = linalg.generic #pool
+      ins(%input_dq, %window : tensor<4x9x9xf32>, tensor<3x3xf32>) outs(%fill : tensor<4x4x4xf32>) {
+  ^bb0(%in: f32, %w: f32, %acc: f32):
+    %max = arith.maximumf %acc, %in : f32
+    linalg.yield %max : f32
+  } -> tensor<4x4x4xf32>
+  %output_pool = linalg.generic #pool
+      ins(%output_dq, %window : tensor<4x9x9xf32>, tensor<3x3xf32>) outs(%fill : tensor<4x4x4xf32>) {
+  ^bb0(%in: f32, %w: f32, %acc: f32):
+    %max = arith.maximumf %acc, %in : f32
+    linalg.yield %max : f32
+  } -> tensor<4x4x4xf32>
+  return %input_pool, %output_pool : tensor<4x4x4xf32>, tensor<4x4x4xf32>
+}
+// CHECK-LABEL: func.func @decline_max_pool_of_transposed_dequantize(
+//   CHECK-NOT:   arith.max{{u|s}}i
+// CHECK-COUNT-2:   arith.maximumf
+
+// A negative scale, even -0.0 and for a single channel, reverses the order of
+// the dequantized values, and a runtime scale, as from dynamic quantization,
+// has an unknown sign.
+func.func @decline_max_pool_with_unsupported_scale(%q: tensor<4x9x9xi8>, %runtime_scale: f32,
+    %init: tensor<4x9x9xf32>, %window: tensor<3x3xf32>, %empty: tensor<4x4x4xf32>)
+    -> (tensor<4x4x4xf32>, tensor<4x4x4xf32>) {
+  %negative_scale = arith.constant dense<[2.500000e-01, -0.000000e+00, 1.000000e+00, 2.000000e+00]> : tensor<4xf32>
+  %ninf = arith.constant 0xFF800000 : f32
+  %negative_dq = iree_linalg_ext.dequantize_affine <indexing_maps = [#id3, affine_map<(d0, d1, d2) -> (d0)>, #id3]>
+      ins(%q, %negative_scale : tensor<4x9x9xi8>, tensor<4xf32>) outs(%init : tensor<4x9x9xf32>) -> tensor<4x9x9xf32>
+  %runtime_dq = iree_linalg_ext.dequantize_affine <indexing_maps = [#id3, #scalar3, #id3]>
+      ins(%q, %runtime_scale : tensor<4x9x9xi8>, f32) outs(%init : tensor<4x9x9xf32>) -> tensor<4x9x9xf32>
+  %fill = linalg.fill ins(%ninf : f32) outs(%empty : tensor<4x4x4xf32>) -> tensor<4x4x4xf32>
+  %negative_pool = linalg.generic #pool
+      ins(%negative_dq, %window : tensor<4x9x9xf32>, tensor<3x3xf32>) outs(%fill : tensor<4x4x4xf32>) {
+  ^bb0(%in: f32, %w: f32, %acc: f32):
+    %max = arith.maximumf %acc, %in : f32
+    linalg.yield %max : f32
+  } -> tensor<4x4x4xf32>
+  %runtime_pool = linalg.generic #pool
+      ins(%runtime_dq, %window : tensor<4x9x9xf32>, tensor<3x3xf32>) outs(%fill : tensor<4x4x4xf32>) {
+  ^bb0(%in: f32, %w: f32, %acc: f32):
+    %max = arith.maximumf %acc, %in : f32
+    linalg.yield %max : f32
+  } -> tensor<4x4x4xf32>
+  return %negative_pool, %runtime_pool : tensor<4x4x4xf32>, tensor<4x4x4xf32>
+}
+// CHECK-LABEL: func.func @decline_max_pool_with_unsupported_scale(
+//   CHECK-NOT:   arith.max{{u|s}}i
+// CHECK-COUNT-2:   arith.maximumf
+
+// A dequantized value that overflows breaks the maximum. With an f32 scale of
+// 512 on one channel, -128 dequantizes to -65536, which is finite in f32 and
+// rounds to -inf in the f16 result, below its lowest finite init. So does -128
+// with an unsigned zero point of 255 and an f16 scale of 200. An f8E4M3FNUZ
+// scale has no infinity, so -128 times 4 overflows to NaN, which the f4E2M1FN
+// result cannot represent.
+func.func @decline_max_pool_with_overflowing_dequantize(%q: tensor<4x9x9xi8>, %f16_init: tensor<4x9x9xf16>,
+    %f4_init: tensor<4x9x9xf4E2M1FN>, %window: tensor<3x3xf32>, %f16_empty: tensor<4x4x4xf16>,
+    %f4_empty: tensor<4x4x4xf4E2M1FN>) -> (tensor<4x4x4xf16>, tensor<4x4x4xf16>, tensor<4x4x4xf4E2M1FN>) {
+  %f32_scale = arith.constant dense<[5.000000e-01, 5.120000e+02, 1.000000e+00, 2.000000e+00]> : tensor<4xf32>
+  %zp_scale = arith.constant 2.000000e+02 : f16
+  %zp = arith.constant -1 : i8
+  %f8_scale = arith.constant 4.000000e+00 : f8E4M3FNUZ
+  %lowest = arith.constant -6.550400e+04 : f16
+  %f4_lowest = arith.constant -6.000000e+00 : f4E2M1FN
+  %f16_dq = iree_linalg_ext.dequantize_affine <indexing_maps = [#id3, affine_map<(d0, d1, d2) -> (d0)>, #id3]>
+      ins(%q, %f32_scale : tensor<4x9x9xi8>, tensor<4xf32>) outs(%f16_init : tensor<4x9x9xf16>) -> tensor<4x9x9xf16>
+  %zp_dq = iree_linalg_ext.dequantize_affine <indexing_maps = [#id3, #scalar3, #scalar3, #id3], zp_unsigned>
+      ins(%q, %zp_scale, %zp : tensor<4x9x9xi8>, f16, i8) outs(%f16_init : tensor<4x9x9xf16>) -> tensor<4x9x9xf16>
+  %f8_dq = iree_linalg_ext.dequantize_affine <indexing_maps = [#id3, #scalar3, #id3]>
+      ins(%q, %f8_scale : tensor<4x9x9xi8>, f8E4M3FNUZ) outs(%f4_init : tensor<4x9x9xf4E2M1FN>) -> tensor<4x9x9xf4E2M1FN>
+  %f16_fill = linalg.fill ins(%lowest : f16) outs(%f16_empty : tensor<4x4x4xf16>) -> tensor<4x4x4xf16>
+  %f4_fill = linalg.fill ins(%f4_lowest : f4E2M1FN) outs(%f4_empty : tensor<4x4x4xf4E2M1FN>) -> tensor<4x4x4xf4E2M1FN>
+  %f16_pool = linalg.generic #pool
+      ins(%f16_dq, %window : tensor<4x9x9xf16>, tensor<3x3xf32>) outs(%f16_fill : tensor<4x4x4xf16>) {
+  ^bb0(%in: f16, %w: f32, %acc: f16):
+    %max = arith.maximumf %acc, %in : f16
+    linalg.yield %max : f16
+  } -> tensor<4x4x4xf16>
+  %zp_pool = linalg.generic #pool
+      ins(%zp_dq, %window : tensor<4x9x9xf16>, tensor<3x3xf32>) outs(%f16_fill : tensor<4x4x4xf16>) {
+  ^bb0(%in: f16, %w: f32, %acc: f16):
+    %max = arith.maximumf %acc, %in : f16
+    linalg.yield %max : f16
+  } -> tensor<4x4x4xf16>
+  %f8_pool = linalg.generic #pool
+      ins(%f8_dq, %window : tensor<4x9x9xf4E2M1FN>, tensor<3x3xf32>) outs(%f4_fill : tensor<4x4x4xf4E2M1FN>) {
+  ^bb0(%in: f4E2M1FN, %w: f32, %acc: f4E2M1FN):
+    %max = arith.maximumf %acc, %in : f4E2M1FN
+    linalg.yield %max : f4E2M1FN
+  } -> tensor<4x4x4xf4E2M1FN>
+  return %f16_pool, %zp_pool, %f8_pool : tensor<4x4x4xf16>, tensor<4x4x4xf16>, tensor<4x4x4xf4E2M1FN>
+}
+// CHECK-LABEL: func.func @decline_max_pool_with_overflowing_dequantize(
+//   CHECK-NOT:   arith.max{{u|s}}i
+// CHECK-COUNT-3:   arith.maximumf
+
+// A scale or zero point that varies along a pooled dimension differs within a
+// window. Per-channel scales verified against a dynamic channel extent do not
+// fit a result with another static extent, which verifies while the pooling
+// has a dynamic loop.
+func.func @decline_max_pool_along_quantized_axis(%q: tensor<4x9x9xi8>, %zp: tensor<9xi8>,
+    %init: tensor<4x9x9xf32>, %window: tensor<3x3xf32>, %empty: tensor<4x4x4xf32>,
+    %dyn_q: tensor<?x9x9xi8>, %dyn_init: tensor<?x9x9xf32>, %narrow_empty: tensor<3x4x4xf32>)
+    -> (tensor<4x4x4xf32>, tensor<4x4x4xf32>, tensor<3x4x4xf32>) {
+  %scales = arith.constant dense<2.500000e-01> : tensor<9xf32>
+  %channel_scales = arith.constant dense<2.500000e-01> : tensor<4xf32>
+  %scale = arith.constant 2.500000e-01 : f32
+  %ninf = arith.constant 0xFF800000 : f32
+  %scale_dq = iree_linalg_ext.dequantize_affine <indexing_maps = [#id3, affine_map<(d0, d1, d2) -> (d1)>, #id3]>
+      ins(%q, %scales : tensor<4x9x9xi8>, tensor<9xf32>) outs(%init : tensor<4x9x9xf32>) -> tensor<4x9x9xf32>
+  %zp_dq = iree_linalg_ext.dequantize_affine
+      <indexing_maps = [#id3, #scalar3, affine_map<(d0, d1, d2) -> (d1)>, #id3]>
+      ins(%q, %scale, %zp : tensor<4x9x9xi8>, f32, tensor<9xi8>) outs(%init : tensor<4x9x9xf32>) -> tensor<4x9x9xf32>
+  %channel_dq = iree_linalg_ext.dequantize_affine <indexing_maps = [#id3, affine_map<(d0, d1, d2) -> (d0)>, #id3]>
+      ins(%dyn_q, %channel_scales : tensor<?x9x9xi8>, tensor<4xf32>) outs(%dyn_init : tensor<?x9x9xf32>) -> tensor<?x9x9xf32>
+  %fill = linalg.fill ins(%ninf : f32) outs(%empty : tensor<4x4x4xf32>) -> tensor<4x4x4xf32>
+  %narrow_fill = linalg.fill ins(%ninf : f32) outs(%narrow_empty : tensor<3x4x4xf32>) -> tensor<3x4x4xf32>
+  %scale_pool = linalg.generic #pool
+      ins(%scale_dq, %window : tensor<4x9x9xf32>, tensor<3x3xf32>) outs(%fill : tensor<4x4x4xf32>) {
+  ^bb0(%in: f32, %w: f32, %acc: f32):
+    %max = arith.maximumf %acc, %in : f32
+    linalg.yield %max : f32
+  } -> tensor<4x4x4xf32>
+  %zp_pool = linalg.generic #pool
+      ins(%zp_dq, %window : tensor<4x9x9xf32>, tensor<3x3xf32>) outs(%fill : tensor<4x4x4xf32>) {
+  ^bb0(%in: f32, %w: f32, %acc: f32):
+    %max = arith.maximumf %acc, %in : f32
+    linalg.yield %max : f32
+  } -> tensor<4x4x4xf32>
+  %channel_pool = linalg.generic #pool
+      ins(%channel_dq, %window : tensor<?x9x9xf32>, tensor<3x3xf32>) outs(%narrow_fill : tensor<3x4x4xf32>) {
+  ^bb0(%in: f32, %w: f32, %acc: f32):
+    %max = arith.maximumf %acc, %in : f32
+    linalg.yield %max : f32
+  } -> tensor<3x4x4xf32>
+  return %scale_pool, %zp_pool, %channel_pool : tensor<4x4x4xf32>, tensor<4x4x4xf32>, tensor<3x4x4xf32>
+}
+// CHECK-LABEL: func.func @decline_max_pool_along_quantized_axis(
+//   CHECK-NOT:   arith.max{{u|s}}i
+// CHECK-COUNT-3:   arith.maximumf
+
+// -----
+
 // The control function admits a generic transpose of a dequantized value, so it
 // is specialized and then fused into the dequantize in the same rewrite.
 func.func @generic_transpose_after_dequantize(%q: tensor<2x3xi8>, %scale: f32)

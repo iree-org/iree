@@ -16,6 +16,7 @@ iree_check_single_backend_test_suite(
     srcs = [
         "choose_qparams.mlir",
         "contraction_scaling.mlir",
+        "max_pool.mlir",
     ],
     compiler_flags = [
         "--iree-llvmcpu-target-cpu=generic",
@@ -31,6 +32,7 @@ iree_check_single_backend_test_suite(
     name = "check_reference_llvm-cpu_local-task",
     srcs = [
         "contraction_scaling.mlir",
+        "max_pool.mlir",
     ],
     compiler_flags = [
         "--iree-global-opt-enable-qdq-to-integer-math=false",
