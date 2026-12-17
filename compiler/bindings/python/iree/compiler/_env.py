@@ -8,6 +8,8 @@ import logging
 import os
 from typing import Any
 
+from iree.compiler.profiling import ProfileLevel
+
 logger = logging.getLogger(__name__)
 
 
@@ -86,6 +88,26 @@ class CompilerEnvHelper:
             current,
             str,
         )
+
+    @staticmethod
+    def get_profile(current: int) -> ProfileLevel:
+        """
+        Get profile from environment variable or return current
+        """
+        value = CompilerEnvHelper._get_from_env_or(
+            "IREE_COMPILER_PROFILE", current, int
+        )
+        try:
+            return ProfileLevel(value)
+        except ValueError:
+            levels = ", ".join(
+                f"{lvl.value} ({lvl.name.lower()})" for lvl in ProfileLevel
+            )
+            logger.warning(
+                f"Invalid profile level {value}, expected one of {levels}; "
+                "profiling stays off"
+            )
+            return ProfileLevel.OFF
 
     @staticmethod
     def get_enable_dump_pass_pipeline(current: bool) -> bool:

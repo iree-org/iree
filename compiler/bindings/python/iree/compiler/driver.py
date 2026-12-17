@@ -18,6 +18,7 @@ from iree.compiler._env import CompilerEnvHelper, InvalidBooleanOverride
 from iree.compiler.backends import BackendConfig, BackendConfigRegistry, DefaultBackends
 from iree.compiler.exceptions import CompilerDriverError, ModelImportError
 from iree.compiler.importer import get_importer_from_enum
+from iree.compiler.profiling import ProfileLevel, profiling_region, profiling_session
 from iree.compiler.tools.binaries import CompilerToolError
 from iree.compiler.tools.run_iree_opt import (
     create_compile_flags_for,
@@ -51,6 +52,7 @@ class _CompileArgs:
     elide_weights: int | None = None
     dump_pass_pipeline: bool = False
     print_debug_info: bool = False
+    profile: ProfileLevel = ProfileLevel.OFF
 
     def resolve_paths(self) -> None:
         """Resolve path fields so they survive a later chdir."""
@@ -83,6 +85,8 @@ class _CompileArgs:
         self.print_debug_info = CompilerEnvHelper.get_print_debug_info(
             self.print_debug_info
         )
+
+        self.profile = CompilerEnvHelper.get_profile(self.profile)
 
     def get_comp_flags(self) -> list[str]:
         """Return the flags to pass to the compiler"""
@@ -125,12 +129,14 @@ def _run_importer(
     importer.set_print_debug_info(comp_args.print_debug_info)
 
     start = time.perf_counter()
-    result = importer.import_model(model, example_args, dynamic_dims=dynamic_shapes)
+    with profiling_region(f"import [{importer_name}]"):
+        result = importer.import_model(model, example_args, dynamic_dims=dynamic_shapes)
     end = time.perf_counter()
     logger.info(
         f"Imported model using {importer_name} importer in {end - start:.2f} seconds"
     )
-    result.save(importer.output_dir)
+    with profiling_region("save import artifact"):
+        result.save(importer.output_dir)
     return result
 
 
@@ -234,17 +240,18 @@ def _compile_impl(
         )
 
     start = time.perf_counter()
-    if enable_parameter_encoding:
-        encoded_irpa = backend.compile_with_parameter_encoding(
-            input_file=mlir_input,
-            output_file=vmfb_path,
-            input_irpa=input_irpa,
-        )
-        if input_irpa is not None:
-            # The encoder consumed the input parameter archive.
-            input_irpa.unlink(missing_ok=True)
-    else:
-        backend.compile(input_file=mlir_input, output_file=vmfb_path)
+    with profiling_region("backend compile"):
+        if enable_parameter_encoding:
+            encoded_irpa = backend.compile_with_parameter_encoding(
+                input_file=mlir_input,
+                output_file=vmfb_path,
+                input_irpa=input_irpa,
+            )
+            if input_irpa is not None:
+                # The encoder consumed the input parameter archive.
+                input_irpa.unlink(missing_ok=True)
+        else:
+            backend.compile(input_file=mlir_input, output_file=vmfb_path)
     end = time.perf_counter()
     logger.info(f"Compiled model in {end - start:.2f} seconds")
 
@@ -265,6 +272,24 @@ def _compile_impl(
     )
     result.save(output_dir)
     return result
+
+
+def _effective_profile_level(level: ProfileLevel, workdir: Path | None) -> ProfileLevel:
+    """Drop profiling when its report would land in a temporary workdir.
+
+    ``IREE_COMPILER_PROFILE`` is a process-wide switch, so callers that never pass a
+    workdir have to keep compiling when it is set rather than fail.
+    """
+    if level == ProfileLevel.OFF or workdir is not None:
+        return level
+    if CompilerEnvHelper.get_workdir(None) is not None:
+        return level
+    logger.warning(
+        "Profiling is enabled but no persistent workdir was given, so "
+        "iree_compiler_profile.json would be removed along with the temporary "
+        "workdir. Pass workdir= or set IREE_COMPILER_WORKDIR to collect a profile."
+    )
+    return ProfileLevel.OFF
 
 
 @contextlib.contextmanager
@@ -359,7 +384,7 @@ def compile(
             overrides this argument.
         **compiler_args: Compiler options: extra_args, print_ir_before_all,
             print_ir_after_all, dump_compilation_phases_to, elide_weights,
-            dump_pass_pipeline, and print_debug_info.
+            dump_pass_pipeline, print_debug_info, and profile.
 
     Returns:
         A ``CompileResult`` which contains filesystem paths to the
@@ -376,11 +401,17 @@ def compile(
         # Resolve compiler args
         comp_args = _CompileArgs(**compiler_args)
         comp_args.update_from_env()
+        comp_args.profile = _effective_profile_level(comp_args.profile, workdir)
 
         # Move to the working directory that was created for the compilation but
         # keep track of the original. A temporary workdir is removed on exit.
         with (
             resolved_workdir(workdir) as workdir_path,
+            profiling_session(
+                level=comp_args.profile,
+                workdir=workdir_path,
+                name="iree.compiler.driver.compile",
+            ),
             contextlib.chdir(workdir_path),
         ):
             return _compile_impl(
@@ -460,8 +491,16 @@ def import_model(
 
     comp_args = _CompileArgs(**compiler_args)
     comp_args.update_from_env()
+    comp_args.profile = _effective_profile_level(comp_args.profile, workdir)
 
-    with resolved_workdir(workdir) as workdir_path:
+    with (
+        resolved_workdir(workdir) as workdir_path,
+        profiling_session(
+            level=comp_args.profile,
+            workdir=workdir_path,
+            name="iree.compiler.driver.import_model",
+        ),
+    ):
         return _run_importer(
             model,
             comp_args,

@@ -5,8 +5,10 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 import subprocess
+import sys
 from pathlib import Path
 
+from iree.compiler.profiling import get_profiler, mlir_timing_flags
 from iree.compiler.tools.binaries import find_tool
 
 
@@ -22,7 +24,27 @@ def run_iree_opt(
     parameters = parameters or []
 
     command = [str(iree_opt_path), str(input_ir), "-o", str(output_ir)] + parameters
-    subprocess.check_call(command)
+    profiler = get_profiler()
+    if not profiler.enabled:
+        subprocess.check_call(command)
+        return
+
+    with profiler.region(label or "iree-opt") as node:
+        if not profiler.pass_timings:
+            subprocess.check_call(command)
+            return
+        # iree-opt writes to fd 2 directly, so its timing report has to be
+        # captured from the pipe rather than through ``sys.stderr``.
+        completed = subprocess.run(
+            command + mlir_timing_flags(), capture_output=True, text=True
+        )
+    diagnostics = profiler.attach_mlir_timing(completed.stderr, node)
+    if diagnostics.strip():
+        sys.stderr.write(diagnostics)
+    if completed.returncode != 0:
+        raise subprocess.CalledProcessError(
+            completed.returncode, command, completed.stdout, completed.stderr
+        )
 
 
 def create_compile_flags_for(
