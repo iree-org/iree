@@ -64,6 +64,8 @@ def test_import_decompositions():
         "aten.full.out",
         "aten._log_softmax.default",
         "aten._log_softmax.out",
+        "aten.mse_loss_backward.default",
+        "aten.mse_loss_backward.grad_input",
         "aten.nll_loss_forward.default",
         "aten.nll_loss_forward.output",
         "aten.nll_loss_backward.default",

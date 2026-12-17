@@ -222,11 +222,10 @@ def export(
         # Programs built by FxProgramsBuilder are already decomposed.
         programs = dict(mdl.programs)
     elif isinstance(mdl, torch.nn.Module):
-        assert args
         nn_module = mdl
         exported_program = torch.export.export(
             nn_module,
-            args=args,
+            args=args or (),
             kwargs=kwargs,
             dynamic_shapes=dynamic_shapes,
             strict=strict_export,

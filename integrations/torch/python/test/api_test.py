@@ -37,6 +37,17 @@ class ExportAPI(unittest.TestCase):
             asm,
         )
 
+    def testKeywordOnlyNNModule(self):
+        class KeywordOnly(nn.Module):
+            def forward(self, *, x):
+                return x + 1
+
+        exported = export(KeywordOnly(), kwargs={"x": torch.empty([128, 20])})
+        self.assertIn(
+            "func.func @main(%arg0: !torch.vtensor<[128,20],f32>) -> !torch.vtensor<[128,20],f32>",
+            str(exported.mlir_module),
+        )
+
     def testExternalParamsNNModule(self):
         mdl = SimpleParams()
         with tempfile.TemporaryDirectory() as td:
