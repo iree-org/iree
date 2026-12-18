@@ -17,6 +17,8 @@ iree_lit_test_suite(
     "2d_scalable_to_1d_scalable.mlir"
     "aarch64_dotprod_mmt4d_custom_kernels.mlir"
     "aarch64_dotprod_vector_lowering.mlir"
+    "aarch64_sve_mmla_acc_hoisting.mlir"
+    "aarch64_sve_mmla_vector_lowering.mlir"
     "aarch64_vector_lowering.mlir"
     "apply_scale_lowering.mlir"
     "assign_constant_ordinals.mlir"
