@@ -114,6 +114,21 @@ endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 iree_cc_test(
   NAME
+    relay_test
+  SRCS
+    "relay_test.cc"
+  DEPS
+    ::io_uring
+    iree::async
+    iree::base
+    iree::testing::gtest
+    iree::testing::gtest_main
+)
+endif()
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+iree_cc_test(
+  NAME
     sparse_table_test
   SRCS
     "sparse_table_test.cc"
