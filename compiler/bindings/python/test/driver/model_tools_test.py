@@ -115,7 +115,11 @@ def test_missing_importer_cli(command, tmp_path):
     model.touch()
     with patch("iree.compiler.importer.registry._installed_importers", return_value={}):
         result = runner.invoke(
-            app, [command, str(model), str(tmp_path / "out"), "--framework", "onnx"]
+            app,
+            [command, str(model), str(tmp_path / "out"), "--framework", "onnx"],
+            # Disable colors so Typer doesn't insert ANSI escape codes
+            # between the two hyphens in "--framework" on GitHub Actions.
+            env={"TERM": "dumb"},
         )
 
     assert result.exit_code == 2, result.output
