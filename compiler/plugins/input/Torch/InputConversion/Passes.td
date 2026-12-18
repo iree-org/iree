@@ -30,7 +30,7 @@ def ConvertTorchUnstructuredToLinalgExtPass :
 }
 
 def ConvertTorchQuantizationToLinalgExtPass :
-    InterfacePass<"torch-iree-torch-quantization-to-linalg-ext", "mlir::FunctionOpInterface"> {
+    Pass<"torch-iree-torch-quantization-to-linalg-ext", "ModuleOp"> {
   let summary = "Convert PT2E and torchao quantization operations to LinalgExt";
   let description = [{
     Preserves PT2E per-tensor, per-channel, per-channel-group, and per-token
@@ -40,7 +40,8 @@ def ConvertTorchQuantizationToLinalgExtPass :
     `iree_linalg_ext.choose_qparams_affine` operations. This
     pass runs before Torch-to-Linalg expands the PT2E and torchao operations
     into generic arithmetic so later IREE optimization can still identify
-    quantized computations.
+    quantized computations. It runs on the module because zero points can be
+    loads of immutable globals, which a pass on a function must not inspect.
   }];
 }
 

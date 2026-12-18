@@ -1,4 +1,4 @@
-// RUN: iree-opt --split-input-file --pass-pipeline="builtin.module(func.func(torch-iree-torch-quantization-to-linalg-ext))" %s | FileCheck %s
+// RUN: iree-opt --split-input-file --pass-pipeline="builtin.module(torch-iree-torch-quantization-to-linalg-ext)" %s | FileCheck %s
 
 // CHECK: #map = affine_map<(d0, d1) -> (d0, d1)>
 // CHECK: #map1 = affine_map<(d0, d1) -> ()>
@@ -670,6 +670,208 @@ func.func @out_of_bounds_integer_zero_point(
       %out_dtype
       : !torch.vtensor<[4,8],si8>, !torch.vtensor<[4,2],f32>,
         !torch.vtensor<[4,2],si32>, !torch.int, !torch.int, !torch.int,
+        !torch.int, !torch.int -> !torch.vtensor<[4,8],f32>
+  return %result : !torch.vtensor<[4,8],f32>
+}
+
+// -----
+
+// iree-turbine imports large literals as loads of immutable globals, whose
+// initial values are read like literals. Float zeros are dropped.
+// CHECK-LABEL: func.func @global_float_zero_point_zeros(
+// CHECK: iree_linalg_ext.dequantize_affine
+// CHECK-SAME: ins({{.*}} : tensor<4x2x4xi8>, tensor<4x2xf32>)
+util.global private @zero_points = dense<0.000000e+00> : tensor<4x2xf32>
+func.func @global_float_zero_point_zeros(
+    %input: !torch.vtensor<[4,8],si8>,
+    %scales: !torch.vtensor<[4,2],f32>) -> !torch.vtensor<[4,8],f32> {
+  %global = util.global.load @zero_points : tensor<4x2xf32>
+  %zero_points = torch_c.from_builtin_tensor %global
+      : tensor<4x2xf32> -> !torch.vtensor<[4,2],f32>
+  %minimum = torch.constant.int -7
+  %maximum = torch.constant.int 7
+  %dtype = torch.constant.int 1
+  %group_size = torch.constant.int 4
+  %out_dtype = torch.constant.int 6
+  %result = torch.quantized_decomposed.dequantize_per_channel_group
+      %input, %scales, %zero_points, %minimum, %maximum, %dtype, %group_size,
+      %out_dtype
+      : !torch.vtensor<[4,8],si8>, !torch.vtensor<[4,2],f32>,
+        !torch.vtensor<[4,2],f32>, !torch.int, !torch.int, !torch.int,
+        !torch.int, !torch.int -> !torch.vtensor<[4,8],f32>
+  return %result : !torch.vtensor<[4,8],f32>
+}
+
+// -----
+
+// Integral float zero points in an immutable global become i32 constants.
+// CHECK-LABEL: func.func @global_integral_float_zero_point(
+// CHECK: %[[ZERO_POINTS:.+]] = arith.constant
+// CHECK-SAME: dense<{{\[}}[1, 8], [15, 0], [2, 3], [4, 5]]> : tensor<4x2xi32>
+// CHECK: iree_linalg_ext.dequantize_affine
+// CHECK-SAME: ins(%{{.+}}, %{{.+}}, %[[ZERO_POINTS]] :
+util.global private @zero_points = dense<[
+    [1.000000e+00, 8.000000e+00], [1.500000e+01, 0.000000e+00],
+    [2.000000e+00, 3.000000e+00], [4.000000e+00, 5.000000e+00]]>
+    : tensor<4x2xf32>
+func.func @global_integral_float_zero_point(
+    %input: !torch.vtensor<[4,8],si8>,
+    %scales: !torch.vtensor<[4,2],f32>) -> !torch.vtensor<[4,8],f32> {
+  %global = util.global.load @zero_points : tensor<4x2xf32>
+  %zero_points = torch_c.from_builtin_tensor %global
+      : tensor<4x2xf32> -> !torch.vtensor<[4,2],f32>
+  %minimum = torch.constant.int 0
+  %maximum = torch.constant.int 15
+  %dtype = torch.constant.int 1
+  %group_size = torch.constant.int 4
+  %out_dtype = torch.constant.int 6
+  %result = torch.quantized_decomposed.dequantize_per_channel_group
+      %input, %scales, %zero_points, %minimum, %maximum, %dtype, %group_size,
+      %out_dtype
+      : !torch.vtensor<[4,8],si8>, !torch.vtensor<[4,2],f32>,
+        !torch.vtensor<[4,2],f32>, !torch.int, !torch.int, !torch.int,
+        !torch.int, !torch.int -> !torch.vtensor<[4,8],f32>
+  return %result : !torch.vtensor<[4,8],f32>
+}
+
+// -----
+
+// Integer zero points in an immutable global are checked against the bounds
+// like literals.
+// CHECK-LABEL: func.func @global_out_of_bounds_integer_zero_point(
+// CHECK: torch.quantized_decomposed.dequantize_per_channel_group
+// CHECK-NOT: iree_linalg_ext.dequantize_affine
+util.global private @zero_points = dense<[[1, 8], [300, 0], [2, 3], [4, 5]]>
+    : tensor<4x2xi32>
+func.func @global_out_of_bounds_integer_zero_point(
+    %input: !torch.vtensor<[4,8],si8>,
+    %scales: !torch.vtensor<[4,2],f32>) -> !torch.vtensor<[4,8],f32> {
+  %global = util.global.load @zero_points : tensor<4x2xi32>
+  %zero_points = torch_c.from_builtin_tensor %global
+      : tensor<4x2xi32> -> !torch.vtensor<[4,2],si32>
+  %minimum = torch.constant.int -128
+  %maximum = torch.constant.int 127
+  %dtype = torch.constant.int 1
+  %group_size = torch.constant.int 4
+  %out_dtype = torch.constant.int 6
+  %result = torch.quantized_decomposed.dequantize_per_channel_group
+      %input, %scales, %zero_points, %minimum, %maximum, %dtype, %group_size,
+      %out_dtype
+      : !torch.vtensor<[4,8],si8>, !torch.vtensor<[4,2],f32>,
+        !torch.vtensor<[4,2],si32>, !torch.int, !torch.int, !torch.int,
+        !torch.int, !torch.int -> !torch.vtensor<[4,8],f32>
+  return %result : !torch.vtensor<[4,8],f32>
+}
+
+// -----
+
+// Integer zeros in an immutable global are dropped like float ones, since later
+// passes only see the load.
+// CHECK-LABEL: func.func @global_integer_zero_point_zeros(
+// CHECK: iree_linalg_ext.dequantize_affine
+// CHECK-SAME: ins({{.*}} : tensor<4x2x4xi8>, tensor<4x2xf32>)
+util.global private @zero_points = dense<0> : tensor<4x2xi32>
+func.func @global_integer_zero_point_zeros(
+    %input: !torch.vtensor<[4,8],si8>,
+    %scales: !torch.vtensor<[4,2],f32>) -> !torch.vtensor<[4,8],f32> {
+  %global = util.global.load @zero_points : tensor<4x2xi32>
+  %zero_points = torch_c.from_builtin_tensor %global
+      : tensor<4x2xi32> -> !torch.vtensor<[4,2],si32>
+  %minimum = torch.constant.int -128
+  %maximum = torch.constant.int 127
+  %dtype = torch.constant.int 1
+  %group_size = torch.constant.int 4
+  %out_dtype = torch.constant.int 6
+  %result = torch.quantized_decomposed.dequantize_per_channel_group
+      %input, %scales, %zero_points, %minimum, %maximum, %dtype, %group_size,
+      %out_dtype
+      : !torch.vtensor<[4,8],si8>, !torch.vtensor<[4,2],f32>,
+        !torch.vtensor<[4,2],si32>, !torch.int, !torch.int, !torch.int,
+        !torch.int, !torch.int -> !torch.vtensor<[4,8],f32>
+  return %result : !torch.vtensor<[4,8],f32>
+}
+
+// -----
+
+// Nonzero integer zero points in an immutable global stay.
+// CHECK-LABEL: func.func @global_integer_zero_point(
+// CHECK: iree_linalg_ext.dequantize_affine
+// CHECK-SAME: ins({{.*}} : tensor<4x2x4xi8>, tensor<4x2xf32>, tensor<4x2xi32>)
+util.global private @zero_points = dense<[[1, 8], [-3, 0], [2, 3], [4, 5]]>
+    : tensor<4x2xi32>
+func.func @global_integer_zero_point(
+    %input: !torch.vtensor<[4,8],si8>,
+    %scales: !torch.vtensor<[4,2],f32>) -> !torch.vtensor<[4,8],f32> {
+  %global = util.global.load @zero_points : tensor<4x2xi32>
+  %zero_points = torch_c.from_builtin_tensor %global
+      : tensor<4x2xi32> -> !torch.vtensor<[4,2],si32>
+  %minimum = torch.constant.int -128
+  %maximum = torch.constant.int 127
+  %dtype = torch.constant.int 1
+  %group_size = torch.constant.int 4
+  %out_dtype = torch.constant.int 6
+  %result = torch.quantized_decomposed.dequantize_per_channel_group
+      %input, %scales, %zero_points, %minimum, %maximum, %dtype, %group_size,
+      %out_dtype
+      : !torch.vtensor<[4,8],si8>, !torch.vtensor<[4,2],f32>,
+        !torch.vtensor<[4,2],si32>, !torch.int, !torch.int, !torch.int,
+        !torch.int, !torch.int -> !torch.vtensor<[4,8],f32>
+  return %result : !torch.vtensor<[4,8],f32>
+}
+
+// -----
+
+// A mutable global can hold other values than its initial one, so its float
+// zero points are left for the Torch-to-Linalg lowering.
+// CHECK-LABEL: func.func @mutable_global_float_zero_point(
+// CHECK: torch.quantized_decomposed.dequantize_per_channel_group
+// CHECK-NOT: iree_linalg_ext.dequantize_affine
+util.global private mutable @zero_points = dense<0.000000e+00> : tensor<4x2xf32>
+func.func @mutable_global_float_zero_point(
+    %input: !torch.vtensor<[4,8],si8>,
+    %scales: !torch.vtensor<[4,2],f32>) -> !torch.vtensor<[4,8],f32> {
+  %global = util.global.load @zero_points : tensor<4x2xf32>
+  %zero_points = torch_c.from_builtin_tensor %global
+      : tensor<4x2xf32> -> !torch.vtensor<[4,2],f32>
+  %minimum = torch.constant.int -7
+  %maximum = torch.constant.int 7
+  %dtype = torch.constant.int 1
+  %group_size = torch.constant.int 4
+  %out_dtype = torch.constant.int 6
+  %result = torch.quantized_decomposed.dequantize_per_channel_group
+      %input, %scales, %zero_points, %minimum, %maximum, %dtype, %group_size,
+      %out_dtype
+      : !torch.vtensor<[4,8],si8>, !torch.vtensor<[4,2],f32>,
+        !torch.vtensor<[4,2],f32>, !torch.int, !torch.int, !torch.int,
+        !torch.int, !torch.int -> !torch.vtensor<[4,8],f32>
+  return %result : !torch.vtensor<[4,8],f32>
+}
+
+// -----
+
+// A parameter holds its values outside the module, so float zero points in it
+// are left for the Torch-to-Linalg lowering.
+// CHECK-LABEL: func.func @parameter_float_zero_point(
+// CHECK: torch.quantized_decomposed.dequantize_per_channel_group
+// CHECK-NOT: iree_linalg_ext.dequantize_affine
+util.global private @zero_points =
+    #flow.parameter.named<"model"::"zero_points"> : tensor<4x2xf32>
+func.func @parameter_float_zero_point(
+    %input: !torch.vtensor<[4,8],si8>,
+    %scales: !torch.vtensor<[4,2],f32>) -> !torch.vtensor<[4,8],f32> {
+  %global = util.global.load @zero_points : tensor<4x2xf32>
+  %zero_points = torch_c.from_builtin_tensor %global
+      : tensor<4x2xf32> -> !torch.vtensor<[4,2],f32>
+  %minimum = torch.constant.int -7
+  %maximum = torch.constant.int 7
+  %dtype = torch.constant.int 1
+  %group_size = torch.constant.int 4
+  %out_dtype = torch.constant.int 6
+  %result = torch.quantized_decomposed.dequantize_per_channel_group
+      %input, %scales, %zero_points, %minimum, %maximum, %dtype, %group_size,
+      %out_dtype
+      : !torch.vtensor<[4,8],si8>, !torch.vtensor<[4,2],f32>,
+        !torch.vtensor<[4,2],f32>, !torch.int, !torch.int, !torch.int,
         !torch.int, !torch.int -> !torch.vtensor<[4,8],f32>
   return %result : !torch.vtensor<[4,8],f32>
 }

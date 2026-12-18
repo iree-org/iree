@@ -1662,9 +1662,11 @@ Value getReshapeSource(Value value) {
 
 bool isKnownZero(Value value) {
   Attribute constant;
-  if (!matchPattern(getReshapeSource(value), m_Constant(&constant))) {
-    return false;
-  }
+  return matchPattern(getReshapeSource(value), m_Constant(&constant)) &&
+         isKnownZero(constant);
+}
+
+bool isKnownZero(Attribute constant) {
   if (auto intAttr = dyn_cast<IntegerAttr>(constant)) {
     return intAttr.getValue().isZero();
   }

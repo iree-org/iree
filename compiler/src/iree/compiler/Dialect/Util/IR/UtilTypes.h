@@ -142,6 +142,19 @@ IREE::Util::GlobalOpInterface
 lookupGlobalOp(Operation *accessorOp, SymbolRefAttr globalRefAttr,
                SymbolTableCollection &symbolTable);
 
+// Returns the global that |value| loads, or null if it is not a global load.
+// |symbolTable| caches the lookup. Without it, the lookup scans the nearest
+// symbol table, as MLIR's resolveCallable does.
+IREE::Util::GlobalOpInterface
+getLoadedGlobal(Value value, SymbolTableCollection *symbolTable = nullptr);
+
+// Returns the attribute holding |value| when it is a constant or a load of an
+// immutable global, or null otherwise. For a global this is its initial value,
+// which may be a parameter reference rather than data. |symbolTable| is used
+// as by getLoadedGlobal.
+Attribute getConstantAttr(Value value,
+                          SymbolTableCollection *symbolTable = nullptr);
+
 //===----------------------------------------------------------------------===//
 // Tied operand interface utilities
 //===----------------------------------------------------------------------===//
