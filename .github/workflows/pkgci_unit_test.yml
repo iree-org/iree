@@ -86,7 +86,6 @@ jobs:
           python -m iree.compiler._package_test
           python -m pytest compiler/bindings/python/test/backends/
           python -m pytest compiler/bindings/python/test/importer/
-          iree-model --help
           python -m pytest compiler/bindings/python/test/driver/
 
       # Test tools and importers that require additional deps.

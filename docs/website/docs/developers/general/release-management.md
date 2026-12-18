@@ -78,6 +78,7 @@ graph TD
     shark-ai
   end
 
+  iree-base-core --> iree-base-compiler
   iree-base-compiler --> sharktank
   iree-base-compiler --> iree-turbine
   iree-base-runtime --> iree-turbine
@@ -92,6 +93,11 @@ graph TD
 ```
 
 #### :fontawesome-solid-circle-nodes: Types of dependency links
+
+`iree-base-compiler` requires a compatible version of `iree-base-core`. The
+compiler wheel takes its minimum core version from `core/python/version_local.json`
+when present, falling back to `core/python/version.json`. For example,
+`iree-base-core~=3.15.0` allows later patches in the 3.15 series.
 
 Most dependencies are loose requirements, not imposing strict limitations on
 the versions installed. This allows users to freely install similar versions of

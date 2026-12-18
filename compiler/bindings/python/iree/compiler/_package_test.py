@@ -3,7 +3,7 @@
 # Licensed under the Apache License v2.0 with LLVM Exceptions.
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-"""Runs on a pip installed runtime package and verifies it is setup properly."""
+"""Verify the installed compiler wheel, its backend configs and its tools."""
 
 from typing import Optional
 
@@ -34,10 +34,20 @@ assert v.REVISIONS["IREE"]
 assert v.VERSION
 print("IREE version:", v.VERSION)
 
+# Check the model compiler API and load the JSON files shipped in the wheel.
+from iree.compiler import driver, importer, profiling
+from iree.compiler.backends import BackendConfig, DefaultBackends
+
+for backend in DefaultBackends:
+    config_path = backend.path()
+    print("Checking backend config:", config_path)
+    BackendConfig(config_path)
+
 check_tool("iree-compile", ["--help"], "IREE compilation driver")
 check_tool("iree-encode-parameters", ["--help"], "IREE: iree-encode-parameters")
 check_tool("iree-ir-tool", ["--help"], "IREE IR Tool")
 check_tool("iree-link", ["--help"], "IREE module linker")
+check_tool("iree-model", ["--help"], "IREE model compiler tools")
 check_tool("iree-opt", ["--help"], "IREE modular optimizer driver")
 
 # ONNX dependent.
