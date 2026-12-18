@@ -144,6 +144,33 @@ func.func @choose_qparams_tensor_f16(%input: !torch.vtensor<[4,8],f16>)
 
 // -----
 
+// The torchao parameter computation is converted to LinalgExt as well.
+// CHECK-LABEL: util.func public @torchao_choose_qparams_affine$async(
+// CHECK: iree_linalg_ext.choose_qparams_affine
+// CHECK-NOT: torch.torchao
+// CHECK: util.return
+func.func @torchao_choose_qparams_affine(%input: !torch.vtensor<[4,32],f32>)
+    -> (!torch.vtensor<[4,4],f32>, !torch.vtensor<[4,4],si8>) {
+  %int1 = torch.constant.int 1
+  %int8 = torch.constant.int 8
+  %dtype = torch.constant.int 1
+  %none = torch.constant.none
+  %false = torch.constant.bool false
+  %mapping = torch.constant.str "ASYMMETRIC"
+  %block_size = torch.prim.ListConstruct %int1, %int8
+      : (!torch.int, !torch.int) -> !torch.list<int>
+  %scale, %zero_point = torch.torchao.choose_qparams_affine
+      %input, %mapping, %block_size, %dtype, %none, %none, %none, %none,
+      %dtype, %false
+      : !torch.vtensor<[4,32],f32>, !torch.str, !torch.list<int>, !torch.int,
+        !torch.none, !torch.none, !torch.none, !torch.none, !torch.int,
+        !torch.bool -> !torch.vtensor<[4,4],f32>, !torch.vtensor<[4,4],si8>
+  return %scale, %zero_point
+      : !torch.vtensor<[4,4],f32>, !torch.vtensor<[4,4],si8>
+}
+
+// -----
+
 // CHECK-LABEL: util.func public @amax$async(
 // NONFINITE: arith.constant 0xFF800000 : f32
 // FINITE: arith.constant -3.40282347E+38 : f32

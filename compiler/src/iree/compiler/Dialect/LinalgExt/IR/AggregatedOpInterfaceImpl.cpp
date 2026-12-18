@@ -1525,6 +1525,24 @@ ChooseQParamsAffineOp::decomposeOperation(OpBuilder &b) {
           zeroPoint = zero;
           break;
         }
+        case QuantizationMapping::SymmetricNoClippingErr: {
+          // An OGT select keeps out a NaN or -inf `smin`, which a zero
+          // quant_min gives, as torchao does, while `maximumf` would
+          // propagate the NaN.
+          Value smin =
+              arith::DivFOp::create(nested, nestedLoc, minNeg, getQMin());
+          Value smax =
+              arith::DivFOp::create(nested, nestedLoc, maxPos, getQMax());
+          Value isSminLarger = arith::CmpFOp::create(
+              nested, nestedLoc, arith::CmpFPredicate::OGT, smin, smax);
+          Value selected = arith::SelectOp::create(nested, nestedLoc,
+                                                   isSminLarger, smin, smax);
+          scale =
+              arith::MaximumFOp::create(nested, nestedLoc, selected, epsValue);
+          zeroPoint = constant(static_cast<double>(
+              getSymmetricZeroPoint(getQuantMin(), getQuantMax())));
+          break;
+        }
         case QuantizationMapping::Asymmetric: {
           scale = computeAsymmetricScale();
           Value descaledMin =
