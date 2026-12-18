@@ -52,17 +52,15 @@ static Operation *matchSingleCombinerOp(linalg::LinalgOp op,
 /// Make sure that
 /// - the pass has not been applied before
 /// - has tensor semantics
-/// - number of reduction loops == 1
+/// - has one reduction loop, at the innermost loop position
 /// - has exactly 1 output
 /// - index map has only projected permutations
 /// - is a linalg generic op
-/// - has exactly 1 input
+/// - has at least 1 input, with the reduction dimension innermost
 /// - if enableReductionReordering is not set, then operand is an int
-/// - innermost dimension of the input operand is reduction
+/// - any input using the reduction dimension uses it as its innermost dimension
 /// - the reduction body is a single combiner op with a known neutral element
-/// TODO: support named ops, numInputs > 1, and modify lastDim check below
-/// accordingly. If fpReductionReordering is not enabled by default, it must
-/// be an integer or index type to proceed to allow associative reordering.
+/// TODO: Support named ops.
 LogicalResult splitReductionPrecondition(Operation *op,
                                          bool fpReductionReordering) {
   linalg::LinalgOp linalgOp = cast<linalg::LinalgOp>(op);
@@ -87,8 +85,8 @@ LogicalResult splitReductionPrecondition(Operation *op,
     LDBG() << "is not a generic op";
     return failure();
   }
-  if (linalgOp.getNumDpsInputs() != 1) {
-    LDBG() << "doesn't have exactly 1 input";
+  if (linalgOp.getNumDpsInputs() == 0) {
+    LDBG() << "has no inputs";
     return failure();
   }
   // The `linalg::splitReduction` method does not work for ops with indexing
@@ -108,13 +106,23 @@ LogicalResult splitReductionPrecondition(Operation *op,
 
   SmallVector<unsigned> dims;
   linalgOp.getReductionDims(dims);
+  if (dims[0] != linalgOp.getNumLoops() - 1) {
+    return failure();
+  }
   AffineMap map =
       linalgOp.getMatchingIndexingMap(linalgOp.getDpsInputOperand(0));
-  unsigned lastIdx = map.getNumResults() - 1;
-  unsigned lastDim = map.getDimPosition(lastIdx);
-  if (lastDim != dims[0]) {
+  if (map.getNumResults() == 0 ||
+      map.getDimPosition(map.getNumResults() - 1) != dims[0]) {
     LDBG() << "innermost dimension of the input operand is not reduction";
     return failure();
+  }
+
+  for (OpOperand *input : linalgOp.getDpsInputOperands()) {
+    AffineMap inputMap = linalgOp.getMatchingIndexingMap(input);
+    if (inputMap.isFunctionOfDim(dims[0]) &&
+        inputMap.getDimPosition(inputMap.getNumResults() - 1) != dims[0]) {
+      return failure();
+    }
   }
 
   // The reduction body must consist of a single combiner op with a known
@@ -201,6 +209,17 @@ static FailureOr<Value> createIdentityValue(OpBuilder &builder,
 /// has no divisibility information.
 static bool canSplitReductionWithSize(linalg::LinalgOp op, int64_t splitSize,
                                       DataFlowSolver *solver) {
+  unsigned reductionDim = op.getNumLoops() - 1;
+  for (OpOperand *operand : op.getDpsInputOperands()) {
+    if (!op.getMatchingIndexingMap(operand).isFunctionOfDim(reductionDim)) {
+      continue;
+    }
+    auto type = cast<RankedTensorType>(operand->get().getType());
+    int64_t extent = type.getShape().back();
+    if (ShapedType::isStatic(extent) && extent % splitSize != 0) {
+      return false;
+    }
+  }
   FailureOr<OpFoldResult> reductionSize = getReductionSize(op);
   if (failed(reductionSize)) {
     return false;
@@ -237,9 +256,8 @@ static bool canSplitReductionWithSize(linalg::LinalgOp op, int64_t splitSize,
 /// where `outer` is the original reduction dimension.
 ///
 /// Assumes `splitReductionPrecondition` has been verified on `linalgOp`: a
-/// single reduction dim, a single input and single output, a matchable combiner
-/// with a known neutral element, and an input indexing map whose innermost
-/// result is the reduction dim.
+/// single reduction dimension and output, a matchable combiner with a known
+/// neutral element, and innermost reduction dimensions across inputs.
 static linalg::SplitReductionResult splitReduction(linalg::LinalgOp linalgOp,
                                                    int64_t splitSize,
                                                    unsigned insertSplitIndex,
@@ -264,50 +282,51 @@ static linalg::SplitReductionResult splitReduction(linalg::LinalgOp linalgOp,
   Location loc = linalgOp.getLoc();
   MLIRContext *context = linalgOp.getContext();
 
-  // Calculate the new shape and indexing map of the input operand.
-  OpOperand *inputOperand = linalgOp.getDpsInputOperand(0);
-  Value input = inputOperand->get();
-  auto inputType = cast<RankedTensorType>(input.getType());
-  AffineMap map = linalgOp.getMatchingIndexingMap(inputOperand);
-  SmallVector<OpFoldResult> newShape;
-  SmallVector<int64_t> newStaticShape;
-  SmallVector<AffineExpr> exprs;
-  SmallVector<ReassociationIndices> reassociation;
-  unsigned index = 0;
-
   AffineExpr s0 = rewriter.getAffineSymbolExpr(0);
   AffineMap outerDimMap = AffineMap::get(0, 1, s0.floorDiv(splitSize), context);
-  for (unsigned idx : llvm::seq<unsigned>(0, map.getNumResults())) {
-    unsigned dim = map.getDimPosition(idx);
-    if (reductionDim == dim) {
-      OpFoldResult outerSize = affine::makeComposedFoldedAffineApply(
-          rewriter, loc, outerDimMap, ArrayRef<OpFoldResult>{reductionSize});
-      newShape.push_back(outerSize);                        // reduce
-      newShape.push_back(rewriter.getIndexAttr(splitSize)); // parallel (insert)
-      newStaticShape.push_back(
-          getConstantIntValue(outerSize).value_or(ShapedType::kDynamic));
-      newStaticShape.push_back(splitSize);
-      exprs.push_back(rewriter.getAffineDimExpr(
-          dim < insertSplitDimension ? dim : dim + 1));
-      exprs.push_back(rewriter.getAffineDimExpr(insertSplitDimension));
-      reassociation.push_back({index++, index++});
-      continue;
-    }
-    OpFoldResult dimSize = tensor::getMixedSize(rewriter, loc, input, idx);
-    newShape.push_back(dimSize);
-    newStaticShape.push_back(
-        getConstantIntValue(dimSize).value_or(ShapedType::kDynamic));
-    exprs.push_back(
-        rewriter.getAffineDimExpr(dim < insertSplitDimension ? dim : dim + 1));
-    reassociation.push_back({index++});
-  }
+  OpFoldResult outerSize = affine::makeComposedFoldedAffineApply(
+      rewriter, loc, outerDimMap, ArrayRef<OpFoldResult>{reductionSize});
   SmallVector<AffineMap> newMaps;
-  newMaps.push_back(AffineMap::get(map.getNumDims() + 1, 0, exprs, context));
-
-  auto newInputType =
-      RankedTensorType::get(newStaticShape, inputType.getElementType());
-  Value newInput = tensor::ExpandShapeOp::create(
-      rewriter, loc, newInputType, input, reassociation, newShape);
+  SmallVector<Value> newInputs;
+  for (OpOperand *inputOperand : linalgOp.getDpsInputOperands()) {
+    Value input = inputOperand->get();
+    AffineMap map = linalgOp.getMatchingIndexingMap(inputOperand);
+    SmallVector<AffineExpr> exprs(map.getResults());
+    if (map.isFunctionOfDim(reductionDim)) {
+      exprs.push_back(rewriter.getAffineDimExpr(insertSplitDimension));
+      auto inputType = cast<RankedTensorType>(input.getType());
+      SmallVector<OpFoldResult> newShape =
+          tensor::getMixedSizes(rewriter, loc, input);
+      SmallVector<int64_t> staticShape(inputType.getShape().drop_back());
+      int64_t extent = inputType.getShape().back();
+      if (ShapedType::isStatic(extent)) {
+        staticShape.push_back(extent / splitSize);
+        newShape.back() = rewriter.getIndexAttr(staticShape.back());
+      } else {
+        staticShape.push_back(ShapedType::kDynamic);
+        newShape.back() = outerSize;
+        if (auto size = dyn_cast<Attribute>(outerSize)) {
+          Value constant = arith::ConstantIndexOp::create(
+              rewriter, loc, cast<IntegerAttr>(size).getInt());
+          newShape.back() = constant;
+        }
+      }
+      staticShape.push_back(splitSize);
+      newShape.push_back(rewriter.getIndexAttr(splitSize));
+      SmallVector<ReassociationIndices> reassociation;
+      unsigned last = inputType.getRank() - 1;
+      for (unsigned idx : llvm::seq<unsigned>(0, last)) {
+        reassociation.push_back({idx});
+      }
+      reassociation.push_back({last, last + 1});
+      auto newInputType =
+          RankedTensorType::get(staticShape, inputType.getElementType());
+      input = tensor::ExpandShapeOp::create(rewriter, loc, newInputType, input,
+                                            reassociation, newShape);
+    }
+    newInputs.push_back(input);
+    newMaps.push_back(AffineMap::get(map.getNumDims() + 1, 0, exprs, context));
+  }
 
   // Calculate the new output map and shape, we insert the new dimension based
   // on `insertSplitIndex`.
@@ -352,7 +371,7 @@ static linalg::SplitReductionResult splitReduction(linalg::LinalgOp linalgOp,
   // Create the new op matching the original op with an extra parallel
   // dimension.
   auto genericOp = linalg::GenericOp::create(
-      rewriter, loc, TypeRange({emptyTensor.getType()}), ValueRange({newInput}),
+      rewriter, loc, TypeRange({emptyTensor.getType()}), newInputs,
       ValueRange({identityTensor}), newMaps, newIteratorTypes);
   rewriter.inlineRegionBefore(linalgOp->getRegion(0), genericOp.getRegion(),
                               genericOp.getRegion().begin());
@@ -485,23 +504,19 @@ void LLVMCPUSplitReductionPass::runOnOperation() {
       LDBG() << "can't find lowering_config, skip SplitReduction";
       return;
     }
-    auto attr = cast<IREE::Codegen::LoweringConfigTilingLevelAttr>(
+    auto attr = dyn_cast_or_null<IREE::Codegen::LoweringConfigTilingLevelAttr>(
         maybeLoweringConfig.getTilingLevelAttr(static_cast<unsigned>(
             IREE::CPU::TilingLevel::VectorReductionTiles)));
-    ArrayRef<bool> scalableDims = attr.getScalableFlags();
-    if (scalableDims.back()) {
+    if (!attr || attr.getSizes().empty() || attr.getSizes().back() == 0) {
+      return;
+    }
+    if (attr.getScalableFlags().back()) {
       LDBG() << "scalable reduction dimensions not yet supported, skip "
                 "SplitReduction";
       return;
     }
-    ArrayRef<int64_t> reductionSizes = attr.getSizes();
-    if (reductionSizes.empty()) {
-      LDBG()
-          << "the list of reduction tiling sizes is empty, skip SplitReduction";
-      return;
-    }
 
-    Candidate candidate = {op, reductionSizes.back()};
+    Candidate candidate = {op, attr.getSizes().back()};
     FailureOr<OpFoldResult> reductionSize = getReductionSize(op);
     if (failed(reductionSize)) {
       return;
