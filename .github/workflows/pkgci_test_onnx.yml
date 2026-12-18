@@ -90,8 +90,20 @@ jobs:
         with:
           # Must match the subset of versions built in pkgci_build_packages.
           python-version: "3.11"
+      - name: Fetch package artifact through the runner cache
+        id: cached_packages
+        if: ${{ runner.environment == 'self-hosted' }}
+        continue-on-error: true
+        run: |
+          ./build_tools/pkgci/fetch_cached_artifact.py \
+            --run-id="${ARTIFACT_RUN_ID:-${GITHUB_RUN_ID}}" \
+            --name=linux_x86_64_release_packages \
+            --output-dir="${PACKAGE_DOWNLOAD_DIR}"
+        env:
+          ARTIFACT_RUN_ID: ${{ inputs.artifact_run_id }}
+          GH_TOKEN: ${{ github.token }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: ${{ inputs.artifact_run_id == '' }}
+        if: ${{ inputs.artifact_run_id == '' && steps.cached_packages.outcome != 'success' }}
         with:
           name: linux_x86_64_release_packages
           path: ${{ env.PACKAGE_DOWNLOAD_DIR }}
@@ -177,6 +189,7 @@ jobs:
           # NVIDIA GPU
           # TODO(#18238): migrate to new runner cluster
     env:
+      PACKAGE_DOWNLOAD_DIR: ${{ github.workspace }}/.packages
       VENV_DIR: ${{ github.workspace }}/venv
       CONFIG_FILE_PATH: tests/external/iree-test-suites/onnx_models/${{ matrix.config-file }}
     steps:
@@ -189,7 +202,20 @@ jobs:
         with:
           # Must match the subset of versions built in pkgci_build_packages.
           python-version: "3.11"
+      - name: Fetch package artifact through the runner cache
+        id: cached_packages
+        if: ${{ runner.environment == 'self-hosted' }}
+        continue-on-error: true
+        run: |
+          ./build_tools/pkgci/fetch_cached_artifact.py \
+            --run-id="${ARTIFACT_RUN_ID:-${GITHUB_RUN_ID}}" \
+            --name=linux_x86_64_release_packages \
+            --output-dir="${PACKAGE_DOWNLOAD_DIR}"
+        env:
+          ARTIFACT_RUN_ID: ${{ inputs.artifact_run_id }}
+          GH_TOKEN: ${{ github.token }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ inputs.artifact_run_id == '' && steps.cached_packages.outcome != 'success' }}
         with:
           name: linux_x86_64_release_packages
           path: ${{ env.PACKAGE_DOWNLOAD_DIR }}
