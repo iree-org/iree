@@ -23,8 +23,8 @@ static iree_status_t iree_vm_buffer_map(const iree_vm_buffer_t* buffer,
   // Force alignment.
   offset &= ~(alignment - 1);
   length &= ~(alignment - 1);
-  const iree_host_size_t end = offset + length;
-  if (IREE_UNLIKELY(end > buffer->data.data_length)) {
+  if (IREE_UNLIKELY(!iree_vm_buffer_range_in_bounds(
+          offset, length, buffer->data.data_length))) {
     return iree_make_status(
         IREE_STATUS_OUT_OF_RANGE,
         "out-of-bounds access detected (offset=%" PRIhsz
@@ -112,7 +112,10 @@ iree_vm_buffer_create(iree_vm_buffer_access_t access, iree_host_size_t length,
   // The actual buffer payload is prefixed with the buffer type so we need only
   // a single allocation.
   iree_host_size_t prefix_size = iree_sizeof_struct(**out_buffer);
-  iree_host_size_t total_size = prefix_size + length;
+  iree_host_size_t total_size = 0;
+  IREE_RETURN_AND_END_ZONE_IF_ERROR(
+      z0, IREE_STRUCT_LAYOUT(prefix_size, &total_size,
+                             IREE_STRUCT_FIELD(length, uint8_t, NULL)));
 
   // Allocate combined [prefix | buffer] memory.
   uint8_t* data_ptr = NULL;
@@ -349,15 +352,36 @@ IREE_API_EXPORT iree_status_t iree_vm_buffer_fill_bytes(
                                       &value);
 }
 
+// Converts a range of elements of |element_length| bytes to a range of bytes.
+static iree_status_t iree_vm_buffer_calculate_byte_range(
+    iree_host_size_t element_offset, iree_host_size_t element_count,
+    iree_host_size_t element_length, iree_host_size_t* out_offset,
+    iree_host_size_t* out_length) {
+  if (IREE_UNLIKELY(!iree_host_size_checked_mul(element_offset, element_length,
+                                                out_offset) ||
+                    !iree_host_size_checked_mul(element_count, element_length,
+                                                out_length))) {
+    return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                            "element range overflow (offset=%" PRIhsz
+                            ", count=%" PRIhsz ", element length=%" PRIhsz ")",
+                            element_offset, element_count, element_length);
+  }
+  return iree_ok_status();
+}
+
 IREE_API_EXPORT iree_status_t iree_vm_buffer_fill_elements(
     const iree_vm_buffer_t* target_buffer, iree_host_size_t target_offset,
     iree_host_size_t element_count, iree_host_size_t element_length,
     const void* value) {
   IREE_ASSERT_ARGUMENT(target_buffer);
+  iree_host_size_t byte_offset = 0;
+  iree_host_size_t byte_length = 0;
+  IREE_RETURN_IF_ERROR(iree_vm_buffer_calculate_byte_range(
+      target_offset, element_count, element_length, &byte_offset,
+      &byte_length));
   iree_byte_span_t span = iree_byte_span_empty();
   IREE_RETURN_IF_ERROR(iree_vm_buffer_map_rw(
-      target_buffer, target_offset * element_length,
-      element_count * element_length, element_length, &span));
+      target_buffer, byte_offset, byte_length, element_length, &span));
   switch (element_length) {
     case 1: {
       const uint8_t pattern_value = *(const uint8_t*)value;
@@ -398,10 +422,14 @@ IREE_API_EXPORT iree_status_t iree_vm_buffer_read_elements(
     void* target_ptr, iree_host_size_t element_count,
     iree_host_size_t element_length) {
   IREE_ASSERT_ARGUMENT(source_buffer);
+  iree_host_size_t byte_offset = 0;
+  iree_host_size_t byte_length = 0;
+  IREE_RETURN_IF_ERROR(iree_vm_buffer_calculate_byte_range(
+      source_offset, element_count, element_length, &byte_offset,
+      &byte_length));
   iree_const_byte_span_t source_span = iree_const_byte_span_empty();
   IREE_RETURN_IF_ERROR(iree_vm_buffer_map_ro(
-      source_buffer, source_offset * element_length,
-      element_count * element_length, element_length, &source_span));
+      source_buffer, byte_offset, byte_length, element_length, &source_span));
   memcpy(target_ptr, source_span.data, source_span.data_length);
   return iree_ok_status();
 }
@@ -412,10 +440,14 @@ IREE_API_EXPORT iree_status_t iree_vm_buffer_write_elements(
     iree_host_size_t element_length) {
   IREE_ASSERT_ARGUMENT(source_ptr);
   IREE_ASSERT_ARGUMENT(target_buffer);
+  iree_host_size_t byte_offset = 0;
+  iree_host_size_t byte_length = 0;
+  IREE_RETURN_IF_ERROR(iree_vm_buffer_calculate_byte_range(
+      target_offset, element_count, element_length, &byte_offset,
+      &byte_length));
   iree_byte_span_t target_span = iree_byte_span_empty();
   IREE_RETURN_IF_ERROR(iree_vm_buffer_map_rw(
-      target_buffer, target_offset * element_length,
-      element_count * element_length, element_length, &target_span));
+      target_buffer, byte_offset, byte_length, element_length, &target_span));
   memcpy(target_span.data, source_ptr, target_span.data_length);
   return iree_ok_status();
 }
