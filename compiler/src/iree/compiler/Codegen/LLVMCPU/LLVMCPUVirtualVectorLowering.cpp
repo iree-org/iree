@@ -186,12 +186,18 @@ void LLVMCPUVirtualVectorLoweringPass::runOnOperation() {
   }
 
   // Target-dependenet patterns.
-  {
+  if (enableArmI8mm || enableArmBf16) {
+    RewritePatternSet patterns(ctx);
     if (enableArmI8mm) {
-      RewritePatternSet patterns(ctx);
       arm_neon::populateLowerContractionToNeonI8MMPatterns(patterns);
-      (void)applyPatternsGreedily(funcOp, std::move(patterns));
     }
+    if (enableArmBf16) {
+      // Used regardless of --iree-llvmcpu-reassociate-fp-reductions: bfmmla
+      // sums the (exact) bf16 products in a different order than a sequential
+      // f32 accumulation. The default bf16 mmt4d ukernel also uses bfmmla.
+      arm_neon::populateLowerContractionToNeonBFMMLAPatterns(patterns);
+    }
+    (void)applyPatternsGreedily(funcOp, std::move(patterns));
   }
 
   // Target-independent patterns.
