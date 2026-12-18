@@ -83,9 +83,9 @@ With a temporary workdir, the driver logs a warning and skips profiling.
 `iree-base-compiler` installs `iree-model`. For example:
 
 ```shell
+iree-model compile model.mlir compiled/
 iree-model import model.onnx imported/
 iree-model compile imported/ compiled/ --backend host-cpu
-iree-model compile model.mlir compiled/
 iree-model dump-profile work/iree_compiler_profile.json
 iree-model create-host-cpu-config host.json
 ```

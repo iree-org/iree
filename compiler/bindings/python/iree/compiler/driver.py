@@ -16,7 +16,11 @@ from typing import Any
 import pluggy
 from iree.compiler._env import CompilerEnvHelper, InvalidBooleanOverride
 from iree.compiler.backends import BackendConfig, BackendConfigRegistry, DefaultBackends
-from iree.compiler.exceptions import CompilerDriverError, ModelImportError
+from iree.compiler.exceptions import (
+    CompilerDriverError,
+    ImporterNotFoundError,
+    ModelImportError,
+)
 from iree.compiler.importer import get_importer_from_enum
 from iree.compiler.profiling import ProfileLevel, profiling_region, profiling_session
 from iree.compiler.tools.binaries import CompilerToolError
@@ -116,8 +120,13 @@ def _run_importer(
     externalize_parameters: bool = False,
 ) -> ImportResult:
     """Drive an importer plugin with already-resolved ``_CompileArgs``."""
-    factory = get_importer_from_enum(importer_name, pm)
-    assert factory
+    try:
+        factory = get_importer_from_enum(importer_name, pm)
+    except KeyError:
+        raise ImporterNotFoundError(
+            f"No importer named '{importer_name}' is installed. "
+            "Install a package that provides it, or compile an MLIR file directly."
+        ) from None
 
     importer = factory(
         output_dir=output_dir,

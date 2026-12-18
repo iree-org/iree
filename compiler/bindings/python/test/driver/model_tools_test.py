@@ -103,6 +103,21 @@ def test_resolve_backend_missing_config():
         _resolve_backend(None, missing)
 
 
+@pytest.mark.parametrize("command", ["import", "compile"])
+def test_missing_importer_cli(command, tmp_path):
+    model = tmp_path / "model.bin"
+    model.touch()
+    with patch("iree.compiler.importer.registry._installed_importers", return_value={}):
+        result = runner.invoke(
+            app, [command, str(model), str(tmp_path / "out"), "--framework", "onnx"]
+        )
+
+    assert result.exit_code == 2, result.output
+    assert "--framework" in result.output
+    assert "No importer named 'onnx' is installed" in result.output
+    assert "Traceback" not in result.output
+
+
 @patch("iree.compiler.driver.compile")
 def test_compile_mlir_cli(mock_compile, get_model_mlir_path, tmp_path):
     output_dir = tmp_path / "out"

@@ -22,6 +22,10 @@ class ModelImportError(Exception):
     """An error reported by a model importer."""
 
 
+class ImporterNotFoundError(ModelImportError, LookupError):
+    """No installed importer plugin provides the requested name."""
+
+
 class CompilerDriverError(CompilerError):
     """Compilation failed in the given framework and backend configuration."""
 

@@ -10,6 +10,7 @@ import typer
 
 from iree.compiler import driver
 from iree.compiler.backends import BackendConfigRegistry
+from iree.compiler.exceptions import ImporterNotFoundError
 from iree.compiler.profiling.dump import dump_profile
 from iree.core.result import ImportResult
 
@@ -21,6 +22,11 @@ app = typer.Typer(
     help="IREE model compiler tools.",
     no_args_is_help=True,
     pretty_exceptions_show_locals=False,
+)
+
+_FRAMEWORK_HELP = (
+    "Name of an installed importer plugin. If omitted, the framework is "
+    "detected from .onnx or .tflite files or a directory (TensorFlow)."
 )
 
 
@@ -92,7 +98,7 @@ def import_model(
         None,
         "--framework",
         "-f",
-        help="Framework: onnx, tflite, tensorflow. Auto-detected if not specified.",
+        help=_FRAMEWORK_HELP,
     ),
 ) -> None:
     """Import a model from a supported framework to an import artifact directory."""
@@ -101,14 +107,17 @@ def import_model(
         if framework is None:
             raise typer.BadParameter(
                 f"Cannot auto-detect framework for '{input_path}'. "
-                "Use --framework to specify: onnx, tflite, tensorflow"
+                "Use --framework to specify an installed importer plugin."
             )
 
-    driver.import_model(
-        model=input_path,
-        framework=framework,
-        output_dir=output_dir,
-    )
+    try:
+        driver.import_model(
+            model=input_path,
+            framework=framework,
+            output_dir=output_dir,
+        )
+    except ImporterNotFoundError as exc:
+        raise typer.BadParameter(str(exc), param_hint="'--framework'") from None
 
 
 @app.command(name="compile")
@@ -125,7 +134,7 @@ def compile_model(
         None,
         "--framework",
         "-f",
-        help="Framework: onnx, tflite, tensorflow. Auto-detected if not specified.",
+        help=_FRAMEWORK_HELP,
     ),
     backend: str | None = typer.Option(
         None,
@@ -172,17 +181,20 @@ def compile_model(
             if framework is None:
                 raise typer.BadParameter(
                     f"Cannot auto-detect framework for '{input_path}'. "
-                    "Use --framework to specify: onnx, tflite, tensorflow"
+                    "Use --framework to specify an installed importer plugin."
                 )
 
-    driver.compile(
-        model=model_input,
-        framework=framework or "torch",
-        backend_config=resolved_backend,
-        output_dir=output_dir,
-        enable_parameter_encoding=enable_parameter_encoding,
-        extra_args=compiler_extra_args,
-    )
+    try:
+        driver.compile(
+            model=model_input,
+            framework=framework or "torch",
+            backend_config=resolved_backend,
+            output_dir=output_dir,
+            enable_parameter_encoding=enable_parameter_encoding,
+            extra_args=compiler_extra_args,
+        )
+    except ImporterNotFoundError as exc:
+        raise typer.BadParameter(str(exc), param_hint="'--framework'") from None
 
 
 @app.command(name="dump-profile")
