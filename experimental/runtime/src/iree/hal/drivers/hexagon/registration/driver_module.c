@@ -7,7 +7,14 @@
 #include "iree/hal/drivers/hexagon/registration/driver_module.h"
 
 #include "iree/base/api.h"
+#include "iree/base/tooling/flags.h"
 #include "iree/hal/drivers/hexagon/api.h"
+
+IREE_FLAG(bool, hexagon_keep_executable_files, false,
+          "Keep the temporary .so file of each Hexagon executable until the\n"
+          "executable is destroyed instead of deleting it right after the DSP\n"
+          "has loaded it (useful for debuggers/profilers that read symbols\n"
+          "from the file).");
 
 static iree_status_t iree_hal_hexagon_driver_factory_enumerate(
     void* self, iree_host_size_t* out_driver_info_count,
@@ -32,6 +39,8 @@ static iree_status_t iree_hal_hexagon_driver_factory_try_create(
 
   iree_hal_hexagon_driver_options_t options;
   iree_hal_hexagon_driver_options_initialize(&options);
+  options.default_device_options.keep_executable_files =
+      FLAG_hexagon_keep_executable_files ? 1 : 0;
   return iree_hal_hexagon_driver_create(driver_name, &options, host_allocator,
                                         out_driver);
 }
