@@ -244,6 +244,13 @@ void buildGlobalOptimizationPassPipeline(
   // constant is read by the op that indexes it, and before constant
   // expressions are hoisted and evaluated into new globals.
   mainPassManager.addPass(GlobalOptimization::createSplitLargeConstantsPass());
+  // Likewise for tensors computed at run time. After the constants, whose split
+  // does not look through the slices this creates, and before data tiling,
+  // which puts pack and unpack ops between the ops that are split together.
+  FunctionLikeNest(mainPassManager)
+      .addPass(createSplitLargeComputedTensorsPass)
+      .addPass(IREE::Flow::createCanonicalizePass)
+      .addPass(mlir::createCSEPass);
 
   // Enable data tiling after they are in a canonical form.
   if (transformOptions.earlyDataTiling) {
