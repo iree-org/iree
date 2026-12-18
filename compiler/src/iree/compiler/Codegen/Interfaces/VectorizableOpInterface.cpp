@@ -127,6 +127,11 @@ struct GatherOpVectorizationModel
     if (gatherOp.getIndexDepth() != 1) {
       return false;
     }
+    // Without vector sizes, the vector shape is the output shape, so it must
+    // be static.
+    if (vectorSizes.empty()) {
+      return gatherOp.getOutputType().hasStaticShape();
+    }
     return true;
   }
 
