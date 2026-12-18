@@ -35,7 +35,9 @@ jobs:
         with:
           persist-credentials: false
       - name: "Updating git submodules"
-        run: git submodule update --init --jobs 8 --depth 1
+        run: bash ./build_tools/scripts/git/run_with_github_token.sh git submodule update --init --jobs 8 --depth 1
+        env:
+          GH_TOKEN: ${{ github.token }}
       # There may be multiple versions of Xcode and SDKs installed.
       # Select the latest Xcode app to enable using Metal offline toolchain.
       - name: "Update Xcode command line tools path"

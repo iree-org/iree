@@ -50,6 +50,8 @@ jobs:
           submodules: false
       - name: Check out runtime submodules
         run: ./build_tools/scripts/git/update_runtime_submodules.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
       - name: Query GPU information
         run: |
           ./build_tools/scripts/check_cuda.sh
