@@ -92,9 +92,15 @@ def test_resolve_backend_mutual_exclusivity(tmp_path):
         _resolve_backend("host-cpu", config)
 
 
-def test_resolve_backend_invalid_name():
-    with pytest.raises(typer.BadParameter, match="Invalid backend"):
+def test_resolve_backend_invalid_name(tmp_path, monkeypatch):
+    monkeypatch.setattr(BackendConfigRegistry, "_registry", {})
+    BackendConfigRegistry.register("example-backend", tmp_path / "example.json")
+    with pytest.raises(typer.BadParameter) as exc:
         _resolve_backend("does-not-exist", None)
+    message = str(exc.value)
+    assert "Invalid backend 'does-not-exist'. Available backends:" in message
+    assert "host-cpu" in message
+    assert "example-backend" in message
 
 
 def test_resolve_backend_missing_config():

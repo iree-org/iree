@@ -81,7 +81,10 @@ def _resolve_backend(backend: str | None, backend_config: Path | None) -> Path:
     try:
         return BackendConfigRegistry.get_path(backend_name)
     except KeyError as exc:
-        raise typer.BadParameter(f"Invalid backend '{backend_name}'.") from exc
+        available = ", ".join(BackendConfigRegistry.list_names())
+        raise typer.BadParameter(
+            f"Invalid backend '{backend_name}'. Available backends: {available}."
+        ) from exc
 
 
 @app.command(name="import")

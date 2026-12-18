@@ -133,6 +133,11 @@ class BackendConfigRegistry:
             )
 
     @classmethod
+    def list_names(cls) -> list[str]:
+        """Return all registered backend names in alphabetical order."""
+        return sorted(_installed_configs().keys() | cls._registry.keys())
+
+    @classmethod
     def get_path(cls, name: str) -> Path:
         """Look up a path. Unknown names raise KeyError and conflicts raise ValueError."""
         if name in cls._registry:
