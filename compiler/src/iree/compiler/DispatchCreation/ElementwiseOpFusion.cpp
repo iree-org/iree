@@ -12,6 +12,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "iree/compiler/Dialect/Flow/Transforms/RegionOpUtils.h"
+#include "iree/compiler/Dialect/LinalgExt/IR/LinalgExtDialect.h"
 #include "iree/compiler/Dialect/LinalgExt/IR/LinalgExtOps.h"
 #include "iree/compiler/Dialect/LinalgExt/Transforms/Transforms.h"
 #include "iree/compiler/Dialect/LinalgExt/Utils/IndexingUtils.h"
@@ -35,6 +36,44 @@ struct ElementwiseOpFusionPass final
     : impl::ElementwiseOpFusionPassBase<ElementwiseOpFusionPass> {
   using Base::Base;
   void runOnOperation() override;
+};
+
+struct FuseIntoSplitReduction final : OpRewritePattern<linalg::GenericOp> {
+  FuseIntoSplitReduction(MLIRContext *context,
+                         linalg::ControlFusionFn controlFn)
+      : OpRewritePattern(context), controlFn(std::move(controlFn)) {}
+
+  LogicalResult matchAndRewrite(linalg::GenericOp consumer,
+                                PatternRewriter &rewriter) const override {
+    auto splitSizes = IREE::LinalgExt::getSplitReductionSizes(consumer);
+    if (!splitSizes) {
+      return failure();
+    }
+    for (OpOperand *operand : consumer.getDpsInputOperands()) {
+      if (!linalg::areElementwiseOpsFusable(operand) || !controlFn(operand)) {
+        continue;
+      }
+      // Partial reduction tiling needs every output to be a reduction result.
+      auto producer = operand->get().getDefiningOp<linalg::GenericOp>();
+      if (!linalg::getPreservedProducerResults(producer, consumer, operand)
+               .empty()) {
+        continue;
+      }
+      FailureOr<linalg::ElementwiseOpFusionResult> result =
+          linalg::fuseElementwiseOps(rewriter, operand);
+      if (failed(result)) {
+        return failure();
+      }
+      // The fused op retains the consumer's loop order.
+      IREE::LinalgExt::setSplitReductionAttribute(result->fusedOp, *splitSizes);
+      rewriter.replaceOp(consumer, result->fusedOp->getResults());
+      return success();
+    }
+    return failure();
+  }
+
+private:
+  linalg::ControlFusionFn controlFn;
 };
 } // namespace
 
@@ -248,8 +287,17 @@ void ElementwiseOpFusionPass::runOnOperation() {
 
   RewritePatternSet linalgFusionPatterns(context);
   linalgFusionPatterns.insert<GatherFusionPattern>(context);
-  linalg::populateElementwiseOpsFusionPatterns(linalgFusionPatterns,
-                                               fuseElementwiseOpsControlFn);
+  // The intra-dispatch pass runs after split reduction hints are consumed.
+  if (!intraDispatch) {
+    linalgFusionPatterns.insert<FuseIntoSplitReduction>(
+        context, fuseElementwiseOpsControlFn);
+  }
+  linalg::populateElementwiseOpsFusionPatterns(
+      linalgFusionPatterns, [&](OpOperand *operand) {
+        return (intraDispatch || !IREE::LinalgExt::getSplitReductionSizes(
+                                     operand->getOwner())) &&
+               fuseElementwiseOpsControlFn(operand);
+      });
 
   GreedyRewriteConfig rewriteConfig;
   rewriteConfig.setMaxIterations(GreedyRewriteConfig::kNoLimit);
