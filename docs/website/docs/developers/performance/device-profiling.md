@@ -77,9 +77,14 @@ serialization is not charged to the benchmark timing.
 
 ## Profiling modes
 
-The HIP HAL driver currently returns `UNIMPLEMENTED` for HAL-native device
-profiling. For a HIP module, ROCm's `rocprofv3` can collect kernel dispatches
-while `iree-run-module` checks its output. For example, given a HIP module
+The HIP HAL driver supports `queue-events` profiling on a single device with
+an IREE-managed stream. Set `--device_profiling_mode=queue-events` and use
+`--device_profiling_output` to save the .ireeprof file. HIP queue events record
+host-side submissions. Emulated fill, update, copy, and dispatch operations
+appear as command-buffer submissions.
+
+For device-side kernel dispatch timing, ROCm's `rocprofv3` can collect kernel
+dispatches while `iree-run-module` checks the HIP module's output. For example, given a HIP module
 that exports `abs_case` with a `3xf32` input and result:
 
 ```sh
