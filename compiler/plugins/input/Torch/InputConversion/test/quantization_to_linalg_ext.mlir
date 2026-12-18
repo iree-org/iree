@@ -572,6 +572,32 @@ func.func @widening_float_zero_point(
 
 // -----
 
+// The promotion depends only on the types, so zero points of zero that widen
+// the scales are left as well.
+// CHECK-LABEL: func.func @widening_float_zero_point_zeros(
+// CHECK: torch.quantized_decomposed.dequantize_per_channel_group
+// CHECK-NOT: iree_linalg_ext.dequantize_affine
+func.func @widening_float_zero_point_zeros(
+    %input: !torch.vtensor<[4,8],si8>,
+    %scales: !torch.vtensor<[4,2],f16>) -> !torch.vtensor<[4,8],f32> {
+  %zero_points = torch.vtensor.literal(dense<0.000000e+00> : tensor<4x2xf32>)
+      : !torch.vtensor<[4,2],f32>
+  %minimum = torch.constant.int -7
+  %maximum = torch.constant.int 7
+  %dtype = torch.constant.int 1
+  %group_size = torch.constant.int 4
+  %out_dtype = torch.constant.int 6
+  %result = torch.quantized_decomposed.dequantize_per_channel_group
+      %input, %scales, %zero_points, %minimum, %maximum, %dtype, %group_size,
+      %out_dtype
+      : !torch.vtensor<[4,8],si8>, !torch.vtensor<[4,2],f16>,
+        !torch.vtensor<[4,2],f32>, !torch.int, !torch.int, !torch.int,
+        !torch.int, !torch.int -> !torch.vtensor<[4,8],f32>
+  return %result : !torch.vtensor<[4,8],f32>
+}
+
+// -----
+
 // LinalgExt zero points are integers, so fractional float zero points, such as
 // those of HQQ, are left for the Torch-to-Linalg lowering.
 // CHECK-LABEL: func.func @fractional_float_zero_point(
