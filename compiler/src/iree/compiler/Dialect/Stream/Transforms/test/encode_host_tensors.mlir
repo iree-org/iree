@@ -56,6 +56,63 @@ util.func public @denseTensorConstantI1() -> !stream.resource<constant> {
 
 // -----
 
+// Tests that an i1 resource constant, which already stores one byte per
+// element, is passed through unchanged.
+
+// CHECK-LABEL: @denseResourceTensorConstantI1
+util.func public @denseResourceTensorConstantI1() -> !stream.resource<constant> {
+  // CHECK: %[[STATIC_SIZE:.+]] = arith.constant 4 : index
+  // CHECK: %[[RESULT:.+]] = stream.async.constant : !stream.resource<constant>{%[[STATIC_SIZE]]} = dense_resource<mask_i1> : tensor<4xi1>
+  %result = stream.tensor.constant : tensor<4xi1> in !stream.resource<constant> = dense_resource<mask_i1> : tensor<4xi1>
+  // CHECK: util.return %[[RESULT]]
+  util.return %result : !stream.resource<constant>
+}
+
+{-#
+  dialect_resources: {
+    builtin: {
+      mask_i1: "0x0100000001010001"
+    }
+  }
+#-}
+
+// -----
+
+// Tests that an i1 parameter, which stores one byte per element, is passed
+// through unchanged.
+
+// CHECK-LABEL: @namedParameterTensorConstantI1
+util.func public @namedParameterTensorConstantI1() -> !stream.resource<constant> {
+  // CHECK: %[[STATIC_SIZE:.+]] = arith.constant 4 : index
+  // CHECK: %[[RESULT:.+]] = stream.async.constant : !stream.resource<constant>{%[[STATIC_SIZE]]} = #stream.parameter.named<"scope"::"mask"> : tensor<4xi1>
+  %result = stream.tensor.constant : tensor<4xi1> in !stream.resource<constant> = #stream.parameter.named<"scope"::"mask"> : tensor<4xi1>
+  // CHECK: util.return %[[RESULT]]
+  util.return %result : !stream.resource<constant>
+}
+
+// -----
+
+// Tests that a resource constant is not encoded when its payload does not
+// store one byte per element.
+
+// CHECK-LABEL: @denseResourceTensorConstantI3
+util.func public @denseResourceTensorConstantI3() -> !stream.resource<constant> {
+  // CHECK: stream.tensor.constant : tensor<4xi3>
+  // CHECK-NOT: stream.async.constant
+  %result = stream.tensor.constant : tensor<4xi3> in !stream.resource<constant> = dense_resource<values_i3> : tensor<4xi3>
+  util.return %result : !stream.resource<constant>
+}
+
+{-#
+  dialect_resources: {
+    builtin: {
+      values_i3: "0x010000000102"
+    }
+  }
+#-}
+
+// -----
+
 // CHECK-LABEL: @denseTensorSplatI32
 util.func public @denseTensorSplatI32(%arg0: i32, %arg1: index, %arg2: index) -> !stream.resource<*> {
   // CHECK: %[[RESULT:.+]] = stream.async.splat %arg0 : i32 -> !stream.resource<*>{%arg2}
@@ -103,6 +160,20 @@ util.func public @denseTensorSplatF32(%arg0: f32, %arg1: index, %arg2: index) ->
 util.func public @denseTensorSplatI64(%arg0: i64, %arg1: index, %arg2: index) -> !stream.resource<*> {
   // CHECK: %[[RESULT:.+]] = stream.async.splat %arg0 : i64 -> !stream.resource<*>{%arg2}
   %result = stream.tensor.splat %arg0 : i64 -> tensor<?x1x10xi64>{%arg1} in !stream.resource<*>{%arg2}
+  // CHECK: util.return %[[RESULT]]
+  util.return %result : !stream.resource<*>
+}
+
+// -----
+
+// Fill canonicalization narrows byte-uniform patterns such as -1 : i64 to
+// i8. The narrowed pattern is byte-replicated and must not be zero-extended.
+
+// CHECK-LABEL: @denseTensorSplatNarrowedPatternI64
+util.func public @denseTensorSplatNarrowedPatternI64(%arg0: i8, %arg1: index, %arg2: index) -> !stream.resource<*> {
+  // CHECK-NOT: arith.extui
+  // CHECK: %[[RESULT:.+]] = stream.async.splat %arg0 : i8 -> !stream.resource<*>{%arg2}
+  %result = stream.tensor.splat %arg0 : i8 -> tensor<?x1x10xi64>{%arg1} in !stream.resource<*>{%arg2}
   // CHECK: util.return %[[RESULT]]
   util.return %result : !stream.resource<*>
 }
@@ -188,6 +259,19 @@ util.func public @denseTensorFillI64(%arg0: i64, %arg1: !stream.resource<*>, %ar
   // CHECK-DAG: %[[LENGTH:.+]] = arith.constant 8 : index
   // CHECK: %[[RESULT:.+]] = stream.async.fill %arg0, %arg1[%[[OFFSET]] to %[[LENGTH]] for %[[LENGTH]]] : i64 -> %arg1 as !stream.resource<*>{%arg3}
   %result = stream.tensor.fill %arg0, %arg1[%c0, %c0 for %c1, %c1] : i64 -> tensor<?x4xi64>{%arg2} in %arg1 as !stream.resource<*>{%arg3}
+  // CHECK: util.return %[[RESULT]]
+  util.return %result : !stream.resource<*>
+}
+
+// -----
+
+// CHECK-LABEL: @denseTensorFillNarrowedPatternI64
+util.func public @denseTensorFillNarrowedPatternI64(%arg0: i8, %arg1: !stream.resource<*>, %arg2: index, %arg3: index) -> !stream.resource<*> {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  // CHECK-NOT: arith.extui
+  // CHECK: %[[RESULT:.+]] = stream.async.fill %arg0, %arg1[{{.+}}] : i8 -> %arg1 as !stream.resource<*>{%arg3}
+  %result = stream.tensor.fill %arg0, %arg1[%c0, %c0 for %c1, %c1] : i8 -> tensor<?x4xi64>{%arg2} in %arg1 as !stream.resource<*>{%arg3}
   // CHECK: util.return %[[RESULT]]
   util.return %result : !stream.resource<*>
 }
@@ -322,4 +406,67 @@ util.func public @denseTensorDispatch(
   %results:2 = stream.tensor.dispatch @ex::@entry(%resource0, %resource1) : (tensor<4x?xf32>{%tensor0_dim} in !stream.resource<transient>{%resource0_size}, tensor<?xi32>{%tensor1_dim} in !stream.resource<external>{%resource1_size}) -> (tensor<4x?xf32>{%tensor0_dim} in !stream.resource<external>{%resource1_size}, tensor<?xi32>{%tensor1_dim} in %resource1{%resource1_size})
   // CHECK: util.return %[[RESULTS]]#0, %[[RESULTS]]#1
   util.return %results#0, %results#1 : !stream.resource<external>, !stream.resource<external>
+}
+
+// -----
+
+// CHECK-LABEL: @denseTensorLoadComplexF32
+// CHECK: %[[BITS:.*]] = stream.async.load {{.*}} -> i64
+// CHECK: %[[VALUE:.*]] = complex.bitcast %[[BITS]] : i64 to complex<f32>
+// CHECK: util.return %[[VALUE]]
+util.func public @denseTensorLoadComplexF32(%buffer: !stream.resource<staging>, %index: index, %size: index) -> complex<f32> {
+  %value = stream.tensor.load %buffer[%index] : tensor<4xcomplex<f32>> in !stream.resource<staging>{%size} -> complex<f32>
+  util.return %value : complex<f32>
+}
+
+// -----
+
+// Unencoded f6 elements occupy one byte each, so the byte offset of an element
+// is its index.
+
+// CHECK-LABEL: @denseTensorLoadF6
+// CHECK-SAME: (%[[BUFFER:.+]]: !stream.resource<staging>, %[[INDEX:.+]]: index, %[[SIZE:.+]]: index)
+// CHECK: %[[BITS:.+]] = stream.async.load %[[BUFFER]][%[[INDEX]]] : !stream.resource<staging>{%[[SIZE]]} -> i8
+// CHECK: %[[TRUNC:.+]] = arith.trunci %[[BITS]] : i8 to i6
+// CHECK: %[[VALUE:.+]] = arith.bitcast %[[TRUNC]] : i6 to f6E3M2FN
+// CHECK: util.return %[[VALUE]]
+util.func public @denseTensorLoadF6(%buffer: !stream.resource<staging>, %index: index, %size: index) -> f6E3M2FN {
+  %value = stream.tensor.load %buffer[%index] : tensor<16xf6E3M2FN> in !stream.resource<staging>{%size} -> f6E3M2FN
+  util.return %value : f6E3M2FN
+}
+
+// -----
+
+// CHECK-LABEL: @denseTensorStoreF6
+// CHECK-SAME: (%[[BUFFER:.+]]: !stream.resource<staging>, %[[INDEX:.+]]: index, %[[SIZE:.+]]: index, %[[VALUE:.+]]: f6E3M2FN)
+// CHECK: %[[BITS:.+]] = arith.bitcast %[[VALUE]] : f6E3M2FN to i6
+// CHECK: %[[EXT:.+]] = arith.extui %[[BITS]] : i6 to i8
+// CHECK: %[[RESULT:.+]] = stream.async.store %[[EXT]], %[[BUFFER]][%[[INDEX]]] : i8 -> %[[BUFFER]] as !stream.resource<staging>{%[[SIZE]]}
+// CHECK: util.return %[[RESULT]]
+util.func public @denseTensorStoreF6(%buffer: !stream.resource<staging>, %index: index, %size: index, %value: f6E3M2FN) -> !stream.resource<staging> {
+  %result = stream.tensor.store %value, %buffer[%index] : f6E3M2FN -> tensor<16xf6E3M2FN> in %buffer as !stream.resource<staging>{%size}
+  util.return %result : !stream.resource<staging>
+}
+
+// -----
+
+// Signed and unsigned integers cannot be converted to and from their storage
+// containers, so their accesses remain unencoded.
+
+// CHECK-LABEL: @denseTensorLoadSI12
+// CHECK-NOT: stream.async.load
+// CHECK: stream.tensor.load {{.+}} -> si12
+util.func public @denseTensorLoadSI12(%buffer: !stream.resource<staging>, %index: index, %size: index) -> si12 {
+  %value = stream.tensor.load %buffer[%index] : tensor<16xsi12> in !stream.resource<staging>{%size} -> si12
+  util.return %value : si12
+}
+
+// -----
+
+// CHECK-LABEL: @denseTensorStoreUI3
+// CHECK-NOT: stream.async.store
+// CHECK: stream.tensor.store {{.+}} : ui3 -> tensor<16xui3>
+util.func public @denseTensorStoreUI3(%buffer: !stream.resource<staging>, %index: index, %size: index, %value: ui3) -> !stream.resource<staging> {
+  %result = stream.tensor.store %value, %buffer[%index] : ui3 -> tensor<16xui3> in %buffer as !stream.resource<staging>{%size}
+  util.return %result : !stream.resource<staging>
 }
