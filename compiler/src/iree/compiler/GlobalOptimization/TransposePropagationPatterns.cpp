@@ -1074,6 +1074,35 @@ private:
 
 namespace {
 
+class FoldTransposeIntoMatvec : public OpRewritePattern<linalg::MatvecOp> {
+public:
+  FoldTransposeIntoMatvec(MLIRContext *context,
+                          ControlTransposePropagationFn controlFn,
+                          PatternBenefit benefit)
+      : OpRewritePattern<linalg::MatvecOp>(context, benefit),
+        controlFn(std::move(controlFn)) {}
+
+  LogicalResult matchAndRewrite(linalg::MatvecOp matvec,
+                                PatternRewriter &rewriter) const override {
+    OpOperand *matrix = matvec.getDpsInputOperand(0);
+    auto transpose = matrix->get().getDefiningOp<linalg::TransposeOp>();
+    if (!transpose || transpose.getPermutation() != ArrayRef<int64_t>{1, 0} ||
+        !matrix->get().hasOneUse() || !controlFn(matrix)) {
+      return failure();
+    }
+
+    // Fold A^T * x into the equivalent vector-matrix contraction x * A.
+    rewriter.replaceOpWithNewOp<linalg::VecmatOp>(
+        matvec, matvec->getResultTypes(),
+        ValueRange{matvec.getInputs()[1], transpose.getInput()},
+        matvec.getDpsInits(), linalg::getPrunedAttributeList(matvec));
+    return success();
+  }
+
+private:
+  ControlTransposePropagationFn controlFn;
+};
+
 template <typename OpTy, int64_t inputIdx>
 class NamedOpConversion : public OpRewritePattern<OpTy> {
 public:
@@ -1327,6 +1356,7 @@ void populateFoldTransposeIntoNamedMatmulPatterns(
     RewritePatternSet &patterns, ControlTransposePropagationFn controlFn,
     PatternBenefit benefit) {
   MLIRContext *context = patterns.getContext();
+  patterns.add<FoldTransposeIntoMatvec>(context, controlFn, benefit);
   patterns.add<NamedOpConversion</*OpType=*/linalg::MatmulOp,
                                  /*inputIdx=*/1>>(
       context, SmallVector<int64_t>{1, 0}, controlFn, benefit);

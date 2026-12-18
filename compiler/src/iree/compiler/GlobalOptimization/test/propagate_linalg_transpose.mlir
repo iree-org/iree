@@ -211,6 +211,26 @@ util.func public @propagate_to_matmul_ops(%lhs: tensor<16x16xf32>,
 
 // -----
 
+util.func public @fold_transpose_into_matvec(%matrix: tensor<5x3xf32>,
+    %vector: tensor<5xf32>, %init: tensor<3xf32>) -> tensor<3xf32> {
+  %empty = tensor.empty() : tensor<3x5xf32>
+  %transposed = linalg.transpose ins(%matrix : tensor<5x3xf32>)
+      outs(%empty : tensor<3x5xf32>) permutation = [1, 0]
+  %result = linalg.matvec ins(%transposed, %vector : tensor<3x5xf32>, tensor<5xf32>)
+      outs(%init : tensor<3xf32>) -> tensor<3xf32>
+  util.return %result : tensor<3xf32>
+}
+// CHECK-LABEL: util.func public @fold_transpose_into_matvec(
+//  CHECK-SAME:   %[[MATRIX:[a-zA-Z0-9_]+]]: tensor<5x3xf32>,
+//  CHECK-SAME:   %[[VECTOR:[a-zA-Z0-9_]+]]: tensor<5xf32>,
+//  CHECK-SAME:   %[[INIT:[a-zA-Z0-9_]+]]: tensor<3xf32>)
+//   CHECK-NOT:   linalg.transpose
+//       CHECK:   %[[RESULT:.+]] = linalg.vecmat ins(%[[VECTOR]], %[[MATRIX]] : tensor<5xf32>, tensor<5x3xf32>)
+//  CHECK-SAME:       outs(%[[INIT]] : tensor<3xf32>)
+//       CHECK:   util.return %[[RESULT]]
+
+// -----
+
 util.func public @propagate_to_transposed_matmul_ops(%lhs: tensor<16x16xf32>,
                                               %second_lhs: tensor<16x16xf32>,
                                               %rhs: tensor<16x16xf32>) -> tensor<16x16xf32> {
