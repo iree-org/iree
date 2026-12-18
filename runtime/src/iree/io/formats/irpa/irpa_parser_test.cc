@@ -133,10 +133,11 @@ static std::vector<uint8_t> MakeLinkedArchives(
   second_archive.header.prefix.next_header_offset = second_next_header_offset;
   std::vector<uint8_t> second_contents = SerializeArchive(second_archive);
 
-  std::vector<uint8_t> file_contents(ArchiveHeaderStride());
+  std::vector<uint8_t> file_contents(ArchiveHeaderStride() +
+                                     second_contents.size());
   memcpy(file_contents.data(), &header, sizeof(header));
-  file_contents.insert(file_contents.end(), second_contents.begin(),
-                       second_contents.end());
+  memcpy(file_contents.data() + ArchiveHeaderStride(), second_contents.data(),
+         second_contents.size());
   return file_contents;
 }
 
