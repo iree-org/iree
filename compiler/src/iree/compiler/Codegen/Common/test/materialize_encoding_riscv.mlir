@@ -357,6 +357,85 @@ func.func @matmul_lowering_i8i8i32_riscv64_zvl256b_narrow_m4(
 
 // -----
 
+// RISC-V 64 + xsmtvdot + zvl256b, vecmat: there is no M dimension, so the
+// IME tile keeps N0=16 and K0=8 and drops M0. The mmt4d is 1x16x8, which the
+// M0=1 xsmtvdot ukernel tile serves. In SCALABLE mode xsmtvdot is not
+// enumerated, so this falls back to the standard RVV tile.
+#map = affine_map<(d0, d1) -> (d1)>
+#map1 = affine_map<(d0, d1) -> (d1, d0)>
+#map2 = affine_map<(d0, d1) -> (d0)>
+#encoding_lhs = #iree_encoding.encoding<operand_index = 0, op_type = matmul, element_types = [i8, i8, i32], user_indexing_maps = [#map, #map1, #map2], iteration_sizes = [?, ?]>
+#encoding_rhs = #iree_encoding.encoding<operand_index = 1, op_type = matmul, element_types = [i8, i8, i32], user_indexing_maps = [#map, #map1, #map2], iteration_sizes = [?, ?]>
+#encoding_result = #iree_encoding.encoding<operand_index = 2, op_type = matmul, element_types = [i8, i8, i32], user_indexing_maps = [#map, #map1, #map2], iteration_sizes = [?, ?]>
+func.func @vecmat_lowering_i8i8i32_riscv64_zvl256b(
+    %lhs: tensor<?xi8, #encoding_lhs>,
+    %rhs: tensor<?x?xi8, #encoding_rhs>,
+    %result: tensor<?xi32, #encoding_result>
+) -> tensor<?xi32, #encoding_result> attributes {
+  hal.executable.target = #hal.executable.target<"llvm-cpu", "xyz", {target_triple="riscv64-xyz-xyz", cpu_features="+v,+zvl256b,+xsmtvdot", iree.encoding.resolver = #iree_cpu.cpu_encoding_resolver<>}>
+} {
+  %out = linalg.vecmat
+      ins(%lhs, %rhs : tensor<?xi8, #encoding_lhs>,
+                       tensor<?x?xi8, #encoding_rhs>)
+      outs(%result : tensor<?xi32, #encoding_result>)
+      -> tensor<?xi32, #encoding_result>
+  return %out : tensor<?xi32, #encoding_result>
+}
+// CHECK-LABEL: func @vecmat_lowering_i8i8i32_riscv64_zvl256b(
+// STATIC-SAME:   %[[LHS:[a-zA-Z0-9]+]]: tensor<?x8xi8>
+// STATIC-SAME:   %[[RHS:[a-zA-Z0-9]+]]: tensor<?x?x16x8xi8>
+// STATIC-SAME:   %[[ACC:[a-zA-Z0-9]+]]: tensor<?x16xi32>
+// SCALABLE-SAME: %[[LHS:[a-zA-Z0-9]+]]: tensor<?x1xi8>
+// SCALABLE-SAME: %[[RHS:[a-zA-Z0-9]+]]: tensor<?x?x?x1xi8>
+// SCALABLE-SAME: %[[ACC:[a-zA-Z0-9]+]]: tensor<?x?xi32>
+// CHECK:         %[[EXPAND_LHS:.+]] = tensor.expand_shape %[[LHS]]
+// CHECK:         %[[EXPAND_ACC:.+]] = tensor.expand_shape %[[ACC]]
+// STATIC:        %[[MMT4D:.+]] = linalg.mmt4d ins(%[[EXPAND_LHS]], %[[RHS]] : tensor<1x?x1x8xi8>, tensor<?x?x16x8xi8>) outs(%[[EXPAND_ACC]] : tensor<1x?x1x16xi32>)
+// SCALABLE:      %[[MMT4D:.+]] = linalg.mmt4d ins(%[[EXPAND_LHS]], %[[RHS]] : tensor<1x?x1x1xi8>, tensor<?x?x?x1xi8>) outs(%[[EXPAND_ACC]] : tensor<1x?x1x?xi32>)
+// CHECK:         %[[COLLAPSED:.+]] = tensor.collapse_shape %[[MMT4D]]
+// CHECK:         return %[[COLLAPSED]]
+
+// -----
+
+// RISC-V 64 + xsmtvdot + zvl256b, matvec: there is no N dimension, so the
+// operands are swapped into the vecmat form (the vector becomes the
+// single-row LHS) and the mmt4d is again 1x16x8.
+#map = affine_map<(d0, d1) -> (d0, d1)>
+#map1 = affine_map<(d0, d1) -> (d1)>
+#map2 = affine_map<(d0, d1) -> (d0)>
+#encoding_lhs = #iree_encoding.encoding<operand_index = 0, op_type = matmul, element_types = [i8, i8, i32], user_indexing_maps = [#map, #map1, #map2], iteration_sizes = [?, ?]>
+#encoding_rhs = #iree_encoding.encoding<operand_index = 1, op_type = matmul, element_types = [i8, i8, i32], user_indexing_maps = [#map, #map1, #map2], iteration_sizes = [?, ?]>
+#encoding_result = #iree_encoding.encoding<operand_index = 2, op_type = matmul, element_types = [i8, i8, i32], user_indexing_maps = [#map, #map1, #map2], iteration_sizes = [?, ?]>
+func.func @matvec_lowering_i8i8i32_riscv64_zvl256b(
+    %lhs: tensor<?x?xi8, #encoding_lhs>,
+    %rhs: tensor<?xi8, #encoding_rhs>,
+    %result: tensor<?xi32, #encoding_result>
+) -> tensor<?xi32, #encoding_result> attributes {
+  hal.executable.target = #hal.executable.target<"llvm-cpu", "xyz", {target_triple="riscv64-xyz-xyz", cpu_features="+v,+zvl256b,+xsmtvdot", iree.encoding.resolver = #iree_cpu.cpu_encoding_resolver<>}>
+} {
+  %out = linalg.matvec
+      ins(%lhs, %rhs : tensor<?x?xi8, #encoding_lhs>,
+                       tensor<?xi8, #encoding_rhs>)
+      outs(%result : tensor<?xi32, #encoding_result>)
+      -> tensor<?xi32, #encoding_result>
+  return %out : tensor<?xi32, #encoding_result>
+}
+// CHECK-LABEL: func @matvec_lowering_i8i8i32_riscv64_zvl256b(
+// STATIC-SAME:   %[[MAT:[a-zA-Z0-9]+]]: tensor<?x?x16x8xi8>
+// STATIC-SAME:   %[[VEC:[a-zA-Z0-9]+]]: tensor<?x8xi8>
+// STATIC-SAME:   %[[ACC:[a-zA-Z0-9]+]]: tensor<?x16xi32>
+// SCALABLE-SAME: %[[MAT:[a-zA-Z0-9]+]]: tensor<?x?x7x1xi8>
+// SCALABLE-SAME: %[[VEC:[a-zA-Z0-9]+]]: tensor<?x1xi8>
+// SCALABLE-SAME: %[[ACC:[a-zA-Z0-9]+]]: tensor<?x7xi32>
+// CHECK:         %[[EXPAND_VEC:.+]] = tensor.expand_shape %[[VEC]]
+// CHECK:         %[[EXPAND_ACC:.+]] = tensor.expand_shape %[[ACC]]
+// STATIC:        %[[MMT4D:.+]] = linalg.mmt4d ins(%[[EXPAND_VEC]], %[[MAT]] : tensor<1x?x1x8xi8>, tensor<?x?x16x8xi8>) outs(%[[EXPAND_ACC]] : tensor<1x?x1x16xi32>)
+// SCALABLE:      %[[MMT4D:.+]] = linalg.mmt4d ins(%[[EXPAND_VEC]], %[[MAT]] : tensor<1x?x1x1xi8>, tensor<?x?x7x1xi8>) outs(%[[EXPAND_ACC]] : tensor<1x?x1x7xi32>)
+// CHECK:         %[[COLLAPSED:.+]] = tensor.collapse_shape %[[MMT4D]]
+// CHECK:         return %[[COLLAPSED]]
+
+// -----
+
 // RISC-V 64 + xsmtvdot + zvl1024b: IME 24x32x16 tile (3x4 of 8x8x16).
 #map = affine_map<(d0, d1, d2) -> (d0, d2)>
 #map1 = affine_map<(d0, d1, d2) -> (d2, d1)>
@@ -461,6 +540,44 @@ func.func @matmul_lowering_i8i8i32_riscv64_zvl1024b_narrow_m8(
 // CHECK-SAME:      ins(%[[LHS]], %[[RHS]]
 // CHECK-SAME:      outs(%[[ACC]]
 // CHECK:         return %[[MMT4D]]
+
+// -----
+
+// RISC-V 64 + xsmtvdot + zvl1024b, vecmat: single-row IME tile 1x32x16 (see
+// the zvl256b vecmat case).
+#map = affine_map<(d0, d1) -> (d1)>
+#map1 = affine_map<(d0, d1) -> (d1, d0)>
+#map2 = affine_map<(d0, d1) -> (d0)>
+#encoding_lhs = #iree_encoding.encoding<operand_index = 0, op_type = matmul, element_types = [i8, i8, i32], user_indexing_maps = [#map, #map1, #map2], iteration_sizes = [?, ?]>
+#encoding_rhs = #iree_encoding.encoding<operand_index = 1, op_type = matmul, element_types = [i8, i8, i32], user_indexing_maps = [#map, #map1, #map2], iteration_sizes = [?, ?]>
+#encoding_result = #iree_encoding.encoding<operand_index = 2, op_type = matmul, element_types = [i8, i8, i32], user_indexing_maps = [#map, #map1, #map2], iteration_sizes = [?, ?]>
+func.func @vecmat_lowering_i8i8i32_riscv64_zvl1024b(
+    %lhs: tensor<?xi8, #encoding_lhs>,
+    %rhs: tensor<?x?xi8, #encoding_rhs>,
+    %result: tensor<?xi32, #encoding_result>
+) -> tensor<?xi32, #encoding_result> attributes {
+  hal.executable.target = #hal.executable.target<"llvm-cpu", "xyz", {target_triple="riscv64-xyz-xyz", cpu_features="+v,+zvl1024b,+xsmtvdot", iree.encoding.resolver = #iree_cpu.cpu_encoding_resolver<>}>
+} {
+  %out = linalg.vecmat
+      ins(%lhs, %rhs : tensor<?xi8, #encoding_lhs>,
+                       tensor<?x?xi8, #encoding_rhs>)
+      outs(%result : tensor<?xi32, #encoding_result>)
+      -> tensor<?xi32, #encoding_result>
+  return %out : tensor<?xi32, #encoding_result>
+}
+// CHECK-LABEL: func @vecmat_lowering_i8i8i32_riscv64_zvl1024b(
+// STATIC-SAME:   %[[LHS:[a-zA-Z0-9]+]]: tensor<?x16xi8>
+// STATIC-SAME:   %[[RHS:[a-zA-Z0-9]+]]: tensor<?x?x32x16xi8>
+// STATIC-SAME:   %[[ACC:[a-zA-Z0-9]+]]: tensor<?x32xi32>
+// SCALABLE-SAME: %[[LHS:[a-zA-Z0-9]+]]: tensor<?x1xi8>
+// SCALABLE-SAME: %[[RHS:[a-zA-Z0-9]+]]: tensor<?x?x?x1xi8>
+// SCALABLE-SAME: %[[ACC:[a-zA-Z0-9]+]]: tensor<?x?xi32>
+// CHECK:         %[[EXPAND_LHS:.+]] = tensor.expand_shape %[[LHS]]
+// CHECK:         %[[EXPAND_ACC:.+]] = tensor.expand_shape %[[ACC]]
+// STATIC:        %[[MMT4D:.+]] = linalg.mmt4d ins(%[[EXPAND_LHS]], %[[RHS]] : tensor<1x?x1x16xi8>, tensor<?x?x32x16xi8>) outs(%[[EXPAND_ACC]] : tensor<1x?x1x32xi32>)
+// SCALABLE:      %[[MMT4D:.+]] = linalg.mmt4d ins(%[[EXPAND_LHS]], %[[RHS]] : tensor<1x?x1x1xi8>, tensor<?x?x?x1xi8>) outs(%[[EXPAND_ACC]] : tensor<1x?x1x?xi32>)
+// CHECK:         %[[COLLAPSED:.+]] = tensor.collapse_shape %[[MMT4D]]
+// CHECK:         return %[[COLLAPSED]]
 
 // -----
 
