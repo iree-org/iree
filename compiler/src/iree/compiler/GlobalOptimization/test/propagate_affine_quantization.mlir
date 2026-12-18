@@ -145,9 +145,9 @@ func.func @absorb_consumer_expand(%aq: tensor<3x6x6xi8>, %sa: f32, %za: i64) -> 
 #id3 = affine_map<(d0, d1, d2) -> (d0, d1, d2)>
 #scalar3 = affine_map<(d0, d1, d2) -> ()>
 
-// An expand_shape is not absorbed when the dequantize has another consumer.
-// Expanding the dequantize would put a collapse_shape on that consumer's path
-// instead of removing the expand_shape.
+// An expand_shape is not absorbed when the dequantize has a consumer other than
+// a matching expand_shape. Expanding the dequantize would put a collapse_shape
+// on that consumer's path instead of removing the expand_shape.
 func.func @decline_expand_with_multiple_consumers(%aq: tensor<3x6x6xi8>, %sa: f32, %za: i64)
     -> (tensor<1x3x6x6xf32>, tensor<3x6x6xf32>) {
   %init = tensor.empty() : tensor<3x6x6xf32>
@@ -164,6 +164,130 @@ func.func @decline_expand_with_multiple_consumers(%aq: tensor<3x6x6xi8>, %sa: f3
 //  CHECK-SAME:     outs(%{{.+}} : tensor<3x6x6xf32>) -> tensor<3x6x6xf32>
 //       CHECK:   %[[EXPANDED:.+]] = tensor.expand_shape %[[DEQ]]
 //       CHECK:   return %[[EXPANDED]], %[[DEQ]]
+
+// -----
+
+#id2 = affine_map<(d0, d1) -> (d0, d1)>
+#scalar2 = affine_map<(d0, d1) -> ()>
+
+// Different expand_shapes of a dequantize cannot all read one expanded
+// dequantize, so they stay on the real-valued side.
+func.func @decline_different_expands(%aq: tensor<4x64xi8>, %sa: f32)
+    -> (tensor<4x2x32xf32>, tensor<4x4x16xf32>) {
+  %init = tensor.empty() : tensor<4x64xf32>
+  %a = iree_linalg_ext.dequantize_affine
+      <indexing_maps = [#id2, #scalar2, #id2]>
+      ins(%aq, %sa : tensor<4x64xi8>, f32)
+      outs(%init : tensor<4x64xf32>) -> tensor<4x64xf32>
+  %e0 = tensor.expand_shape %a [[0], [1, 2]] output_shape [4, 2, 32]
+      : tensor<4x64xf32> into tensor<4x2x32xf32>
+  %e1 = tensor.expand_shape %a [[0], [1, 2]] output_shape [4, 4, 16]
+      : tensor<4x64xf32> into tensor<4x4x16xf32>
+  return %e0, %e1 : tensor<4x2x32xf32>, tensor<4x4x16xf32>
+}
+// CHECK-LABEL: func.func @decline_different_expands(
+//       CHECK:   %[[DEQ:.+]] = iree_linalg_ext.dequantize_affine
+//  CHECK-SAME:     -> tensor<4x64xf32>
+//   CHECK-DAG:   tensor.expand_shape %[[DEQ]] {{.+}} into tensor<4x2x32xf32>
+//   CHECK-DAG:   tensor.expand_shape %[[DEQ]] {{.+}} into tensor<4x4x16xf32>
+
+// -----
+
+#id2 = affine_map<(d0, d1) -> (d0, d1)>
+#scalar2 = affine_map<(d0, d1) -> ()>
+
+// Expand_shapes with one dynamic size per group match even when their sizes are
+// different values, since the source determines each size. One moves to the
+// quantized side and the other folds away.
+func.func @absorb_expands_with_one_dynamic_size_per_group(
+    %aq: tensor<?x?xi8>, %sa: f32, %d0: index, %d1: index)
+    -> (tensor<?x2x?xf32>, tensor<?x2x?xf32>) {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %c2 = arith.constant 2 : index
+  %n0 = tensor.dim %aq, %c0 : tensor<?x?xi8>
+  %n1 = tensor.dim %aq, %c1 : tensor<?x?xi8>
+  %init = tensor.empty(%n0, %n1) : tensor<?x?xf32>
+  %a = iree_linalg_ext.dequantize_affine
+      <indexing_maps = [#id2, #scalar2, #id2]>
+      ins(%aq, %sa : tensor<?x?xi8>, f32)
+      outs(%init : tensor<?x?xf32>) -> tensor<?x?xf32>
+  %e0 = tensor.expand_shape %a [[0], [1, 2]] output_shape [%d0, 2, %d1]
+      : tensor<?x?xf32> into tensor<?x2x?xf32>
+  %half = arith.divui %n1, %c2 : index
+  %e1 = tensor.expand_shape %a [[0], [1, 2]] output_shape [%n0, 2, %half]
+      : tensor<?x?xf32> into tensor<?x2x?xf32>
+  return %e0, %e1 : tensor<?x2x?xf32>, tensor<?x2x?xf32>
+}
+// CHECK-LABEL: func.func @absorb_expands_with_one_dynamic_size_per_group(
+//  CHECK-SAME:     %[[AQ:[a-zA-Z0-9_]+]]: tensor<?x?xi8>
+//       CHECK:   %[[EXPANDED:.+]] = tensor.expand_shape %[[AQ]] {{\[}}[0], [1, 2]]
+//  CHECK-SAME:     tensor<?x?xi8> into tensor<?x2x?xi8>
+//       CHECK:   %[[A:.+]] = iree_linalg_ext.dequantize_affine
+//  CHECK-SAME:     ins(%[[EXPANDED]],
+//   CHECK-NOT:   tensor.expand_shape
+//       CHECK:   return %[[A]], %[[A]]
+
+// -----
+
+#id1 = affine_map<(d0) -> (d0)>
+#scalar1 = affine_map<(d0) -> ()>
+
+// Expand_shapes with the same type can still differ when a group has more than
+// one dynamic size, so they stay on the real-valued side.
+func.func @decline_expands_with_two_dynamic_sizes_in_a_group(
+    %aq: tensor<?xi8>, %sa: f32, %d0: index, %d1: index, %d2: index,
+    %d3: index) -> (tensor<?x?xf32>, tensor<?x?xf32>) {
+  %c0 = arith.constant 0 : index
+  %n = tensor.dim %aq, %c0 : tensor<?xi8>
+  %init = tensor.empty(%n) : tensor<?xf32>
+  %a = iree_linalg_ext.dequantize_affine
+      <indexing_maps = [#id1, #scalar1, #id1]>
+      ins(%aq, %sa : tensor<?xi8>, f32)
+      outs(%init : tensor<?xf32>) -> tensor<?xf32>
+  %e0 = tensor.expand_shape %a [[0, 1]] output_shape [%d0, %d1]
+      : tensor<?xf32> into tensor<?x?xf32>
+  %e1 = tensor.expand_shape %a [[0, 1]] output_shape [%d2, %d3]
+      : tensor<?xf32> into tensor<?x?xf32>
+  return %e0, %e1 : tensor<?x?xf32>, tensor<?x?xf32>
+}
+// CHECK-LABEL: func.func @decline_expands_with_two_dynamic_sizes_in_a_group(
+//       CHECK:   %[[DEQ:.+]] = iree_linalg_ext.dequantize_affine
+//  CHECK-SAME:     -> tensor<?xf32>
+//       CHECK:   tensor.expand_shape %[[DEQ]]
+//       CHECK:   tensor.expand_shape %[[DEQ]]
+
+// -----
+
+#id2 = affine_map<(d0, d1) -> (d0, d1)>
+#scalar2 = affine_map<(d0, d1) -> ()>
+
+// Expand_shapes with the same type but different reassociations stay on the
+// real-valued side. With two dynamic sizes, the one left on the other path
+// would not fold into the collapse_shape that replaces the dequantize.
+func.func @decline_expands_with_different_reassociations(
+    %aq: tensor<?x?xi8>, %sa: f32, %d0: index, %d1: index)
+    -> (tensor<?x1x?xf32>, tensor<?x1x?xf32>) {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %n0 = tensor.dim %aq, %c0 : tensor<?x?xi8>
+  %n1 = tensor.dim %aq, %c1 : tensor<?x?xi8>
+  %init = tensor.empty(%n0, %n1) : tensor<?x?xf32>
+  %a = iree_linalg_ext.dequantize_affine
+      <indexing_maps = [#id2, #scalar2, #id2]>
+      ins(%aq, %sa : tensor<?x?xi8>, f32)
+      outs(%init : tensor<?x?xf32>) -> tensor<?x?xf32>
+  %e0 = tensor.expand_shape %a [[0, 1], [2]] output_shape [%d0, 1, %d1]
+      : tensor<?x?xf32> into tensor<?x1x?xf32>
+  %e1 = tensor.expand_shape %a [[0], [1, 2]] output_shape [%d0, 1, %d1]
+      : tensor<?x?xf32> into tensor<?x1x?xf32>
+  return %e0, %e1 : tensor<?x1x?xf32>, tensor<?x1x?xf32>
+}
+// CHECK-LABEL: func.func @decline_expands_with_different_reassociations(
+//       CHECK:   %[[DEQ:.+]] = iree_linalg_ext.dequantize_affine
+//  CHECK-SAME:     -> tensor<?x?xf32>
+//       CHECK:   tensor.expand_shape %[[DEQ]]
+//       CHECK:   tensor.expand_shape %[[DEQ]]
 
 // -----
 
@@ -524,6 +648,74 @@ func.func @expand_matmul_over_collapsed_dequantizes(
 //  CHECK-SAME:     ins(%[[A]], %[[B]] : tensor<?x2x32xf32>, tensor<2x32x8xf32>)
 //   CHECK-NOT:   tensor.collapse_shape
 //       CHECK:   return %[[C]]
+
+// -----
+
+#id2 = affine_map<(d0, d1) -> (d0, d1)>
+#row2 = affine_map<(d0, d1) -> (d0)>
+#id3 = affine_map<(d0, d1, d2) -> (d0, d1, d2)>
+#block3 = affine_map<(d0, d1, d2) -> (d0, d1)>
+#lhs = affine_map<(d0, d1, d2) -> (d0, d2)>
+#rhs = affine_map<(d0, d1, d2) -> (d1, d2)>
+#out = affine_map<(d0, d1, d2) -> (d0, d1)>
+
+// Projections sharing a per-token input, such as the q, k and v projections of
+// an attention layer. Expanding each matmul over its blockwise weight gives it
+// its own expand_shape of the shared input. The expand_shapes match, so one of
+// them moves to the quantized side and the others fold away, and both
+// contractions read the dequantize.
+func.func @expand_projections_sharing_dequantized_input(
+    %aq: tensor<4x64xi8>, %sa: tensor<4xf32>,
+    %bq: tensor<8x2x32xi8>, %sb: tensor<8x2xf32>,
+    %cq: tensor<16x2x32xi8>, %sc: tensor<16x2xf32>)
+    -> (tensor<4x8xf32>, tensor<4x16xf32>) {
+  %ainit = tensor.empty() : tensor<4x64xf32>
+  %a = iree_linalg_ext.dequantize_affine
+      <indexing_maps = [#id2, #row2, #id2]>
+      ins(%aq, %sa : tensor<4x64xi8>, tensor<4xf32>)
+      outs(%ainit : tensor<4x64xf32>) -> tensor<4x64xf32>
+  %binit = tensor.empty() : tensor<8x2x32xf32>
+  %b = iree_linalg_ext.dequantize_affine
+      <indexing_maps = [#id3, #block3, #id3]>
+      ins(%bq, %sb : tensor<8x2x32xi8>, tensor<8x2xf32>)
+      outs(%binit : tensor<8x2x32xf32>) -> tensor<8x2x32xf32>
+  %bc = tensor.collapse_shape %b [[0], [1, 2]]
+      : tensor<8x2x32xf32> into tensor<8x64xf32>
+  %cinit = tensor.empty() : tensor<16x2x32xf32>
+  %c = iree_linalg_ext.dequantize_affine
+      <indexing_maps = [#id3, #block3, #id3]>
+      ins(%cq, %sc : tensor<16x2x32xi8>, tensor<16x2xf32>)
+      outs(%cinit : tensor<16x2x32xf32>) -> tensor<16x2x32xf32>
+  %cc = tensor.collapse_shape %c [[0], [1, 2]]
+      : tensor<16x2x32xf32> into tensor<16x64xf32>
+  %cst = arith.constant 0.0 : f32
+  %init0 = tensor.empty() : tensor<4x8xf32>
+  %fill0 = linalg.fill ins(%cst : f32) outs(%init0 : tensor<4x8xf32>)
+      -> tensor<4x8xf32>
+  %r0 = linalg.matmul indexing_maps = [#lhs, #rhs, #out]
+      ins(%a, %bc : tensor<4x64xf32>, tensor<8x64xf32>)
+      outs(%fill0 : tensor<4x8xf32>) -> tensor<4x8xf32>
+  %init1 = tensor.empty() : tensor<4x16xf32>
+  %fill1 = linalg.fill ins(%cst : f32) outs(%init1 : tensor<4x16xf32>)
+      -> tensor<4x16xf32>
+  %r1 = linalg.matmul indexing_maps = [#lhs, #rhs, #out]
+      ins(%a, %cc : tensor<4x64xf32>, tensor<16x64xf32>)
+      outs(%fill1 : tensor<4x16xf32>) -> tensor<4x16xf32>
+  return %r0, %r1 : tensor<4x8xf32>, tensor<4x16xf32>
+}
+// CHECK-LABEL: func.func @expand_projections_sharing_dequantized_input(
+//  CHECK-SAME:     %[[AQ:[a-zA-Z0-9_]+]]: tensor<4x64xi8>
+//   CHECK-NOT:   tensor.collapse_shape
+//       CHECK:   %[[EXPANDED:.+]] = tensor.expand_shape %[[AQ]] {{\[}}[0], [1, 2]]
+//  CHECK-SAME:     tensor<4x64xi8> into tensor<4x2x32xi8>
+//       CHECK:   %[[A:.+]] = iree_linalg_ext.dequantize_affine
+//  CHECK-SAME:     ins(%[[EXPANDED]],
+//   CHECK-NOT:   tensor.expand_shape
+//   CHECK-NOT:   tensor.collapse_shape
+//       CHECK:   linalg.generic
+//  CHECK-SAME:     ins(%[[A]], %{{.+}} : tensor<4x2x32xf32>, tensor<8x2x32xf32>)
+//       CHECK:   linalg.generic
+//  CHECK-SAME:     ins(%[[A]], %{{.+}} : tensor<4x2x32xf32>, tensor<16x2x32xf32>)
 
 // -----
 
