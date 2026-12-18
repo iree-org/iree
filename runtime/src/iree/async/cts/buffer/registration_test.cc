@@ -12,6 +12,7 @@
 
 #include <cstring>
 #include <memory>
+#include <utility>
 #include <vector>
 
 #include "iree/async/buffer_pool.h"
@@ -85,8 +86,7 @@ static StatusOr<AsyncRegionPtr> RegisterSlab(
                         "(RLIMIT_MEMLOCK); skipping test");
   }
   if (!iree_status_is_ok(status)) {
-    return iree::Status(static_cast<iree::StatusCode>(iree_status_code(status)),
-                        "slab registration failed");
+    return iree::Status(std::move(status));
   }
   return AsyncRegionPtr(region);
 }
