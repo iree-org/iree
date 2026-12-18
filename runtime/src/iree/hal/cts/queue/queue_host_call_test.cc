@@ -123,9 +123,9 @@ TEST_P(QueueHostCallTest, NonBlockingFlag) {
         ++state->did_call;
         state->received_semaphores =
             !iree_hal_semaphore_list_is_empty(context->signal_semaphore_list);
-        IREE_EXPECT_OK(
-            iree_hal_semaphore_list_signal(state->sideband_semaphore_list,
-                                           /*frontier=*/NULL));
+        SemaphoreList retained_sideband_list(state->sideband_semaphore_list);
+        IREE_EXPECT_OK(iree_hal_semaphore_list_signal(retained_sideband_list,
+                                                      /*frontier=*/NULL));
         return iree_ok_status();
       },
       &state);
