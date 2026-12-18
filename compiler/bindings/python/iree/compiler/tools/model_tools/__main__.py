@@ -10,7 +10,11 @@ import typer
 
 from iree.compiler import driver
 from iree.compiler.backends import BackendConfigRegistry
-from iree.compiler.exceptions import ImporterNotFoundError
+from iree.compiler.exceptions import (
+    BackendConfigNotFoundError,
+    CompilerError,
+    ImporterNotFoundError,
+)
 from iree.compiler.profiling.dump import dump_profile
 from iree.core.result import ImportResult
 
@@ -80,7 +84,7 @@ def _resolve_backend(backend: str | None, backend_config: Path | None) -> Path:
     backend_name = backend if backend is not None else "host-cpu"
     try:
         return BackendConfigRegistry.get_path(backend_name)
-    except KeyError as exc:
+    except BackendConfigNotFoundError as exc:
         available = ", ".join(BackendConfigRegistry.list_names())
         raise typer.BadParameter(
             f"Invalid backend '{backend_name}'. Available backends: {available}."
@@ -121,6 +125,9 @@ def import_model(
         )
     except ImporterNotFoundError as exc:
         raise typer.BadParameter(str(exc), param_hint="'--framework'") from None
+    except CompilerError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from None
 
 
 @app.command(name="compile")
@@ -198,6 +205,9 @@ def compile_model(
         )
     except ImporterNotFoundError as exc:
         raise typer.BadParameter(str(exc), param_hint="'--framework'") from None
+    except CompilerError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from None
 
 
 @app.command(name="dump-profile")

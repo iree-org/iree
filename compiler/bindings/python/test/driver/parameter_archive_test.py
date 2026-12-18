@@ -12,7 +12,7 @@ from unittest import mock
 import pytest
 from iree.compiler import driver
 from iree.compiler.backends import DefaultBackends
-from iree.compiler.exceptions import CompilerDriverError
+from iree.compiler.exceptions import CompilerInputError
 from iree.core.result import ImportResult
 
 from dummy_importer import (
@@ -234,7 +234,7 @@ def test_compiling_an_externalized_artifact_without_the_encoder_fails(
     mock_get_backend.return_value = mock_backend
 
     output_dir = tmp_path / "output"
-    with pytest.raises(CompilerDriverError) as raised:
+    with pytest.raises(CompilerInputError) as raised:
         driver.compile(
             imported,
             backend_config=DefaultBackends.HOST_CPU,
@@ -243,8 +243,7 @@ def test_compiling_an_externalized_artifact_without_the_encoder_fails(
             output_dir=output_dir,
         )
 
-    assert isinstance(raised.value.__cause__, ValueError)
-    assert str(artifact_dir / "weights.irpa") in str(raised.value.__cause__)
+    assert str(artifact_dir / "weights.irpa") in str(raised.value)
     mock_backend.compile.assert_not_called()
     mock_backend.compile_with_parameter_encoding.assert_not_called()
     assert not (output_dir / "model.vmfb").exists()

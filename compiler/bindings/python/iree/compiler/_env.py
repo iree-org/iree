@@ -8,12 +8,13 @@ import logging
 import os
 from typing import Any
 
+from iree.compiler.exceptions import CompilerInputError
 from iree.compiler.profiling import ProfileLevel
 
 logger = logging.getLogger(__name__)
 
 
-class InvalidBooleanOverride(ValueError):
+class InvalidBooleanOverride(CompilerInputError):
     """A boolean environment override has an unrecognized value."""
 
 

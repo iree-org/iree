@@ -8,6 +8,7 @@ import sys
 from functools import cache
 from pathlib import Path
 
+from iree.compiler.exceptions import BackendConfigNotFoundError
 from iree.compiler.tools.binaries import find_tool
 from iree.compiler.tools.cpu_utils import get_target_triple
 from iree.compiler.tools.formatting import build_map_for_format
@@ -139,12 +140,19 @@ class BackendConfigRegistry:
 
     @classmethod
     def get_path(cls, name: str) -> Path:
-        """Look up a path. Unknown names raise KeyError and conflicts raise ValueError."""
+        """Look up a backend configuration path by name.
+
+        Raises:
+            BackendConfigNotFoundError: The name is not registered.
+            ValueError: Backend configurations conflict.
+        """
         if name in cls._registry:
             return cls._registry[name]
         configs = _installed_configs()
         if name not in configs:
-            raise KeyError(f"Backend config '{name}' not found in registry")
+            raise BackendConfigNotFoundError(
+                f"Backend config '{name}' not found in registry"
+            )
         return configs[name]
 
 

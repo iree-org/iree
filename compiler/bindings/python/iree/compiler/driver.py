@@ -6,6 +6,7 @@
 
 import contextlib
 import logging
+import subprocess
 import tempfile
 import time
 from collections.abc import Iterator
@@ -14,16 +15,22 @@ from pathlib import Path
 from typing import Any
 
 import pluggy
-from iree.compiler._env import CompilerEnvHelper, InvalidBooleanOverride
+from dacite import DaciteError
+from iree.compiler._env import CompilerEnvHelper
 from iree.compiler.backends import BackendConfig, BackendConfigRegistry, DefaultBackends
 from iree.compiler.exceptions import (
+    BackendConfigNotFoundError,
     CompilerDriverError,
-    ImporterNotFoundError,
-    ModelImportError,
+    CompilerError,
+    CompilerInputError,
 )
 from iree.compiler.importer import get_importer_from_enum
 from iree.compiler.profiling import ProfileLevel, profiling_region, profiling_session
 from iree.compiler.tools.binaries import CompilerToolError
+from iree.compiler.tools.encode_parameters import (
+    EncodeParametersError,
+    EncodeParametersTimeoutError,
+)
 from iree.compiler.tools.run_iree_opt import (
     create_compile_flags_for,
     dump_ir_with_iree_opt,
@@ -120,13 +127,7 @@ def _run_importer(
     externalize_parameters: bool = False,
 ) -> ImportResult:
     """Drive an importer plugin with already-resolved ``_CompileArgs``."""
-    try:
-        factory = get_importer_from_enum(importer_name, pm)
-    except KeyError:
-        raise ImporterNotFoundError(
-            f"No importer named '{importer_name}' is installed. "
-            "Install a package that provides it, or compile an MLIR file directly."
-        ) from None
+    factory = get_importer_from_enum(importer_name, pm)
 
     importer = factory(
         output_dir=output_dir,
@@ -164,7 +165,19 @@ def _compile_impl(
     logger.info(
         f"Compiling model using {framework} with backend configuration {backend_config}"
     )
-    backend = BackendConfig(backend_config)
+    try:
+        backend = BackendConfig(backend_config)
+    except (
+        FileNotFoundError,
+        IsADirectoryError,
+        DaciteError,
+        ValueError,
+        KeyError,
+    ) as exc:
+        raise CompilerInputError(
+            f"Could not load backend configuration '{backend_config}': {exc}"
+        ) from exc
+
     # Keeping the weights out of the IR is only safe when the encoder will fold
     # them back in, and only for a pipeline that can compile IR referencing an
     # archive. The encoder hoists the parameters on its own either way, so a
@@ -195,21 +208,33 @@ def _compile_impl(
         mlir_input: Path = import_result.imported_model
     elif isinstance(model, Path) and ImportResult.is_metadata(model):
         # Path to an import-artifact metadata.json: load and reuse.
-        import_result = ImportResult.load(model)
+        try:
+            import_result = ImportResult.load(model)
+        except (FileNotFoundError, IsADirectoryError, DaciteError, ValueError) as exc:
+            raise CompilerInputError(
+                f"Could not load import metadata '{model}': {exc}"
+            ) from exc
         mlir_input = import_result.imported_model
     elif isinstance(model, Path) and model.suffix in [".mlir", ".mlirbc"]:
         mlir_input = model
         if comp_args.dump_compilation_phases_to is not None:
-            dump_ir_with_iree_opt(
-                input=mlir_input,
-                output_name="import.10.input-ir.mlir",
-                dump_dir=comp_args.dump_compilation_phases_to,
-                elide_weights=comp_args.elide_weights,
-                print_ir_before_all=comp_args.print_ir_before_all,
-                print_ir_after_all=comp_args.print_ir_after_all,
-                dump_pass_pipeline=comp_args.dump_pass_pipeline,
-                print_debug_info=comp_args.print_debug_info,
-            )
+            try:
+                dump_ir_with_iree_opt(
+                    input=mlir_input,
+                    output_name="import.10.input-ir.mlir",
+                    dump_dir=comp_args.dump_compilation_phases_to,
+                    elide_weights=comp_args.elide_weights,
+                    print_ir_before_all=comp_args.print_ir_before_all,
+                    print_ir_after_all=comp_args.print_ir_after_all,
+                    dump_pass_pipeline=comp_args.dump_pass_pipeline,
+                    print_debug_info=comp_args.print_debug_info,
+                )
+            except subprocess.CalledProcessError as exc:
+                raise CompilerDriverError(
+                    f"iree-opt failed to dump the input IR for {mlir_input}: {exc}",
+                    framework=framework,
+                    backend=backend_config,
+                ) from exc
     else:
         # When invoked from compile, the importer's artifact is intermediate;
         # route its output through ``workdir`` so the final ``output_dir`` only
@@ -234,14 +259,14 @@ def _compile_impl(
     # taken back here: the values are out of the IR and only the encoder folds
     # them back into a self-contained artifact.
     if input_irpa is not None and not enable_parameter_encoding:
-        raise ValueError(
+        raise CompilerInputError(
             f"{mlir_input} keeps its parameters in {input_irpa} and only the "
             "parameter encoder can fold them back in, but this compile runs "
             "without it. Compile with parameter encoding enabled, or import "
             "the model again with the parameters in the module."
         )
     if input_irpa is not None and not supports_external_parameters:
-        raise ValueError(
+        raise CompilerInputError(
             f"{mlir_input} keeps its parameters in {input_irpa}, which "
             f"{backend_config} cannot compile: its pipeline needs the values in "
             "the module. Import the model again with the parameters in the "
@@ -251,11 +276,18 @@ def _compile_impl(
     start = time.perf_counter()
     with profiling_region("backend compile"):
         if enable_parameter_encoding:
-            encoded_irpa = backend.compile_with_parameter_encoding(
-                input_file=mlir_input,
-                output_file=vmfb_path,
-                input_irpa=input_irpa,
-            )
+            try:
+                encoded_irpa = backend.compile_with_parameter_encoding(
+                    input_file=mlir_input,
+                    output_file=vmfb_path,
+                    input_irpa=input_irpa,
+                )
+            except (EncodeParametersError, EncodeParametersTimeoutError) as exc:
+                raise CompilerDriverError(
+                    f"Encoding the parameters of {mlir_input} failed: {exc}",
+                    framework=framework,
+                    backend=backend_config,
+                ) from exc
             if input_irpa is not None:
                 # The encoder consumed the input parameter archive.
                 input_irpa.unlink(missing_ok=True)
@@ -336,10 +368,10 @@ def _normalize_backend_config(
         return backend_config.path().absolute()
     try:
         return BackendConfigRegistry.get_path(backend_config).absolute()
-    except KeyError as e:
+    except BackendConfigNotFoundError as e:
         path = Path(backend_config).absolute()
         if not path.is_file():
-            raise ValueError(
+            raise CompilerInputError(
                 f"Backend configuration '{backend_config}' not found as a registered backend or as a file path."
             ) from e
         return path
@@ -435,16 +467,13 @@ def compile(
                 workdir_path,
                 comp_args,
             )
-    except (CompilerToolError, ModelImportError, InvalidBooleanOverride):
+    except (CompilerError, CompilerToolError):
         raise
     except Exception as exc:
-        raise CompilerDriverError(
-            "An unhandled exception occurred in the IREE compiler driver. "
-            "This could have been caused by incorrect input arguments to the driver, "
-            "or by a bug in the driver.",
-            framework=framework,
-            backend=backend_config,
-        ) from exc
+        exc.add_note(
+            f"in iree.compiler.driver.compile(framework={framework!r}, backend={backend_config!s})"
+        )
+        raise
 
 
 def import_model(

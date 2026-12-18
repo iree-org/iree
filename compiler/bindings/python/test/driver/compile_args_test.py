@@ -5,14 +5,21 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 import json
+import subprocess
 from pathlib import Path
 from unittest import mock
 
 import pytest
+from dacite import DaciteError
 from iree.compiler import driver
 from iree.compiler.backends import DefaultBackends
 from iree.compiler.driver import _CompileArgs
+from iree.compiler.exceptions import CompilerDriverError, CompilerInputError
 from iree.compiler.profiling import ProfileLevel
+from iree.compiler.tools.encode_parameters import (
+    EncodeParametersError,
+    EncodeParametersTimeoutError,
+)
 from iree.core.config import ImportConfig
 from iree.core.result import CompileResult, ImportResult
 
@@ -209,6 +216,31 @@ def test_compile_args_dump_input_ir(mock_get_backend, get_model_mlir_path, tmp_p
     assert compiled_model.vmfb.read_bytes() == b"dummy_compiled_model"
 
 
+@pytest.mark.parametrize(
+    "profile", [ProfileLevel.OFF, ProfileLevel.PHASES, ProfileLevel.PASSES]
+)
+def test_compile_reports_iree_opt_dump_failure(tmp_path, profile, capfd):
+    model = tmp_path / "invalid.mlir"
+    model.write_text("invalid input")
+    backend = DefaultBackends.HOST_CPU.path()
+    with pytest.raises(CompilerDriverError) as raised:
+        driver.compile(
+            model,
+            framework="example",
+            backend_config=backend,
+            output_dir=tmp_path / "output",
+            dump_compilation_phases_to=str(tmp_path / "dumps"),
+            workdir=tmp_path,
+            profile=profile,
+        )
+
+    assert isinstance(raised.value.__cause__, subprocess.CalledProcessError)
+    assert f"iree-opt failed to dump the input IR for {model}" in str(raised.value)
+    assert raised.value.framework == "example"
+    assert raised.value.backend == backend
+    assert "invalid.mlir:1:" in capfd.readouterr().err
+
+
 @mock.patch("iree.compiler.driver.BackendConfig")
 def test_compile_mlir_with_parameter_encoding(
     mock_get_backend, get_model_mlir_path, tmp_path
@@ -305,6 +337,36 @@ def test_compile_with_parameter_encoding_delegates_to_backend(
     assert compiled_model.encoded_irpa == output_dir / "output.irpa"
 
 
+@pytest.mark.parametrize(
+    "error",
+    [
+        EncodeParametersError("encoder failed"),
+        EncodeParametersTimeoutError("encoder timed out"),
+    ],
+)
+def test_compile_reports_parameter_encoding_failure(
+    error, get_model_mlir_path, tmp_path
+):
+    backend = DefaultBackends.HOST_CPU.path()
+    with mock.patch.object(
+        driver.BackendConfig, "compile_with_parameter_encoding", side_effect=error
+    ), pytest.raises(CompilerDriverError) as raised:
+        driver.compile(
+            get_model_mlir_path,
+            framework="example",
+            backend_config=backend,
+            enable_parameter_encoding=True,
+            output_dir=tmp_path / "output",
+        )
+
+    assert raised.value.__cause__ is error
+    assert raised.value.framework == "example"
+    assert raised.value.backend == backend
+    assert f"Encoding the parameters of {get_model_mlir_path} failed: {error}" in str(
+        raised.value
+    )
+
+
 @mock.patch("iree.compiler.driver.BackendConfig", autospec=True)
 def test_compile_accepts_import_result(
     mock_backend_config, dummy_plugin_manager, tmp_path
@@ -368,6 +430,34 @@ def test_compile_accepts_metadata_json_path(
     assert compiled.import_config == ImportConfig(framework=DummyImporter.FRAMEWORK)
 
 
+def test_compile_reports_missing_import_metadata(tmp_path):
+    metadata = tmp_path / "metadata.json"
+    with pytest.raises(CompilerInputError) as raised:
+        driver.compile(metadata, output_dir=tmp_path)
+
+    assert str(metadata) in str(raised.value)
+    assert isinstance(raised.value.__cause__, FileNotFoundError)
+
+
+@pytest.mark.parametrize(
+    "contents, cause",
+    [
+        ("{", json.JSONDecodeError),
+        ('{"schema_version": 999}', ValueError),
+        ("{}", DaciteError),
+    ],
+)
+def test_compile_reports_invalid_import_metadata(tmp_path, contents, cause):
+    metadata = tmp_path / "metadata.json"
+    metadata.write_text(contents)
+    with pytest.raises(CompilerInputError) as raised:
+        driver.compile(metadata, output_dir=tmp_path)
+
+    assert str(metadata) in str(raised.value)
+    assert isinstance(raised.value.__cause__, cause)
+    assert str(raised.value.__cause__) in str(raised.value)
+
+
 def test_import_model_runs_importer_and_writes_artifact(dummy_plugin_manager, tmp_path):
     """``driver.import_model`` drives the importer with output_dir as the final
     artifact location and returns its ImportResult."""
@@ -393,6 +483,52 @@ def test_import_model_runs_importer_and_writes_artifact(dummy_plugin_manager, tm
         import_config=ImportConfig(framework=DummyImporter.FRAMEWORK),
     )
     assert result.imported_model.read_bytes() == b"dummy-ir"
+
+
+@pytest.mark.parametrize("path_type", [str, Path])
+def test_compile_rejects_unknown_backend(tmp_path, path_type):
+    with pytest.raises(CompilerInputError, match="missing-backend.json"):
+        driver.compile(
+            object(),
+            backend_config=path_type(tmp_path / "missing-backend.json"),
+            output_dir=tmp_path,
+        )
+
+
+@pytest.mark.parametrize(
+    "contents, cause",
+    [
+        ("{", json.JSONDecodeError),
+        ('{"schema_version": 999}', ValueError),
+        ('{"drivers": []}', DaciteError),
+        ('{"target_device": [], "drivers": [], "dynamic_flags": ["{typo}"]}', KeyError),
+    ],
+)
+def test_compile_reports_invalid_backend_config(tmp_path, contents, cause):
+    config = tmp_path / "invalid.json"
+    config.write_text(contents)
+    with pytest.raises(CompilerInputError) as raised:
+        driver.compile(object(), backend_config=config, output_dir=tmp_path)
+
+    assert str(config) in str(raised.value)
+    assert isinstance(raised.value.__cause__, cause)
+    assert str(raised.value.__cause__) in str(raised.value)
+
+
+def test_compile_preserves_unexpected_error_with_context(tmp_path):
+    output_file = tmp_path / "output"
+    output_file.touch()
+    with pytest.raises(FileExistsError) as raised:
+        driver.compile(
+            object(),
+            framework="example",
+            backend_config="host-cpu",
+            output_dir=output_file,
+        )
+
+    assert raised.value.__notes__ == [
+        "in iree.compiler.driver.compile(framework='example', backend=host-cpu)"
+    ]
 
 
 @pytest.mark.parametrize(

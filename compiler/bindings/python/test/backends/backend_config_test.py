@@ -15,6 +15,7 @@ import pytest
 from dacite import DaciteError
 
 from iree.compiler.backends import BackendConfig, BackendConfigRegistry, DefaultBackends
+from iree.compiler.exceptions import BackendConfigNotFoundError
 
 
 def test_packaged_presets():
@@ -144,7 +145,7 @@ def test_repeated_registration_requires_the_same_path(tmp_path, monkeypatch):
         BackendConfigRegistry.register("explicit-test-config", tmp_path / "other.json")
     with pytest.raises(ValueError, match="already registered"):
         BackendConfigRegistry.register("host-cpu", config)
-    with pytest.raises(KeyError, match="unknown-test-config"):
+    with pytest.raises(BackendConfigNotFoundError, match="unknown-test-config"):
         BackendConfigRegistry.get_path("unknown-test-config")
 
 
