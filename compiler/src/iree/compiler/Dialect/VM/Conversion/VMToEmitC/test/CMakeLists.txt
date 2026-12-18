@@ -28,6 +28,7 @@ iree_lit_test_suite(
     "buffer_ops_f32.mlir"
     "buffer_ops_f64.mlir"
     "buffer_ops_i64.mlir"
+    "call_buffer_alignment.mlir"
     "comparison_ops.mlir"
     "comparison_ops_f32.mlir"
     "comparison_ops_i64.mlir"
