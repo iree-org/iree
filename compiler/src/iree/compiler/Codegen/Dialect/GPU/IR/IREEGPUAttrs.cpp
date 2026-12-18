@@ -1031,7 +1031,8 @@ void IREE::GPU::InnerTiledSemanticsAttr::getTileTypes(
 //===----------------------------------------------------------------------===//
 
 MMAAttr MMAAttr::get(MLIRContext *context, MMAIntrinsic type) {
-  return Base::get(context, type, /*colMajor=*/false);
+  return Base::get(context, type, /*colMajor=*/false,
+                   /*unsignedA=*/false, /*unsignedB=*/false);
 }
 
 int64_t MMAAttr::getExpectedNumInputs() const { return 2; }
@@ -1162,14 +1163,37 @@ SmallVector<VirtualMMAIntrinsic> MMAAttr::getVirtualIntrinsics() const {
   }
 }
 
+static bool supportsUnsignedI8(MMAIntrinsic intrinsic) {
+  switch (intrinsic) {
+  case MMAIntrinsic::WMMAR3_I32_16x16x16_I8:
+  case MMAIntrinsic::WMMAR4_I32_16x16x16_I8:
+  case MMAIntrinsic::WMMA_I32_16x16x64_I8:
+    return true;
+  default:
+    return false;
+  }
+}
+
+bool MMAAttr::supportsUnsignedI8() const {
+  return ::mlir::iree_compiler::IREE::GPU::supportsUnsignedI8(getIntrinsic());
+}
+
 // Creates the target-specific MMA operation for the selected intrinsic layout.
-static Value createMmaOp(OpBuilder &builder, Location loc,
+static FailureOr<Value> createMmaOp(OpBuilder &builder, Location loc,
                          MMAIntrinsic intrinsic, Type resultType, Value lhs,
-                         Value rhs, Value acc, bool colMajor = false) {
+                         Value rhs, Value acc, bool colMajor = false,
+                         bool unsignedA = false, bool unsignedB = false) {
   auto getVecOrSingleElem = [&](Value vec) -> Value {
     bool one = cast<VectorType>(vec.getType()).getNumElements() == 1;
     return one ? vector::ExtractOp::create(builder, loc, vec, 0) : vec;
   };
+  if ((unsignedA || unsignedB) && !supportsUnsignedI8(intrinsic)) {
+    auto mmaAttr = MMAAttr::get(builder.getContext(), intrinsic, colMajor,
+                                unsignedA, unsignedB);
+    emitError(loc) << "unsigned i8 inputs are not supported by MMA intrinsic "
+                   << mmaAttr;
+    return failure();
+  }
   auto layout = getOpaqueMMALayout(builder.getContext(), intrinsic);
   if (is_AMD_MFMA(intrinsic)) {
     // MFMA intrinsics want single-element operands of element type, not vector.
@@ -1203,6 +1227,7 @@ static Value createMmaOp(OpBuilder &builder, Location loc,
     // major result.
     if (colMajor) {
       std::swap(lhs, rhs);
+      std::swap(unsignedA, unsignedB);
     }
     // RDNA3 WMMA f16/bf16: the accumulator layout is outer={8,1} (8 logical
     // elements per lane), but the hardware instruction operates on 8 VGPRs
@@ -1254,9 +1279,15 @@ static Value createMmaOp(OpBuilder &builder, Location loc,
                          .getResult(0);
       return result;
     }
-    return amdgpu::WMMAOp::create(builder, loc, resultType, layout.mSize,
-                                  layout.nSize, layout.kSize, lhs, rhs, acc)
-        .getResult();
+    auto op = amdgpu::WMMAOp::create(builder, loc, resultType, layout.mSize,
+                                     layout.nSize, layout.kSize, lhs, rhs, acc);
+    if (unsignedA) {
+      op->setAttr("unsignedA", builder.getUnitAttr());
+    }
+    if (unsignedB) {
+      op->setAttr("unsignedB", builder.getUnitAttr());
+    }
+    return op.getResult();
   }
   if (isNvMmaSync(intrinsic)) {
     // Transpose outer M/K dims for mma.sync's column-major register order.
@@ -1283,7 +1314,7 @@ static Value createMmaOp(OpBuilder &builder, Location loc,
     return nvgpu::MmaSyncOp::create(builder, loc, lhs, rhs, acc, mmShapeAttr)
         .getResult();
   }
-  return {};
+  return failure();
 }
 
 // Generates amdgpu.mfma/wmma operation on the given inputs for this attribute
@@ -1304,13 +1335,15 @@ LogicalResult MMAAttr::buildUnderlyingOperations(
     return failure();
   }
 
-  if (Value value =
-          createMmaOp(builder, loc, getIntrinsic(), outputs[0].getType(),
-                      inputs[0], inputs[1], outputs[0], getColMajor())) {
-    results.push_back(value);
-    return success();
+  FailureOr<Value> maybeValue =
+      createMmaOp(builder, loc, getIntrinsic(), outputs[0].getType(),
+                  inputs[0], inputs[1], outputs[0], getColMajor(),
+                  getUnsignedA(), getUnsignedB());
+  if (failed(maybeValue)) {
+    return failure();
   }
-  return failure();
+  results.push_back(*maybeValue);
+  return success();
 }
 
 /// Creates index_hint ops wrapping delinearized lane ID values.
@@ -1582,7 +1615,7 @@ LogicalResult DataTiledMMAAttr::buildUnderlyingOperations(
     // For GPU, the per-intrinsic acc type matches `getThreadVectorType` for
     // the ACC operand; createMmaOp uses it to broadcast a scalar mfma result
     // back to the per-intrinsic vector if the acc happens to be 1-element.
-    return createMmaOp(b, loc, intrinsic, acc.getType(), lhs, rhs, acc);
+    return *createMmaOp(b, loc, intrinsic, acc.getType(), lhs, rhs, acc);
   };
   return Codegen::buildDataTiledMMAUnderlyingOperations(
       builder, loc, getSwizzle(*this, kMMAOperandLhs),

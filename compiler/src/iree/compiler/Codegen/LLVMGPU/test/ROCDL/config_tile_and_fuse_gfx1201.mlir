@@ -81,6 +81,22 @@ func.func @matmul_large_f16(%arg0: tensor<4096x4096xf16>, %arg1: tensor<4096x409
 
 // -----
 
+func.func @matmul_unsigned_i8(%lhs: tensor<16x16xi8>, %rhs: tensor<16x16xi8>) -> tensor<16x16xi32> {
+  %zero = arith.constant 0 : i32
+  %empty = tensor.empty() : tensor<16x16xi32>
+  %init = linalg.fill ins(%zero : i32) outs(%empty : tensor<16x16xi32>) -> tensor<16x16xi32>
+  %result = linalg.matmul {cast = #linalg.type_fn<cast_unsigned>}
+      ins(%lhs, %rhs : tensor<16x16xi8>, tensor<16x16xi8>)
+      outs(%init : tensor<16x16xi32>) -> tensor<16x16xi32>
+  return %result : tensor<16x16xi32>
+}
+
+// GEMM-LABEL: func.func @matmul_unsigned_i8
+//       GEMM: linalg.matmul {{.*}}lowering_config = #iree_gpu.lowering_config
+//  GEMM-SAME: mma_kind = #iree_gpu.mma_layout<WMMAR4_I32_16x16x16_I8>
+
+// -----
+
 // ============================================================================
 // Convolution — small (low arithmetic intensity)
 // ============================================================================

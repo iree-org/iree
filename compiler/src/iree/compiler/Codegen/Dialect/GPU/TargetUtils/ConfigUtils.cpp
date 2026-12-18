@@ -731,7 +731,8 @@ getMatmulOrIGEMMLoweringConfigAndWorkgroupSize(
     ArrayRef<Value> operands, IREE::GPU::TargetAttr target, bool isGemm,
     bool scaled, bool &useDirectLoad, int64_t prefetchNumStages,
     int64_t splitReductionTripCnt, bool hasExistingAccumulator = false,
-    std::optional<ConvToIgemmInfo> convToIgemmInfo = std::nullopt) {
+    std::optional<ConvToIgemmInfo> convToIgemmInfo = std::nullopt,
+    bool unsignedInputs = false) {
   if (target.getWgp().getMma().empty()) {
     return failure();
   }
@@ -906,6 +907,7 @@ getMatmulOrIGEMMLoweringConfigAndWorkgroupSize(
                              initElemType,
                              lhsScaleType,
                              rhsScaleType};
+  problem.unsignedInputs = unsignedInputs;
 
   Location loc = operands[0].getLoc();
   // Stage 1 (problem-size + target-arch) DMA rejection. Stage 2 (tile-size
@@ -1302,6 +1304,10 @@ setMatmulLoweringConfig(IREE::GPU::TargetAttr target,
   // global memory). This affects shared memory usage for scaled MMA operations.
   bool hasExistingAccumulator = isValidInPlaceAccumulatingOp(
       cast<DestinationStyleOpInterface>(linalgOp.getOperation()));
+  bool unsignedInputs = false;
+  if (auto matmulOp = dyn_cast<linalg::MatmulOp>(linalgOp)) {
+    unsignedInputs = matmulOp.getCast() == linalg::TypeFn::cast_unsigned;
+  }
 
   // Default to 2 stages if not specified.
   int64_t prefetchStages = prefetchNumStages.value_or(2);
@@ -1311,7 +1317,7 @@ setMatmulLoweringConfig(IREE::GPU::TargetAttr target,
       getMatmulOrIGEMMLoweringConfigAndWorkgroupSize(
           bounds, maps, operands, target, /*isGemm=*/true, isScaled,
           useDirectLoad, prefetchStages, splitReductionTripCnt,
-          hasExistingAccumulator);
+          hasExistingAccumulator, std::nullopt, unsignedInputs);
 
   // TODO (muzasyed) : add generalization for scaled and nonscaled versions of
   // matmul lowering.
@@ -1322,7 +1328,7 @@ setMatmulLoweringConfig(IREE::GPU::TargetAttr target,
     configAndWgSize = getMatmulOrIGEMMLoweringConfigAndWorkgroupSize(
         bounds, maps, operands, target, /*isGemm=*/true, isScaled,
         useDirectLoad, prefetchStages, splitReductionTripCnt,
-        hasExistingAccumulator);
+        hasExistingAccumulator, std::nullopt, unsignedInputs);
   }
 
   if (failed(configAndWgSize)) {
