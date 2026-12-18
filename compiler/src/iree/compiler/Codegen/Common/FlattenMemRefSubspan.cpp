@@ -43,6 +43,8 @@
 #include "mlir/Dialect/GPU/IR/GPUDialect.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/MemRef/Transforms/Transforms.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
+#include "mlir/Dialect/SCF/Transforms/Patterns.h"
 #include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "mlir/Dialect/Vector/IR/VectorOps.h"
 #include "mlir/IR/AffineExpr.h"
@@ -757,7 +759,7 @@ struct FlattenMemRefSubspanPass final
     : impl::FlattenMemRefSubspanPassBase<FlattenMemRefSubspanPass> {
   void getDependentDialects(DialectRegistry &registry) const override {
     registry.insert<affine::AffineDialect, memref::MemRefDialect,
-                    IREE::Util::UtilDialect>();
+                    scf::SCFDialect, IREE::Util::UtilDialect>();
   }
 
   void runOnOperation() override {
@@ -879,6 +881,9 @@ struct FlattenMemRefSubspanPass final
     target.addDynamicallyLegalOp<memref::DeallocOp>([](memref::DeallocOp op) {
       return isRankZeroOrOneMemRef(op.getMemref().getType());
     });
+
+    scf::populateSCFStructuralTypeConversionsAndLegality(
+        internalTypeConverter, flattenPatterns, target);
 
     // Use partial conversion here so that we can ignore allocations created
     // by promotion and their load/store ops.
