@@ -110,6 +110,19 @@ iree_runtime_cc_library(
 )
 
 iree_runtime_cc_test(
+    name = "relay_test",
+    srcs = ["relay_test.cc"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":io_uring",
+        "//runtime/src/iree/async",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)
+
+iree_runtime_cc_test(
     name = "sparse_table_test",
     srcs = ["sparse_table_test.cc"],
     target_compatible_with = ["@platforms//os:linux"],
