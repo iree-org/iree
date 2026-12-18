@@ -160,6 +160,7 @@ declare_mlir_python_sources(IREECompilerAPIPythonCore
     driver.py
     exceptions.py
     profiling/__init__.py
+    profiling/dump.py
     api/__init__.py
     api/ctypes_dl.py
 )
@@ -205,6 +206,8 @@ declare_mlir_python_sources(IREECompilerAPIPythonTools
     tools/import_onnx/__main__.py
     tools/import_onnx/importer_externalization_overrides.py
     tools/ir_tool/__main__.py
+    tools/model_tools/__main__.py
+    tools/model_tools/host_cpu_config_gen.py
     tools/scripts/iree_compile/__main__.py
     tools/scripts/iree_encode_params/__main__.py
     tools/scripts/iree_link/__main__.py

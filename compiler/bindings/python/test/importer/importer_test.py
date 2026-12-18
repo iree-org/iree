@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from iree.compiler.exceptions import ImporterNotFoundError
 from iree.compiler.importer import Importer, get_importer_from_enum, registry
 from iree.compiler.tools.run_iree_opt import create_compile_flags_for
 from iree.compiler.tools.run_pass_pipeline import PassPipelineArgBuilder
@@ -249,7 +250,7 @@ def test_create_compile_flags_for() -> None:
 
 def test_unknown_importer():
     manager = create_plugin_manager(registry)
-    with pytest.raises(KeyError, match="missing"):
+    with pytest.raises(ImporterNotFoundError, match="missing"):
         get_importer_from_enum("missing", manager)
 
 
