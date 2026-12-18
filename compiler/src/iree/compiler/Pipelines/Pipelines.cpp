@@ -74,6 +74,20 @@ IREEVMPipelineHooks::operator IREE::HAL::PipelineHooks() const {
   return halHooks;
 }
 
+/// Returns whether dispatch creation data-tiles: always with early data tiling,
+/// and otherwise when it or the pipeline is asked to and global optimization
+/// is not.
+static bool
+isDispatchCreationDataTiling(const GlobalPipelineOptions &pipelineOptions,
+                             const GlobalOptimizationOptions &globalOptions,
+                             const DispatchCreationOptions &dispatchOptions) {
+  if (pipelineOptions.earlyDataTiling) {
+    return true;
+  }
+  return (dispatchOptions.dataTiling || pipelineOptions.dataTiling) &&
+         !globalOptions.dataTiling;
+}
+
 void buildIREEPrecompileTransformPassPipeline(
     const IREE::HAL::TargetRegistry &targetRegistry,
     GlobalPipelineOptions pipelineOptions, BindingOptions bindingOptions,
@@ -210,6 +224,9 @@ void buildIREEPrecompileTransformPassPipeline(
   // data tiling, so both use the dispatch creation configuration.
   globalTransformOptions.earlyDataTilingEncodingOptions =
       DispatchCreation::getDataTilingEncodingOptionsFromFlags();
+  globalTransformOptions.dispatchCreationDataTiling =
+      isDispatchCreationDataTiling(pipelineOptions, globalOptimizationOptions,
+                                   dispatchCreationOptions);
   globalTransformOptions.constEval = globalOptimizationOptions.constEval;
   globalTransformOptions.numericPrecisionReduction =
       globalOptimizationOptions.numericPrecisionReduction;
@@ -348,21 +365,17 @@ void buildIREEVMTransformPassPipeline(
         dispatchCreationOptions.enableAggressiveFusion;
     dispatchTransformOptions.enableFuseMultiUse =
         dispatchCreationOptions.enableFuseMultiUse;
-    // The pipeline option has higher priority.
-    dispatchTransformOptions.dataTiling = dispatchCreationOptions.dataTiling;
-    if (pipelineOptions.dataTiling || pipelineOptions.earlyDataTiling) {
-      dispatchTransformOptions.dataTiling = true;
-    }
-    if (dispatchTransformOptions.dataTiling &&
-        globalOptimizationOptions.dataTiling &&
-        !pipelineOptions.earlyDataTiling) {
 #ifndef NDEBUG
+    if (!pipelineOptions.earlyDataTiling &&
+        globalOptimizationOptions.dataTiling &&
+        (dispatchCreationOptions.dataTiling || pipelineOptions.dataTiling)) {
       llvm::reportFatalUsageError(
           "Invalid configuration: data-tiling cannot be enabled in both "
           "global optimization phase and dispatch creation phase.");
-#endif
-      dispatchTransformOptions.dataTiling = false;
     }
+#endif
+    dispatchTransformOptions.dataTiling = isDispatchCreationDataTiling(
+        pipelineOptions, globalOptimizationOptions, dispatchCreationOptions);
     dispatchTransformOptions.enableSplitReduction =
         dispatchCreationOptions.enableSplitReduction;
     dispatchTransformOptions.splitReductionLowParallelism =
