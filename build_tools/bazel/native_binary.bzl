@@ -57,7 +57,18 @@ def _native_test_impl(ctx):
         key: ctx.expand_location(value, ctx.attr.data)
         for key, value in ctx.attr.env.items()
     }
-    return [default_info, testing.TestEnvironment(expanded_env)]
+
+    # Lets `bazel coverage` collect coverage from the instrumented binaries the
+    # test runs, e.g. the tools a lit test invokes.
+    instrumented_files_info = coverage_common.instrumented_files_info(
+        ctx,
+        dependency_attributes = ["src", "data"],
+    )
+    return [
+        default_info,
+        testing.TestEnvironment(expanded_env),
+        instrumented_files_info,
+    ]
 
 # We have to manually set "env" on the test rule because the builtin one is only
 # available in native rules. See
@@ -93,11 +104,29 @@ _TEST_ATTRS = {
                       " https://docs.bazel.build/versions/main/be/common-definitions.html#test.env",
             ),
         ),
+        # Coverage collection, as in cc_test.
+        (
+            "_lcov_merger",
+            attr.label(
+                cfg = "exec",
+                default = configuration_field(fragment = "coverage", name = "output_generator"),
+                executable = True,
+            ),
+        ),
+        (
+            "_collect_cc_coverage",
+            attr.label(
+                cfg = "exec",
+                default = "@rules_cc//cc/coverage:collect_cc_coverage",
+                executable = True,
+            ),
+        ),
     ]
 }
 
 native_test = rule(
     implementation = _native_test_impl,
     attrs = _TEST_ATTRS,
+    fragments = ["coverage"],
     test = True,
 )
