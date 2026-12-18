@@ -1615,7 +1615,7 @@ LogicalResult DataTiledMMAAttr::buildUnderlyingOperations(
     // For GPU, the per-intrinsic acc type matches `getThreadVectorType` for
     // the ACC operand; createMmaOp uses it to broadcast a scalar mfma result
     // back to the per-intrinsic vector if the acc happens to be 1-element.
-    return createMmaOp(b, loc, intrinsic, acc.getType(), lhs, rhs, acc);
+    return *createMmaOp(b, loc, intrinsic, acc.getType(), lhs, rhs, acc);
   };
   return Codegen::buildDataTiledMMAUnderlyingOperations(
       builder, loc, getSwizzle(*this, kMMAOperandLhs),
