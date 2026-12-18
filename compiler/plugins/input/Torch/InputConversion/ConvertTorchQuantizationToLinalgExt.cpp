@@ -224,8 +224,8 @@ static double readFloat(FloatType type, ArrayRef<char> data, int64_t index) {
 }
 
 // Returns the i32 values of a constant float zero point that holds integers
-// within the bounds, and fails for other float zero points. Requires the scale
-// and bounds of `quantization` to be set.
+// within the bounds, and fails for other float zero points. Requires the bounds
+// of `quantization` to be set.
 static FailureOr<DenseElementsAttr>
 readIntegralFloatZeroPoint(Operation *op, Value torchZeroPoint,
                            const PT2EQuantization &quantization,
@@ -240,19 +240,7 @@ readIntegralFloatZeroPoint(Operation *op, Value torchZeroPoint,
     return rewriter.notifyMatchFailure(
         op, "expected float zero points with readable values");
   }
-  // PT2E dequantizes in the promoted type of a float zero point and the scale,
-  // so the zero point must not widen the scale.
   auto floatType = cast<FloatType>(zeroPointAttr.getElementType());
-  auto scaleType =
-      dyn_cast<FloatType>(getElementTypeOrSelf(quantization.scale.getType()));
-  if (isa<Torch::QuantizedDecomposedDequantizePerChannelOp,
-          Torch::QuantizedDecomposedDequantizePerChannelGroupOp,
-          Torch::QuantizedDecomposedDequantizePerTokenOp>(op) &&
-      (!scaleType || (floatType != scaleType &&
-                      floatType.getWidth() >= scaleType.getWidth()))) {
-    return rewriter.notifyMatchFailure(
-        op, "expected float zero points that do not widen the scales");
-  }
   // The values become i32 zero points.
   int64_t lowerBound = std::max(quantization.quantMin, llvm::minIntN(32));
   int64_t upperBound = std::min(quantization.quantMax, llvm::maxIntN(32));
@@ -297,8 +285,10 @@ static bool hasOutOfBoundsZeroPoint(Value torchZeroPoint, bool isUnsigned,
 // value `zeroPoint`. A None zero point and a float one known to be zero leave
 // it unset, which denotes symmetric quantization. Other float zero points
 // convert only if they hold integers, which are kept in `integralZeroPoint`.
-// Float zero points and dense integer zero points must lie within the bounds.
-// Requires the scale and bounds of `quantization` to be set.
+// Float zero points of PT2E per-channel, per-channel-group and per-token
+// dequantize ops must not widen the scale. Float zero points and dense integer
+// zero points must lie within the bounds. Requires the scale and bounds of
+// `quantization` to be set.
 static LogicalResult matchZeroPoint(Operation *op, Value torchZeroPoint,
                                     Value zeroPoint,
                                     PT2EQuantization &quantization,
@@ -306,7 +296,20 @@ static LogicalResult matchZeroPoint(Operation *op, Value torchZeroPoint,
   if (isa<Torch::NoneType>(torchZeroPoint.getType())) {
     return success();
   }
-  if (isa<FloatType>(getElementTypeOrSelf(zeroPoint))) {
+  if (auto floatType = dyn_cast<FloatType>(getElementTypeOrSelf(zeroPoint))) {
+    // PT2E dequantizes in the promoted type of a float zero point and the
+    // scale, whatever the values of the zero point, so the zero point must not
+    // widen the scale.
+    auto scaleType =
+        dyn_cast<FloatType>(getElementTypeOrSelf(quantization.scale.getType()));
+    if (isa<Torch::QuantizedDecomposedDequantizePerChannelOp,
+            Torch::QuantizedDecomposedDequantizePerChannelGroupOp,
+            Torch::QuantizedDecomposedDequantizePerTokenOp>(op) &&
+        (!scaleType || (floatType != scaleType &&
+                        floatType.getWidth() >= scaleType.getWidth()))) {
+      return rewriter.notifyMatchFailure(
+          op, "expected float zero points that do not widen the scales");
+    }
     if (IREE::LinalgExt::isKnownZero(torchZeroPoint)) {
       return success();
     }
