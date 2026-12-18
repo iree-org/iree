@@ -10,6 +10,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
+#include <sys/utsname.h>
 #include <unistd.h>
 
 #include "iree/base/internal/memory.h"
@@ -78,12 +79,10 @@ iree_status_t iree_io_uring_buffer_ring_allocate(
                             buffer_count, IREE_IO_URING_MAX_PBUF_RING_ENTRIES);
   }
 
-  // Determine page alignment.
-  iree_host_size_t page_alignment = options.page_alignment;
-  if (page_alignment == 0) {
-    iree_memory_info_t memory_info = iree_memory_query_info();
-    page_alignment = memory_info.normal_page_size;
-  }
+  // Determine page alignment. The kernel requires a page-aligned ring.
+  iree_memory_info_t memory_info = iree_memory_query_info();
+  iree_host_size_t page_alignment =
+      iree_max(options.page_alignment, memory_info.normal_page_size);
 
   // Calculate kernel ring memory size with overflow checking.
   iree_host_size_t kernel_ring_size = 0;
@@ -137,7 +136,17 @@ iree_status_t iree_io_uring_buffer_ring_allocate(
                     IREE_IORING_REGISTER_PBUF_RING, &reg, 1);
     } while (ret < 0 && errno == EINTR);
 
-    if (ret < 0) {
+    if (ret < 0 && errno == EINVAL) {
+      struct utsname kernel_info = {0};
+      uname(&kernel_info);
+      status = iree_make_status(
+          IREE_STATUS_UNAVAILABLE,
+          "IORING_REGISTER_PBUF_RING rejected a valid registration with EINVAL "
+          "(ring_addr=%p, ring_entries=%u, bgid=%u); kernel %s does not "
+          "support provided buffer rings",
+          (void*)ring->kernel_ring, reg.ring_entries, (unsigned)reg.bgid,
+          kernel_info.release);
+    } else if (ret < 0) {
       int err = errno;
       status = iree_make_status(iree_status_code_from_errno(err),
                                 "IORING_REGISTER_PBUF_RING failed: %s",
