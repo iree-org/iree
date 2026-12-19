@@ -75,8 +75,9 @@ func.func @vectorize_dynamic_shapes_pack_scalable_vec_and_tile_size(%src: tensor
 
 // -----
 
-// The pre-configured input vector size is not yet supported if there are
-// scalable flags.
+// A scalable pre-configured vector size is only supported if the inner tile is
+// known to equal `size * vscale`. Without a target (no vscale range) and
+// without an `Equal` hint, that cannot be shown, so the unpack is kept.
 
 #config = #iree_cpu.lowering_config<vector_common_parallel = [4, [16]], vector_reduction = [0, 0]>
 func.func @vectorize_dynamic_shapes_unpack_scalable_vec_and_tile_size(%dest: tensor<?x?xf32>, %src: tensor<?x?x?x2xf32>) -> tensor<?x?xf32> {
@@ -202,3 +203,202 @@ func.func @vectorize_scan_masked_configured(
 // CHECK:         vector.scan <add>, {{.*}} reduction_dim = 1, inclusive = true
 // CHECK:         vector.transfer_write {{.*}} : vector<8x16xf32>, tensor<?x?xf32>
 // CHECK:         vector.transfer_write {{.*}} : vector<8xf32>, tensor<?xf32>
+
+// -----
+
+// A scalable dest size over a dynamic inner tile: the vector-level `Equal`
+// hint states that the inner tile is `8 * vscale`, so the read covers one outer
+// tile and `[8]` inner elements.
+
+#config = #iree_cpu.lowering_config<vector_common_parallel = [8, [8]]>
+func.func @unpack_scalable_inner_tile_equal_hint(%src: tensor<1x1x8x?xf32>, %dest: tensor<8x?xf32>) -> tensor<8x?xf32> {
+  %vs = vector.vscale
+  %c8 = arith.constant 8 : index
+  %tile = arith.muli %vs, %c8 : index
+  %ret = linalg.unpack %src inner_dims_pos = [0, 1] inner_tiles = [8, %tile] into %dest {inner_tile_alignments = #iree_cpu.inner_tile_alignments<vector_common_parallel = [Unknown, Equal]>, lowering_config = #config} : tensor<1x1x8x?xf32> -> tensor<8x?xf32>
+  return %ret : tensor<8x?xf32>
+}
+// CHECK-LABEL: func.func @unpack_scalable_inner_tile_equal_hint(
+// CHECK-SAME:      %[[SRC:[a-zA-Z0-9]+]]
+// CHECK-SAME:      %[[DEST:[a-zA-Z0-9]+]]
+// CHECK-NOT:     linalg.unpack
+// CHECK:         %[[READ_MASK:.+]] = vector.create_mask {{.*}} : vector<1x1x8x[8]xi1>
+// CHECK:         %[[READ:.+]] = vector.transfer_read %[[SRC]]{{.*}}, %[[READ_MASK]] {{.*}} : tensor<1x1x8x?xf32>, vector<1x1x8x[8]xf32>
+// CHECK:         %[[CAST:.+]] = vector.shape_cast %[[READ]] : vector<1x1x8x[8]xf32> to vector<8x[8]xf32>
+// CHECK:         %[[WRITE_MASK:.+]] = vector.create_mask {{.*}} : vector<8x[8]xi1>
+// CHECK:         vector.transfer_write %[[CAST]], %[[DEST]]{{.*}}, %[[WRITE_MASK]] {{.*}} : vector<8x[8]xf32>, tensor<8x?xf32>
+
+// -----
+
+// Without a hint, the inner tile is proven to be `8 * vscale` with the target's
+// vscale range. `outer_dims_perm` permutes the outer read sizes: the source
+// holds one outer tile along the scalable dim and two along the other.
+
+#aarch64_sve = #hal.executable.target<"llvm-cpu", "embedded-elf-arm_64", {cpu_features = "+sve", target_triple = "aarch64-none-elf"}>
+#config = #iree_cpu.lowering_config<vector_common_parallel = [16, [8]]>
+func.func @unpack_scalable_inner_tile_proven(%src: tensor<1x2x8x?xf32>, %dest: tensor<16x?xf32>) -> tensor<16x?xf32> attributes {hal.executable.target = #aarch64_sve} {
+  %vs = vector.vscale
+  %c8 = arith.constant 8 : index
+  %tile = arith.muli %vs, %c8 : index
+  %ret = linalg.unpack %src outer_dims_perm = [1, 0] inner_dims_pos = [0, 1] inner_tiles = [8, %tile] into %dest {lowering_config = #config} : tensor<1x2x8x?xf32> -> tensor<16x?xf32>
+  return %ret : tensor<16x?xf32>
+}
+// CHECK-LABEL: func.func @unpack_scalable_inner_tile_proven(
+// CHECK-NOT:     linalg.unpack
+// CHECK:         %[[READ:.+]] = vector.transfer_read {{.*}} : tensor<1x2x8x?xf32>, vector<1x2x8x[8]xf32>
+// CHECK:         %[[CAST:.+]] = vector.shape_cast %[[READ]] : vector<1x2x8x[8]xf32> to vector<16x[8]xf32>
+// CHECK:         vector.transfer_write %[[CAST]], {{.*}} : vector<16x[8]xf32>, tensor<16x?xf32>
+
+// -----
+
+// Without a hint and with an exact vscale range, the inner tile folds to the
+// constant `8 * 4`, which is still matched to the scalable size `[8]`.
+
+#riscv_vscale_4 = #hal.executable.target<"llvm-cpu", "embedded-elf-riscv_64", {cpu_features = "+v,+zvl256b", target_triple = "riscv64-unknown-unknown-eabi-elf", vscale_range = [4, 4]}>
+#config = #iree_cpu.lowering_config<vector_common_parallel = [8, [8]]>
+func.func @unpack_scalable_inner_tile_proven_exact_vscale(%src: tensor<1x1x8x?xf32>, %dest: tensor<8x?xf32>) -> tensor<8x?xf32> attributes {hal.executable.target = #riscv_vscale_4} {
+  %vs = vector.vscale
+  %c8 = arith.constant 8 : index
+  %tile = arith.muli %vs, %c8 : index
+  %ret = linalg.unpack %src inner_dims_pos = [0, 1] inner_tiles = [8, %tile] into %dest {lowering_config = #config} : tensor<1x1x8x?xf32> -> tensor<8x?xf32>
+  return %ret : tensor<8x?xf32>
+}
+// CHECK-LABEL: func.func @unpack_scalable_inner_tile_proven_exact_vscale(
+// CHECK-NOT:     linalg.unpack
+// CHECK:         vector.transfer_read {{.*}} : tensor<1x1x8x?xf32>, vector<1x1x8x[8]xf32>
+// CHECK:         vector.transfer_write {{.*}} : vector<8x[8]xf32>, tensor<8x?xf32>
+
+// -----
+
+// Negative: without a hint, an inner tile of `16 * vscale` does not match the
+// scalable dest size `[8]`.
+
+#aarch64_sve = #hal.executable.target<"llvm-cpu", "embedded-elf-arm_64", {cpu_features = "+sve", target_triple = "aarch64-none-elf"}>
+#config = #iree_cpu.lowering_config<vector_common_parallel = [8, [8]]>
+func.func @unpack_scalable_inner_tile_mismatch(%src: tensor<1x1x8x?xf32>, %dest: tensor<8x?xf32>) -> tensor<8x?xf32> attributes {hal.executable.target = #aarch64_sve} {
+  %vs = vector.vscale
+  %c16 = arith.constant 16 : index
+  %tile = arith.muli %vs, %c16 : index
+  %ret = linalg.unpack %src inner_dims_pos = [0, 1] inner_tiles = [8, %tile] into %dest {lowering_config = #config} : tensor<1x1x8x?xf32> -> tensor<8x?xf32>
+  return %ret : tensor<8x?xf32>
+}
+// CHECK-LABEL: func.func @unpack_scalable_inner_tile_mismatch(
+// CHECK:         linalg.unpack
+// CHECK-NOT:     vector.transfer_write
+
+// -----
+
+// Negative: a scalable dest size over a static inner tile is not supported.
+
+#config = #iree_cpu.lowering_config<vector_common_parallel = [8, [8]]>
+func.func @unpack_scalable_size_static_inner_tile(%src: tensor<1x?x8x8xf32>, %dest: tensor<8x?xf32>) -> tensor<8x?xf32> {
+  %ret = linalg.unpack %src inner_dims_pos = [0, 1] inner_tiles = [8, 8] into %dest {inner_tile_alignments = #iree_cpu.inner_tile_alignments<vector_common_parallel = [Unknown, Equal]>, lowering_config = #config} : tensor<1x?x8x8xf32> -> tensor<8x?xf32>
+  return %ret : tensor<8x?xf32>
+}
+// CHECK-LABEL: func.func @unpack_scalable_size_static_inner_tile(
+// CHECK:         linalg.unpack
+// CHECK-NOT:     vector.transfer_write
+
+// -----
+
+// Negative: a fixed dest size over a dynamic inner tile is not supported, even
+// when another inner tile is scalable.
+
+#config = #iree_cpu.lowering_config<vector_common_parallel = [[8], 8]>
+func.func @unpack_fixed_size_dynamic_inner_tile(%src: tensor<1x1x?x?xf32>, %dest: tensor<?x?xf32>) -> tensor<?x?xf32> {
+  %vs = vector.vscale
+  %c8 = arith.constant 8 : index
+  %tile = arith.muli %vs, %c8 : index
+  %ret = linalg.unpack %src inner_dims_pos = [0, 1] inner_tiles = [%tile, %tile] into %dest {inner_tile_alignments = #iree_cpu.inner_tile_alignments<vector_common_parallel = [Equal, Equal]>, lowering_config = #config} : tensor<1x1x?x?xf32> -> tensor<?x?xf32>
+  return %ret : tensor<?x?xf32>
+}
+// CHECK-LABEL: func.func @unpack_fixed_size_dynamic_inner_tile(
+// CHECK:         linalg.unpack
+// CHECK-NOT:     vector.transfer_write
+
+// -----
+
+// Negative: the scalable dest dim has a static extent. The transfer helpers
+// would compare the extent 8 with the base size 8 and drop the write mask,
+// although the vector holds `8 * vscale` elements.
+
+#config = #iree_cpu.lowering_config<vector_common_parallel = [8, [8]]>
+func.func @unpack_scalable_size_static_dest(%src: tensor<1x1x8x?xf32>, %dest: tensor<8x8xf32>) -> tensor<8x8xf32> {
+  %vs = vector.vscale
+  %c8 = arith.constant 8 : index
+  %tile = arith.muli %vs, %c8 : index
+  %ret = linalg.unpack %src inner_dims_pos = [0, 1] inner_tiles = [8, %tile] into %dest {inner_tile_alignments = #iree_cpu.inner_tile_alignments<vector_common_parallel = [Unknown, Equal]>, lowering_config = #config} : tensor<1x1x8x?xf32> -> tensor<8x8xf32>
+  return %ret : tensor<8x8xf32>
+}
+// CHECK-LABEL: func.func @unpack_scalable_size_static_dest(
+// CHECK:         linalg.unpack
+// CHECK-NOT:     vector.transfer_write
+
+// -----
+
+// Negative: the source may hold more than one outer tile along the scalable
+// dim (e.g. an op tiled at an offset that is not inner-tile aligned spans two
+// packed blocks); reading one outer tile would drop data. The `Equal` hint
+// alone does not rule this out.
+
+#config = #iree_cpu.lowering_config<vector_common_parallel = [8, [8]]>
+func.func @unpack_scalable_two_outer_tiles(%src: tensor<1x?x8x?xf32>, %dest: tensor<8x?xf32>) -> tensor<8x?xf32> {
+  %vs = vector.vscale
+  %c8 = arith.constant 8 : index
+  %tile = arith.muli %vs, %c8 : index
+  %ret = linalg.unpack %src inner_dims_pos = [0, 1] inner_tiles = [8, %tile] into %dest {inner_tile_alignments = #iree_cpu.inner_tile_alignments<vector_common_parallel = [Unknown, Equal]>, lowering_config = #config} : tensor<1x?x8x?xf32> -> tensor<8x?xf32>
+  return %ret : tensor<8x?xf32>
+}
+// CHECK-LABEL: func.func @unpack_scalable_two_outer_tiles(
+// CHECK:         linalg.unpack
+// CHECK-NOT:     vector.transfer_write
+
+// -----
+
+// Negative: two scalable dims (the shape of a tiled unpack with two scalable
+// inner tiles). Unpack vectorization supports one scalable dim only.
+
+#config = #iree_cpu.lowering_config<vector_common_parallel = [[8], [8]]>
+func.func @unpack_two_scalable_dims(%src: tensor<1x1x?x?xf32>, %dest: tensor<?x?xf32>) -> tensor<?x?xf32> {
+  %vs = vector.vscale
+  %c8 = arith.constant 8 : index
+  %tile = arith.muli %vs, %c8 : index
+  %ret = linalg.unpack %src inner_dims_pos = [0, 1] inner_tiles = [%tile, %tile] into %dest {inner_tile_alignments = #iree_cpu.inner_tile_alignments<vector_common_parallel = [Equal, Equal]>, lowering_config = #config} : tensor<1x1x?x?xf32> -> tensor<?x?xf32>
+  return %ret : tensor<?x?xf32>
+}
+// CHECK-LABEL: func.func @unpack_two_scalable_dims(
+// CHECK:         linalg.unpack
+// CHECK-NOT:     vector.transfer_write
+
+// -----
+
+// Negative: the scalable dim is not the innermost dest dim, so the transpose
+// and shape cast would have a non-trailing scalable dim, which the target
+// lowering does not support.
+
+#config = #iree_cpu.lowering_config<vector_common_parallel = [[8], 16]>
+func.func @unpack_scalable_non_trailing(%src: tensor<2x1x?x8xf32>, %dest: tensor<?x16xf32>) -> tensor<?x16xf32> {
+  %vs = vector.vscale
+  %c8 = arith.constant 8 : index
+  %tile = arith.muli %vs, %c8 : index
+  %ret = linalg.unpack %src outer_dims_perm = [1, 0] inner_dims_pos = [0, 1] inner_tiles = [%tile, 8] into %dest {inner_tile_alignments = #iree_cpu.inner_tile_alignments<vector_common_parallel = [Equal, Unknown]>, lowering_config = #config} : tensor<2x1x?x8xf32> -> tensor<?x16xf32>
+  return %ret : tensor<?x16xf32>
+}
+// CHECK-LABEL: func.func @unpack_scalable_non_trailing(
+// CHECK:         linalg.unpack
+// CHECK-NOT:     vector.transfer_write
+
+// -----
+
+// Negative: a scalable size on a dest dim that is not in `inner_dims_pos`
+// would not be trailing in the read vector, and here it would also read a
+// static source extent (8) whose mask the transfer helpers can drop.
+
+#config = #iree_cpu.lowering_config<vector_common_parallel = [8, [8]]>
+func.func @unpack_scalable_untiled_dim(%src: tensor<1x8x8xf32>, %dest: tensor<8x?xf32>) -> tensor<8x?xf32> {
+  %ret = linalg.unpack %src inner_dims_pos = [0] inner_tiles = [8] into %dest {lowering_config = #config} : tensor<1x8x8xf32> -> tensor<8x?xf32>
+  return %ret : tensor<8x?xf32>
+}
+// CHECK-LABEL: func.func @unpack_scalable_untiled_dim(
+// CHECK:         linalg.unpack
+// CHECK-NOT:     vector.transfer_write
