@@ -1136,23 +1136,6 @@ def IREELoopInvariantCodeMotionPass :
   }];
 }
 
-def SplitFullPartialTransferPass :
-    InterfacePass<"iree-codegen-split-full-partial-transfer", "mlir::FunctionOpInterface"> {
-  let summary =
-      "Split a vector.transfer operation into an in-bounds (i.e., no "
-      "out-of-bounds masking) fastpath and a slowpath.";
-  let options = [
-    Option<"splitVectorTransfersTo", "split-transfers", "std::string",
-      /*default=*/"",
-      [{Split vector transfers between slow (masked) and fast "
-        "(unmasked) variants. Possible options are:\n"
-          "\tnone [default]: keep unsplit vector.transfer and pay the price\n"
-          "\tlinalg-copy: use memref.copy for the slow path\n"
-          "\tvector-transfers: use extra small unmasked vector.transfers for"
-          " the slow path\n}]>,
-  ];
-}
-
 def TensorToVectorVectorizePadPass :
     InterfacePass<"iree-codegen-vectorize-tensor-pad", "mlir::FunctionOpInterface"> {
   let summary = "Vectorize a very specific form of tensor.pad with "
