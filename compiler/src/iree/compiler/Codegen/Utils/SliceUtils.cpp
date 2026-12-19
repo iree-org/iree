@@ -21,8 +21,12 @@ namespace mlir::iree_compiler {
 // IterationDimTracker
 //===----------------------------------------------------------------------===//
 
-IterationDimTracker::IterationDimTracker(ArrayRef<Operation *> operations)
-    : operations(operations.begin(), operations.end()) {
+IterationDimTracker::IterationDimTracker(
+    ArrayRef<Operation *> operations,
+    ArrayRef<Operation *> packedCoordinatePacks)
+    : operations(operations.begin(), operations.end()),
+      packedCoordinatePacks(packedCoordinatePacks.begin(),
+                            packedCoordinatePacks.end()) {
   // Ensure operations are processed in topological order.
   mlir::computeTopologicalSorting(this->operations);
   buildDimMapping();
@@ -114,6 +118,11 @@ void IterationDimTracker::propagateOnPackUnpackOp(
     int64_t numLoops) {
   for (OpOperand &operand : op->getOpOperands()) {
     Value value = operand.get();
+    if (auto packOp = dyn_cast<linalg::PackOp>(op);
+        packOp && &operand == &packOp.getSourceMutable() &&
+        llvm::is_contained(packedCoordinatePacks, op)) {
+      continue;
+    }
     if (!valueToGlobalDimMaps.contains(value)) {
       continue;
     }
