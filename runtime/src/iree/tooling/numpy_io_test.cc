@@ -421,7 +421,9 @@ TEST_F(NumpyIOTest, RoundTripArrayTypes) {
 static std::vector<uint8_t> SaveRank1Array(
     iree_hal_device_t* device, iree_hal_allocator_t* device_allocator,
     iree_hal_element_type_t element_type,
-    const std::vector<uint8_t>& source_bytes) {
+    const std::vector<uint8_t>& source_bytes,
+    iree_numpy_npy_save_options_t options =
+        IREE_NUMPY_NPY_SAVE_OPTION_DEFAULT) {
   const iree_hal_dim_t shape[1] = {
       (iree_hal_dim_t)(source_bytes.size() /
                        iree_hal_element_dense_byte_count(element_type))};
@@ -441,7 +443,7 @@ static std::vector<uint8_t> SaveRank1Array(
           IREE_IO_STREAM_MODE_SEEKABLE,
       /*block_size=*/64, iree_allocator_system(), &stream));
   IREE_CHECK_OK(iree_numpy_npy_save_ndarray(
-      stream, IREE_NUMPY_NPY_SAVE_OPTION_DEFAULT, buffer_view,
+      stream, options, buffer_view,
       iree_hal_allocator_host_allocator(device_allocator)));
   iree_hal_buffer_view_release(buffer_view);
   // Read back the whole file.
@@ -622,6 +624,93 @@ TEST_F(NumpyIOTest, UpcastSpansMultipleChunks) {
                      IREE_HAL_ELEMENT_TYPE_BFLOAT_16, source_bytes);
   EXPECT_THAT(LoadRank1Float32Bits(file_bytes, device_, device_allocator_),
               ElementsAreArray(expected_f32_bits));
+}
+
+struct MlDtypeCase {
+  const char* name;
+  iree_hal_element_type_t element_type;
+};
+
+class NumpyIOMlDtypesTest : public NumpyIOTest,
+                            public ::testing::WithParamInterface<MlDtypeCase> {
+};
+
+TEST_P(NumpyIOMlDtypesTest, PreservesAllBitPatterns) {
+  const MlDtypeCase& test_case = GetParam();
+  const size_t byte_width =
+      iree_hal_element_dense_byte_count(test_case.element_type);
+  const size_t element_count = byte_width == 2 ? 65536 : 256;
+  std::vector<uint8_t> source_bytes;
+  for (size_t i = 0; i < element_count; ++i) {
+    source_bytes.push_back(i & 0xFF);
+    if (byte_width == 2) source_bytes.push_back(i >> 8);
+  }
+
+  std::vector<uint8_t> file_bytes =
+      SaveRank1Array(device_, device_allocator_, test_case.element_type,
+                     source_bytes, IREE_NUMPY_NPY_SAVE_OPTION_USE_ML_DTYPES);
+  std::string contents(file_bytes.begin(), file_bytes.end());
+  ASSERT_NE(contents.find(std::string("'descr': '") + test_case.name + "'"),
+            std::string::npos);
+  ASSERT_GE(file_bytes.size(), source_bytes.size());
+  EXPECT_THAT(std::vector<uint8_t>(file_bytes.end() - source_bytes.size(),
+                                   file_bytes.end()),
+              ElementsAreArray(source_bytes));
+
+  iree_io_stream_t* stream = nullptr;
+  IREE_ASSERT_OK(iree_io_memory_stream_wrap(
+      IREE_IO_STREAM_MODE_READABLE | IREE_IO_STREAM_MODE_SEEKABLE,
+      iree_make_byte_span(file_bytes.data(), file_bytes.size()),
+      iree_io_stream_release_callback_null(), iree_allocator_system(),
+      &stream));
+  StreamPtr stream_ptr(stream, iree_io_stream_release);
+  LoadArrayAndAssertContents<uint8_t>(
+      stream, device_, device_allocator_, {(iree_hal_dim_t)element_count},
+      test_case.element_type, IREE_HAL_ENCODING_TYPE_DENSE_ROW_MAJOR,
+      source_bytes);
+  EXPECT_TRUE(iree_io_stream_is_eos(stream));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    MlDtypes, NumpyIOMlDtypesTest,
+    ::testing::Values(
+        MlDtypeCase{"bfloat16", IREE_HAL_ELEMENT_TYPE_BFLOAT_16},
+        MlDtypeCase{"float8_e5m2", IREE_HAL_ELEMENT_TYPE_FLOAT_8_E5M2},
+        MlDtypeCase{"float8_e4m3fn", IREE_HAL_ELEMENT_TYPE_FLOAT_8_E4M3_FN},
+        MlDtypeCase{"float8_e5m2fnuz", IREE_HAL_ELEMENT_TYPE_FLOAT_8_E5M2_FNUZ},
+        MlDtypeCase{"float8_e4m3fnuz", IREE_HAL_ELEMENT_TYPE_FLOAT_8_E4M3_FNUZ},
+        MlDtypeCase{"float8_e8m0fnu", IREE_HAL_ELEMENT_TYPE_FLOAT_8_E8M0_FNU}),
+    [](const ::testing::TestParamInfo<MlDtypeCase>& info) {
+      return std::string(info.param.name);
+    });
+
+TEST_F(NumpyIOTest, MlDtypesOptionPreservesBuiltinEncoding) {
+  const std::vector<uint8_t> source_bytes = {0x00, 0x00, 0x80, 0x3F};
+  EXPECT_EQ(
+      SaveRank1Array(device_, device_allocator_, IREE_HAL_ELEMENT_TYPE_FLOAT_32,
+                     source_bytes, IREE_NUMPY_NPY_SAVE_OPTION_USE_ML_DTYPES),
+      SaveRank1Array(device_, device_allocator_, IREE_HAL_ELEMENT_TYPE_FLOAT_32,
+                     source_bytes));
+}
+
+TEST_F(NumpyIOTest, MlDtypesOptionDoesNotInferVoidType) {
+  const std::vector<uint8_t> source_bytes = {0x80, 0x3F};
+  const auto opaque_type = IREE_HAL_ELEMENT_TYPE_OPAQUE_16;
+  std::vector<uint8_t> file_bytes =
+      SaveRank1Array(device_, device_allocator_, opaque_type, source_bytes,
+                     IREE_NUMPY_NPY_SAVE_OPTION_USE_ML_DTYPES);
+  EXPECT_EQ(file_bytes, SaveRank1Array(device_, device_allocator_, opaque_type,
+                                       source_bytes));
+  iree_io_stream_t* stream = nullptr;
+  IREE_ASSERT_OK(iree_io_memory_stream_wrap(
+      IREE_IO_STREAM_MODE_READABLE | IREE_IO_STREAM_MODE_SEEKABLE,
+      iree_make_byte_span(file_bytes.data(), file_bytes.size()),
+      iree_io_stream_release_callback_null(), iree_allocator_system(),
+      &stream));
+  StreamPtr stream_ptr(stream, iree_io_stream_release);
+  LoadArrayAndAssertContents<uint8_t>(
+      stream, device_, device_allocator_, {1}, opaque_type,
+      IREE_HAL_ENCODING_TYPE_DENSE_ROW_MAJOR, source_bytes);
 }
 
 }  // namespace
