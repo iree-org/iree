@@ -71,6 +71,7 @@ iree_check_single_backend_test_suite(
 iree_check_single_backend_test_suite(
     name = "check_regression_llvm-cpu",
     srcs = [
+        "batch_reduce_matmul.mlir",
         "broadcast_batch_matmul.mlir",
         "layernorm.mlir",
         "pack_pad_transpose_1x9_into_2x1x8x4_issue_12546.mlir",
@@ -144,6 +145,7 @@ iree_check_single_backend_test_suite(
 iree_check_single_backend_test_suite(
     name = "check_regression_cuda",
     srcs = [
+        "batch_reduce_matmul.mlir",
         "large_reduction.mlir",
         "layernorm.mlir",
     ] + BACKEND_TESTS,
