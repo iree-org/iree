@@ -1531,19 +1531,28 @@ static LogicalResult setContractConfig(IREE::GPU::TargetAttr target,
     return failure();
   }
 
-  auto setMatmulConfig = [&entryPoint, &op](int64_t tileX, int64_t tileY,
-                                            int64_t tileK,
-                                            ArrayRef<int64_t> workgroupSize,
-                                            ArrayRef<int32_t> subgroupSizes,
-                                            unsigned softwarePipelineDepth,
-                                            GPUPipeline pipeline) {
+  // Identify the loops that play the M, N and K roles. These must be looked up
+  // by loop dimension rather than by position: loop order is not guaranteed to
+  // place all parallel loops before the reduction loops (e.g.
+  // linalg.batch_reduce_matmul iterates over (b, m, n, k) where b is a
+  // reduction).
+  auto outputMap = op.getMatchingIndexingMap(op.getDpsInitOperand(0));
+  unsigned mLoop = outputMap.getDimPosition(outputMap.getNumResults() - 2);
+  unsigned nLoop = outputMap.getDimPosition(outputMap.getNumResults() - 1);
+  unsigned kLoop = contractionDims->k.back();
+
+  auto setMatmulConfig = [&entryPoint, &op, mLoop, nLoop,
+                          kLoop](int64_t tileX, int64_t tileY, int64_t tileK,
+                                 ArrayRef<int64_t> workgroupSize,
+                                 ArrayRef<int32_t> subgroupSizes,
+                                 unsigned softwarePipelineDepth,
+                                 GPUPipeline pipeline) {
     TileSizesListType tileSizes;
-    unsigned numParallelLoops = op.getNumParallelLoops();
-    unsigned numReductionLoops = op.getNumReductionLoops();
-    SmallVector<int64_t> workgroupTileSizes(
-        numParallelLoops + numReductionLoops, 1);
-    workgroupTileSizes[numParallelLoops - 2] = tileX;
-    workgroupTileSizes[numParallelLoops - 1] = tileY;
+    unsigned numLoops = op.getNumLoops();
+    SmallVector<utils::IteratorType> iteratorTypes = op.getIteratorTypesArray();
+    SmallVector<int64_t> workgroupTileSizes(numLoops, 1);
+    workgroupTileSizes[mLoop] = tileX;
+    workgroupTileSizes[nLoop] = tileY;
 
     SmallVector<unsigned> partitionedLoops =
         cast<PartitionableLoopsInterface>(op.getOperation())
@@ -1551,8 +1560,9 @@ static LogicalResult setContractConfig(IREE::GPU::TargetAttr target,
     llvm::SmallDenseSet<unsigned, 4> partitionedLoopsSet;
     partitionedLoopsSet.insert(partitionedLoops.begin(),
                                partitionedLoops.end());
-    for (auto loopID : llvm::seq<unsigned>(0, numParallelLoops)) {
-      if (!partitionedLoopsSet.contains(loopID)) {
+    for (auto loopID : llvm::seq<unsigned>(0, numLoops)) {
+      if (linalg::isParallelIterator(iteratorTypes[loopID]) &&
+          !partitionedLoopsSet.contains(loopID)) {
         workgroupTileSizes[loopID] = 0;
       }
     }
@@ -1568,19 +1578,20 @@ static LogicalResult setContractConfig(IREE::GPU::TargetAttr target,
     if (pipeline == GPUPipeline::TileAndFuse) {
       Builder b(context);
 
-      SmallVector<int64_t> threadTileSizes(numParallelLoops + numReductionLoops,
-                                           0);
-      std::fill(threadTileSizes.begin(),
-                threadTileSizes.begin() + numParallelLoops, 1);
+      SmallVector<int64_t> threadTileSizes(numLoops, 0);
+      for (auto loopID : llvm::seq<unsigned>(0, numLoops)) {
+        if (linalg::isParallelIterator(iteratorTypes[loopID])) {
+          threadTileSizes[loopID] = 1;
+        }
+      }
 
-      threadTileSizes[numParallelLoops - 2] =
+      threadTileSizes[mLoop] =
           (tileX / workgroupSize[0]) < 1 ? 1 : (tileX / workgroupSize[0]);
-      threadTileSizes[numParallelLoops - 1] =
+      threadTileSizes[nLoop] =
           (tileY / workgroupSize[1]) < 1 ? 1 : (tileY / workgroupSize[1]);
 
-      SmallVector<int64_t> reductionTileSizes(
-          numParallelLoops + numReductionLoops, 0);
-      reductionTileSizes[numParallelLoops + numReductionLoops - 1] = tileK;
+      SmallVector<int64_t> reductionTileSizes(numLoops, 0);
+      reductionTileSizes[kLoop] = tileK;
 
       SmallVector<NamedAttribute, 3> attrs = {
           NamedAttribute("workgroup", b.getI64ArrayAttr(workgroupTileSizes)),
@@ -1611,7 +1622,7 @@ static LogicalResult setContractConfig(IREE::GPU::TargetAttr target,
 
     // Other pipeline (MatmulTensorCore) expect the reduction tile size to be in
     // the same list.
-    workgroupTileSizes[numParallelLoops + numReductionLoops - 1] = tileK;
+    workgroupTileSizes[kLoop] = tileK;
     tileSizes.emplace_back(std::move(workgroupTileSizes));
 
     auto config = IREE::Codegen::LoweringConfigAttr::get(context, tileSizes);
@@ -1630,7 +1641,6 @@ static LogicalResult setContractConfig(IREE::GPU::TargetAttr target,
   int64_t sizeM = ShapedType::kDynamic;
   int64_t sizeN = ShapedType::kDynamic;
   int64_t sizeK = ShapedType::kDynamic;
-  auto outputMap = op.getMatchingIndexingMap(op.getDpsInitOperand(0));
   for (unsigned i = 0; i < lhsShape.size(); i++) {
     if (op.getMatchingIndexingMap(op.getDpsInputOperand(0)).getDimPosition(i) ==
         outputMap.getDimPosition(outputMap.getNumResults() - 2)) {
