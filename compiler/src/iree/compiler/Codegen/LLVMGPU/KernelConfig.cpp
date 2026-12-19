@@ -1531,11 +1531,8 @@ static LogicalResult setContractConfig(IREE::GPU::TargetAttr target,
     return failure();
   }
 
-  // Identify the loops that play the M, N and K roles. These must be looked up
-  // by loop dimension rather than by position: loop order is not guaranteed to
-  // place all parallel loops before the reduction loops (e.g.
-  // linalg.batch_reduce_matmul iterates over (b, m, n, k) where b is a
-  // reduction).
+  // Find the M, N and K loops by dimension, not position: parallel loops do not
+  // always precede reductions (e.g. batch_reduce_matmul is (b, m, n, k)).
   auto outputMap = op.getMatchingIndexingMap(op.getDpsInitOperand(0));
   unsigned mLoop = outputMap.getDimPosition(outputMap.getNumResults() - 2);
   unsigned nLoop = outputMap.getDimPosition(outputMap.getNumResults() - 1);
@@ -1655,12 +1652,12 @@ static LogicalResult setContractConfig(IREE::GPU::TargetAttr target,
       break;
     }
   }
-  SmallVector<unsigned> exprs;
-  op.getReductionDims(exprs);
-  if (exprs.size() == 1) {
+  // Use the contraction K dim; other reduction loops (e.g. the batch dim of
+  // batch_reduce_matmul) must not prevent inferring K.
+  if (contractionDims->k.size() == 1) {
     for (unsigned i = 0, e = lhsShape.size(); i < e; ++i) {
       if (op.getMatchingIndexingMap(op.getDpsInputOperand(0))
-              .getDimPosition(i) == exprs[0]) {
+              .getDimPosition(i) == contractionDims->k.front()) {
         sizeK = lhsShape[i];
         break;
       }
