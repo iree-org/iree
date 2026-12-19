@@ -54,6 +54,7 @@ iree_check_single_backend_test_suite(
   NAME
     check_regression_llvm-cpu
   SRCS
+    "batch_reduce_matmul.mlir"
     "broadcast_batch_matmul.mlir"
     "i1_inlined_constant.mlir"
     "layernorm.mlir"
@@ -155,6 +156,7 @@ iree_check_single_backend_test_suite(
   NAME
     check_regression_cuda
   SRCS
+    "batch_reduce_matmul.mlir"
     "i1_inlined_constant.mlir"
     "large_reduction.mlir"
     "layernorm.mlir"
