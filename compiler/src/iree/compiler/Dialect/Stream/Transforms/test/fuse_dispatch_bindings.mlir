@@ -172,56 +172,27 @@ util.func public @deduplicateBindings(%operand: index) {
 // -----
 
 // Differing alias patterns get separate executables; repeated patterns reuse one.
-// CHECK-LABEL: stream.executable private @specializeBindingsEx {
-// CHECK: util.func public @dispatch(%[[SPEC_A:[^:,]+]]: !stream.binding, %[[SPEC_B:[^:,]+]]: !stream.binding,
-// CHECK-SAME: %[[SPEC_OFF_A:[^:,]+]]: index, %[[SPEC_OFF_C:[^:,]+]]: index, %[[SPEC_OFF_B:[^:,]+]]: index, %{{[^:,]+}}: index)
-// CHECK: stream.binding.subspan %[[SPEC_A]][%[[SPEC_OFF_A]]]
-// CHECK: %[[SPEC_SUM_B:.*]] = arith.addi %[[SPEC_OFF_B]], %c20
-// CHECK: stream.binding.subspan %[[SPEC_B]][%[[SPEC_SUM_B]]]
-// CHECK: %[[SPEC_SUM_C:.*]] = arith.addi %[[SPEC_OFF_C]], %c40
-// CHECK: stream.binding.subspan %[[SPEC_A]][%[[SPEC_SUM_C]]]
-// CHECK-LABEL: stream.executable private @specializeBindingsEx_0 {
-// CHECK-NEXT: }
-// CHECK-LABEL: util.func public @specializeBindings
-// CHECK-SAME: (%[[SPEC_TAG:[^:,]+]]: index)
-// CHECK: stream.cmd.execute
-// CHECK-SAME: with(%{{.+}} as %[[SPEC_CAPTURE_A:[^:,]+]]: !stream.resource<transient>{%c200}, %{{.+}} as %[[SPEC_CAPTURE_B:[^:,]+]]: !stream.resource<transient>{%c200})
-// CHECK: stream.cmd.dispatch @specializeBindingsEx::@dispatch
-// CHECK-SAME: (%c40, %c0, %c80, %[[SPEC_TAG]] : index, index, index, index)
-// CHECK-NEXT: ro %[[SPEC_CAPTURE_A]][%{{.+}} for %c200]{{.*}}{{$}}
-// CHECK-NEXT: rw %[[SPEC_CAPTURE_B]][%{{.+}} for %c200]{{.*}}{{$}}
-// CHECK-NEXT: }
-// CHECK: stream.cmd.dispatch @specializeBindingsEx_1::@dispatch
-// CHECK-SAME: (%c120, %c160, %c20, %[[SPEC_TAG]] : index, index, index, index)
-// CHECK-NEXT: rw %[[SPEC_CAPTURE_A]][%{{.+}} for %c200]{{.*}}{{$}}
-// CHECK-NEXT: rw %[[SPEC_CAPTURE_B]][%{{.+}} for %c200]{{.*}}{{$}}
-// CHECK-NEXT: }
-// CHECK: stream.cmd.dispatch @specializeBindingsEx_1::@dispatch
-// CHECK-SAME: (%c0, %c40, %c80, %[[SPEC_TAG]] : index, index, index, index)
-// CHECK-NEXT: rw %[[SPEC_CAPTURE_B]][%{{.+}} for %c200]{{.*}}{{$}}
-// CHECK-NEXT: rw %[[SPEC_CAPTURE_A]][%{{.+}} for %c200]{{.*}}{{$}}
-// CHECK-NEXT: }
-// CHECK-LABEL: stream.executable private @specializeBindingsEx_1 {
-// CHECK: util.func public @dispatch(%[[SPEC_CLONE_A:[^:,]+]]: !stream.binding, %[[SPEC_CLONE_B:[^:,]+]]: !stream.binding,
-// CHECK-SAME: %[[SPEC_CLONE_OFF_A:[^:,]+]]: index, %[[SPEC_CLONE_OFF_B:[^:,]+]]: index, %[[SPEC_CLONE_OFF_C:[^:,]+]]: index, %{{[^:,]+}}: index)
-// CHECK: stream.binding.subspan %[[SPEC_CLONE_A]][%[[SPEC_CLONE_OFF_A]]]
-// CHECK: %[[SPEC_CLONE_SUM_B:.*]] = arith.addi %[[SPEC_CLONE_OFF_B]], %c20
-// CHECK: stream.binding.subspan %[[SPEC_CLONE_B]][%[[SPEC_CLONE_SUM_B]]]
-// CHECK: %[[SPEC_CLONE_SUM_C:.*]] = arith.addi %[[SPEC_CLONE_OFF_C]], %c40
-// CHECK: stream.binding.subspan %[[SPEC_CLONE_B]][%[[SPEC_CLONE_SUM_C]]]
-// CHECK-NOT: stream.executable private
 #config = #stream.resource_config<{alias_mutable_bindings = true}>
+// CHECK-LABEL: stream.executable private @specializeBindingsEx {
 stream.executable private @specializeBindingsEx {
+  // CHECK: stream.executable.export public @dispatch
   stream.executable.export public @dispatch attributes {stream.resources = #config}
   builtin.module {
+    // CHECK: util.func public @dispatch(%[[SPEC_A:[^:,]+]]: !stream.binding, %[[SPEC_B:[^:,]+]]: !stream.binding,
+    // CHECK-SAME: %[[SPEC_OFF_A:[^:,]+]]: index, %[[SPEC_OFF_C:[^:,]+]]: index, %[[SPEC_OFF_B:[^:,]+]]: index, %{{[^:,]+}}: index)
     util.func public @dispatch(%a: !stream.binding, %b: !stream.binding, %c: !stream.binding, %tag: index) {
       %c0 = arith.constant 0 : index
       %c20 = arith.constant 20 : index
       %c40 = arith.constant 40 : index
+      // CHECK: stream.binding.subspan %[[SPEC_A]][%[[SPEC_OFF_A]]]
       %span_a = stream.binding.subspan %a[%c0] : !stream.binding -> !iree_tensor_ext.dispatch.tensor<readwrite:tensor<20xi8>>{%c20}
       util.optimization_barrier %span_a : !iree_tensor_ext.dispatch.tensor<readwrite:tensor<20xi8>>
+      // CHECK: %[[SPEC_SUM_B:.*]] = arith.addi %[[SPEC_OFF_B]], %c20
+      // CHECK: stream.binding.subspan %[[SPEC_B]][%[[SPEC_SUM_B]]]
       %span_b = stream.binding.subspan %b[%c20] : !stream.binding -> !iree_tensor_ext.dispatch.tensor<readwrite:tensor<20xi8>>{%c20}
       util.optimization_barrier %span_b : !iree_tensor_ext.dispatch.tensor<readwrite:tensor<20xi8>>
+      // CHECK: %[[SPEC_SUM_C:.*]] = arith.addi %[[SPEC_OFF_C]], %c40
+      // CHECK: stream.binding.subspan %[[SPEC_A]][%[[SPEC_SUM_C]]]
       %span_c = stream.binding.subspan %c[%c40] : !stream.binding -> !iree_tensor_ext.dispatch.tensor<readwrite:tensor<20xi8>>{%c20}
       util.optimization_barrier %span_c : !iree_tensor_ext.dispatch.tensor<readwrite:tensor<20xi8>>
       util.optimization_barrier %tag : index
@@ -229,7 +200,20 @@ stream.executable private @specializeBindingsEx {
     }
   }
 }
-stream.executable private @specializeBindingsEx_0 {}
+// Reserve the first candidate names for both the executable and entry point.
+// CHECK-LABEL: stream.executable private @specializeBindingsEx_0 {
+stream.executable private @specializeBindingsEx_0 {
+  // CHECK: stream.executable.export public @dispatch_0
+  stream.executable.export public @dispatch_0
+  builtin.module {
+    // CHECK: util.func public @dispatch_0()
+    util.func public @dispatch_0() {
+      util.return
+    }
+  }
+}
+// CHECK-LABEL: util.func public @specializeBindings
+// CHECK-SAME: (%[[SPEC_TAG:[^:,]+]]: index)
 util.func public @specializeBindings(%tag: index) {
   %c0 = arith.constant 0 : index
   %c1 = arith.constant 1 : index
@@ -241,46 +225,73 @@ util.func public @specializeBindings(%tag: index) {
   %c200 = arith.constant 200 : index
   %alloc0 = stream.resource.alloc uninitialized : !stream.resource<transient>{%c200}
   %alloc1 = stream.resource.alloc uninitialized : !stream.resource<transient>{%c200}
+  // CHECK: stream.cmd.execute
+  // CHECK-SAME: with(%{{.+}} as %[[SPEC_CAPTURE_A:[^:,]+]]: !stream.resource<transient>{%c200}, %{{.+}} as %[[SPEC_CAPTURE_B:[^:,]+]]: !stream.resource<transient>{%c200})
   %done = stream.cmd.execute with(%alloc0 as %capture0: !stream.resource<transient>{%c200},
       %alloc1 as %capture1: !stream.resource<transient>{%c200}) {
+    // CHECK: stream.cmd.dispatch @specializeBindingsEx::@dispatch
+    // CHECK-SAME: (%c40, %c0, %c80, %[[SPEC_TAG]] : index, index, index, index)
     stream.cmd.dispatch @specializeBindingsEx::@dispatch[%c1, %c1, %c1](%tag : index) {
+      // CHECK-NEXT: ro %[[SPEC_CAPTURE_A]][%{{.+}} for %c200]{{.*}}{{$}}
       ro %capture0[%c40 for %c20] : !stream.resource<transient>{%c200},
+      // CHECK-NEXT: rw %[[SPEC_CAPTURE_B]][%{{.+}} for %c200]{{.*}}{{$}}
       rw %capture1[%c80 for %c20] : !stream.resource<transient>{%c200},
       ro %capture0[%c0 for %c20] : !stream.resource<transient>{%c200}
+      // CHECK-NEXT: }
     }
+    // CHECK: stream.cmd.dispatch @specializeBindingsEx_1::@dispatch_1
+    // CHECK-SAME: (%c120, %c160, %c20, %[[SPEC_TAG]] : index, index, index, index)
     stream.cmd.dispatch @specializeBindingsEx::@dispatch[%c1, %c1, %c1](%tag : index) {
+      // CHECK-NEXT: rw %[[SPEC_CAPTURE_A]][%{{.+}} for %c200]{{.*}}{{$}}
       rw %capture0[%c120 for %c20] : !stream.resource<transient>{%c200},
+      // CHECK-NEXT: rw %[[SPEC_CAPTURE_B]][%{{.+}} for %c200]{{.*}}{{$}}
       ro %capture1[%c160 for %c20] : !stream.resource<transient>{%c200},
       rw %capture1[%c20 for %c20] : !stream.resource<transient>{%c200}
+      // CHECK-NEXT: }
     }
+    // CHECK: stream.cmd.dispatch @specializeBindingsEx_1::@dispatch_1
+    // CHECK-SAME: (%c0, %c40, %c80, %[[SPEC_TAG]] : index, index, index, index)
     stream.cmd.dispatch @specializeBindingsEx::@dispatch[%c1, %c1, %c1](%tag : index) {
+      // CHECK-NEXT: rw %[[SPEC_CAPTURE_B]][%{{.+}} for %c200]{{.*}}{{$}}
       ro %capture1[%c0 for %c20] : !stream.resource<transient>{%c200},
+      // CHECK-NEXT: rw %[[SPEC_CAPTURE_A]][%{{.+}} for %c200]{{.*}}{{$}}
       rw %capture0[%c40 for %c20] : !stream.resource<transient>{%c200},
       rw %capture0[%c80 for %c20] : !stream.resource<transient>{%c200}
+      // CHECK-NEXT: }
     }
   } => !stream.timepoint
   util.return
 }
 
+// The new executable is appended by the pass. Its export and function names
+// must also be unique for executable linking.
+// CHECK-LABEL: stream.executable private @specializeBindingsEx_1 {
+// CHECK: stream.executable.export public @dispatch_1
+// CHECK: util.func public @dispatch_1(%[[SPEC_CLONE_A:[^:,]+]]: !stream.binding, %[[SPEC_CLONE_B:[^:,]+]]: !stream.binding,
+// CHECK-SAME: %[[SPEC_CLONE_OFF_A:[^:,]+]]: index, %[[SPEC_CLONE_OFF_B:[^:,]+]]: index, %[[SPEC_CLONE_OFF_C:[^:,]+]]: index, %{{[^:,]+}}: index)
+// CHECK: stream.binding.subspan %[[SPEC_CLONE_A]][%[[SPEC_CLONE_OFF_A]]]
+// CHECK: %[[SPEC_CLONE_SUM_B:.*]] = arith.addi %[[SPEC_CLONE_OFF_B]], %c20
+// CHECK: stream.binding.subspan %[[SPEC_CLONE_B]][%[[SPEC_CLONE_SUM_B]]]
+// CHECK: %[[SPEC_CLONE_SUM_C:.*]] = arith.addi %[[SPEC_CLONE_OFF_C]], %c40
+// CHECK: stream.binding.subspan %[[SPEC_CLONE_B]][%[[SPEC_CLONE_SUM_C]]]
+// CHECK-NOT: stream.executable private
+
 // -----
 
 // Disabled mutable aliasing must not introduce specializations.
-// CHECK-LABEL: stream.executable private @disabledAliasesEx {
-// CHECK: util.func public @dispatch(%{{[^:,]+}}: !stream.binding, %{{[^:,]+}}: !stream.binding, %{{[^:,]+}}: !stream.binding,
-// CHECK-NOT: stream.executable private
-// CHECK-LABEL: util.func public @disabledAliases
-// CHECK: stream.cmd.dispatch @disabledAliasesEx::@dispatch
-// CHECK: stream.cmd.dispatch @disabledAliasesEx::@dispatch
-// CHECK-NOT: stream.executable private
 #config = #stream.resource_config<{alias_mutable_bindings = false}>
+// CHECK-LABEL: stream.executable private @disabledAliasesEx {
 stream.executable private @disabledAliasesEx {
   stream.executable.export public @dispatch attributes {stream.resources = #config}
   builtin.module {
+    // CHECK: util.func public @dispatch(%{{[^:,]+}}: !stream.binding, %{{[^:,]+}}: !stream.binding, %{{[^:,]+}}: !stream.binding,
     util.func public @dispatch(%a: !stream.binding, %b: !stream.binding, %c: !stream.binding, %tag: index) {
       util.return
     }
   }
 }
+// CHECK-NOT: stream.executable private
+// CHECK-LABEL: util.func public @disabledAliases
 util.func public @disabledAliases(%tag: index) {
   %c0 = arith.constant 0 : index
   %c1 = arith.constant 1 : index
@@ -294,11 +305,13 @@ util.func public @disabledAliases(%tag: index) {
   %alloc1 = stream.resource.alloc uninitialized : !stream.resource<transient>{%c200}
   %done = stream.cmd.execute with(%alloc0 as %capture0: !stream.resource<transient>{%c200},
       %alloc1 as %capture1: !stream.resource<transient>{%c200}) {
+    // CHECK: stream.cmd.dispatch @disabledAliasesEx::@dispatch
     stream.cmd.dispatch @disabledAliasesEx::@dispatch[%c1, %c1, %c1](%tag : index) {
       rw %capture0[%c40 for %c20] : !stream.resource<transient>{%c200},
       rw %capture1[%c80 for %c20] : !stream.resource<transient>{%c200},
       ro %capture0[%c0 for %c20] : !stream.resource<transient>{%c200}
     }
+    // CHECK: stream.cmd.dispatch @disabledAliasesEx::@dispatch
     stream.cmd.dispatch @disabledAliasesEx::@dispatch[%c1, %c1, %c1](%tag : index) {
       rw %capture0[%c120 for %c20] : !stream.resource<transient>{%c200},
       ro %capture1[%c160 for %c20] : !stream.resource<transient>{%c200},
@@ -308,23 +321,20 @@ util.func public @disabledAliases(%tag: index) {
   util.return
 }
 
+// CHECK-NOT: stream.executable private
+
 // -----
 
 // Executables with multiple exports retain the existing fusion behavior.
-// CHECK-LABEL: stream.executable private @multipleExportsEx {
-// CHECK: stream.executable.export public @dispatch
-// CHECK: stream.executable.export public @other
-// CHECK: util.func public @dispatch(%{{[^:,]+}}: !stream.binding, %{{[^:,]+}}: !stream.binding, %{{[^:,]+}}: !stream.binding,
-// CHECK-NOT: stream.executable private
-// CHECK-LABEL: util.func public @multipleExports
-// CHECK: stream.cmd.dispatch @multipleExportsEx::@dispatch
-// CHECK: stream.cmd.dispatch @multipleExportsEx::@dispatch
-// CHECK-NOT: stream.executable private
 #config = #stream.resource_config<{alias_mutable_bindings = true}>
+// CHECK-LABEL: stream.executable private @multipleExportsEx {
 stream.executable private @multipleExportsEx {
+  // CHECK: stream.executable.export public @dispatch
   stream.executable.export public @dispatch attributes {stream.resources = #config}
+  // CHECK: stream.executable.export public @other
   stream.executable.export public @other attributes {stream.resources = #config}
   builtin.module {
+    // CHECK: util.func public @dispatch(%{{[^:,]+}}: !stream.binding, %{{[^:,]+}}: !stream.binding, %{{[^:,]+}}: !stream.binding,
     util.func public @dispatch(%a: !stream.binding, %b: !stream.binding, %c: !stream.binding, %tag: index) {
       util.return
     }
@@ -333,6 +343,8 @@ stream.executable private @multipleExportsEx {
     }
   }
 }
+// CHECK-NOT: stream.executable private
+// CHECK-LABEL: util.func public @multipleExports
 util.func public @multipleExports(%tag: index) {
   %c0 = arith.constant 0 : index
   %c1 = arith.constant 1 : index
@@ -346,11 +358,13 @@ util.func public @multipleExports(%tag: index) {
   %alloc1 = stream.resource.alloc uninitialized : !stream.resource<transient>{%c200}
   %done = stream.cmd.execute with(%alloc0 as %capture0: !stream.resource<transient>{%c200},
       %alloc1 as %capture1: !stream.resource<transient>{%c200}) {
+    // CHECK: stream.cmd.dispatch @multipleExportsEx::@dispatch
     stream.cmd.dispatch @multipleExportsEx::@dispatch[%c1, %c1, %c1](%tag : index) {
       rw %capture0[%c40 for %c20] : !stream.resource<transient>{%c200},
       rw %capture1[%c80 for %c20] : !stream.resource<transient>{%c200},
       ro %capture0[%c0 for %c20] : !stream.resource<transient>{%c200}
     }
+    // CHECK: stream.cmd.dispatch @multipleExportsEx::@dispatch
     stream.cmd.dispatch @multipleExportsEx::@dispatch[%c1, %c1, %c1](%tag : index) {
       rw %capture0[%c120 for %c20] : !stream.resource<transient>{%c200},
       ro %capture1[%c160 for %c20] : !stream.resource<transient>{%c200},
@@ -359,3 +373,5 @@ util.func public @multipleExports(%tag: index) {
   } => !stream.timepoint
   util.return
 }
+
+// CHECK-NOT: stream.executable private
