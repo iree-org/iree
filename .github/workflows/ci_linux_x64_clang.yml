@@ -40,7 +40,7 @@ jobs:
           apt-get install -y --no-install-recommends \
             build-essential ca-certificates clang clang-tools lld cmake ninja-build \
             python3-dev python3-venv git curl libssl-dev libzstd-dev zlib1g-dev \
-            pkg-config ccache sccache mesa-vulkan-drivers libvulkan1 libdrm-amdgpu1 \
+            pkg-config ccache mesa-vulkan-drivers libvulkan1 libdrm-amdgpu1 \
             vulkan-validationlayers
           dpkg --compare-versions "$(dpkg-query -W -f='${Version}' mesa-vulkan-drivers)" ge 25.0.7
           dpkg-query -W mesa-vulkan-drivers libvulkan1 libdrm-amdgpu1 \
@@ -51,6 +51,18 @@ jobs:
         with:
           persist-credentials: false
           submodules: true
+
+      - name: Install sccache
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash ./build_tools/scripts/download_github_release.sh mozilla/sccache \
+            834440259 178e37c0b0d48f8f95f72b6ea9e1f2c1327be93822dc98de36d25c851dc65c80 \
+            "${RUNNER_TEMP}/sccache.tar.gz"
+          tar -xzf "${RUNNER_TEMP}/sccache.tar.gz" -C /usr/local/bin --no-same-owner \
+            --strip-components=1 sccache-v0.21.0-x86_64-unknown-linux-musl/sccache
+          rm "${RUNNER_TEMP}/sccache.tar.gz"
+          sccache --version
 
       - name: Install Python requirements and TheRock SDK
         run: |
