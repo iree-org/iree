@@ -94,6 +94,7 @@ jobs:
         id: cached_packages
         if: ${{ runner.environment == 'self-hosted' }}
         continue-on-error: true
+        timeout-minutes: 10
         run: |
           ./build_tools/pkgci/fetch_cached_artifact.py \
             --run-id="${ARTIFACT_RUN_ID:-${GITHUB_RUN_ID}}" \
@@ -206,6 +207,7 @@ jobs:
         id: cached_packages
         if: ${{ runner.environment == 'self-hosted' }}
         continue-on-error: true
+        timeout-minutes: 10
         run: |
           ./build_tools/pkgci/fetch_cached_artifact.py \
             --run-id="${ARTIFACT_RUN_ID:-${GITHUB_RUN_ID}}" \
