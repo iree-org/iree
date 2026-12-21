@@ -177,6 +177,7 @@ TEST_P(QueueHostCallTest, AsyncCallback) {
     std::shared_future<void> may_signal_future;
     std::atomic<bool> thread_started{false};
     std::atomic<bool> thread_completed{false};
+    std::atomic<bool> callback_done{false};
   } state;
   state.may_signal_future = state.may_signal.get_future().share();
   auto call = iree_hal_make_host_call(
@@ -201,6 +202,7 @@ TEST_P(QueueHostCallTest, AsyncCallback) {
           state->signal_thread.store(signal_thread, std::memory_order_release);
           state->may_signal.set_value();
         }
+        state->callback_done.store(true, std::memory_order_release);
 
         // Notify that we are an asynchronous operation.
         return iree_status_from_code(IREE_STATUS_DEFERRED);
@@ -231,6 +233,9 @@ TEST_P(QueueHostCallTest, AsyncCallback) {
   signal_thread->join();
   delete signal_thread;
   EXPECT_TRUE(state.thread_completed);
+  while (!state.callback_done.load(std::memory_order_acquire)) {
+    std::this_thread::yield();
+  }
 }
 
 // Tests that a callback returning an error signals semaphores with error state.
