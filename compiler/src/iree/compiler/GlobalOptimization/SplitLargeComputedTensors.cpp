@@ -416,6 +416,8 @@ struct SplitLargeComputedTensorsPass
 
   /// Collects the ops connected to `root` through values larger than
   /// `threshold` bytes. On failure returns the op that prevents the split.
+  /// An op with larger results and smaller results used outside the group is
+  /// not supported yet.
   bool collectGroup(Operation *root, int64_t threshold, Group &group,
                     Operation *&culprit, std::string &reason) {
     auto isLarge = [&](Value value) {
@@ -458,19 +460,23 @@ struct SplitLargeComputedTensorsPass
         }
       }
     }
+    // A smaller value used only inside the group, such as the sum of a
+    // decomposed softmax, also needs to exist only one shard at a time.
+    auto isInterior = [&](Value value) {
+      return llvm::all_of(value.getUsers(),
+                          [&](Operation *user) { return ops.contains(user); });
+    };
     for (Operation *op : ops) {
-      if (llvm::any_of(op->getResults(), isLarge)) {
-        if (!llvm::all_of(op->getResults(), isLarge)) {
-          return fail(op, "its op also has smaller results");
-        }
-        continue;
-      }
-      // A smaller value used only inside the group, such as the sum of a
-      // decomposed softmax, also needs to exist only one shard at a time.
-      bool isInterior = llvm::all_of(
-          op->getUsers(), [&](Operation *user) { return ops.contains(user); });
-      if (isInterior) {
+      if (llvm::all_of(op->getResults(), [&](Value result) {
+            return isLarge(result) || isInterior(result);
+          })) {
         group.values.insert_range(op->getResults());
+      } else if (llvm::any_of(op->getResults(), isLarge)) {
+        // TODO: Sinks are tracked per op, so one op cannot keep one result
+        // per shard and assemble another whole. Tracking sink results
+        // instead of sink ops would lift this.
+        return fail(op, "its op also has smaller results used outside the "
+                        "group");
       } else {
         group.sinks.insert(op);
       }

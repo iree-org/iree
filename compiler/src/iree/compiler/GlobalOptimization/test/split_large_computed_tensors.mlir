@@ -511,3 +511,79 @@ util.func public @dividedIndex(%in: tensor<16xf32>, %scale: tensor<3xf32>, %empt
 
 // CHECK-LABEL: util.func public @dividedIndex
 //   CHECK-NOT:   tensor.insert_slice
+
+// -----
+
+// The f64 product is split. The i8 values have 128 bytes and are used only
+// by the sum, so they are computed one shard at a time as well.
+
+#id = affine_map<(d0, d1) -> (d0, d1)>
+#row = affine_map<(d0, d1) -> (d0)>
+util.func public @smallerResultInside(%arg: tensor<16x8xf64>, %acc: tensor<16xf32>) -> tensor<16xf32> {
+  %e0 = tensor.empty() : tensor<16x8xf64>
+  %e1 = tensor.empty() : tensor<16x8xi8>
+  %0:2 = linalg.generic {indexing_maps = [#id, #id, #id], iterator_types = ["parallel", "parallel"]}
+      ins(%arg : tensor<16x8xf64>) outs(%e0, %e1 : tensor<16x8xf64>, tensor<16x8xi8>) {
+  ^bb0(%in: f64, %out0: f64, %out1: i8):
+    %square = arith.mulf %in, %in : f64
+    %int = arith.fptosi %in : f64 to i8
+    linalg.yield %square, %int : f64, i8
+  } -> (tensor<16x8xf64>, tensor<16x8xi8>)
+  %1 = linalg.generic {indexing_maps = [#id, #id, #row], iterator_types = ["parallel", "reduction"]}
+      ins(%0#0, %0#1 : tensor<16x8xf64>, tensor<16x8xi8>) outs(%acc : tensor<16xf32>) {
+  ^bb0(%in0: f64, %in1: i8, %out: f32):
+    %a = arith.truncf %in0 : f64 to f32
+    %b = arith.sitofp %in1 : i8 to f32
+    %mul = arith.mulf %a, %b : f32
+    %add = arith.addf %mul, %out : f32
+    linalg.yield %add : f32
+  } -> tensor<16xf32>
+  util.return %1 : tensor<16xf32>
+}
+
+// CHECK-LABEL: util.func public @smallerResultInside
+//  CHECK-SAME:     %[[ARG:[a-z0-9]+]]: tensor<16x8xf64>
+//   CHECK-NOT:   tensor<16x8x
+//       CHECK:   %[[IN0:.+]] = tensor.extract_slice %[[ARG]][0, 0] [8, 8] [1, 1]
+//       CHECK:   %[[P0:.+]]:2 = linalg.generic {{.+}} ins(%[[IN0]] : tensor<8x8xf64>) outs({{.+}} : tensor<8x8xf64>, tensor<8x8xi8>)
+//       CHECK:   %[[S0:.+]] = linalg.generic {{.+}} ins(%[[P0]]#0, %[[P0]]#1 : tensor<8x8xf64>, tensor<8x8xi8>)
+//       CHECK:   %[[R0:.+]] = tensor.insert_slice %[[S0]] into %{{.+}}[0] [8] [1]
+//       CHECK:   %[[IN1:.+]] = tensor.extract_slice %[[ARG]][8, 0] [8, 8] [1, 1]
+//       CHECK:   %[[P1:.+]]:2 = linalg.generic {{.+}} ins(%[[IN1]] : tensor<8x8xf64>)
+//       CHECK:   %[[S1:.+]] = linalg.generic {{.+}} ins(%[[P1]]#0, %[[P1]]#1 :
+//       CHECK:   %[[R1:.+]] = tensor.insert_slice %[[S1]] into %[[R0]][8] [8] [1]
+//       CHECK:   util.return %[[R1]]
+
+// -----
+
+// The i8 values are also returned, so they would have to be assembled whole
+// while the f64 product is kept per shard.
+
+#id = affine_map<(d0, d1) -> (d0, d1)>
+#row = affine_map<(d0, d1) -> (d0)>
+util.func public @smallerResultOutside(%arg: tensor<16x8xf64>, %acc: tensor<16xf32>) -> (tensor<16xf32>, tensor<16x8xi8>) {
+  %e0 = tensor.empty() : tensor<16x8xf64>
+  %e1 = tensor.empty() : tensor<16x8xi8>
+  // expected-warning @+1 {{cannot split a computed tensor that exceeds the max allocation size of 512 bytes: its op also has smaller results used outside the group}}
+  %0:2 = linalg.generic {indexing_maps = [#id, #id, #id], iterator_types = ["parallel", "parallel"]}
+      ins(%arg : tensor<16x8xf64>) outs(%e0, %e1 : tensor<16x8xf64>, tensor<16x8xi8>) {
+  ^bb0(%in: f64, %out0: f64, %out1: i8):
+    %square = arith.mulf %in, %in : f64
+    %int = arith.fptosi %in : f64 to i8
+    linalg.yield %square, %int : f64, i8
+  } -> (tensor<16x8xf64>, tensor<16x8xi8>)
+  %1 = linalg.generic {indexing_maps = [#id, #id, #row], iterator_types = ["parallel", "reduction"]}
+      ins(%0#0, %0#1 : tensor<16x8xf64>, tensor<16x8xi8>) outs(%acc : tensor<16xf32>) {
+  ^bb0(%in0: f64, %in1: i8, %out: f32):
+    %a = arith.truncf %in0 : f64 to f32
+    %b = arith.sitofp %in1 : i8 to f32
+    %mul = arith.mulf %a, %b : f32
+    %add = arith.addf %mul, %out : f32
+    linalg.yield %add : f32
+  } -> tensor<16xf32>
+  util.return %1, %0#1 : tensor<16xf32>, tensor<16x8xi8>
+}
+
+// CHECK-LABEL: util.func public @smallerResultOutside
+//   CHECK-NOT:   tensor.insert_slice
+//       CHECK:   linalg.generic {{.+}} outs({{.+}} : tensor<16x8xf64>, tensor<16x8xi8>)
