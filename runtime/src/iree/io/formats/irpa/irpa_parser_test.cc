@@ -87,22 +87,25 @@ static DataEntryArchive MakeDataEntryArchive() {
   return archive;
 }
 
-// Returns the file contents of |archive| with the segment contents placed where
-// MakeDataEntryArchive puts them, whatever ranges |archive| declares.
-static std::vector<uint8_t> SerializeArchive(const DataEntryArchive& archive) {
+// Returns file contents with |archive| at file offset |archive_offset| and its
+// segment contents placed where MakeDataEntryArchive puts them, whatever ranges
+// |archive| declares. The bytes before |archive_offset| are zero.
+static std::vector<uint8_t> SerializeArchive(
+    const DataEntryArchive& archive, iree_host_size_t archive_offset = 0) {
   const iree_io_parameter_archive_header_v0_t layout =
       MakeDataEntryArchive().header;
   std::vector<uint8_t> file_contents(
-      (iree_host_size_t)(layout.entry_segment.offset +
-                         layout.entry_segment.length));
-  memcpy(file_contents.data(), &archive.header, sizeof(archive.header));
-  uint8_t* metadata = file_contents.data() + layout.metadata_segment.offset;
+      archive_offset + (iree_host_size_t)(layout.entry_segment.offset +
+                                          layout.entry_segment.length));
+  uint8_t* archive_contents = file_contents.data() + archive_offset;
+  memcpy(archive_contents, &archive.header, sizeof(archive.header));
+  uint8_t* metadata = archive_contents + layout.metadata_segment.offset;
   memcpy(metadata, kEntryName, sizeof(kEntryName) - 1);
   memcpy(metadata + sizeof(kEntryName) - 1, kEntryMetadata,
          sizeof(kEntryMetadata) - 1);
-  memcpy(file_contents.data() + layout.storage_segment.offset, kEntryData,
+  memcpy(archive_contents + layout.storage_segment.offset, kEntryData,
          sizeof(kEntryData));
-  memcpy(file_contents.data() + layout.entry_segment.offset, &archive.entry,
+  memcpy(archive_contents + layout.entry_segment.offset, &archive.entry,
          sizeof(archive.entry));
   return file_contents;
 }
@@ -131,13 +134,9 @@ static std::vector<uint8_t> MakeLinkedArchives(
   header.prefix.next_header_offset = ArchiveHeaderStride();
   DataEntryArchive second_archive = MakeDataEntryArchive();
   second_archive.header.prefix.next_header_offset = second_next_header_offset;
-  std::vector<uint8_t> second_contents = SerializeArchive(second_archive);
-
-  std::vector<uint8_t> file_contents(ArchiveHeaderStride() +
-                                     second_contents.size());
+  std::vector<uint8_t> file_contents =
+      SerializeArchive(second_archive, ArchiveHeaderStride());
   memcpy(file_contents.data(), &header, sizeof(header));
-  memcpy(file_contents.data() + ArchiveHeaderStride(), second_contents.data(),
-         second_contents.size());
   return file_contents;
 }
 
