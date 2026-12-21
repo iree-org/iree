@@ -52,9 +52,9 @@ static bool isRowMajorContiguousMemRef(MemRefType type) {
 
 // IREE-local override of upstream `Gather1DToConditionalLoads` (in
 // mlir/lib/Dialect/Vector/Transforms/LowerVectorGather.cpp). Registered with
-// higher benefit alongside the upstream pattern so that this version takes
-// precedence on its target case (a rank > 1 row-major contiguous memref base)
-// and the upstream pattern handles every other case.
+// higher benefit for contiguous N-D bases and single-lane strided bases.
+// Multi-lane strided bases use lower benefit to prefer upstream stride folding.
+// Upstream handles the remaining cases.
 //
 // Upstream emits, per lane, a
 // `delinearize(linearize(offsets, shape) + idx, shape)` to produce N-D load
@@ -70,9 +70,12 @@ static bool isRowMajorContiguousMemRef(MemRefType type) {
 // upstream this "optimization".
 // The root cause is the flatten index behavior of vectorization, and it is not
 // an easy fix today.
-struct ContiguousMemrefGather1DToConditionalLoads
-    : OpRewritePattern<vector::GatherOp> {
-  using Base::Base;
+struct MemrefGather1DToConditionalLoads : OpRewritePattern<vector::GatherOp> {
+  MemrefGather1DToConditionalLoads(MLIRContext *context, bool fallbackOnly,
+                                   PatternBenefit benefit)
+      : OpRewritePattern(context, benefit), fallbackOnly(fallbackOnly) {}
+
+  bool fallbackOnly;
 
   LogicalResult matchAndRewrite(vector::GatherOp op,
                                 PatternRewriter &rewriter) const override {
@@ -88,11 +91,13 @@ struct ContiguousMemrefGather1DToConditionalLoads
     if (!memType) {
       return rewriter.notifyMatchFailure(op, "non-memref base");
     }
-    if (memType.getRank() <= 1) {
-      return rewriter.notifyMatchFailure(op, "rank-1 memref handled upstream");
-    }
-    if (!isRowMajorContiguousMemRef(memType)) {
-      return rewriter.notifyMatchFailure(op, "not row-major contiguous");
+    bool useScalarLoad =
+        memType.getRank() == 1 && !memType.isLastDimUnitStride();
+    bool needsStridedFallback = useScalarLoad && resultTy.getNumElements() > 1;
+    if (needsStridedFallback != fallbackOnly ||
+        (!useScalarLoad &&
+         (memType.getRank() <= 1 || !isRowMajorContiguousMemRef(memType)))) {
+      return rewriter.notifyMatchFailure(op, "memref handled upstream");
     }
 
     Location loc = op.getLoc();
@@ -120,11 +125,20 @@ struct ContiguousMemrefGather1DToConditionalLoads
           rewriter.createOrFold<arith::AddIOp>(loc, lastLoadOffset, index);
 
       auto loadBuilder = [&](OpBuilder &b, Location loc) {
-        Value load =
-            vector::LoadOp::create(b, loc, elemVecTy, base, loadOffsets,
-                                   nontemporalAttr, alignmentAttr);
-        int64_t zeroIdx[1] = {0};
-        Value extracted = vector::ExtractOp::create(b, loc, load, zeroIdx);
+        Value extracted;
+        if (useScalarLoad) {
+          // Even a single-element vector.load requires unit trailing stride
+          // during LLVM conversion. A scalar load honors the memref's stride.
+          auto load = memref::LoadOp::create(b, loc, base, loadOffsets);
+          load.setAlignmentAttr(alignmentAttr);
+          extracted = load;
+        } else {
+          Value load =
+              vector::LoadOp::create(b, loc, elemVecTy, base, loadOffsets,
+                                     nontemporalAttr, alignmentAttr);
+          int64_t zeroIdx[1] = {0};
+          extracted = vector::ExtractOp::create(b, loc, load, zeroIdx);
+        }
         Value newResult =
             vector::InsertOp::create(b, loc, extracted, result, thisIdx);
         scf::YieldOp::create(b, loc, newResult);
@@ -216,12 +230,15 @@ void LLVMCPUVirtualVectorLoweringPass::runOnOperation() {
     if (!targetConfig || !isRISCV(targetConfig) ||
         !hasAnyVFeature(targetConfig)) {
       vector::populateVectorGatherToConditionalLoadPatterns(patterns);
-      // Higher benefit so this takes precedence over the upstream
-      // `Gather1DToConditionalLoads` on the contiguous-memref case it targets;
-      // upstream still owns every other case (rank-1, scalable, tensor base,
-      // non-row-major-contiguous memref).
-      patterns.add<ContiguousMemrefGather1DToConditionalLoads>(ctx,
-                                                               /*benefit=*/100);
+      // Prefer direct indexing for contiguous N-D bases. For strided rank-1
+      // bases, let upstream remove the stride when possible before falling
+      // back to scalar loads.
+      // Single-lane strided gathers also take priority: upstream emits a
+      // vector.load whose LLVM conversion requires unit trailing stride.
+      patterns.add<MemrefGather1DToConditionalLoads>(
+          ctx, /*fallbackOnly=*/false, /*benefit=*/100);
+      patterns.add<MemrefGather1DToConditionalLoads>(ctx, /*fallbackOnly=*/true,
+                                                     /*benefit=*/0);
     }
     vector::populateVectorGatherLoweringPatterns(patterns);
     vector::populateVectorContractLoweringPatterns(

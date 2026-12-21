@@ -193,7 +193,6 @@
     "onnx/node/generated/test_resize_upsample_sizes_nearest_floor_align_corners",
     "onnx/node/generated/test_resize_upsample_sizes_nearest_not_larger",
     "onnx/node/generated/test_resize_upsample_sizes_nearest_not_smaller",
-    "onnx/node/generated/test_reversesequence_time",
     "onnx/node/generated/test_roialign_aligned_false",
     "onnx/node/generated/test_roialign_aligned_true",
     "onnx/node/generated/test_roialign_mode_max",
