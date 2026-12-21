@@ -254,6 +254,14 @@ jobs:
       # OS specific setup
       ##########################################################################
 
+      # The runner image has no free-threaded Python. The py launcher finds this
+      # one as 3.14t.
+      - name: Install free-threaded Python (Windows)
+        if: "matrix.build-family == 'windows'"
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14.11t"
+          update-environment: false
       - name: Install dependencies (Windows)
         if: "matrix.build-family == 'windows'"
         shell: powershell
@@ -372,7 +380,7 @@ jobs:
           package_suffix: ${{ inputs.package_suffix }}
           packages: "iree-base-runtime"
           output_dir: "${{ github.workspace }}/bindist"
-          override_python_versions: "3.11 3.12"
+          override_python_versions: "3.11 3.12 3.14t"
         run: |
           if (Test-Path -Path "${{ github.workspace }}/bindist") {
             Remove-Item -Path "${{ github.workspace }}/bindist" -Recurse -Force
@@ -414,7 +422,7 @@ jobs:
           package_suffix: ${{ inputs.package_suffix }}
           packages: "iree-base-compiler"
           output_dir: "${{ github.workspace }}/bindist"
-          override_python_versions: "3.11 3.12"
+          override_python_versions: "3.11 3.12 3.14t"
         run: |
           if (Test-Path -Path "${{ github.workspace }}/bindist") {
             Remove-Item -Path "${{ github.workspace }}/bindist" -Recurse -Force
