@@ -1352,7 +1352,7 @@ void populateSinkTransposeThroughUnaryElementwiseInputPattern(
       patterns.getContext(), std::move(controlFn), benefit);
 }
 
-void populateFoldTransposeIntoNamedMatmulPatterns(
+void populateFoldTransposeIntoNamedContractionPatterns(
     RewritePatternSet &patterns, ControlTransposePropagationFn controlFn,
     PatternBenefit benefit) {
   MLIRContext *context = patterns.getContext();

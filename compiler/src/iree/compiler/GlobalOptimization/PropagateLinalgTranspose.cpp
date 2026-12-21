@@ -106,8 +106,8 @@ struct PropagateLinalgTransposePass
 } // namespace
 
 static void populateMatmulSinkingPatterns(RewritePatternSet &sinkingPatterns) {
-  populateFoldTransposeIntoNamedMatmulPatterns(sinkingPatterns,
-                                               isOutsideDispatch);
+  populateFoldTransposeIntoNamedContractionPatterns(sinkingPatterns,
+                                                    isOutsideDispatch);
   populateFuseTransposeThroughGenericReductionPattern(sinkingPatterns,
                                                       isOutsideDispatch);
 }
