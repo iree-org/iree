@@ -683,6 +683,50 @@ func.func @select_memref(%cond: i1) -> i32 {
 
 // -----
 
+// The constant-sized alloca folds to a static shape; the yield must keep the
+// dynamic type shared with the other branch.
+func.func @select_memref_mixed_static_dynamic(%cond: i1, %rows: index) -> i32 {
+  %c1 = arith.constant 1 : index
+  %c2 = arith.constant 2 : index
+  %a = memref.alloca(%c2) : memref<?x3xi32>
+  %b = memref.alloca(%rows) : memref<?x3xi32>
+  %selected = scf.if %cond -> (memref<?x3xi32>) {
+    scf.yield %a : memref<?x3xi32>
+  } else {
+    scf.yield %b : memref<?x3xi32>
+  }
+  %v = memref.load %selected[%c1, %c2] : memref<?x3xi32>
+  return %v : i32
+}
+// SCF-LABEL: func.func @select_memref_mixed_static_dynamic(
+// SCF: %[[A:.*]] = memref.alloca() : memref<6xi32>
+// SCF: %[[CAST:.*]] = memref.cast %[[A]] : memref<6xi32> to memref<?xi32>
+// SCF: %[[SELECTED:.*]] = scf.if %{{.*}} -> (memref<?xi32>) {
+// SCF: scf.yield %[[CAST]] : memref<?xi32>
+// SCF: } else {
+// SCF: scf.yield %{{.*}} : memref<?xi32>
+// SCF: memref.load %[[SELECTED]]{{.*}} : memref<?xi32>
+
+// -----
+
+func.func @for_memref_static_init_dynamic_iter_arg(%n: index) -> i32 {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %c2 = arith.constant 2 : index
+  %a = memref.alloca(%c2) : memref<?x3xi32>
+  %result = scf.for %i = %c0 to %n step %c1 iter_args(%buf = %a) -> (memref<?x3xi32>) {
+    scf.yield %buf : memref<?x3xi32>
+  }
+  %v = memref.load %result[%c1, %c2] : memref<?x3xi32>
+  return %v : i32
+}
+// SCF-LABEL: func.func @for_memref_static_init_dynamic_iter_arg(
+// SCF: %[[A:.*]] = memref.alloca() : memref<6xi32>
+// SCF: %[[CAST:.*]] = memref.cast %[[A]] : memref<6xi32> to memref<?xi32>
+// SCF: scf.for %{{.*}} iter_args(%{{.*}} = %[[CAST]]) -> (memref<?xi32>) {
+
+// -----
+
 func.func @for_memref(%n: index) -> i32 {
   %c0 = arith.constant 0 : index
   %c1 = arith.constant 1 : index

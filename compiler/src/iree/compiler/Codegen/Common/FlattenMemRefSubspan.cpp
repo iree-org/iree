@@ -740,6 +740,14 @@ struct RemoveDynamicCastOp final : OpRewritePattern<memref::CastOp> {
                                 PatternRewriter &rewriter) const override {
     auto srcType = cast<MemRefType>(castOp.getSource().getType());
     auto dstType = cast<MemRefType>(castOp.getType());
+    // Values forwarded through control flow must keep the type of the region
+    // argument, result or callee operand they map to.
+    if (llvm::any_of(castOp->getUsers(), [](Operation *user) {
+          return isa<RegionBranchOpInterface, RegionBranchTerminatorOpInterface,
+                     BranchOpInterface, CallOpInterface>(user);
+        })) {
+      return failure();
+    }
     // Restrict to the cases we generate in this pass--1-D static shape to 1-D
     // dynamic shape.
     if (srcType.getRank() == 1 && srcType.hasStaticShape() &&
