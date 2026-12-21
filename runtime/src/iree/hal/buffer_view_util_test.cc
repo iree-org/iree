@@ -339,8 +339,8 @@ TEST(BufferViewUtilTest, CreateAndReshapeValidateShapes) {
   iree_hal_allocator_release(allocator);
 }
 
-TEST(BufferViewUtilTest, AllocateBufferCopyReleasesSeparateDataAllocation) {
-  for (iree_hal_dim_t size : {1, 64, 257}) {
+TEST(BufferViewUtilTest, AllocateBufferReleasesSeparateDataAllocation) {
+  for (iree_device_size_t size : {1, 64, 257}) {
     SCOPED_TRACE(size);
     // A separate data allocator exercises split heap-buffer allocation. The
     // arena resets only when it receives the original allocation address.
@@ -356,14 +356,11 @@ TEST(BufferViewUtilTest, AllocateBufferCopyReleasesSeparateDataAllocation) {
     iree_hal_buffer_params_t params = {0};
     params.type = IREE_HAL_MEMORY_TYPE_HOST_LOCAL;
     params.usage = IREE_HAL_BUFFER_USAGE_MAPPING;
-    const iree_hal_dim_t shape[] = {size};
-    iree_hal_buffer_view_t* view = nullptr;
-    IREE_ASSERT_OK(iree_hal_buffer_view_allocate_buffer_copy(
-        /*device=*/nullptr, allocator, IREE_ARRAYSIZE(shape), shape,
-        IREE_HAL_ELEMENT_TYPE_INT_8, IREE_HAL_ENCODING_TYPE_DENSE_ROW_MAJOR,
-        params, iree_const_byte_span_empty(), &view));
+    iree_hal_buffer_t* buffer = nullptr;
+    IREE_ASSERT_OK(
+        iree_hal_allocator_allocate_buffer(allocator, params, size, &buffer));
     EXPECT_GT(storage.length, 0u);
-    iree_hal_buffer_view_release(view);
+    iree_hal_buffer_release(buffer);
     EXPECT_EQ(storage.length, 0u);
     iree_hal_allocator_release(allocator);
   }
