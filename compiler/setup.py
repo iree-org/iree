@@ -285,8 +285,9 @@ def prepare_installation():
             get_env_cmake_option("IREE_TARGET_BACKEND_CUDA", "OFF"),
             get_env_cmake_option("IREE_ENABLE_LLD", "OFF"),
         ]
-        if _is_abi3_build:
-            cmake_args.append("-DIREE_ENABLE_PYTHON_STABLE_ABI=ON")
+        cmake_args.append(
+            f"-DIREE_ENABLE_PYTHON_STABLE_ABI={'ON' if _is_abi3_build else 'OFF'}"
+        )
         cmake_args.extend(get_cmake_version_info_args())
 
         # These usually flow through the environment, but we add them explicitly

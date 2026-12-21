@@ -805,15 +805,30 @@ if(IREE_BUILD_PYTHON_BINDINGS)
   set(Python_EXECUTABLE "${Python3_EXECUTABLE}")
   find_package(Python 3.11 COMPONENTS Interpreter Development.Module Development.SABIModule NumPy REQUIRED)
 
-  # Auto-detect IREE_ENABLE_PYTHON_STABLE_ABI: enable for CPython 3.12+ with
-  # GIL. Can be overridden by explicitly setting the cache variable.
-  if(NOT DEFINED CACHE{IREE_ENABLE_PYTHON_STABLE_ABI}
-     AND Python3_VERSION VERSION_GREATER_EQUAL "3.12"
+  # The Stable ABI (abi3) needs CPython 3.12+ with the GIL. It is enabled by
+  # default where the interpreter supports it.
+  execute_process(
+    COMMAND "${Python3_EXECUTABLE}" -c
+      "import sysconfig; print(int(bool(sysconfig.get_config_var('Py_GIL_DISABLED'))))"
+    OUTPUT_VARIABLE _IREE_PYTHON_GIL_DISABLED
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    COMMAND_ERROR_IS_FATAL ANY)
+  if(Python3_VERSION VERSION_GREATER_EQUAL "3.12"
      AND Python3_INTERPRETER_ID STREQUAL "Python"
      AND TARGET Python::SABIModule
-     AND NOT Python3_SOABI MATCHES "^cpython-[0-9]+t")
-    set(IREE_ENABLE_PYTHON_STABLE_ABI ON CACHE BOOL
-      "Build Python bindings with Stable ABI (abi3) for Python 3.12+")
+     AND NOT _IREE_PYTHON_GIL_DISABLED)
+    set(_IREE_PYTHON_SUPPORTS_STABLE_ABI ON)
+  else()
+    set(_IREE_PYTHON_SUPPORTS_STABLE_ABI OFF)
+  endif()
+  set(IREE_ENABLE_PYTHON_STABLE_ABI ${_IREE_PYTHON_SUPPORTS_STABLE_ABI} CACHE BOOL
+    "Build Python bindings with Stable ABI (abi3) for Python 3.12+")
+  if(IREE_ENABLE_PYTHON_STABLE_ABI AND NOT _IREE_PYTHON_SUPPORTS_STABLE_ABI)
+    message(FATAL_ERROR
+      "IREE_ENABLE_PYTHON_STABLE_ABI is ON, but ${Python3_EXECUTABLE} "
+      "(${Python3_INTERPRETER_ID} ${Python3_VERSION}, "
+      "free-threaded: ${_IREE_PYTHON_GIL_DISABLED}) cannot build Stable ABI "
+      "modules. It needs CPython 3.12 or later without free threading.")
   endif()
   if(IREE_ENABLE_PYTHON_STABLE_ABI)
     message(STATUS "IREE Python Stable ABI (abi3) enabled")

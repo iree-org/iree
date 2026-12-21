@@ -329,8 +329,9 @@ def build_configuration(cmake_build_dir, cmake_install_dir, extra_cmake_args=())
             ),
             get_env_cmake_list("IREE_EXTERNAL_HAL_DRIVERS", ""),
         ] + list(extra_cmake_args)
-        if _is_abi3_build:
-            cmake_args.append("-DIREE_ENABLE_PYTHON_STABLE_ABI=ON")
+        cmake_args.append(
+            f"-DIREE_ENABLE_PYTHON_STABLE_ABI={'ON' if _is_abi3_build else 'OFF'}"
+        )
         add_env_cmake_setting(cmake_args, "IREE_TRACING_PROVIDER")
         add_env_cmake_setting(cmake_args, "IREE_TRACING_PROVIDER_H")
 
