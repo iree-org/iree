@@ -751,7 +751,7 @@ static bool isUncloneableOp(Operation *op) {
   if (!isa<affine::AffineDialect, arith::ArithDialect, complex::ComplexDialect,
            IREE::Encoding::IREEEncodingDialect,
            IREE::LinalgExt::IREELinalgExtDialect, linalg::LinalgDialect,
-           tensor::TensorDialect>(op->getDialect())) {
+           tensor::TensorDialect, ub::UBDialect>(op->getDialect())) {
     return true;
   }
 
@@ -878,14 +878,12 @@ static bool shouldBlockMatmulProducerFusion(Operation *op) {
 /// operations as roots.
 bool isCloneableIntoDispatchOp(Operation *op,
                                CloneableIntoDispatchOptions options) {
-  // Keep scalar poison in the executable instead of passing it from the VM.
-  if (op && isa<ub::PoisonOp>(op) &&
-      op->getResult(0).getType().isIntOrIndexOrFloat()) {
-    return true;
-  }
-
   if (isUncloneableOp(op)) {
     return false;
+  }
+
+  if (auto poisonOp = dyn_cast<ub::PoisonOp>(op)) {
+    return !isa<TensorType>(poisonOp.getType());
   }
 
   // Operand fills also retain the full K dimension when mmt4d uses a ukernel.

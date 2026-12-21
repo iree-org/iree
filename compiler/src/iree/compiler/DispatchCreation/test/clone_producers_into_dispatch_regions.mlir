@@ -986,3 +986,26 @@ util.func public @clone_poison_vector_padding(%input: tensor<8xf32>) -> tensor<f
   }
   util.return %result : tensor<f32>
 }
+
+// -----
+
+// CHECK-LABEL: util.func public @clone_vector_poison
+// CHECK: %[[TENSOR:.+]] = ub.poison : tensor<8xf32>
+// CHECK-NOT: ub.poison
+// CHECK: flow.dispatch.region
+// CHECK: %[[VECTOR:.+]] = ub.poison : vector<8xf32>
+// CHECK: tensor.extract %[[TENSOR]]
+// CHECK: vector.extract %[[VECTOR]]
+util.func public @clone_vector_poison() -> tensor<f32> {
+  %tensor = ub.poison : tensor<8xf32>
+  %vector = ub.poison : vector<8xf32>
+  %zero = arith.constant 0 : index
+  %result = flow.dispatch.region -> (tensor<f32>) {
+    %a = tensor.extract %tensor[%zero] : tensor<8xf32>
+    %b = vector.extract %vector[0] : f32 from vector<8xf32>
+    %sum = arith.addf %a, %b : f32
+    %out = tensor.from_elements %sum : tensor<f32>
+    flow.return %out : tensor<f32>
+  }
+  util.return %result : tensor<f32>
+}
