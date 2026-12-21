@@ -113,8 +113,9 @@ TEST_P(QueueHostCallTest, NonBlockingFlag) {
   struct state_t {
     std::atomic<int> did_call;
     std::atomic<bool> received_semaphores;
+    std::atomic<bool> callback_done;
     SemaphoreList sideband_semaphore_list;
-  } state = {0, false, {device_, {0}, {1}}};
+  } state = {0, false, false, {device_, {0}, {1}}};
   auto call = iree_hal_make_host_call(
       +[](void* user_data, const uint64_t args[4],
           iree_hal_host_call_context_t* context) {
@@ -123,9 +124,12 @@ TEST_P(QueueHostCallTest, NonBlockingFlag) {
         ++state->did_call;
         state->received_semaphores =
             !iree_hal_semaphore_list_is_empty(context->signal_semaphore_list);
-        SemaphoreList retained_sideband_list(state->sideband_semaphore_list);
-        IREE_EXPECT_OK(iree_hal_semaphore_list_signal(retained_sideband_list,
-                                                      /*frontier=*/NULL));
+        {
+          SemaphoreList retained_sideband_list(state->sideband_semaphore_list);
+          IREE_EXPECT_OK(iree_hal_semaphore_list_signal(retained_sideband_list,
+                                                        /*frontier=*/NULL));
+        }
+        state->callback_done.store(true, std::memory_order_release);
         return iree_ok_status();
       },
       &state);
@@ -147,6 +151,9 @@ TEST_P(QueueHostCallTest, NonBlockingFlag) {
   IREE_EXPECT_OK(iree_hal_semaphore_list_wait(state.sideband_semaphore_list,
                                               iree_infinite_timeout(),
                                               IREE_ASYNC_WAIT_FLAG_NONE));
+  while (!state.callback_done.load(std::memory_order_acquire)) {
+    std::this_thread::yield();
+  }
 
   EXPECT_EQ(state.did_call, 1);
   EXPECT_FALSE(state.received_semaphores)
