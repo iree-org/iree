@@ -54,10 +54,12 @@ function run() {
           "iree-base-runtime" {
             clean_wheels iree_base_runtime $python_version
             build_iree_runtime $python_version
+            smoke_test_wheel $python_version runtime
           }
           "iree-base-compiler" {
             clean_wheels iree_base_compiler $python_version
             build_iree_compiler $python_version
+            smoke_test_wheel $python_version compiler
           }
           Default {
             Write-Host "Unrecognized package '$package'"
@@ -107,6 +109,15 @@ function build_wheel() {
     --check-build-dependencies -v -w $output_dir $source_dir
   if ($LASTEXITCODE -ne 0) {
     Write-Host "ERROR: Building the wheel of ${source_dir} with Python ${python_version} failed."
+    exit $LASTEXITCODE
+  }
+}
+
+function smoke_test_wheel() {
+  param($python_version, $package)
+  & py -${python_version} "${repo_root}\build_tools\python_deploy\smoke_test_wheel.py" $package $output_dir
+  if ($LASTEXITCODE -ne 0) {
+    Write-Host "ERROR: The smoke test of the ${package} wheel with Python ${python_version} failed."
     exit $LASTEXITCODE
   }
 }

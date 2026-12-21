@@ -148,12 +148,14 @@ function run_in_docker() {
           install_deps "iree_base_runtime${package_suffix}" "${python_version}"
           build_iree_runtime
           run_audit_wheel "iree_base_runtime${package_suffix}" "${python_version}"
+          smoke_test_wheel runtime
           ;;
         iree-base-compiler)
           clean_wheels "iree_base_compiler${package_suffix}" "${python_version}"
           install_deps "iree_base_compiler${package_suffix}" "${python_version}"
           build_iree_compiler
           run_audit_wheel "iree_base_compiler${package_suffix}" "${python_version}"
+          smoke_test_wheel compiler
           ;;
         *)
           echo "Unrecognized package '${package}'"
@@ -206,6 +208,10 @@ function run_audit_wheel() {
   echo ":::: Auditwheel ${generic_wheel}"
   auditwheel repair -w "${output_dir}" "${generic_wheel}"
   rm -v "${generic_wheel}"
+}
+
+function smoke_test_wheel() {
+  python "${repo_root}/build_tools/python_deploy/smoke_test_wheel.py" "$1" "${output_dir}"
 }
 
 function clean_wheels() {

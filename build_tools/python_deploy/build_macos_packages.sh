@@ -55,10 +55,12 @@ function run() {
         iree-base-runtime)
           clean_wheels iree_base_runtime $python_version
           build_iree_runtime
+          smoke_test_wheel runtime
           ;;
         iree-base-compiler)
           clean_wheels iree_base_compiler $python_version
           build_iree_compiler
+          smoke_test_wheel compiler
           ;;
         *)
           echo "Unrecognized package '$package'"
@@ -87,6 +89,10 @@ function build_iree_runtime() {
 
 function build_iree_compiler() {
   build_wheel $repo_root/compiler/
+}
+
+function smoke_test_wheel() {
+  python3 "$repo_root/build_tools/python_deploy/smoke_test_wheel.py" "$1" "$output_dir"
 }
 
 function clean_wheels() {
