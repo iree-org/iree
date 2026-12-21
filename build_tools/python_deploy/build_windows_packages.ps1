@@ -11,7 +11,7 @@
 param(
     # Python versions to build. 3.12 produces an abi3 wheel (compatible with 3.12+).
     # Per-version builds are used for <3.12 and free-threaded builds.
-    [array]$python_versions=@("3.11", "3.12"),
+    [array]$python_versions=@("3.11", "3.12", "3.14t"),
     [array]$packages=@("iree-base-runtime", "iree-base-compiler"),
     [System.String]$output_dir
 )
@@ -45,7 +45,7 @@ function run() {
 
       if (!("${installed_versions_output}" -like "*${python_version}*")) {
         Write-Host "ERROR: Could not find python version: ${python_version}"
-        continue
+        exit 1
       }
 
       Write-Host ":::: Version: $(py -${python_version} --version)"
