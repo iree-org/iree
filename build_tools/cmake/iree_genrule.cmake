@@ -73,6 +73,13 @@ function(iree_genrule)
   # by semicolon here. Careful to avoid replacing backslash-escaped spaces.
   string(REGEX REPLACE "([^\\]) " "\\1;" _CMD "${_CMD}")
 
+  # Use the configured interpreter: Windows usually has no `python3` on PATH.
+  list(GET _CMD 0 _TOOL)
+  if(_TOOL STREQUAL "python3" AND Python3_EXECUTABLE)
+    list(REMOVE_AT _CMD 0)
+    list(PREPEND _CMD "${Python3_EXECUTABLE}")
+  endif()
+
   add_custom_command(
     OUTPUT
       ${_RULE_OUTS}
