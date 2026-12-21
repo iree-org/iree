@@ -6,6 +6,14 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+"""Greet first-time IREE contributors on pull requests and issues.
+
+To update the PR greeting, merge the change to this script, run the
+"Publish GitHub automation image" workflow on main, then pin the published
+image digest in pull_request_greeter.yml. The issue greeter uses this
+script directly and needs no image rebuild.
+"""
+
 import argparse
 from abc import ABC, abstractmethod
 import os

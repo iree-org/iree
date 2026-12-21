@@ -1,0 +1,23 @@
+# Copyright 2026 The IREE Authors
+#
+# Licensed under the Apache License v2.0 with LLVM Exceptions.
+# See https://llvm.org/LICENSE.txt for license information.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+name: Publish GitHub automation image
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  publish:
+    if: github.repository == 'iree-org/iree' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      packages: write
+    uses: iree-org/base-docker-images/.github/workflows/publish_dockerfile.yml@f976b7ad780c56644ab8c19cb609b00528b9f197
+    with:
+      DOCKERFILE_NAME: github_automation
+      PLATFORMS: linux/amd64
