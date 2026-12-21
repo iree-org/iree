@@ -811,7 +811,7 @@ if(IREE_BUILD_PYTHON_BINDINGS)
      AND Python3_VERSION VERSION_GREATER_EQUAL "3.12"
      AND Python3_INTERPRETER_ID STREQUAL "Python"
      AND TARGET Python::SABIModule
-     AND NOT Python3_SOABI MATCHES "^cpython-[0-9]+t")
+     AND NOT Python3_SOABI MATCHES "^(cpython-|cp)[0-9]+t")
     set(IREE_ENABLE_PYTHON_STABLE_ABI ON CACHE BOOL
       "Build Python bindings with Stable ABI (abi3) for Python 3.12+")
   endif()
