@@ -275,7 +275,6 @@ func.func @matmul_4x4x4_i8_to_i32_dot_prod(%lhs: tensor<4x4xi8>, %rhs : tensor<4
 // CHECK-LABEL: func.func @matmul_4x4x4_i8_to_i32
 // CHECK-SAME:    (%[[LHS:.+]]: tensor<4x4xi8>, %[[RHS:.+]]: tensor<4x4xi8>)
 // CHECK-DAG:     %[[PV:.+]]   = ub.poison : i8
-// CHECK-DAG:     %[[C0I32:.+]]  = arith.constant 0 : i32
 // CHECK-DAG:     %[[V4I32:.+]]  = arith.constant dense<0> : vector<4xi32>
 // CHECK-DAG:     %[[IDX0:.+]]   = arith.constant 0 : index
 // CHECK-DAG:     %[[IDX1:.+]]   = arith.constant 1 : index
@@ -294,8 +293,8 @@ func.func @matmul_4x4x4_i8_to_i32_dot_prod(%lhs: tensor<4x4xi8>, %rhs : tensor<4
 // CHECK-NEXT:    %[[EXTR2:.+]]  = vector.extract %[[RHS2]][0]
 // CHECK-NEXT:    %[[EXTR3:.+]]  = vector.extract %[[RHS3]][0]
 // CHECK:         %[[COL0:.+]]    = vector.from_elements %[[EXTR0]], %[[EXTR1]], %[[EXTR2]], %[[EXTR3]] : vector<4xi8>
-// CHECK:         %[[DOT0:.+]]   = spirv.SDotAccSat %[[LHS0]], %[[COL0]], %[[C0I32]]
-// CHECK-COUNT-15:                 spirv.SDotAccSat
+// CHECK:         %[[DOT0:.+]]   = spirv.SDot %[[LHS0]], %[[COL0]] : vector<4xi8> -> i32
+// CHECK-COUNT-15:                 spirv.SDot %
 //
 // CHECK-COUNT-16:                 vector.insert_strided_slice {{.+}} : vector<1xi32> into vector<4xi32>
 //
@@ -326,4 +325,7 @@ func.func @matmul_4x16x4_i8_to_i32_dot_prod(%lhs: tensor<4x16xi8>, %rhs : tensor
 }
 
 // CHECK-LABEL: func.func @matmul_4x16x4_i8_to_i32
-// CHECK-COUNT-64:          spirv.SDotAccSat
+// CHECK:         %[[DOT0:.+]] = spirv.SDot %
+// CHECK:         %[[DOT1:.+]] = spirv.SDot %
+// CHECK:         spirv.IAdd %[[DOT1]], %[[DOT0]] : i32
+// CHECK-COUNT-62:          spirv.SDot %
