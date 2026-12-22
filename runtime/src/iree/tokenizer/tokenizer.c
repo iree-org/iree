@@ -3031,9 +3031,18 @@ static iree_status_t iree_tokenizer_encode_state_pump(
   // has data but no segment boundaries (split=false), enter partial segment
   // mode. The model processes ring data directly, emitting frozen tokens and
   // reclaiming bytes to free ring space for more normalization.
-  if (!*out_made_progress && chunk->size > 0 &&
+  if (!state->has_partial_segment && !*out_made_progress && chunk->size > 0 &&
       state->write_position > state->read_position &&
       state->segment_count <= state->segments_consumed) {
+    // The model takes over the bytes the segmenter holds.
+    if (state->segmenter_state) {
+      iree_tokenizer_segmenter_state_deinitialize(state->segmenter_state);
+      IREE_RETURN_IF_ERROR(iree_tokenizer_segmenter_state_initialize(
+          tokenizer->segmenter, (void*)state->segmenter_state,
+          &state->segmenter_state));
+      state->segmenter_finalizing = false;
+      state->segmenter_finalize_length = 0;
+    }
     state->has_partial_segment = true;
   }
   if (state->has_partial_segment &&
