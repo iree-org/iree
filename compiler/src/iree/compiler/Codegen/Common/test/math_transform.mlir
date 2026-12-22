@@ -99,6 +99,33 @@ func.func @erfc_webgpu_f16(%arg0: f16) -> f16 attributes {
 
 // -----
 
+// CHECK-LABEL: @erfc_vulkan_f16
+func.func @erfc_vulkan_f16(%arg0: f16) -> f16 attributes {
+  hal.executable.target = #hal.executable.target<"vulkan-spirv", "vulkan-spirv-fb", {}>
+} {
+  // CHECK: arith.extf %arg0 : f16 to f32
+  // CHECK: math.fma {{.*}} : f32
+  // CHECK: arith.truncf {{.*}} : f32 to f16
+  // CHECK-NOT: math.erfc
+  // CHECK: return
+  %0 = math.erfc %arg0 : f16
+  return %0 : f16
+}
+
+// -----
+
+// CHECK-LABEL: @erfc_rocm_f16
+func.func @erfc_rocm_f16(%arg0: f16) -> f16 attributes {
+  hal.executable.target = #hal.executable.target<"rocm", "rocm-hsaco-fb", {}>
+} {
+  // CHECK: %[[RESULT:.*]] = math.erfc %arg0 : f16
+  // CHECK-NEXT: return %[[RESULT]] : f16
+  %0 = math.erfc %arg0 : f16
+  return %0 : f16
+}
+
+// -----
+
 // CHECK-LABEL: @rewrite_tan
 func.func @rewrite_tan(%arg0: f16) -> f16 attributes {
   hal.executable.target = #hal.executable.target<"llvm-cpu", "xyz", {target_triple = "x86_64-xyz-xyz"}>
