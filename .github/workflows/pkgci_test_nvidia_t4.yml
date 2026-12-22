@@ -49,7 +49,7 @@ jobs:
           persist-credentials: false
           submodules: false
       - name: Check out runtime submodules
-        run: ./build_tools/scripts/git/update_runtime_submodules.sh
+        run: bash ./build_tools/scripts/git/run_with_github_token.sh ./build_tools/scripts/git/update_runtime_submodules.sh
         env:
           GH_TOKEN: ${{ github.token }}
       - name: Query GPU information
