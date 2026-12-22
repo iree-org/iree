@@ -339,6 +339,8 @@ build:ubsan --cxxopt=-fno-sanitize=function
 # virtual dispatch (including gtest internals). Exclude it.
 build:ubsan --cxxopt=-fno-sanitize=vptr
 build:ubsan --cc_output_directory_tag=ubsan
+# Fail a test on its first UBSAN report instead of only printing it.
+build:ubsan --test_env=UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1
 
 # Fuzzer (libFuzzer) configuration
 # https://llvm.org/docs/LibFuzzer.html
