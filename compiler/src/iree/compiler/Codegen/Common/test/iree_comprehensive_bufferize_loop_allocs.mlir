@@ -20,7 +20,9 @@
 // OWNED: %[[RESULT:.*]] = scf.if %[[LOOP]]#1
 // OWNED:   scf.yield %[[LOOP]]#0
 // OWNED: } else {
-// OWNED:   bufferization.clone %[[LOOP]]#0
+// OWNED:   %[[CLONE:.*]] = memref.alloc() : memref<4xi32>
+// OWNED:   memref.copy %[[LOOP]]#0, %[[CLONE]]
+// OWNED:   scf.yield %[[CLONE]] : memref<4xi32>
 // OWNED: return %[[RESULT]] : memref<4xi32>
 func.func @for_yields_allocation(%input: memref<4xi32>, %count: index) -> memref<4xi32> {
   %c0 = arith.constant 0 : index
@@ -62,7 +64,9 @@ func.func @for_yields_allocation(%input: memref<4xi32>, %count: index) -> memref
 // OWNED: %[[RESULT:.*]] = scf.if %[[LOOP]]#1
 // OWNED:   scf.yield %[[LOOP]]#0
 // OWNED: } else {
-// OWNED:   bufferization.clone %[[LOOP]]#0
+// OWNED:   %[[CLONE:.*]] = memref.alloc() : memref<4xi32>
+// OWNED:   memref.copy %[[LOOP]]#0, %[[CLONE]]
+// OWNED:   scf.yield %[[CLONE]] : memref<4xi32>
 // OWNED: return %[[RESULT]] : memref<4xi32>
 func.func @while_yields_allocation(%input: memref<4xi32>, %condition: i1) -> memref<4xi32> {
   %tensor = bufferization.to_tensor %input restrict writable : memref<4xi32> to tensor<4xi32>
@@ -85,8 +89,13 @@ func.func @while_yields_allocation(%input: memref<4xi32>, %condition: i1) -> mem
 // CHECK: scf.yield %[[ITER]] : memref<4xi32>
 // CHECK: return %[[LOOP]] : memref<4xi32>
 // OWNED-LABEL: func.func @for_preserves_alias(
-// OWNED: bufferization.clone
-// OWNED: return
+// OWNED: %[[LOOP:.*]]:2 = scf.for
+// OWNED: %[[RESULT:.*]] = scf.if %[[LOOP]]#1
+// OWNED: } else {
+// OWNED:   %[[CLONE:.*]] = memref.alloc() : memref<4xi32>
+// OWNED:   memref.copy %[[LOOP]]#0, %[[CLONE]]
+// OWNED:   scf.yield %[[CLONE]] : memref<4xi32>
+// OWNED: return %[[RESULT]] : memref<4xi32>
 func.func @for_preserves_alias(%input: memref<4xi32>, %count: index) -> memref<4xi32> {
   %c0 = arith.constant 0 : index
   %c1 = arith.constant 1 : index

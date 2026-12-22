@@ -467,6 +467,9 @@ VER_0 {
     mlirDynamicAttrGetAttrDef;
     mlirDynamicAttrGetNumParams;
     mlirDynamicAttrGetParam;
+    mlirDynamicOpDefinitionAddTrait;
+    mlirDynamicOpDefinitionLookup;
+    mlirDynamicOpDefinitionSetGetCanonicalizationPatternsFn;
     mlirDynamicOpTraitAttach;
     mlirDynamicOpTraitCreate;
     mlirDynamicOpTraitDestroy;
@@ -976,14 +979,18 @@ VER_0 {
     mlirPDLRangeTypeGetName;
     mlirPDLRangeTypeGetTypeID;
     mlirPDLResultListPushBackAttribute;
+    mlirPDLResultListPushBackBlock;
     mlirPDLResultListPushBackOperation;
+    mlirPDLResultListPushBackRegion;
     mlirPDLResultListPushBackType;
     mlirPDLResultListPushBackValue;
     mlirPDLTypeTypeGet;
     mlirPDLTypeTypeGetName;
     mlirPDLTypeTypeGetTypeID;
     mlirPDLValueAsAttribute;
+    mlirPDLValueAsBlock;
     mlirPDLValueAsOperation;
+    mlirPDLValueAsRegion;
     mlirPDLValueAsType;
     mlirPDLValueAsValue;
     mlirPDLValueTypeGet;
@@ -1016,6 +1023,7 @@ VER_0 {
     mlirRegionEqual;
     mlirRegionGetFirstBlock;
     mlirRegionGetNextInOperation;
+    mlirRegionGetParentOperation;
     mlirRegionInsertOwnedBlock;
     mlirRegionInsertOwnedBlockAfter;
     mlirRegionInsertOwnedBlockBefore;
