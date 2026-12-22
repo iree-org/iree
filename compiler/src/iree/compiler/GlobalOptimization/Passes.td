@@ -404,6 +404,44 @@ def SplitLargeConstantsPass :
   ];
 }
 
+def SplitLargeComputedTensorsPass :
+    InterfacePass<"iree-global-opt-split-large-computed-tensors", "mlir::FunctionOpInterface"> {
+  let summary = "Splits computed tensors larger than the max allocation size into shards.";
+  let description = [{
+    The counterpart of `iree-global-opt-split-large-constants` for tensors
+    computed at run time. Collects the ops connected through values whose
+    storage exceeds the max allocation size, finds a dimension that is parallel
+    in all of them, and tiles them along it, so that only single shards of the
+    oversized values are allocated. Only the results of the ops that end the
+    group, which fit into one allocation, are materialized as a whole.
+
+    This bounds the size of each allocation, not the peak memory: the scheduler
+    may still run the end of one shard concurrently with the start of the next.
+
+    Up to `max-unrolled-shards` shards are written out one after the other.
+    With more shards they remain a loop on the host, which keeps the program
+    size independent of the number of shards.
+
+    Groups without such a dimension, or with a dynamic shape on any of their
+    ops, are left unchanged with a warning, as are oversized results of ops
+    other than linalg ops and softmax. Values that are dynamic themselves are
+    ignored, as their size is not known at compile time.
+  }];
+  let options = [
+    Option<"maxUnrolledShards", "max-unrolled-shards", "int64_t",
+           /*default=*/"16",
+           "Keeps a loop over the shards if there are more than this many.">,
+  ];
+  let dependentDialects = [
+    "mlir::affine::AffineDialect",
+    "mlir::arith::ArithDialect",
+    "mlir::linalg::LinalgDialect",
+    "mlir::scf::SCFDialect",
+    "mlir::tensor::TensorDialect",
+    "IREE::Stream::StreamDialect",
+  ];
+}
+
 def GlobalLoopInvariantCodeMotionPass : InterfacePass<"iree-global-opt-loop-invariant-code-motion", "mlir::FunctionOpInterface"> {
   let summary = "Hoist loop invariants out of loops with zero-trip-check.";
 }
