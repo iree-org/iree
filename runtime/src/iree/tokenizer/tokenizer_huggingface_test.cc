@@ -799,6 +799,101 @@ INSTANTIATE_TEST_SUITE_P(NFCAndLowercase, RejectedSpecialTokenPrefixTest,
                          ::testing::Values("NFC", "Lowercase"));
 
 //===----------------------------------------------------------------------===//
+// Sequence Pre-Tokenizer Starting With a Split That Holds Scanned Bytes
+//===----------------------------------------------------------------------===//
+
+// Sequence(Split, Punctuation) where the Split keeps scanned bytes for a later
+// segment: a pending delimiter (MergedWithNext, Contiguous) or a trailing gap
+// (Isolated with invert). BPE vocab: "<unk>" = 0, " " = 1, "a" = 2, "b" = 3,
+// "x" = 4, "y" = 5, "." = 6, "," = 7, " a" = 8 (the only merge).
+// Expected IDs are from HuggingFace tokenizers 0.23.
+class SplitHoldingScannedBytesTest : public ::testing::Test {
+ protected:
+  void Build(const char* split_json) {
+    std::string json = std::string(R"({
+      "pre_tokenizer": {"type": "Sequence", "pretokenizers": [)") +
+                       split_json + R"(,
+        {"type": "Punctuation", "behavior": "Isolated"}]},
+      "model": {
+        "type": "BPE",
+        "unk_token": "<unk>",
+        "vocab": {"<unk>": 0, " ": 1, "a": 2, "b": 3, "x": 4, "y": 5,
+                  ".": 6, ",": 7, " a": 8},
+        "merges": [[" ", "a"]]
+      }
+    })";
+    iree_tokenizer_t* tokenizer = nullptr;
+    IREE_ASSERT_OK(iree_tokenizer_from_huggingface_json(
+        iree_make_string_view(json.data(), json.size()),
+        iree_allocator_system(), &tokenizer));
+    tokenizer_.reset(tokenizer);
+  }
+
+  // Expects |expected| from one-shot and streaming encoding of |text|.
+  void ExpectTokens(iree_string_view_t text,
+                    const std::vector<iree_tokenizer_token_id_t>& expected) {
+    SCOPED_TRACE(std::string(text.data, text.size));
+    IREE_ASSERT_OK_AND_ASSIGN(auto one_shot,
+                              EncodeOneShot(tokenizer_.get(), text));
+    EXPECT_EQ(one_shot, expected);
+    for (iree_host_size_t chunk_size : {0, 1, 2, 3}) {
+      SCOPED_TRACE(::testing::Message() << "chunk_size=" << chunk_size);
+      IREE_ASSERT_OK_AND_ASSIGN(
+          auto streaming,
+          EncodeStreaming(tokenizer_.get(), text, 4096, chunk_size));
+      EXPECT_EQ(streaming, expected);
+    }
+  }
+
+  ScopedTokenizer tokenizer_;
+};
+
+TEST_F(SplitHoldingScannedBytesTest, MergedWithNext) {
+  Build(R"({"type": "Split", "pattern": {"Regex": "\\s+"},
+            "behavior": "MergedWithNext", "invert": false})");
+  ExpectTokens(IREE_SV(" a"), {8});
+  ExpectTokens(IREE_SV("x. y"), {4, 6, 1, 5});
+  ExpectTokens(IREE_SV("a b  y "), {2, 1, 3, 1, 1, 5, 1});
+  ExpectTokens(IREE_SV(" a a"), {8, 8});
+}
+
+TEST_F(SplitHoldingScannedBytesTest, Contiguous) {
+  Build(R"({"type": "Split", "pattern": {"Regex": ","},
+            "behavior": "Contiguous", "invert": false})");
+  ExpectTokens(IREE_SV("a,,b"), {2, 7, 7, 3});
+  ExpectTokens(IREE_SV("a,b,"), {2, 7, 3, 7});
+  ExpectTokens(IREE_SV(",x, a"), {7, 4, 7, 8});
+}
+
+TEST_F(SplitHoldingScannedBytesTest, IsolatedInvert) {
+  Build(R"({"type": "Split", "pattern": {"Regex": "a"},
+            "behavior": "Isolated", "invert": true})");
+  ExpectTokens(IREE_SV("xaby"), {4, 2, 3, 5});
+  ExpectTokens(IREE_SV("ab"), {2, 3});
+  ExpectTokens(IREE_SV(" a a"), {1, 2, 1, 2});
+}
+
+TEST_F(SplitHoldingScannedBytesTest, PendingDelimiterBeforeLongWord) {
+  // The pending " " is followed by more bytes than the transform buffer holds.
+  Build(R"({"type": "Split", "pattern": {"Regex": "\\s+"},
+            "behavior": "MergedWithNext", "invert": false})");
+  std::string text = " " + std::string(20000, 'a') + " b";
+  std::vector<iree_tokenizer_token_id_t> expected = {8};
+  expected.insert(expected.end(), 19999, 2);
+  expected.insert(expected.end(), {1, 3});
+  std::vector<iree_tokenizer_token_id_t> ids(expected.size() + 1);
+  iree_host_size_t count = 0;
+  IREE_ASSERT_OK(iree_tokenizer_encode(
+      tokenizer_.get(), iree_make_string_view(text.data(), text.size()),
+      IREE_TOKENIZER_ENCODE_FLAG_NONE,
+      iree_tokenizer_make_token_output(ids.data(), nullptr, nullptr,
+                                       ids.size()),
+      iree_allocator_system(), &count));
+  ids.resize(count);
+  EXPECT_EQ(ids, expected);
+}
+
+//===----------------------------------------------------------------------===//
 // Expanding Sequence Normalizer With Small Transform Buffers
 //===----------------------------------------------------------------------===//
 
