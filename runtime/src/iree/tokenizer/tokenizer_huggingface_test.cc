@@ -802,25 +802,35 @@ INSTANTIATE_TEST_SUITE_P(NFCAndLowercase, RejectedSpecialTokenPrefixTest,
 // Sequence Pre-Tokenizer Starting With a Split That Holds Scanned Bytes
 //===----------------------------------------------------------------------===//
 
-// Sequence(Split, Punctuation) where the Split keeps scanned bytes for a later
+// Split, mostly in Sequence(Split, Punctuation), where the Split keeps scanned
+// bytes for a later
 // segment: a pending delimiter (MergedWithNext, Contiguous) or a trailing gap
 // (Isolated with invert). BPE vocab: "<unk>" = 0, " " = 1, "a" = 2, "b" = 3,
-// "x" = 4, "y" = 5, "." = 6, "," = 7, " a" = 8 (the only merge).
-// Expected IDs are from HuggingFace tokenizers 0.23.
+// "x" = 4, "y" = 5, "." = 6, "," = 7, and the merges " a" = 8, "a," = 9,
+// "ab" = 10, so wrong split points change the IDs. "<|e|>" = 11 is a special
+// token. Expected IDs are from HuggingFace tokenizers 0.23.
 class SplitHoldingScannedBytesTest : public ::testing::Test {
  protected:
-  void Build(const char* split_json) {
-    std::string json = std::string(R"({
-      "pre_tokenizer": {"type": "Sequence", "pretokenizers": [)") +
-                       split_json + R"(,
-        {"type": "Punctuation", "behavior": "Isolated"}]},
+  // Builds the tokenizer with Sequence(|split_json|, Punctuation), or with
+  // only |split_json| when |in_sequence| is false.
+  void Build(const char* split_json, bool in_sequence = true) {
+    std::string pre_tokenizer = split_json;
+    if (in_sequence) {
+      pre_tokenizer =
+          std::string(R"({"type": "Sequence", "pretokenizers": [)") +
+          split_json + R"(, {"type": "Punctuation", "behavior": "Isolated"}]})";
+    }
+    std::string json = R"({"pre_tokenizer": )" + pre_tokenizer + R"(,
       "model": {
         "type": "BPE",
         "unk_token": "<unk>",
         "vocab": {"<unk>": 0, " ": 1, "a": 2, "b": 3, "x": 4, "y": 5,
-                  ".": 6, ",": 7, " a": 8},
-        "merges": [[" ", "a"]]
-      }
+                  ".": 6, ",": 7, " a": 8, "a,": 9, "ab": 10},
+        "merges": [[" ", "a"], ["a", ","], ["a", "b"]]
+      },
+      "added_tokens": [{"id": 11, "content": "<|e|>", "single_word": false,
+                        "lstrip": false, "rstrip": false,
+                        "normalized": false, "special": true}]
     })";
     iree_tokenizer_t* tokenizer = nullptr;
     IREE_ASSERT_OK(iree_tokenizer_from_huggingface_json(
@@ -855,6 +865,8 @@ TEST_F(SplitHoldingScannedBytesTest, MergedWithNext) {
   ExpectTokens(IREE_SV("x. y"), {4, 6, 1, 5});
   ExpectTokens(IREE_SV("a b  y "), {2, 1, 3, 1, 1, 5, 1});
   ExpectTokens(IREE_SV(" a a"), {8, 8});
+  ExpectTokens(IREE_SV(" a<|e|>"), {8, 11});
+  ExpectTokens(IREE_SV("a b<|e|> a b"), {2, 1, 3, 11, 8, 1, 3});
 }
 
 TEST_F(SplitHoldingScannedBytesTest, Contiguous) {
@@ -863,6 +875,9 @@ TEST_F(SplitHoldingScannedBytesTest, Contiguous) {
   ExpectTokens(IREE_SV("a,,b"), {2, 7, 7, 3});
   ExpectTokens(IREE_SV("a,b,"), {2, 7, 3, 7});
   ExpectTokens(IREE_SV(",x, a"), {7, 4, 7, 8});
+  ExpectTokens(IREE_SV("a,,<|e|>"), {2, 7, 7, 11});
+  ExpectTokens(IREE_SV("a,<|e|>a,b"), {2, 7, 11, 2, 7, 3});
+  ExpectTokens(IREE_SV("a,,<|e|>a,"), {2, 7, 7, 11, 2, 7});
 }
 
 TEST_F(SplitHoldingScannedBytesTest, IsolatedInvert) {
@@ -871,6 +886,37 @@ TEST_F(SplitHoldingScannedBytesTest, IsolatedInvert) {
   ExpectTokens(IREE_SV("xaby"), {4, 2, 3, 5});
   ExpectTokens(IREE_SV("ab"), {2, 3});
   ExpectTokens(IREE_SV(" a a"), {1, 2, 1, 2});
+  ExpectTokens(IREE_SV("ab<|e|>"), {2, 3, 11});
+  ExpectTokens(IREE_SV("xab<|e|>ab"), {4, 2, 3, 11, 2, 3});
+}
+
+TEST_F(SplitHoldingScannedBytesTest, TopLevelSplitAroundSpecialToken) {
+  // Without a following Punctuation step, a missed split point before or after
+  // the special token shows up as an "a," or "ab" merge.
+  Build(R"({"type": "Split", "pattern": {"String": ","},
+            "behavior": "MergedWithNext", "invert": false})",
+        /*in_sequence=*/false);
+  ExpectTokens(IREE_SV("a,b<|e|>a,b"), {2, 7, 3, 11, 2, 7, 3});
+  Build(R"({"type": "Split", "pattern": {"String": ","},
+            "behavior": "Contiguous", "invert": false})",
+        /*in_sequence=*/false);
+  ExpectTokens(IREE_SV("a,,<|e|>"), {2, 7, 7, 11});
+  ExpectTokens(IREE_SV("a,<|e|>a,b"), {2, 7, 11, 2, 7, 3});
+  Build(R"({"type": "Split", "pattern": {"String": "a"},
+            "behavior": "Isolated", "invert": true})",
+        /*in_sequence=*/false);
+  ExpectTokens(IREE_SV("xab<|e|>ab"), {4, 2, 3, 11, 2, 3});
+}
+
+TEST_F(SplitHoldingScannedBytesTest, FinalSegmentsExceedSegmentBatch) {
+  // Punctuation splits the final " ,,,..." into more segments than the
+  // tokenizer's segment batch holds.
+  Build(R"({"type": "Split", "pattern": {"Regex": "\\s+"},
+            "behavior": "MergedWithNext", "invert": false})");
+  std::string text = " " + std::string(70, ',');
+  std::vector<iree_tokenizer_token_id_t> expected = {1};
+  expected.insert(expected.end(), 70, 7);
+  ExpectTokens(iree_make_string_view(text.data(), text.size()), expected);
 }
 
 TEST_F(SplitHoldingScannedBytesTest, PendingDelimiterBeforeLongWord) {
