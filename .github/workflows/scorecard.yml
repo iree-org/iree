@@ -5,13 +5,10 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 # Runs the OpenSSF Scorecard (https://scorecard.dev) and publishes the results
-# for github.com/iree-org/iree, which backs the Scorecard badge in README.md.
+# as a Scorecard badge in our README.md.
 #
 # Publishing only works if this workflow keeps to the restrictions listed in
-# https://github.com/ossf/scorecard-action#workflow-restrictions: no top-level
-# or job-level `env` or `defaults`, no write permissions at the top level, no
-# containers or services, an Ubuntu GitHub-hosted runner, no `run` steps, and
-# only allowlisted actions in the analysis job.
+# https://github.com/ossf/scorecard-action#workflow-restrictions.
 
 name: OpenSSF Scorecard
 
