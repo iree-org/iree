@@ -1519,15 +1519,16 @@ TEST_F(TokenizerDecodeTest, ByteFallbackNonContiguousRange) {
 }
 
 TEST_F(TokenizerDecodeTest, ByteFallbackMoreThan256ByteTokensRejected) {
-  // <0xHH> and <0XHH> both parse as byte tokens, so a vocab can hold 257 of
-  // them. Their ID range does not fit the 256-entry byte token bitmap.
+  // Byte tokens with upper- and lowercase hex digits both parse, so a vocab can
+  // hold 257 of them. Their ID range does not fit the 256-entry byte token
+  // bitmap.
   ScopedVocabBuilder vocab_builder;
   for (int i = 0; i < 256; ++i) {
     char text[8];
     snprintf(text, sizeof(text), "<0x%02X>", i);
     vocab_builder.AddToken(i, text);
   }
-  vocab_builder.AddToken(256, "<0X0A>");
+  vocab_builder.AddToken(256, "<0x0a>");
   ScopedVocab vocab = vocab_builder.Build();
 
   iree_tokenizer_t* tokenizer = nullptr;
@@ -1539,21 +1540,21 @@ TEST_F(TokenizerDecodeTest, ByteFallbackMoreThan256ByteTokensRejected) {
 
 TEST_F(TokenizerDecodeTest, ByteFallback256ByteTokensAccepted) {
   // 256 byte tokens over exactly 256 IDs fill the bitmap. The last one uses
-  // the <0XHH> spelling.
+  // lowercase hex digits.
   ScopedVocabBuilder vocab_builder;
   for (int i = 0; i < 255; ++i) {
     char text[8];
     snprintf(text, sizeof(text), "<0x%02X>", i);
     vocab_builder.AddToken(i, text);
   }
-  vocab_builder.AddToken(255, "<0X41>");
+  vocab_builder.AddToken(255, "<0x4a>");
   ScopedVocab vocab = vocab_builder.Build();
 
   iree_tokenizer_t* tokenizer = BuildByteFallbackTokenizer(vocab.release());
   ASSERT_NE(tokenizer, nullptr);
 
   IREE_ASSERT_OK_AND_ASSIGN(std::string result, Decode(tokenizer, {0x42, 255}));
-  EXPECT_EQ(result, "BA");
+  EXPECT_EQ(result, "BJ");
 
   iree_tokenizer_free(tokenizer);
 }
