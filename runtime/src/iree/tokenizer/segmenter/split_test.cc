@@ -802,6 +802,54 @@ TEST(SplitSegmenterTest, InvertRemovedAllMatchingInput) {
 }
 
 //===----------------------------------------------------------------------===//
+// Inverted Merge Behaviors
+//===----------------------------------------------------------------------===//
+// With invert, the gaps are the delimiters and the matches are the content.
+//
+// HuggingFace ground truth (tokenizers 0.23):
+//   Split("a", behavior, invert=True).pre_tokenize_str(text)
+
+// MERGED_WITH_NEXT merges each gap into the next match.
+TEST(SplitSegmenterTest, InvertMergedWithNext) {
+  ScopedSplitSegmenter segmenter(
+      "a", IREE_TOKENIZER_UTIL_REGEX_SPLIT_MERGED_WITH_NEXT, /*invert=*/true);
+  IREE_ASSERT_OK(segmenter.status());
+  TestWithAllChunkSizes(segmenter.get(), IREE_SVL("xaya"), {"xa", "ya"},
+                        /*expect_pending_after_process=*/false);
+  TestWithAllChunkSizes(segmenter.get(), IREE_SVL("xaay"), {"xa", "a", "y"},
+                        /*expect_pending_after_process=*/false);
+  TestWithAllChunkSizes(segmenter.get(), IREE_SVL("aaxa"), {"a", "a", "xa"},
+                        /*expect_pending_after_process=*/false);
+}
+
+// MERGED_WITH_PREVIOUS merges each gap into the previous match.
+TEST(SplitSegmenterTest, InvertMergedWithPrevious) {
+  ScopedSplitSegmenter segmenter(
+      "a", IREE_TOKENIZER_UTIL_REGEX_SPLIT_MERGED_WITH_PREVIOUS,
+      /*invert=*/true);
+  IREE_ASSERT_OK(segmenter.status());
+  TestWithAllChunkSizes(segmenter.get(), IREE_SVL("xaya"), {"x", "ay", "a"},
+                        /*expect_pending_after_process=*/true);
+  TestWithAllChunkSizes(segmenter.get(), IREE_SVL("xaay"), {"x", "a", "ay"},
+                        /*expect_pending_after_process=*/true);
+  TestWithAllChunkSizes(segmenter.get(), IREE_SVL("aaxa"), {"a", "ax", "a"},
+                        /*expect_pending_after_process=*/true);
+}
+
+// CONTIGUOUS merges adjacent matches.
+TEST(SplitSegmenterTest, InvertContiguous) {
+  ScopedSplitSegmenter segmenter(
+      "a", IREE_TOKENIZER_UTIL_REGEX_SPLIT_CONTIGUOUS, /*invert=*/true);
+  IREE_ASSERT_OK(segmenter.status());
+  TestWithAllChunkSizes(segmenter.get(), IREE_SVL("xaya"), {"x", "a", "y", "a"},
+                        /*expect_pending_after_process=*/true);
+  TestWithAllChunkSizes(segmenter.get(), IREE_SVL("xaay"), {"x", "aa", "y"},
+                        /*expect_pending_after_process=*/true);
+  TestWithAllChunkSizes(segmenter.get(), IREE_SVL("aaxa"), {"aa", "x", "a"},
+                        /*expect_pending_after_process=*/true);
+}
+
+//===----------------------------------------------------------------------===//
 // INLINE CALLBACK: Contiguous Adjacent Matches
 //===----------------------------------------------------------------------===//
 
@@ -1605,6 +1653,36 @@ TEST(SplitLiteralTest, InvertIsolated) {
   // "XabY" with inverted ISOLATED -> ["X", "ab", "Y"]
   // Note: has_pending=true because trailing gap "Y" is emitted in finalize.
   TestWithAllChunkSizes(segmenter.get(), IREE_SVL("XabY"), {"X", "ab", "Y"},
+                        /*expect_pending_after_process=*/true);
+}
+
+TEST(SplitLiteralTest, InvertMergeBehaviors) {
+  // With invert, the gaps are the delimiters and the matches are the content.
+  //
+  // HuggingFace ground truth (tokenizers 0.23):
+  //   Split("a", behavior, invert=True).pre_tokenize_str("xaay")
+  //   merged_with_next     → ["xa", "a", "y"]
+  //   merged_with_previous → ["x", "a", "ay"]
+  //   contiguous           → ["x", "aa", "y"]
+  ScopedSplitLiteralSegmenter merged_with_next(
+      "a", IREE_TOKENIZER_UTIL_REGEX_SPLIT_MERGED_WITH_NEXT, /*invert=*/true);
+  IREE_ASSERT_OK(merged_with_next.status());
+  TestWithAllChunkSizes(merged_with_next.get(), IREE_SVL("xaay"),
+                        {"xa", "a", "y"},
+                        /*expect_pending_after_process=*/false);
+
+  ScopedSplitLiteralSegmenter merged_with_previous(
+      "a", IREE_TOKENIZER_UTIL_REGEX_SPLIT_MERGED_WITH_PREVIOUS,
+      /*invert=*/true);
+  IREE_ASSERT_OK(merged_with_previous.status());
+  TestWithAllChunkSizes(merged_with_previous.get(), IREE_SVL("xaay"),
+                        {"x", "a", "ay"},
+                        /*expect_pending_after_process=*/true);
+
+  ScopedSplitLiteralSegmenter contiguous(
+      "a", IREE_TOKENIZER_UTIL_REGEX_SPLIT_CONTIGUOUS, /*invert=*/true);
+  IREE_ASSERT_OK(contiguous.status());
+  TestWithAllChunkSizes(contiguous.get(), IREE_SVL("xaay"), {"x", "aa", "y"},
                         /*expect_pending_after_process=*/true);
 }
 

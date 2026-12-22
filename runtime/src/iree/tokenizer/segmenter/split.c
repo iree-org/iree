@@ -153,18 +153,15 @@ static iree_tokenizer_split_match_result_t iree_tokenizer_split_handle_isolated(
 
 // MERGED_WITH_PREVIOUS: Emit [gap_start, match_end) as one segment.
 // Merges the content before a delimiter with the delimiter itself.
-// In invert mode, this merges the delimiter with the following token.
 static iree_tokenizer_split_match_result_t
 iree_tokenizer_split_handle_merged_with_previous(iree_host_size_t gap_start,
                                                  iree_host_size_t match_end,
                                                  iree_host_size_t pending_start,
                                                  iree_host_size_t pending_end,
-                                                 bool has_pending,
-                                                 bool invert) {
+                                                 bool has_pending) {
   (void)pending_start;
   (void)pending_end;
   (void)has_pending;
-  (void)invert;  // Same behavior: always merge [gap_start, match_end).
   iree_tokenizer_split_match_result_t result = {0};
   result.segments[0] = gap_start;
   result.segments[1] = match_end;
@@ -174,46 +171,31 @@ iree_tokenizer_split_handle_merged_with_previous(iree_host_size_t gap_start,
 }
 
 // MERGED_WITH_NEXT: Prepend pending to gap, buffer match for next.
-// Normal: buffer delimiter (match), prepend to next content (gap).
-// Invert: buffer delimiter (gap), prepend to next content (match).
+// Buffers the delimiter (match) and prepends it to the next content (gap).
 static iree_tokenizer_split_match_result_t
 iree_tokenizer_split_handle_merged_with_next(iree_host_size_t gap_start,
                                              iree_host_size_t gap_end,
                                              iree_host_size_t match_start,
                                              iree_host_size_t match_end,
                                              iree_host_size_t pending_start,
-                                             bool has_pending, bool invert) {
+                                             bool has_pending) {
   iree_tokenizer_split_match_result_t result = {0};
-  if (invert) {
-    // Invert: emit pending+match (content), buffer gap (delimiter).
-    iree_host_size_t seg_start = has_pending ? pending_start : match_start;
-    if (match_end > seg_start) {
-      result.segments[0] = seg_start;
-      result.segments[1] = match_end;
-      result.segment_count = 1;
-    }
-    result.pending_start = gap_start;
-    result.pending_end = gap_end;
-    result.has_pending = (gap_end > gap_start);
-  } else {
-    // Normal: emit pending+gap (content), buffer match (delimiter).
-    iree_host_size_t seg_start = has_pending ? pending_start : gap_start;
-    if (gap_end > seg_start) {
-      result.segments[0] = seg_start;
-      result.segments[1] = gap_end;
-      result.segment_count = 1;
-    }
-    result.pending_start = match_start;
-    result.pending_end = match_end;
-    result.has_pending = true;
+  // Emit pending+gap (content), buffer match (delimiter).
+  iree_host_size_t seg_start = has_pending ? pending_start : gap_start;
+  if (gap_end > seg_start) {
+    result.segments[0] = seg_start;
+    result.segments[1] = gap_end;
+    result.segment_count = 1;
   }
+  result.pending_start = match_start;
+  result.pending_end = match_end;
+  result.has_pending = true;
   result.last_emit_end = match_end;
   return result;
 }
 
 // CONTIGUOUS: Merge consecutive delimiters, emit content between.
-// Normal: merge consecutive matches (delimiters), emit gaps (content).
-// Invert: merge consecutive gaps (delimiters), emit matches (content).
+// Merges consecutive matches (delimiters) and emits gaps (content).
 static iree_tokenizer_split_match_result_t
 iree_tokenizer_split_handle_contiguous(iree_host_size_t gap_start,
                                        iree_host_size_t gap_end,
@@ -221,56 +203,28 @@ iree_tokenizer_split_handle_contiguous(iree_host_size_t gap_start,
                                        iree_host_size_t match_end,
                                        iree_host_size_t pending_start,
                                        iree_host_size_t pending_end,
-                                       bool has_pending, bool invert) {
+                                       bool has_pending) {
   iree_tokenizer_split_match_result_t result = {0};
-  if (invert) {
-    // Invert: merge consecutive gaps (delimiters), emit matches (content).
-    if (has_pending && pending_end == gap_start && gap_end > gap_start) {
-      // Extend pending gap (consecutive delimiters).
-      result.pending_start = pending_start;
-      result.pending_end = gap_end;
-      result.has_pending = true;
-    } else {
-      // Emit pending (merged delimiters), emit match (content), buffer gap.
-      if (has_pending) {
-        result.segments[0] = pending_start;
-        result.segments[1] = pending_end;
-        result.segment_count = 1;
-      }
-      if (match_end > match_start) {
-        result.segments[result.segment_count * 2] = match_start;
-        result.segments[result.segment_count * 2 + 1] = match_end;
-        result.segment_count++;
-      }
-      if (gap_end > gap_start) {
-        result.pending_start = gap_start;
-        result.pending_end = gap_end;
-        result.has_pending = true;
-      }
-    }
+  if (has_pending && pending_end == match_start) {
+    // Extend pending match (consecutive delimiters).
+    result.pending_start = pending_start;
+    result.pending_end = match_end;
+    result.has_pending = true;
   } else {
-    // Normal: merge consecutive matches (delimiters), emit gaps (content).
-    if (has_pending && pending_end == match_start) {
-      // Extend pending match (consecutive delimiters).
-      result.pending_start = pending_start;
-      result.pending_end = match_end;
-      result.has_pending = true;
-    } else {
-      // Emit pending (merged delimiters), emit gap (content), buffer match.
-      if (has_pending) {
-        result.segments[0] = pending_start;
-        result.segments[1] = pending_end;
-        result.segment_count = 1;
-      }
-      if (gap_end > gap_start) {
-        result.segments[result.segment_count * 2] = gap_start;
-        result.segments[result.segment_count * 2 + 1] = gap_end;
-        result.segment_count++;
-      }
-      result.pending_start = match_start;
-      result.pending_end = match_end;
-      result.has_pending = true;
+    // Emit pending (merged delimiters), emit gap (content), buffer match.
+    if (has_pending) {
+      result.segments[0] = pending_start;
+      result.segments[1] = pending_end;
+      result.segment_count = 1;
     }
+    if (gap_end > gap_start) {
+      result.segments[result.segment_count * 2] = gap_start;
+      result.segments[result.segment_count * 2 + 1] = gap_end;
+      result.segment_count++;
+    }
+    result.pending_start = match_start;
+    result.pending_end = match_end;
+    result.has_pending = true;
   }
   result.last_emit_end = match_end;
   return result;
@@ -298,16 +252,15 @@ iree_tokenizer_split_handle_match(
           pending_end, has_pending, invert);
     case IREE_TOKENIZER_UTIL_REGEX_SPLIT_MERGED_WITH_PREVIOUS:
       return iree_tokenizer_split_handle_merged_with_previous(
-          gap_start, match_end, pending_start, pending_end, has_pending,
-          invert);
+          gap_start, match_end, pending_start, pending_end, has_pending);
     case IREE_TOKENIZER_UTIL_REGEX_SPLIT_MERGED_WITH_NEXT:
       return iree_tokenizer_split_handle_merged_with_next(
           gap_start, gap_end, match_start, match_end, pending_start,
-          has_pending, invert);
+          has_pending);
     case IREE_TOKENIZER_UTIL_REGEX_SPLIT_CONTIGUOUS:
       return iree_tokenizer_split_handle_contiguous(
           gap_start, gap_end, match_start, match_end, pending_start,
-          pending_end, has_pending, invert);
+          pending_end, has_pending);
     default: {
       IREE_ASSERT(false && "invalid split behavior enum value");
       iree_tokenizer_split_match_result_t result = {0};
@@ -575,6 +528,34 @@ static iree_status_t iree_tokenizer_split_literal_finalize(
 static const iree_tokenizer_segmenter_vtable_t
     iree_tokenizer_segmenter_split_vtable;
 
+// Stores |behavior| and |invert| in |segmenter|. With |invert| the gaps are the
+// delimiters. Gaps never adjoin, so CONTIGUOUS merges adjacent matches either
+// way, and merging each gap into the next match emits the same segments as
+// merging each match into the previous gap (and vice versa).
+static void iree_tokenizer_segmenter_split_set_behavior(
+    iree_tokenizer_segmenter_split_t* segmenter,
+    iree_tokenizer_regex_split_behavior_t behavior, bool invert) {
+  segmenter->behavior = behavior;
+  segmenter->invert = invert;
+  if (!invert) return;
+  switch (behavior) {
+    case IREE_TOKENIZER_UTIL_REGEX_SPLIT_MERGED_WITH_PREVIOUS:
+      segmenter->behavior = IREE_TOKENIZER_UTIL_REGEX_SPLIT_MERGED_WITH_NEXT;
+      segmenter->invert = false;
+      break;
+    case IREE_TOKENIZER_UTIL_REGEX_SPLIT_MERGED_WITH_NEXT:
+      segmenter->behavior =
+          IREE_TOKENIZER_UTIL_REGEX_SPLIT_MERGED_WITH_PREVIOUS;
+      segmenter->invert = false;
+      break;
+    case IREE_TOKENIZER_UTIL_REGEX_SPLIT_CONTIGUOUS:
+      segmenter->invert = false;
+      break;
+    default:
+      break;
+  }
+}
+
 iree_status_t iree_tokenizer_segmenter_split_allocate(
     iree_tokenizer_regex_dfa_t dfa, uint8_t* dfa_data,
     iree_tokenizer_regex_split_behavior_t behavior, bool invert,
@@ -593,8 +574,7 @@ iree_status_t iree_tokenizer_segmenter_split_allocate(
       &segmenter->base, &iree_tokenizer_segmenter_split_vtable,
       sizeof(iree_tokenizer_segmenter_split_state_t));
   segmenter->allocator = allocator;
-  segmenter->behavior = behavior;
-  segmenter->invert = invert;
+  iree_tokenizer_segmenter_split_set_behavior(segmenter, behavior, invert);
   segmenter->is_literal = false;
   segmenter->regex.dfa = dfa;
   segmenter->regex.dfa_data = dfa_data;
@@ -643,8 +623,7 @@ iree_status_t iree_tokenizer_segmenter_split_literal_allocate(
         &segmenter->base, &iree_tokenizer_segmenter_split_vtable,
         sizeof(iree_tokenizer_segmenter_split_state_t));
     segmenter->allocator = allocator;
-    segmenter->behavior = behavior;
-    segmenter->invert = invert;
+    iree_tokenizer_segmenter_split_set_behavior(segmenter, behavior, invert);
     segmenter->is_literal = true;
     segmenter->literal.pattern_data = pattern_data;
     segmenter->literal.pattern =
@@ -996,16 +975,8 @@ static iree_status_t iree_tokenizer_segmenter_split_state_finalize(
   if (!emitter.full && self->has_pending) {
     if (self->behavior == IREE_TOKENIZER_UTIL_REGEX_SPLIT_MERGED_WITH_NEXT) {
       // MERGED_WITH_NEXT: merge pending delimiter with trailing content.
-      // In invert mode, pending is a delimiter (gap), trailing is content.
-      // Only merge if there's trailing content OR emit_trailing_gap is true.
-      if (emit_trailing_gap || trailing_end > self->pending_end) {
-        iree_tokenizer_split_emit(&emitter, self->pending_start, trailing_end,
-                                  false);
-      } else {
-        // Invert mode: pending is delimiter with no content to merge, discard.
-        iree_tokenizer_split_emit(&emitter, self->pending_start,
-                                  self->pending_end, false);
-      }
+      iree_tokenizer_split_emit(&emitter, self->pending_start, trailing_end,
+                                false);
       if (!emitter.full) {
         self->has_pending = false;
         self->last_emit_end = trailing_end;
@@ -1148,13 +1119,8 @@ static iree_status_t iree_tokenizer_segmenter_split_state_flush(
   if (!emitter.full && trailing_end > self->last_emit_end) {
     if (self->has_pending) {
       if (self->behavior == IREE_TOKENIZER_UTIL_REGEX_SPLIT_MERGED_WITH_NEXT) {
-        if (emit_trailing_gap || trailing_end > self->pending_end) {
-          iree_tokenizer_split_emit(&emitter, self->pending_start, trailing_end,
-                                    false);
-        } else {
-          iree_tokenizer_split_emit(&emitter, self->pending_start,
-                                    self->pending_end, false);
-        }
+        iree_tokenizer_split_emit(&emitter, self->pending_start, trailing_end,
+                                  false);
         if (!emitter.full) {
           self->has_pending = false;
           self->last_emit_end = trailing_end;
