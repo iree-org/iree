@@ -55,7 +55,9 @@ jobs:
       - name: Initialize submodules
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          git submodule update --init --depth=1
+          bash ./build_tools/scripts/git/run_with_github_token.sh git submodule update --init --depth=1
+        env:
+          GH_TOKEN: ${{ github.token }}
 
       - name: Download iree-clang-tidy artifact
         uses: dawidd6/action-download-artifact@a92c7ae74cf1df8810783758581e485ac3aaa309 # v28
