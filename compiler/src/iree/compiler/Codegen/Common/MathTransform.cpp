@@ -75,7 +75,9 @@ static bool predicateRewrite(StringRef name,
 
 static bool predicateF32Cast(StringRef name,
                              IREE::HAL::ExecutableTargetAttr target) {
-  (void)target; // Currently unused.
+  if (name == math::ErfcOp::getOperationName()) {
+    return !isROCMBackend(target);
+  }
   StringRef atan = math::AtanOp::getOperationName();
   StringRef atan2 = math::Atan2Op::getOperationName();
   StringRef cos = math::CosOp::getOperationName();
@@ -104,8 +106,9 @@ static bool predicateApprox(StringRef name,
     // https://github.com/gpuweb/gpuweb/issues/5109 means we get compilation
     // errors whenever Inf or NaN values arise at compile-time, which is not
     // something that we can really prevent. Avoiding this rewrite helps a bit.
-    // cbrt has no WGSL builtin and its expansion uses only finite constants.
-    return name == math::CbrtOp::getOperationName();
+    // cbrt and erfc have no WGSL builtins and expand using finite constants.
+    return name == math::CbrtOp::getOperationName() ||
+           name == math::ErfcOp::getOperationName();
   }
 
   // Compute hasFastExp from target attribute.
@@ -118,6 +121,7 @@ static bool predicateApprox(StringRef name,
   StringRef atan2 = math::Atan2Op::getOperationName();
   StringRef cos = math::CosOp::getOperationName();
   StringRef erf = math::ErfOp::getOperationName();
+  StringRef erfc = math::ErfcOp::getOperationName();
   StringRef sin = math::SinOp::getOperationName();
   StringRef tanh = math::TanhOp::getOperationName();
   StringRef log = math::LogOp::getOperationName();
@@ -137,8 +141,8 @@ static bool predicateApprox(StringRef name,
     return false;
   }
 
-  return llvm::is_contained({atan, atan2, tanh, log, log2, log1p, erf, asin,
-                             acos, exp, expm1, cbrt, sin, cos},
+  return llvm::is_contained({atan, atan2, tanh, log, log2, log1p, erf, erfc,
+                             asin, acos, exp, expm1, cbrt, sin, cos},
                             name);
 }
 
