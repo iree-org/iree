@@ -2457,12 +2457,6 @@ static iree_status_t iree_tokenizer_encode_state_pump(
       // contiguous write space available, avoiding deadlock when write
       // position approaches the physical boundary with less than 4 bytes
       // remaining (not enough for a UTF-8 codepoint).
-      //
-      // The segmenter check is critical: when the segmenter holds a pending
-      // regex match, its finalize will produce segments relative to
-      // bytes_processed. The adjustment (+= segmenter_view_start) must cancel
-      // the chunk_base subtraction, which requires segmenter_view_start to
-      // equal bytes_processed (not 0).
       if (state->read_position == state->write_position &&
           state->segmenter_view_start == state->write_position &&
           !(state->segmenter_state &&
