@@ -68,6 +68,9 @@ typedef struct iree_tokenizer_segmenter_sequence_state_t {
   // segments. Cleared once all levels exhaust (expansion complete).
   bool have_current_segment;
 
+  // True once child[0].finalize() has been called.
+  bool finalize_child0_started;
+
   // True once child[0].finalize() has returned all segments.
   bool finalize_child0_complete;
 
@@ -698,8 +701,8 @@ static iree_status_t iree_tokenizer_segmenter_sequence_state_finalize(
 
   // Apply cumulative offset from previous finalize() calls. When we store
   // pipeline state, level offsets are relative to this adjusted position.
-  // We save base_offset so we can adjust output segments back to the caller's
-  // coordinate system before returning.
+  // Output segments are adjusted by base_offset back to the caller's
+  // coordinate system.
   iree_host_size_t base_offset = state->finalize_input_offset;
   if (base_offset > 0) {
     remaining_input.data += base_offset;
@@ -718,7 +721,9 @@ static iree_status_t iree_tokenizer_segmenter_sequence_state_finalize(
               state, segmenter, remaining_input, &segment, &exhausted,
               final_level));
       if (exhausted) break;
-      output.values[output_count++] = segment;
+      output.values[output_count].start = segment.start + base_offset;
+      output.values[output_count].end = segment.end + base_offset;
+      ++output_count;
     }
 
     if (exhausted) {
@@ -733,19 +738,16 @@ static iree_status_t iree_tokenizer_segmenter_sequence_state_finalize(
       state->have_current_segment = false;
       state->current_consumed = 0;
 
-      // If child[0] has no more pending segments, mark it complete.
+      // If child[0].finalize() has no more pending segments, mark it complete.
       iree_tokenizer_segmenter_state_t* child0_state =
           iree_tokenizer_segmenter_sequence_get_child_state(state, segmenter,
                                                             0);
-      if (!iree_tokenizer_segmenter_state_has_pending(child0_state)) {
+      if (state->finalize_child0_started &&
+          !iree_tokenizer_segmenter_state_has_pending(child0_state)) {
         state->finalize_child0_complete = true;
       }
     } else {
       // Output filled mid-expansion. Pipeline state is preserved.
-      for (iree_host_size_t i = 0; i < output_count; ++i) {
-        output.values[i].start += base_offset;
-        output.values[i].end += base_offset;
-      }
       *out_segment_count = output_count;
       return iree_ok_status();
     }
@@ -753,10 +755,6 @@ static iree_status_t iree_tokenizer_segmenter_sequence_state_finalize(
 
   // Skip child[0].finalize() if we've already drained all its segments.
   if (state->finalize_child0_complete) {
-    for (iree_host_size_t i = 0; i < output_count; ++i) {
-      output.values[i].start += base_offset;
-      output.values[i].end += base_offset;
-    }
     *out_segment_count = output_count;
     return iree_ok_status();
   }
@@ -779,6 +777,7 @@ static iree_status_t iree_tokenizer_segmenter_sequence_state_finalize(
     need_first_call = false;
 
     iree_host_size_t child0_count = 0;
+    state->finalize_child0_started = true;
     IREE_RETURN_IF_ERROR(iree_tokenizer_segmenter_state_finalize(
         child0_state, remaining_input, child0_output, &child0_count));
 
@@ -805,7 +804,9 @@ static iree_status_t iree_tokenizer_segmenter_sequence_state_finalize(
         expansion_complete = true;
         break;
       }
-      output.values[output_count++] = segment;
+      output.values[output_count].start = segment.start + base_offset;
+      output.values[output_count].end = segment.end + base_offset;
+      ++output_count;
     }
 
     if (!expansion_complete) {
@@ -814,20 +815,11 @@ static iree_status_t iree_tokenizer_segmenter_sequence_state_finalize(
       // current_consumed = 0 because finalize segments are already relative
       // to the adjusted remaining_input (no additional offset needed).
       state->current_consumed = 0;
-      for (iree_host_size_t i = 0; i < output_count; ++i) {
-        output.values[i].start += base_offset;
-        output.values[i].end += base_offset;
-      }
       *out_segment_count = output_count;
       return iree_ok_status();
     }
   }
 
-  // Adjust all output segments to the caller's coordinate system.
-  for (iree_host_size_t i = 0; i < output_count; ++i) {
-    output.values[i].start += base_offset;
-    output.values[i].end += base_offset;
-  }
   *out_segment_count = output_count;
   return iree_ok_status();
 }

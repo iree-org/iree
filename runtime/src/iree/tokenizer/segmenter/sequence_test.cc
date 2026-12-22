@@ -163,7 +163,8 @@ class SequenceSegmenterTest : public ::testing::Test {
   }
 
   // Checks |segmenter| on each (text, expected segments) case with the
-  // finalize() input in a separate allocation and in streaming chunks.
+  // finalize() input in a separate allocation, in streaming chunks, and with
+  // one output segment per call.
   static void TestSplitFirstChild(
       iree_tokenizer_segmenter_t* segmenter,
       const std::vector<std::pair<const char*, std::vector<std::string>>>&
@@ -174,6 +175,7 @@ class SequenceSegmenterTest : public ::testing::Test {
       EXPECT_EQ(ProcessThenFinalizeFromCopy(segmenter, input), expected);
       TestWithAllChunkSizes(segmenter, input, expected,
                             /*expect_pending_after_process=*/true);
+      TestLimitedOutputCapacity(segmenter, input, expected);
     }
   }
 };
@@ -1192,6 +1194,52 @@ TEST_F(SequenceSegmenterTest, SplitIsolatedInvertFirstChild) {
                                            {"xaby", {"x", "a", "by"}},
                                            {"aab b", {"a", "a", "b b"}},
                                        });
+}
+
+// finalize() resumes an expansion that filled the output in process(), then
+// segments the bytes after it.
+//
+// HuggingFace ground truth (tokenizers 0.23):
+//   Sequence([Split(Regex("\s+"), "isolated"),
+//             Punctuation("isolated")]).pre_tokenize_str("a b  c d")
+//   → ["a", " ", "b", "  ", "c", " ", "d"]
+TEST_F(SequenceSegmenterTest, FinalizeAfterProcessFilledOutput) {
+  std::vector<ScopedSegmenter> children;
+  children.push_back(CreateSplit("\\s+"));
+  children.push_back(
+      CreatePunctuation(IREE_TOKENIZER_UTIL_REGEX_SPLIT_ISOLATED));
+  auto segmenter = CreateSequence(std::move(children));
+  ASSERT_NE(segmenter.get(), nullptr);
+  TestLimitedOutputCapacity(segmenter.get(), IREE_SVL("a b  c d"),
+                            {"a", " ", "b", "  ", "c", " ", "d"});
+
+  // A single finalize() call emits the rest of the expansion and the segments
+  // after it, all relative to its input.
+  //
+  // HuggingFace ground truth (tokenizers 0.23):
+  //   Same pre-tokenizer.pre_tokenize_str("a.b c")
+  //   → ["a", ".", "b", " ", "c"]
+  ScopedSegmenterState state(segmenter.get());
+  iree_string_view_t input = IREE_SVL("a.b c");
+  iree_tokenizer_segment_t segments[8];
+  iree_host_size_t consumed = 0;
+  iree_host_size_t segment_count = 0;
+  IREE_ASSERT_OK(iree_tokenizer_segmenter_state_process(
+      state.get(), input, iree_tokenizer_make_segment_output(segments, 1),
+      &consumed, &segment_count));
+  ASSERT_EQ(consumed, 0u);
+  ASSERT_EQ(segment_count, 1u);
+  EXPECT_EQ(segments[0].start, 0u);
+  EXPECT_EQ(segments[0].end, 1u);
+  IREE_ASSERT_OK(iree_tokenizer_segmenter_state_finalize(
+      state.get(), input, iree_tokenizer_make_segment_output(segments, 8),
+      &segment_count));
+  std::vector<std::string> finalize_segments;
+  for (iree_host_size_t i = 0; i < segment_count; ++i) {
+    finalize_segments.emplace_back(input.data + segments[i].start,
+                                   segments[i].end - segments[i].start);
+  }
+  EXPECT_EQ(finalize_segments, std::vector<std::string>({".", "b", " ", "c"}));
 }
 
 }  // namespace
