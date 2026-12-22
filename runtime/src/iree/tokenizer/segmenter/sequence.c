@@ -688,6 +688,15 @@ static iree_status_t iree_tokenizer_segmenter_sequence_state_process(
 // Finalization
 //===----------------------------------------------------------------------===//
 
+// Resets the finalize() progress after the last segment so that the state can
+// segment a new stream.
+static void iree_tokenizer_segmenter_sequence_end_finalize(
+    iree_tokenizer_segmenter_sequence_state_t* state) {
+  state->finalize_input_offset = 0;
+  state->finalize_child0_started = false;
+  state->finalize_child0_complete = false;
+}
+
 static iree_status_t iree_tokenizer_segmenter_sequence_state_finalize(
     iree_tokenizer_segmenter_state_t* base_state,
     iree_string_view_t remaining_input, iree_tokenizer_segment_output_t output,
@@ -755,6 +764,7 @@ static iree_status_t iree_tokenizer_segmenter_sequence_state_finalize(
 
   // Skip child[0].finalize() if we've already drained all its segments.
   if (state->finalize_child0_complete) {
+    iree_tokenizer_segmenter_sequence_end_finalize(state);
     *out_segment_count = output_count;
     return iree_ok_status();
   }
@@ -820,6 +830,7 @@ static iree_status_t iree_tokenizer_segmenter_sequence_state_finalize(
     }
   }
 
+  iree_tokenizer_segmenter_sequence_end_finalize(state);
   *out_segment_count = output_count;
   return iree_ok_status();
 }

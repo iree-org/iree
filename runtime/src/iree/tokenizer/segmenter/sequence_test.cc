@@ -1242,5 +1242,53 @@ TEST_F(SequenceSegmenterTest, FinalizeAfterProcessFilledOutput) {
   EXPECT_EQ(finalize_segments, std::vector<std::string>({".", "b", " ", "c"}));
 }
 
+// A state that finalize() drained segments a new stream from scratch, as
+// encode does after it finalizes before a post-norm special token.
+//
+// HuggingFace ground truth (tokenizers 0.23):
+//   Sequence([Split(Regex("\s+"), "isolated"),
+//             Punctuation("isolated")]).pre_tokenize_str(text)
+//   "a.b c" → ["a", ".", "b", " ", "c"]
+//   "d e.f" → ["d", " ", "e", ".", "f"]
+TEST_F(SequenceSegmenterTest, ProcessAfterFinalize) {
+  std::vector<ScopedSegmenter> children;
+  children.push_back(CreateSplit("\\s+"));
+  children.push_back(
+      CreatePunctuation(IREE_TOKENIZER_UTIL_REGEX_SPLIT_ISOLATED));
+  auto segmenter = CreateSequence(std::move(children));
+  ASSERT_NE(segmenter.get(), nullptr);
+  ScopedSegmenterState state(segmenter.get());
+  for (const auto& [text, expected] :
+       std::vector<std::pair<const char*, std::vector<std::string>>>{
+           {"a.b c", {"a", ".", "b", " ", "c"}},
+           {"d e.f", {"d", " ", "e", ".", "f"}},
+       }) {
+    SCOPED_TRACE(text);
+    iree_string_view_t input = iree_make_cstring_view(text);
+    iree_tokenizer_segment_t segments[8];
+    iree_host_size_t consumed = 0;
+    iree_host_size_t segment_count = 0;
+    IREE_ASSERT_OK(iree_tokenizer_segmenter_state_process(
+        state.get(), input, iree_tokenizer_make_segment_output(segments, 1),
+        &consumed, &segment_count));
+    std::vector<std::string> result;
+    for (iree_host_size_t i = 0; i < segment_count; ++i) {
+      result.emplace_back(input.data + segments[i].start,
+                          segments[i].end - segments[i].start);
+    }
+    iree_string_view_t remaining =
+        iree_make_string_view(input.data + consumed, input.size - consumed);
+    IREE_ASSERT_OK(iree_tokenizer_segmenter_state_finalize(
+        state.get(), remaining, iree_tokenizer_make_segment_output(segments, 8),
+        &segment_count));
+    for (iree_host_size_t i = 0; i < segment_count; ++i) {
+      result.emplace_back(remaining.data + segments[i].start,
+                          segments[i].end - segments[i].start);
+    }
+    EXPECT_FALSE(iree_tokenizer_segmenter_state_has_pending(state.get()));
+    EXPECT_EQ(result, expected);
+  }
+}
+
 }  // namespace
 }  // namespace iree::tokenizer::testing

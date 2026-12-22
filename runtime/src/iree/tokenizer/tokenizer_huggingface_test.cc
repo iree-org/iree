@@ -502,6 +502,36 @@ TEST_F(PostNormSpecialTokenTest, SmallBufferWithInterleavedTokens) {
   }
 }
 
+// A post-norm special token after a space makes encode finalize the Sequence
+// pre-tokenizer on the space. The text after the token is still segmented to
+// its end. Expected IDs are from HuggingFace tokenizers 0.23.
+TEST(PostNormSpecialTokenSequenceTest, TextAfterLimitedFinalize) {
+  const char* json = R"({
+    "added_tokens": [{"id": 5, "content": "<|s|>", "single_word": false,
+                      "lstrip": false, "rstrip": false, "normalized": true,
+                      "special": true}],
+    "pre_tokenizer": {"type": "Sequence", "pretokenizers": [
+      {"type": "Split", "pattern": {"Regex": "\\s+"}, "behavior": "Removed",
+       "invert": false},
+      {"type": "Punctuation", "behavior": "Isolated"}]},
+    "model": {"type": "BPE", "unk_token": "<unk>",
+              "vocab": {"<unk>": 0, " ": 1, "a": 2, "b": 3, ".": 4,
+                        "<|s|>": 5},
+              "merges": []}
+  })";
+  iree_tokenizer_t* raw_tokenizer = nullptr;
+  IREE_ASSERT_OK(iree_tokenizer_from_huggingface_json(
+      iree_make_string_view(json, strlen(json)), iree_allocator_system(),
+      &raw_tokenizer));
+  ScopedTokenizer tokenizer(raw_tokenizer);
+  IREE_ASSERT_OK_AND_ASSIGN(
+      auto ids, EncodeOneShot(tokenizer.get(), IREE_SV(" <|s|> a b")));
+  EXPECT_EQ(ids, std::vector<iree_tokenizer_token_id_t>({5, 2, 3}));
+  IREE_ASSERT_OK_AND_ASSIGN(
+      ids, EncodeOneShot(tokenizer.get(), IREE_SV(" <|s|> a.b")));
+  EXPECT_EQ(ids, std::vector<iree_tokenizer_token_id_t>({5, 2, 4, 3}));
+}
+
 //===----------------------------------------------------------------------===//
 // Whitespace Pre-Tokenizer Tests
 //===----------------------------------------------------------------------===//
