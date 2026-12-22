@@ -452,6 +452,56 @@ TEST_P(AsyncTransientBufferTest, StaticRefRecordedBeforeAllocaCommitExecutes) {
   IREE_ASSERT_OK(DeallocateTransient(transient));
 }
 
+// Same as above but records a fill through a subspan of the transient buffer.
+TEST_P(AsyncTransientBufferTest,
+       SubspanStaticRefRecordedBeforeAllocaCommitExecutes) {
+  const iree_device_size_t buffer_size = 256;
+
+  SemaphoreList alloca_wait(device_, {0}, {1});
+  SemaphoreList alloca_signal(device_, {0}, {1});
+  iree_hal_buffer_t* raw = nullptr;
+  IREE_ASSERT_OK(
+      QueueAllocaTransient(alloca_wait, alloca_signal, buffer_size, &raw));
+  Ref<iree_hal_buffer_t> transient(raw);
+  DeferredSemaphoreSignal release_alloca_wait(alloca_wait.semaphores[0], 1);
+
+  Ref<iree_hal_buffer_t> subspan;
+  IREE_ASSERT_OK(iree_hal_buffer_subspan(
+      transient, /*byte_offset=*/64,
+      /*byte_length=*/128, iree_allocator_system(), subspan.out()));
+
+  Ref<iree_hal_command_buffer_t> command_buffer;
+  IREE_ASSERT_OK(iree_hal_command_buffer_create(
+      device_, IREE_HAL_COMMAND_BUFFER_MODE_ONE_SHOT,
+      IREE_HAL_COMMAND_CATEGORY_TRANSFER, IREE_HAL_QUEUE_AFFINITY_ANY,
+      /*binding_capacity=*/0, command_buffer.out()));
+  IREE_ASSERT_OK(iree_hal_command_buffer_begin(command_buffer));
+  uint32_t pattern = 0x13375AA5u;
+  IREE_ASSERT_OK(iree_hal_command_buffer_fill_buffer(
+      command_buffer, iree_hal_make_buffer_ref(subspan, 32, 64), &pattern,
+      sizeof(pattern), IREE_HAL_FILL_FLAG_NONE));
+  IREE_ASSERT_OK(iree_hal_command_buffer_end(command_buffer));
+
+  SemaphoreList execute_signal(device_, {0}, {1});
+  IREE_ASSERT_OK(iree_hal_device_queue_execute(
+      device_, IREE_HAL_QUEUE_AFFINITY_ANY, alloca_signal, execute_signal,
+      command_buffer, iree_hal_buffer_binding_table_empty(),
+      IREE_HAL_EXECUTE_FLAG_NONE));
+
+  IREE_ASSERT_OK(release_alloca_wait.SignalNow());
+  IREE_ASSERT_OK(iree_hal_semaphore_list_wait(
+      execute_signal, iree_infinite_timeout(), IREE_ASYNC_WAIT_FLAG_NONE));
+
+  // The fill must land at subspan offset + ref offset (64 + 32) in the alloca.
+  std::vector<uint8_t> bytes = ReadBufferBytes(transient, 96, 64);
+  std::vector<uint32_t> data(bytes.size() / sizeof(uint32_t));
+  memcpy(data.data(), bytes.data(), bytes.size());
+  EXPECT_THAT(data, Each(pattern));
+
+  subspan.reset();
+  IREE_ASSERT_OK(DeallocateTransient(transient));
+}
+
 // Records an indirect command-buffer reference with no concrete buffer, then
 // binds a transient buffer whose alloca is still parked. This exercises the
 // queue_execute binding-table path that resolves transient wrappers only after
