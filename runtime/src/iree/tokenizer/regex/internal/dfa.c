@@ -1357,7 +1357,9 @@ iree_status_t iree_tokenizer_regex_dfa_serialize(
     uint64_t* start_anchor_bitmap = (uint64_t*)(data + anchor_bitmaps_offset);
     for (uint32_t state_idx = 0; state_idx < dfa->state_count; ++state_idx) {
       if (dfa->states[state_idx]->requires_start_anchor) {
-        start_anchor_bitmap[state_idx / 64] |= (1ULL << (state_idx % 64));
+        uint64_t* word = &start_anchor_bitmap[state_idx / 64];
+        iree_unaligned_store_le_u64(word, iree_unaligned_load_le_u64(word) |
+                                              (1ULL << (state_idx % 64)));
       }
     }
 
@@ -1367,7 +1369,9 @@ iree_status_t iree_tokenizer_regex_dfa_serialize(
                                               bitmap_qwords * sizeof(uint64_t));
     for (uint32_t state_idx = 0; state_idx < dfa->state_count; ++state_idx) {
       if (dfa->states[state_idx]->requires_end_anchor) {
-        end_anchor_bitmap[state_idx / 64] |= (1ULL << (state_idx % 64));
+        uint64_t* word = &end_anchor_bitmap[state_idx / 64];
+        iree_unaligned_store_le_u64(word, iree_unaligned_load_le_u64(word) |
+                                              (1ULL << (state_idx % 64)));
       }
     }
   }
@@ -1377,7 +1381,8 @@ iree_status_t iree_tokenizer_regex_dfa_serialize(
     // Write alive_branches array (one uint64_t per state).
     uint64_t* alive_branches = (uint64_t*)(data + branches_offset);
     for (uint32_t state_idx = 0; state_idx < dfa->state_count; ++state_idx) {
-      alive_branches[state_idx] = dfa->states[state_idx]->alive_branches;
+      iree_unaligned_store_le_u64(&alive_branches[state_idx],
+                                  dfa->states[state_idx]->alive_branches);
     }
 
     // Write accepting_branches array (one uint64_t per state).
@@ -1386,8 +1391,8 @@ iree_status_t iree_tokenizer_regex_dfa_serialize(
         (uint64_t*)(data + branches_offset +
                     (iree_host_size_t)num_states * sizeof(uint64_t));
     for (uint32_t state_idx = 0; state_idx < dfa->state_count; ++state_idx) {
-      accepting_branches[state_idx] =
-          dfa->states[state_idx]->accepting_branches;
+      iree_unaligned_store_le_u64(&accepting_branches[state_idx],
+                                  dfa->states[state_idx]->accepting_branches);
     }
   }
 
