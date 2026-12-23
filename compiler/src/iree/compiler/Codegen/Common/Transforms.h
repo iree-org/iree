@@ -130,6 +130,27 @@ void populateFoldTensorReshapeIntoBufferPatterns(RewritePatternSet &patterns);
 /// hal.interface.binding.subspan.
 void populateReshapeToInterfaceTensorPatterns(RewritePatternSet &patterns);
 
+/// Populate a pattern that legalizes a `vector.broadcast` that introduces
+/// scalable dims in non-trailing positions, followed by a `vector.transpose`
+/// that moves all scalable dims to trailing positions. Such non-trailing
+/// scalable vectors cannot be lowered to LLVM. The pattern broadcasts to unit
+/// dims in place of the non-trailing scalable dims, transposes, and then
+/// broadcasts to the final scalable type. The broadcast may also be seen
+/// through a `vector.shape_cast` that drops unit dims. For example:
+///
+///   %0 = vector.broadcast %v : vector<8xindex> to vector<1x[8]x8xindex>
+///   %1 = vector.transpose %0, [0, 2, 1]
+///       : vector<1x[8]x8xindex> to vector<1x8x[8]xindex>
+///
+/// becomes
+///
+///   %0 = vector.broadcast %v : vector<8xindex> to vector<1x1x8xindex>
+///   %1 = vector.transpose %0, [0, 2, 1]
+///       : vector<1x1x8xindex> to vector<1x8x1xindex>
+///   %2 = vector.broadcast %1 : vector<1x8x1xindex> to vector<1x8x[8]xindex>
+void populateLegalizeScalableBroadcastTransposePatterns(
+    RewritePatternSet &patterns);
+
 /// Populate IREE patterns related to resolving
 /// `memref.extract_strided_metadata`.
 void populateIREEResolveExtractStridedMetadataPatterns(

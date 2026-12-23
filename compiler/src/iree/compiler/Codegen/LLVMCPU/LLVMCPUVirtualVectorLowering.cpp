@@ -4,6 +4,7 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+#include "iree/compiler/Codegen/Common/Transforms.h"
 #include "iree/compiler/Codegen/Dialect/Codegen/Transforms/Transforms.h"
 #include "iree/compiler/Codegen/Dialect/VectorExt/IR/VectorExtOps.h"
 #include "iree/compiler/Codegen/Dialect/VectorExt/Transforms/Transforms.h"
@@ -198,6 +199,10 @@ void LLVMCPUVirtualVectorLoweringPass::runOnOperation() {
   {
     RewritePatternSet patterns(ctx);
     vector::populateVectorToVectorCanonicalizationPatterns(patterns);
+    // Legalize broadcasts to non-trailing scalable dims followed by a
+    // transpose, e.g. from the index vectors of a decomposed scalable
+    // `map_store`.
+    populateLegalizeScalableBroadcastTransposePatterns(patterns);
 
     // Unroll ND transfer_gather/scatter to rank 1, lower contiguous ones to
     // vector.transfer_read/write, lower rank-1 non-contiguous ones to
