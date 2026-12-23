@@ -17,6 +17,15 @@
 
 namespace mlir::iree_compiler {
 
+/// Option of the linalg structured op model (a bool, false by default). When
+/// true, the caller guarantees that the size of every dynamic loop of the op
+/// equals the corresponding (possibly scalable) vector size, and the op is
+/// vectorized without masks for those loops (forwarded to
+/// `linalg::vectorize()` as `assumeDynamicDimsMatchVecSizes`). Setting it for
+/// an op with a partial tile drops the masks the tile needs.
+inline constexpr StringLiteral kAssumeDynamicDimsMatchVecSizes =
+    "assumeDynamicDimsMatchVecSizes";
+
 /// Registers external models for VectorizableOpInterface.
 void registerVectorizableOpInterfaceExternalModels(DialectRegistry &registry);
 
