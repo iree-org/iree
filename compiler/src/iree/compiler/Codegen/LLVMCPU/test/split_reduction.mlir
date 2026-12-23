@@ -310,17 +310,20 @@ func.func @split_bounded_dynamic_3d_reduction(%arg0 : tensor<4x5x128xi32>, %arg1
 // -----
 
 #config = #iree_cpu.lowering_config<vector_reduction = [16]>
-func.func @split_dynamic_reduction_with_assume_int(%arg0 : tensor<?xi32>, %arg1 : tensor<i32>) -> tensor<i32> {
+func.func @split_dynamic_reduction_with_assume_int(%arg0 : tensor<?xi32>, %weights : tensor<32xi32>,
+                                                   %arg1 : tensor<i32>) -> tensor<i32> {
   %c0 = arith.constant 0 : index
   %dim = tensor.dim %arg0, %c0 : tensor<?xi32>
   %assumed = util.assume.int %dim<udiv = 16> : index
   %slice = tensor.extract_slice %arg0[0] [%assumed] [1] : tensor<?xi32> to tensor<?xi32>
   %reduced = linalg.generic {
-      indexing_maps = [affine_map<(d0) -> (d0)>, affine_map<(d0) -> ()>],
+      indexing_maps = [affine_map<(d0) -> (d0)>, affine_map<(d0) -> (d0)>, affine_map<(d0) -> ()>],
       iterator_types = ["reduction"]}
-    ins(%slice : tensor<?xi32>) outs(%arg1 : tensor<i32>) attrs = {lowering_config = #config} {
-    ^bb0(%in : i32, %out : i32):
-      %sum = arith.addi %in, %out : i32
+    ins(%slice, %weights : tensor<?xi32>, tensor<32xi32>) outs(%arg1 : tensor<i32>)
+    attrs = {lowering_config = #config} {
+    ^bb0(%in : i32, %weight : i32, %out : i32):
+      %product = arith.muli %in, %weight : i32
+      %sum = arith.addi %product, %out : i32
       linalg.yield %sum : i32
   } -> tensor<i32>
   return %reduced : tensor<i32>
@@ -329,9 +332,73 @@ func.func @split_dynamic_reduction_with_assume_int(%arg0 : tensor<?xi32>, %arg1 
 // CHECK:         util.assume.int
 // CHECK:         %[[OUTER:.+]] = affine.apply
 // CHECK:         %[[EXPANDED:.+]] = tensor.expand_shape {{.*}} output_shape [%[[OUTER]], 16]
+// CHECK:         tensor.expand_shape {{.*}} output_shape [2, 16]
 // CHECK:         %[[INIT:.+]] = linalg.fill
 // CHECK:         scf.for {{.*}} iter_args({{.*}} = %[[INIT]]) -> (tensor<16xi32>)
 // CHECK:           linalg.generic
 // CHECK-SAME:        iterator_types = ["reduction", "parallel"]
 // CHECK:         linalg.generic
 // CHECK-SAME:        iterator_types = ["reduction"]
+
+// -----
+
+#vec = affine_map<(k) -> (k)>
+#scalar = affine_map<(k) -> ()>
+
+func.func @multi_input_reduction(%a: tensor<8xf32>, %w: tensor<8xf32>, %z: tensor<8xf32>,
+                                %scale: tensor<f32>, %init: tensor<f32>) -> tensor<f32> {
+  %result = linalg.generic {
+    indexing_maps = [#vec, #vec, #vec, #scalar, #scalar],
+    iterator_types = ["reduction"]
+  } ins(%a, %w, %z, %scale : tensor<8xf32>, tensor<8xf32>, tensor<8xf32>, tensor<f32>)
+    outs(%init : tensor<f32>)
+    attrs = {lowering_config = #iree_cpu.lowering_config<vector_reduction = [4]>} {
+  ^bb0(%x: f32, %weight: f32, %factor: f32, %s: f32, %acc: f32):
+    %p = arith.mulf %x, %weight : f32
+    %q = arith.mulf %p, %factor : f32
+    %scaled = arith.mulf %q, %s : f32
+    %sum = arith.addf %acc, %scaled : f32
+    linalg.yield %sum : f32
+  } -> tensor<f32>
+  return %result : tensor<f32>
+}
+
+// CHECK-LABEL: func.func @multi_input_reduction(
+// CHECK-SAME:    %[[A:[^:]+]]: tensor<8xf32>, %[[W:[^:]+]]: tensor<8xf32>, %[[Z:[^:]+]]: tensor<8xf32>,
+// CHECK-SAME:    %[[SCALE:[^:]+]]: tensor<f32>, %[[INIT:[^:]+]]: tensor<f32>
+// CHECK:         tensor.expand_shape %[[A]] {{.*}} output_shape [2, 4]
+// CHECK:         tensor.expand_shape %[[W]] {{.*}} output_shape [2, 4]
+// CHECK:         tensor.expand_shape %[[Z]] {{.*}} output_shape [2, 4]
+// CHECK:         %[[LANES:.+]] = scf.for
+// CHECK-SAME:      -> (tensor<4xf32>)
+// CHECK:           linalg.generic
+// CHECK-SAME:        ins({{.*}}, %[[SCALE]] :
+// CHECK:           scf.yield
+// CHECK:         linalg.generic
+// CHECK-SAME:      ins(%[[LANES]] : tensor<4xf32>) outs(%[[INIT]] : tensor<f32>)
+
+// DISABLEREASSOC-LABEL: func.func @multi_input_reduction(
+// DISABLEREASSOC-NOT: tensor.expand_shape
+// DISABLEREASSOC:     %[[RESULT:.+]] = linalg.generic
+// DISABLEREASSOC-SAME:   iterator_types = ["reduction"]
+// DISABLEREASSOC:     return %[[RESULT]]
+
+func.func @multi_input_no_reduction_tile(%a: tensor<4x8xf32>, %b: tensor<8xf32>,
+                                        %init: tensor<4xf32>) -> tensor<4xf32> {
+  %result = linalg.generic {
+    indexing_maps = [affine_map<(i, k) -> (i, k)>, affine_map<(i, k) -> (k)>,
+                     affine_map<(i, k) -> (i)>],
+    iterator_types = ["parallel", "reduction"]
+  } ins(%a, %b : tensor<4x8xf32>, tensor<8xf32>) outs(%init : tensor<4xf32>)
+    attrs = {lowering_config = #iree_cpu.lowering_config<vector_common_parallel = [4, 0]>} {
+  ^bb0(%x: f32, %y: f32, %acc: f32):
+    %product = arith.mulf %x, %y : f32
+    %sum = arith.addf %acc, %product : f32
+    linalg.yield %sum : f32
+  } -> tensor<4xf32>
+  return %result : tensor<4xf32>
+}
+
+// CHECK-LABEL: func.func @multi_input_no_reduction_tile(
+// CHECK-NOT:     tensor.expand_shape
+// CHECK:         return
