@@ -200,3 +200,48 @@ func.func @ukernel_with_null_pointer_arg() {
 // CHECK-DAG:   %[[NULLPTR:.+]] = iree_codegen.null_pointer
 // CHECK-DAG:   %[[ZERO:.+]] = arith.constant 0 : index
 // CHECK:      call @foo(%[[NULLPTR]], %[[ZERO]]) : (!iree_codegen.null_pointer, index) -> ()
+
+// -----
+
+// A function imported from the ukernel bitcode library that is called with
+// buffers of different element types gets an alias declaration per function
+// type. `hal.import.symbol` names the real symbol. The alias is reused by the
+// calls with the same function type.
+func.func @ukernel_import_different_element_types(
+    %arg0 : memref<?xf32, strided<[1], offset: ?>>,
+    %arg1 : memref<?xbf16, strided<[1], offset: ?>>,
+    %arg2 : memref<?xbf16, strided<[1], offset: ?>>) {
+  iree_codegen.ukernel.generic "test1d" outs(%arg0 : memref<?xf32, strided<[1], offset: ?>>)
+      fn_def_attrs{hal.import.bitcode = true}
+  iree_codegen.ukernel.generic "test1d" outs(%arg1 : memref<?xbf16, strided<[1], offset: ?>>)
+      fn_def_attrs{hal.import.bitcode = true}
+  iree_codegen.ukernel.generic "test1d" outs(%arg2 : memref<?xbf16, strided<[1], offset: ?>>)
+      fn_def_attrs{hal.import.bitcode = true}
+  return
+}
+//      CHECK: func.func private @test1d$1(memref<bf16>, index, index)
+// CHECK-SAME:     hal.import.symbol = "test1d"
+//      CHECK: func.func private @test1d(memref<f32>, index, index)
+//      CHECK: func.func @ukernel_import_different_element_types
+// CHECK-SAME:     %[[ARG0:[a-zA-Z0-9]+]]: memref<?xf32, strided<[1], offset: ?>>
+// CHECK-SAME:     %[[ARG1:[a-zA-Z0-9]+]]: memref<?xbf16, strided<[1], offset: ?>>
+// CHECK-SAME:     %[[ARG2:[a-zA-Z0-9]+]]: memref<?xbf16, strided<[1], offset: ?>>
+//      CHECK:   %[[BASE0:.+]], %[[OFFSET0:.+]], %[[SIZE0:.+]], %[[STRIDES0:.+]] = memref.extract_strided_metadata %[[ARG0]]
+//      CHECK:   call @test1d(%[[BASE0]], %[[OFFSET0]], %[[STRIDES0]])
+//      CHECK:   %[[BASE1:.+]], %[[OFFSET1:.+]], %[[SIZE1:.+]], %[[STRIDES1:.+]] = memref.extract_strided_metadata %[[ARG1]]
+//      CHECK:   call @test1d$1(%[[BASE1]], %[[OFFSET1]], %[[STRIDES1]])
+//      CHECK:   %[[BASE2:.+]], %[[OFFSET2:.+]], %[[SIZE2:.+]], %[[STRIDES2:.+]] = memref.extract_strided_metadata %[[ARG2]]
+//      CHECK:   call @test1d$1(%[[BASE2]], %[[OFFSET2]], %[[STRIDES2]])
+
+// -----
+
+// Without `hal.import.bitcode` a function that is called with different
+// function types still fails to lower.
+func.func @ukernel_different_element_types_without_import(
+    %arg0 : memref<?xf32, strided<[1], offset: ?>>,
+    %arg1 : memref<?xbf16, strided<[1], offset: ?>>) {
+  iree_codegen.ukernel.generic "test1d" outs(%arg0 : memref<?xf32, strided<[1], offset: ?>>)
+  // expected-error @+1 {{failed to lower micro kernel operation to function call}}
+  iree_codegen.ukernel.generic "test1d" outs(%arg1 : memref<?xbf16, strided<[1], offset: ?>>)
+  return
+}

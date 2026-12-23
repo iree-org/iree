@@ -222,3 +222,39 @@ module {
     hal.import.fields = ["processor_id"]
   }
 }
+
+// -----
+
+// The declarations that the ukernel lowering creates for one imported function
+// called with different element types are merged into the real symbol, which
+// `hal.import.symbol` names.
+module {
+  func.func private @import_with_alias(memref<f32>, i32, f64) -> (f32) attributes {
+      hal.import.bitcode = true,
+      hal.import.cconv = 0 : i32,
+      hal.import.fields = ["processor_data", "processor_id"],
+      llvm.bareptr = true
+  }
+  func.func private @import_with_alias$1(memref<bf16>, i32, f64) -> (f32) attributes {
+      hal.import.bitcode = true,
+      hal.import.cconv = 0 : i32,
+      hal.import.fields = ["processor_data", "processor_id"],
+      hal.import.symbol = "import_with_alias",
+      llvm.bareptr = true
+  }
+  func.func @alias_caller() {
+    %c0 = arith.constant 42 : i32
+    %c1 = arith.constant 42.0 : f64
+    %0 = memref.alloca() : memref<f32>
+    %1 = memref.alloca() : memref<bf16>
+    %2 = call @import_with_alias(%0, %c0, %c1) : (memref<f32>, i32, f64) -> (f32)
+    %3 = call @import_with_alias$1(%1, %c0, %c1) : (memref<bf16>, i32, f64) -> (f32)
+    return
+  }
+}
+//      CHECK: llvm.func @import_with_alias(!llvm.ptr, i32, f64, !llvm.ptr, i32) -> f32
+//  CHECK-NOT: import_with_alias$1
+//      CHECK: llvm.func @alias_caller(
+//      CHECK:   llvm.call @import_with_alias(
+//      CHECK:   llvm.call @import_with_alias(
+//  CHECK-NOT: import_with_alias$1

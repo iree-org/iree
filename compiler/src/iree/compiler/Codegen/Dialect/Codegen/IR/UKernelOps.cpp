@@ -28,6 +28,47 @@ namespace mlir::iree_compiler::IREE::Codegen {
 // Helpers
 //===---------------------------------------------------------------------===//
 
+/// Returns true if `fnDefAttrs` mark the function as imported from the ukernel
+/// bitcode library.
+static bool isBitcodeImport(ArrayRef<NamedAttribute> fnDefAttrs) {
+  return llvm::any_of(fnDefAttrs, [](NamedAttribute attr) {
+    return attr.getName().getValue() == "hal.import.bitcode";
+  });
+}
+
+/// Returns a declaration of the imported function `fnName` with type
+/// `functionType`, under a unique name derived from `fnName`.
+///
+/// The library has a single C function for all element types, but each MLIR
+/// declaration carries the buffers' element types. A call with a new function
+/// type gets its own declaration; `hal.import.symbol` names the C function, and
+/// the declarations are merged when converting to LLVM.
+static func::FuncOp getOrCreateImportAlias(
+    RewriterBase &rewriter, Location loc, Operation *moduleOp, StringRef fnName,
+    FunctionType functionType, ArrayRef<NamedAttribute> fnDefAttrs) {
+  for (int64_t i = 1;; ++i) {
+    std::string aliasName = llvm::formatv("{0}${1}", fnName, i).str();
+    auto aliasDecl = dyn_cast_if_present<func::FuncOp>(
+        SymbolTable::lookupSymbolIn(moduleOp, aliasName));
+    if (!aliasDecl) {
+      OpBuilder::InsertionGuard g(rewriter);
+      rewriter.setInsertionPointToStart(&moduleOp->getRegion(0).front());
+      aliasDecl = func::FuncOp::create(rewriter, loc, aliasName, functionType);
+      SymbolTable::setSymbolVisibility(aliasDecl,
+                                       SymbolTable::Visibility::Private);
+      for (auto attr : fnDefAttrs) {
+        aliasDecl->setAttr(attr.getName(), attr.getValue());
+      }
+      aliasDecl->setAttr("llvm.bareptr", rewriter.getBoolAttr(true));
+      aliasDecl->setAttr("hal.import.symbol", rewriter.getStringAttr(fnName));
+      return aliasDecl;
+    }
+    if (aliasDecl.getFunctionType() == functionType) {
+      return aliasDecl;
+    }
+  }
+}
+
 /// Helper method to generate a function declaration at a module scope,
 /// and a call to that function
 static FailureOr<func::CallOp>
@@ -54,10 +95,15 @@ createFunctionCall(RewriterBase &rewriter, Operation *op, StringRef fnName,
     }
     fnDecl->setAttr("llvm.bareptr", rewriter.getBoolAttr(true));
   } else if (fnDecl.getFunctionType() != functionType) {
-    return rewriter.notifyMatchFailure(
-        op, llvm::formatv("mismatch in function type computed during lowering "
-                          "({0}) and already declared function ({1})",
-                          functionType, fnDecl.getFunctionType()));
+    if (!isBitcodeImport(fnDefAttrs)) {
+      return rewriter.notifyMatchFailure(
+          op,
+          llvm::formatv("mismatch in function type computed during lowering "
+                        "({0}) and already declared function ({1})",
+                        functionType, fnDecl.getFunctionType()));
+    }
+    fnDecl = getOrCreateImportAlias(rewriter, loc, moduleOp, fnName,
+                                    functionType, fnDefAttrs);
   }
 
   // Insert the function call.
