@@ -184,6 +184,12 @@
         "dt_uk_im2col"
       ],
       "reason": "llvm-cpu codegen fails with data tiling: 'exceeded stack allocation limit of 32768 bytes for function. Got 65792 bytes'."
+    },
+    "sort/*": {
+      "only_configs": [
+        "default"
+      ],
+      "reason": "iree_linalg_ext.sort is not affected by data tiling or ukernels; the other configs would only repeat the default one."
     }
   }
 }

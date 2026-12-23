@@ -151,6 +151,10 @@ def synthesize_input(arg_type):
         value = "1"
     else:
         raise ValueError(f"cannot synthesize an input for '{arg_type}'")
+    if m is None:
+        # A scalar argument is a primitive value; `elem=value` would be parsed
+        # as a rank-0 tensor.
+        return value
     return f"{shape}x{elem}={value}" if shape else f"{elem}={value}"
 
 

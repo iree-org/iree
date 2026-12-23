@@ -32,6 +32,7 @@ tests/microbenchmarks/
     pooling/                 # max/avg/global pooling
     quantized/               # QDQ convs and matmuls
     reduction/               # inner/outer reductions, argmax
+    sort/                    # iree_linalg_ext.sort: 1-D, batched, argsort
 ```
 
 The directory sits next to `tests/e2e` because the cases are MLIR programs in
@@ -70,6 +71,22 @@ stride-1 controls with the same channels and input size. `quantized/` repeats
 them, plus other shapes, in QDQ form (`iree_linalg_ext.quantize_affine` /
 `dequantize_affine`, per-tensor activations with zero point -128, per-tensor or
 per-channel weight scales, requantized output).
+
+`sort/` covers `iree_linalg_ext.sort`: 1-D sorts of 1024 to 16384 elements
+(4420 is the candidate count of UltraFace-slim non-max suppression), sorts
+along the inner and the outer dimension of a 2-D tensor, and argsort (keys plus
+an index iota). Splat inputs would make every sort trivial, so these cases take
+a scalar `%seed` and generate their keys in the function with an integer hash
+of the element index; `sort/datagen_1d_4420_f32` times the generator alone.
+`*_presorted` and `*_reversed` feed ordered keys to show data-dependent
+behaviour. The `*_indices_only` cases return only the sorted indices; the dead
+key result then becomes a dispatch-local buffer. In the 16384-element case it
+is 64 KiB, over the 32 KiB stack allocation limit: compilers that cannot move
+such buffers to workgroup-local memory fail with 'exceeded stack allocation
+limit'. The `stable_*` cases set `is_stable` on the sort: with an index iota
+operand (`stable_argsort_*`) or plain integers the compiler can still use its
+unstable algorithm, the others need a stable one. Compilers without the
+attribute fail to parse them. The sort cases only run in the `default` config.
 
 ### Adding a case
 
