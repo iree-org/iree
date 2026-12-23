@@ -61,12 +61,40 @@ static llvm::cl::opt<bool> clEnableVectorContractCustomKernels(
                    "LLVMCPUMmt4dVectorLowering pass."),
     llvm::cl::init(false), llvm::cl::Hidden);
 
+static llvm::cl::opt<bool> clEnableMapStoreVectorization(
+    "iree-llvmcpu-enable-map-store-vectorization",
+    llvm::cl::desc(
+        "Vectorize iree_linalg_ext.map_store ops whose tensor or memref "
+        "inputs fit in fixed-size vectors (with a masked read for partial "
+        "tiles) and decompose them into vector stores or scatters after "
+        "bufferization."),
+    llvm::cl::init(false), llvm::cl::Hidden);
+
 static llvm::cl::opt<bool> clPatchFuncOps(
     "iree-llvmcpu-debug-patch-func-ops",
     llvm::cl::desc(
         "Perform the patches on func ops for debugging purpose. It should be "
         "used with `--iree-codegen-debug-patched-func-ops-file-name`."),
     llvm::cl::init(false), llvm::cl::Hidden);
+
+/// Decomposes the vectorized map_store ops after bufferization, when map_store
+/// vectorization is enabled.
+static void addCPUMapStoreDecompositionPasses(OpPassManager &funcPassManager) {
+  if (!clEnableMapStoreVectorization) {
+    return;
+  }
+  funcPassManager.addPass(IREE::LinalgExt::createDecomposeMapStorePass());
+  // The decomposition reinterprets the base buffer of the output's
+  // extract_strided_metadata. Resolve that on HAL bindings to a zero-offset
+  // base subspan before any canonicalizer runs: canonicalization would fold
+  // the base buffer back to the binding, whose pointer already includes the
+  // byte offset, and the offset would be applied twice.
+  // The pass runs with its default `allowUnresolved=false` on purpose: any
+  // strided metadata it cannot resolve here must fail the compilation loudly,
+  // since a later canonicalizer would otherwise silently reintroduce the
+  // double-counted offset.
+  funcPassManager.addPass(createIREEExpandStridedMetadataPass());
+}
 
 static void
 addTileAndDistributePasses(OpPassManager &funcPassManager,
@@ -147,6 +175,8 @@ void addCPUBufferOpsTileAndVectorizePipeline(
     GenericVectorizationPassOptions options;
     options.useConfiguredVectorSizes = pipelineOpt.useConfiguredVectorSizes;
     options.enableVectorMasking = pipelineOpt.enableVectorMasking;
+    options.vectorizeMapStore = clEnableMapStoreVectorization;
+    options.vectorizeDynamicMapStore = clEnableMapStoreVectorization;
     funcPassManager.addPass(createGenericVectorizationPass(options));
     funcPassManager.addPass(createOptimizeTensorInsertExtractSlicesPass());
     funcPassManager.addPass(createCanonicalizerPass());
@@ -155,6 +185,8 @@ void addCPUBufferOpsTileAndVectorizePipeline(
       funcPassManager.addPass(createLLVMCPUVerifyVectorSizeLegalityPass());
     }
   }
+  // The ops are already bufferized here.
+  addCPUMapStoreDecompositionPasses(funcPassManager);
 
   // Run IREE specific passes before vector lowering expert.
   funcPassManager.addPass(createRemoveSingleIterationLoopPass());
@@ -246,6 +278,8 @@ void addMultiTilingExpertPassPipeline(
     options.enableVectorMasking = pipelineOpt.enableVectorMasking;
     options.vectorizeToTransferGather =
         pipelineOpt.cpuOpts.enableTransferGather;
+    options.vectorizeMapStore = clEnableMapStoreVectorization;
+    options.vectorizeDynamicMapStore = clEnableMapStoreVectorization;
     funcPassManager.addPass(createGenericVectorizationPass(options));
     funcPassManager.addPass(createOptimizeTensorInsertExtractSlicesPass());
     funcPassManager.addPass(createCanonicalizerPass());
@@ -256,6 +290,7 @@ void addMultiTilingExpertPassPipeline(
   }
 
   addCPUBufferizePasses(funcPassManager);
+  addCPUMapStoreDecompositionPasses(funcPassManager);
 
   // Run IREE specific passes before vector lowering expert.
   funcPassManager.addPass(createPropagateDispatchSizeBoundsPass());
@@ -302,6 +337,8 @@ void addConvTileAndDecomposeExpertPassPipeline(
     options.enableVectorMasking = pipelineOpt.enableVectorMasking;
     options.vectorizeToTransferGather =
         pipelineOpt.cpuOpts.enableTransferGather;
+    options.vectorizeMapStore = clEnableMapStoreVectorization;
+    options.vectorizeDynamicMapStore = clEnableMapStoreVectorization;
     funcPassManager.addPass(createGenericVectorizationPass(options));
     funcPassManager.addPass(createOptimizeTensorInsertExtractSlicesPass());
     funcPassManager.addPass(createCanonicalizerPass());
@@ -316,6 +353,7 @@ void addConvTileAndDecomposeExpertPassPipeline(
       OptimizeVectorTransferPassOptions{/*flatten=*/true}));
 
   addCPUBufferizePasses(funcPassManager);
+  addCPUMapStoreDecompositionPasses(funcPassManager);
 
   // Run IREE specific passes before vector lowering expert.
   funcPassManager.addPass(createPropagateDispatchSizeBoundsPass());
@@ -376,6 +414,8 @@ void addMmt4dTilingExpertPassPipeline(
     options.enableVectorMasking = pipelineOpt.enableVectorMasking;
     options.vectorizeToTransferGather =
         pipelineOpt.cpuOpts.enableTransferGather;
+    options.vectorizeMapStore = clEnableMapStoreVectorization;
+    options.vectorizeDynamicMapStore = clEnableMapStoreVectorization;
     funcPassManager.addPass(createGenericVectorizationPass(options));
     funcPassManager.addPass(createOptimizeTensorInsertExtractSlicesPass());
     funcPassManager.addPass(createCanonicalizerPass());
@@ -389,6 +429,7 @@ void addMmt4dTilingExpertPassPipeline(
   funcPassManager.addPass(createCSEPass());
 
   addCPUBufferizePasses(funcPassManager);
+  addCPUMapStoreDecompositionPasses(funcPassManager);
 
   // Vector lowering of Mmt4d.
   funcPassManager.addPass(createLLVMCPUMmt4dVectorLoweringPass(
@@ -428,6 +469,8 @@ void addCPUDataTilingPipeline(OpPassManager &funcPassManager,
     options.enableVectorMasking = pipelineOpt.enableVectorMasking;
     options.vectorizeToTransferGather =
         pipelineOpt.cpuOpts.enableTransferGather;
+    options.vectorizeMapStore = clEnableMapStoreVectorization;
+    options.vectorizeDynamicMapStore = clEnableMapStoreVectorization;
     funcPassManager.addPass(createGenericVectorizationPass(options));
     funcPassManager.addPass(createOptimizeTensorInsertExtractSlicesPass());
     funcPassManager.addPass(createCanonicalizerPass());
@@ -438,6 +481,7 @@ void addCPUDataTilingPipeline(OpPassManager &funcPassManager,
   }
 
   addCPUBufferizePasses(funcPassManager);
+  addCPUMapStoreDecompositionPasses(funcPassManager);
 
   {
     LLVMCPUVectorLoweringPassOptions options;
@@ -469,6 +513,8 @@ void addCPULinalgExtTileAndVectorizePipeline(
     options.enableVectorMasking = pipelineOpt.enableVectorMasking;
     options.vectorizeToTransferGather =
         pipelineOpt.cpuOpts.enableTransferGather;
+    options.vectorizeMapStore = clEnableMapStoreVectorization;
+    options.vectorizeDynamicMapStore = clEnableMapStoreVectorization;
     funcPassManager.addPass(createGenericVectorizationPass(options));
     funcPassManager.addPass(createCanonicalizerPass());
     funcPassManager.addPass(createCSEPass());
@@ -481,6 +527,7 @@ void addCPULinalgExtTileAndVectorizePipeline(
   }
 
   addCPUBufferizePasses(funcPassManager);
+  addCPUMapStoreDecompositionPasses(funcPassManager);
 
   {
     LLVMCPUVectorLoweringPassOptions options;
@@ -500,6 +547,7 @@ void addCPUDefaultPassPipeline(OpPassManager &funcPassManager,
   funcPassManager.addPass(createLLVMCPUTileLastOpAndFuseProducerConsumerPass(
       IREE::CPU::TilingLevel::VectorCommonParallelTiles));
   addCPUBufferizePasses(funcPassManager);
+  addCPUMapStoreDecompositionPasses(funcPassManager);
 }
 
 static void addLowerToLLVMPasses(OpPassManager &modulePassManager,
@@ -848,6 +896,7 @@ void registerCodegenLLVMCPUPasses() {
       "Runs the bufferization pipeline for CPU",
       [](OpPassManager &funcPassManager) {
         addCPUBufferizePasses(funcPassManager);
+        addCPUMapStoreDecompositionPasses(funcPassManager);
       });
 
   static PassPipelineRegistration<> LLVMCPUVectorLoweringPipeline(
