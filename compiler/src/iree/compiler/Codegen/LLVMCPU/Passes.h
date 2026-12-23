@@ -31,6 +31,7 @@ struct LLVMCPUVectorLoweringPassOptions {
   std::string splitVectorTransfersTo = "";
   bool lowerVectorTransposeToAVX2 = false;
   bool enableArmI8mm = false;
+  bool enableArmBf16 = false;
   bool enableArmSME = false;
   bool skipIntermediateRoundings = true;
 };
@@ -86,6 +87,7 @@ struct LLVMCPUPipelineOptions {
   bool enableVectorMasking = false;
   bool enableAArch64SME = false;
   bool enableAArch64I8mm = false;
+  bool enableAArch64Bf16 = false;
   bool enableNativeBf16Converts = false;
   bool lowerToAVX2 = false;
 };

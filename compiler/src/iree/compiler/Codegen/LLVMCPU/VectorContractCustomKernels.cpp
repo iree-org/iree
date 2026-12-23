@@ -132,14 +132,18 @@ static bool matchMMT(vector::ContractionOp contractionOp, int64_t mSize,
   return false;
 }
 
-// `promotedResult` is required to be a Vector.
-// If its VectorType does not have `promotedType` as its element type, or
-// the operand to the type-promotion op is not `unpromotedType` returns a null
-// Value.
+// `promotedResult` is required to be a Vector, used as a vector.contract
+// operand whose accumulator has element type `promotedType`.
 // If `unpromotedType == promotedType`, return `promotedResult` unchanged.
-// Otherwise, checks that `promotedResult` is defined by a type-promotion op
-// (such as arith::ExtSIOp) promoting from `unpromotedType` to `promotedType`,
-// and returns the input of that promotion op.
+// If `promotedResult` already has the narrower integer element type
+// `unpromotedType`, return it unchanged too: vector.contract sign-extends
+// integer operands to the accumulator type implicitly, which is what the
+// signed integer kernels compute. This is the form that vectorizing a
+// data-tiled linalg.mmt4d produces.
+// Otherwise, checks that `promotedResult` has element type `promotedType` and
+// is defined by a type-promotion op (such as arith::ExtSIOp) promoting from
+// `unpromotedType` to `promotedType`, and returns the input of that promotion
+// op. Returns a null Value if none of these cases applies.
 // Note that this only looks at the immediately defining operation, so we likely
 // want to have earlier passes that sink widening operations as far down as
 // possible, which is probably just good regardless.
@@ -147,6 +151,13 @@ static Value getUnpromotedInput(Type unpromotedType, Type promotedType,
                                 Value promotedResult) {
   VectorType promotedResultVectorType =
       cast<VectorType>(promotedResult.getType());
+  if (unpromotedType != promotedType &&
+      promotedResultVectorType.getElementType() == unpromotedType &&
+      isa<IntegerType>(unpromotedType) && isa<IntegerType>(promotedType) &&
+      unpromotedType.getIntOrFloatBitWidth() <
+          promotedType.getIntOrFloatBitWidth()) {
+    return promotedResult;
+  }
   if (promotedResultVectorType.getElementType() != promotedType) {
     return nullptr;
   }
@@ -902,6 +913,9 @@ private:
 ///                 %acc_i32 : vector<8x8xi32>,
 ///                 [...]
 ///
+/// The contraction may also take the i8 inputs directly, since
+/// vector.contract sign-extends them to the accumulator type.
+///
 class MMTCustomKernelPattern : public OpRewritePattern<vector::ContractionOp> {
 private:
   MMTKernel kernel;
@@ -1011,8 +1025,10 @@ public:
 ///                 %acc_i32 : vector<8x8xi32>,
 ///                 [...]
 ///
+/// or with i8 lhs and rhs inputs directly (vector.contract sign-extends them).
+///
 /// To vector ops reading directly from the %lhs_i8 and %rhs_i8 values
-/// (bypassing the existing arith.extsi) and passing that to a llvm.inline_asm
+/// (bypassing any existing arith.extsi) and passing that to a llvm.inline_asm
 /// block implementing the matrix multiplication arithmetic using Aarch64
 /// dot-product instructions (sdot).
 /// It matches the same patterns as MMT_8x4x8_i8i8i32_Aarch64Dotprod_InlineAsm
