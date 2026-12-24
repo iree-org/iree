@@ -731,8 +731,8 @@ func.func @generic_with_permuted_output_maps(
 #layout = #hal.pipeline.layout<constants = 3, bindings = [#hal.pipeline.binding<storage_buffer>]>
 #rhs = #iree_encoding.encoding<operand_index = 1, op_type = matmul, element_types = [f32, f32, f32], user_indexing_maps = [affine_map<(m, n, k) -> (m, k)>, affine_map<(m, n, k) -> (k, n)>, affine_map<(m, n, k) -> (m, n)>], iteration_sizes = [?, ?, ?]>
 
-// Encoding a dynamic RHS requires the packed shape and the binding to
-// agree on the scalable N extent, including across the stored expand_shape.
+// The SVE RHS packs two groups of 4 * vscale lanes along N. The binding
+// and store must agree on the trailing lane extent after the swizzle.
 func.func @store_inner_tiled_sve_rhs(%input: tensor<?x?xf32>) attributes {
   hal.executable.target = #hal.executable.target<"llvm-cpu", "xyz", {target_triple = "aarch64-xyz-xyz", cpu_features = "+sve", enable_inner_tiled = true, iree.encoding.resolver = #iree_cpu.cpu_encoding_resolver<>}>
 } {
@@ -748,12 +748,15 @@ func.func @store_inner_tiled_sve_rhs(%input: tensor<?x?xf32>) attributes {
   return
 }
 
-// CHECK-LABEL: func.func @store_inner_tiled_sve_rhs(
-// NO-SVE-NOT: vector.vscale
-// NO-SVE:     hal.interface.binding.subspan {{.*}}tensor<?x?x3x1xf32>
-// NO-SVE:     linalg.pack {{.*}}inner_tiles = [3, 1]
-// WITH-SVE:   %[[VSCALE:.+]] = vector.vscale
-// WITH-SVE:   hal.interface.binding.subspan {{.*}}tensor<?x?x2x1x?xf32>
-// WITH-SVE:   linalg.pack {{.*}}inner_tiles = [%{{[a-zA-Z0-9_]+}}, 1]
-// WITH-SVE:   linalg.transpose
-// CHECK:      iree_tensor_ext.dispatch.tensor.store
+//   CHECK-LABEL: func.func @store_inner_tiled_sve_rhs(
+//    NO-SVE-NOT:   vector.vscale
+//      WITH-SVE:   vector.vscale
+//         CHECK:   %[[RHS_BINDING:.+]] = hal.interface.binding.subspan
+//   NO-SVE-SAME:     tensor<?x?x3x1xf32>
+// WITH-SVE-SAME:     tensor<?x?x2x1x?xf32>
+//         CHECK:   linalg.pack
+//   NO-SVE-SAME:     inner_tiles = [3, 1]
+// WITH-SVE-SAME:     inner_tiles = [%{{.+}}, 1]
+//         CHECK:   iree_tensor_ext.dispatch.tensor.store %{{.+}}, %[[RHS_BINDING]],
+//   NO-SVE-SAME:     : tensor<?x?x3x1xf32> ->
+// WITH-SVE-SAME:     : tensor<?x?x2x1x?xf32> ->

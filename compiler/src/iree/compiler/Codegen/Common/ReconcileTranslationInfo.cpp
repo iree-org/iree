@@ -240,8 +240,8 @@ collapseForAllOpDimensions(RewriterBase &rewriter, scf::ForallOp forallOp,
         getInvertedMappingPermutation<IREE::Codegen::WorkgroupMappingAttr>(
             collapsedAttrs);
     applyPermutationToVector(nIters, invertPermutation);
-    // A statically empty dimension makes the collapsed loop empty. Use
-    // a valid basis for the unreachable body and keep the zero trip count.
+    // The loop bound still uses the original zero, so the body never runs.
+    // Use 1 in the basis because affine.delinearize_index requires positive sizes.
     SmallVector<OpFoldResult> basis =
         llvm::map_to_vector(nIters, [&](OpFoldResult dim) {
           return getConstantIntValue(dim) == 0 ? one : dim;

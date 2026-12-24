@@ -263,7 +263,8 @@ func.func @cpu_inner_tiled_tensor_avx512bf16_packed_m16(
   affine_map<(i, j, k) -> (k, j)>,
   affine_map<(i, j, k) -> (i, j)>
 ]
-// AArch64 SVE `fmla`: the RHS and accumulator use a trailing dynamic N dimension.
+// AArch64 SVE `fmla`: scalable N in the RHS/acc MMA tiles (`vector<1x[4]xf32>`)
+// pairs with dynamic (`?`) tensor inner extents on N.
 func.func @cpu_inner_tiled_tensor_arm_sve_fmla_f32(
     %lhs: tensor<2x2x1x1xf32>, %rhs: tensor<2x2x1x?xf32>, %acc: tensor<2x2x1x?xf32>)
     -> tensor<2x2x1x?xf32> {
