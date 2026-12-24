@@ -1,5 +1,7 @@
 // RUN: iree-opt --split-input-file --iree-gpu-test-target=gfx942 \
-// RUN:   --iree-codegen-llvmgpu-rocdl-lowering-pipeline='include-llvm-lowering=false' %s | FileCheck %s
+// RUN:   --iree-codegen-llvmgpu-rocdl-lowering-pipeline='include-llvm-lowering=false' %s > %t
+// RUN: FileCheck %s < %t
+// RUN: FileCheck %s --check-prefix=SIGNED < %t
 
 #executable_target_rocm = #hal.executable.target<"rocm", "rocm-hsaco-fb">
 #pipeline_layout = #hal.pipeline.layout<bindings = [
@@ -614,9 +616,11 @@ func.func @matmul_fused_multi_result_unsigned() attributes {hal.executable.targe
 // CHECK-DAG:      memref.alloc() : memref<64x72xi8, #gpu.address_space<workgroup>>
 // CHECK-DAG:      memref.alloc() : memref<64x136xi8, #gpu.address_space<workgroup>>
 // CHECK-COUNT-32: amdgpu.wmma {{.*}} : vector<16xi8>, vector<16xi8>, vector<8xi32>
-// CHECK-NOT:      unsignedA
-// CHECK-NOT:      unsignedB
 // CHECK:          iree_codegen.dispatch_config @matmul_fused_multi_result_signed workgroup_size = [64, 2, 1] subgroup_size = 32
+// SIGNED-LABEL: func @matmul_fused_multi_result_signed
+// SIGNED-NOT: unsignedA
+// SIGNED-NOT: unsignedB
+// SIGNED: iree_codegen.dispatch_config @matmul_fused_multi_result_signed
 // CHECK-LABEL: func @matmul_fused_multi_result_unsigned
 // CHECK-COUNT-32: amdgpu.wmma {{.*}} unsignedA unsignedB : vector<16xi8>, vector<16xi8>, vector<8xi32>
 // CHECK:          iree_codegen.dispatch_config @matmul_fused_multi_result_unsigned workgroup_size = [64, 2, 1] subgroup_size = 32
