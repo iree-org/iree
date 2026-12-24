@@ -8,6 +8,7 @@
 #include "iree/compiler/Codegen/Dialect/Codegen/IR/IREECodegenDialect.h"
 #include "iree/compiler/Codegen/Dialect/GPU/TargetUtils/KnownTargets.h"
 #include "iree/compiler/Codegen/LLVMGPU/Passes.h"
+#include "iree/compiler/Codegen/Utils/CodegenOptions.h"
 #include "iree/compiler/Codegen/Utils/GPUUtils.h"
 #include "iree/compiler/Dialect/HAL/Target/TargetRegistry.h"
 #include "iree/compiler/Dialect/HAL/Utils/ExecutableDebugInfoUtils.h"
@@ -405,7 +406,9 @@ public:
 
 class CUDATargetBackend final : public TargetBackend {
 public:
-  CUDATargetBackend(const CUDAOptions &options) : options(options) {}
+  CUDATargetBackend(const CUDAOptions &options,
+                    const GPUCodegenOptions &codegenOpts)
+      : options(options), codegenOptions(codegenOpts) {}
 
   std::string getLegacyDefaultDeviceID() const final { return "cuda"; }
 
@@ -469,7 +472,8 @@ public:
   buildConfigurationPassPipeline(IREE::HAL::ExecutableTargetAttr targetAttr,
                                  OpPassManager &passManager) final {
     buildCodegenConfigurationPreProcessingPassPipeline(passManager);
-    buildLLVMGPUCodegenConfigurationPassPipeline(passManager.nest<ModuleOp>());
+    buildLLVMGPUCodegenConfigurationPassPipeline(passManager.nest<ModuleOp>(),
+                                                 codegenOptions);
   }
 
   void buildTranslationPassPipeline(IREE::HAL::ExecutableTargetAttr targetAttr,
@@ -740,6 +744,7 @@ public:
 
 private:
   const CUDAOptions &options;
+  const GPUCodegenOptions codegenOptions;
 };
 
 struct CUDASession final
@@ -757,9 +762,38 @@ struct CUDASession final
       LLVMInitializeNVPTXTargetMC();
       LLVMInitializeNVPTXTargetInfo();
       LLVMInitializeNVPTXAsmPrinter();
-      return std::make_shared<CUDATargetBackend>(options);
+      return std::make_shared<CUDATargetBackend>(options, codegenOptions);
     });
   }
+
+  // Override Registration to also bind GPUCodegenOptions to the session.
+  struct Registration : PluginSession::Registration {
+    using PluginSession::Registration::Registration;
+    std::unique_ptr<AbstractPluginSession>
+    createUninitializedSession(OptionsBinder &localOptionsBinder) final {
+      auto instance = std::make_unique<CUDASession>();
+      // Bootstrap target options from global CLI if available.
+      if (globalCLIOptions) {
+        instance->options = *(*globalCLIOptions);
+      }
+      instance->options.bindOptions(localOptionsBinder);
+
+      // Bootstrap codegen options from global CLI if available.
+      if (globalCLICodegenOptions) {
+        instance->codegenOptions = *(*globalCLICodegenOptions);
+      }
+      instance->codegenOptions.bindOptions(localOptionsBinder);
+
+      return instance;
+    }
+    void initializeCLI() final {
+      PluginSession::Registration::initializeCLI();
+      globalCLICodegenOptions = &GPUCodegenOptions::FromFlags::get();
+    }
+    std::optional<GPUCodegenOptions *> globalCLICodegenOptions;
+  };
+
+  GPUCodegenOptions codegenOptions;
 };
 
 } // namespace
