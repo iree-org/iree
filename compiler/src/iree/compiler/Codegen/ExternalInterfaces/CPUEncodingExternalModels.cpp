@@ -1963,6 +1963,15 @@ struct CPUSerializableAttr final
     return configuration && configuration.contains(kEncodingInfoAttrName);
   }
 
+  AffineMap getStorageElementOffsetMap(Attribute attr,
+                                       RankedTensorType type) const {
+    return getPackedStorageElementOffsetMap(attr, type);
+  }
+
+  Type getStorageElementType(Attribute, Type elementType) const {
+    return elementType;
+  }
+
   Value calculateStorageSizeInBytes(Attribute attr, Location loc,
                                     OpBuilder &builder, RankedTensorType type,
                                     ValueRange dynamicDims) const {
@@ -2125,6 +2134,15 @@ struct VMVXSerializableAttr final
     auto configuration =
         cast<VMVXEncodingResolverAttr>(attr).getConfiguration();
     return configuration && configuration.contains(kEncodingInfoAttrName);
+  }
+
+  AffineMap getStorageElementOffsetMap(Attribute attr,
+                                       RankedTensorType type) const {
+    return getPackedStorageElementOffsetMap(attr, type);
+  }
+
+  Type getStorageElementType(Attribute, Type elementType) const {
+    return elementType;
   }
 
   Value calculateStorageSizeInBytes(Attribute attr, Location loc,
