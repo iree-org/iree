@@ -1277,7 +1277,7 @@ FailureOr<IREE::Codegen::InnerTiledOp> convertContractionToInnerTiledMma(
     return convertScaledContractionToInnerTiledMma(rewriter, linalgOp, kind);
   }
 
-  if (auto matmulOp = dyn_cast<linalg::MatmulOp>(linalgOp);
+  if (auto matmulOp = dyn_cast<linalg::MatmulOp>(linalgOp.getOperation());
       matmulOp && matmulOp.getCast() == linalg::TypeFn::cast_unsigned) {
     auto mma = dyn_cast<IREE::GPU::MMAAttr>(kind);
     if (!mma) {

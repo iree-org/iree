@@ -290,7 +290,7 @@ getCompatibleMMAAttrs(linalg::LinalgOp op, IREE::GPU::TargetAttr gpuTarget,
 
   GPUMatmulShapeType problem{mSize,       nSize,       kSize,
                              lhsElemType, rhsElemType, initElemType};
-  if (auto matmulOp = dyn_cast<linalg::MatmulOp>(op)) {
+  if (auto matmulOp = dyn_cast<linalg::MatmulOp>(op.getOperation())) {
     problem.unsignedInputs =
         matmulOp.getCast() == linalg::TypeFn::cast_unsigned;
   }

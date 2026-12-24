@@ -1305,7 +1305,7 @@ setMatmulLoweringConfig(IREE::GPU::TargetAttr target,
   bool hasExistingAccumulator = isValidInPlaceAccumulatingOp(
       cast<DestinationStyleOpInterface>(linalgOp.getOperation()));
   bool unsignedInputs = false;
-  if (auto matmulOp = dyn_cast<linalg::MatmulOp>(linalgOp)) {
+  if (auto matmulOp = dyn_cast<linalg::MatmulOp>(linalgOp.getOperation())) {
     unsignedInputs = matmulOp.getCast() == linalg::TypeFn::cast_unsigned;
   }
 
