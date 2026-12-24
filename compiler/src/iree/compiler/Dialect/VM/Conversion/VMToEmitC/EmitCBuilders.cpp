@@ -177,11 +177,12 @@ void memset(OpBuilder builder, Location location, Value dest, int ch,
 }
 
 Value alignTo(OpBuilder builder, Location location, Value size,
-              size_t alignment) {
+              StringRef alignment) {
   auto ctx = builder.getContext();
   Type hostSizeType = emitc::OpaqueType::get(ctx, "iree_host_size_t");
-  Value alignValue = emitc::LiteralOp::create(builder, location, hostSizeType,
-                                              std::to_string(alignment));
+  // The alignment is a C expression, printed as is.
+  Value alignValue =
+      emitc::LiteralOp::create(builder, location, hostSizeType, alignment);
   return emitc::CallOpaqueOp::create(
              builder,
              /*location=*/location,
@@ -192,7 +193,7 @@ Value alignTo(OpBuilder builder, Location location, Value size,
 }
 
 Value alignPtr(OpBuilder builder, Location location, Value ptr,
-               size_t alignment) {
+               StringRef alignment) {
   auto ctx = builder.getContext();
   Type hostSizeType = emitc::OpaqueType::get(ctx, "iree_host_size_t");
   Type uintptrType = emitc::OpaqueType::get(ctx, "uintptr_t");
@@ -202,9 +203,9 @@ Value alignPtr(OpBuilder builder, Location location, Value ptr,
   Value ptrAsInt =
       emitc::CastOp::create(builder, location, uintptrType, ptr).getResult();
 
-  // Align.
-  Value alignValue = emitc::LiteralOp::create(builder, location, hostSizeType,
-                                              std::to_string(alignment));
+  // Align. The alignment is a C expression, printed as is.
+  Value alignValue =
+      emitc::LiteralOp::create(builder, location, hostSizeType, alignment);
   Value aligned = emitc::CallOpaqueOp::create(
                       builder, location, uintptrType, "iree_host_align",
                       ArrayRef<Value>{ptrAsInt, alignValue})

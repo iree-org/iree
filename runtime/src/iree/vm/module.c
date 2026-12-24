@@ -116,9 +116,11 @@ IREE_API_EXPORT iree_status_t iree_vm_function_call_compute_cconv_fragment_size(
         break;
       case IREE_VM_CCONV_TYPE_I64:
       case IREE_VM_CCONV_TYPE_F64:
-        required_size = iree_host_align(required_size, sizeof(int64_t));
+        required_size = iree_host_align(required_size, IREE_VM_ABI_ALIGNOF_I64);
         required_size += sizeof(int64_t);
-        if (sizeof(int64_t) > max_alignment) max_alignment = sizeof(int64_t);
+        if (IREE_VM_ABI_ALIGNOF_I64 > max_alignment) {
+          max_alignment = IREE_VM_ABI_ALIGNOF_I64;
+        }
         break;
       case IREE_VM_CCONV_TYPE_REF:
         required_size =
@@ -152,13 +154,13 @@ IREE_API_EXPORT iree_status_t iree_vm_function_call_compute_cconv_fragment_size(
               break;
             case IREE_VM_CCONV_TYPE_I64:
             case IREE_VM_CCONV_TYPE_F64:
-              span_size = iree_host_align(span_size, sizeof(int64_t));
+              span_size = iree_host_align(span_size, IREE_VM_ABI_ALIGNOF_I64);
               span_size += sizeof(int64_t);
-              if (sizeof(int64_t) > max_alignment) {
-                max_alignment = sizeof(int64_t);
+              if (IREE_VM_ABI_ALIGNOF_I64 > max_alignment) {
+                max_alignment = IREE_VM_ABI_ALIGNOF_I64;
               }
-              if (sizeof(int64_t) > span_max_alignment) {
-                span_max_alignment = sizeof(int64_t);
+              if (IREE_VM_ABI_ALIGNOF_I64 > span_max_alignment) {
+                span_max_alignment = IREE_VM_ABI_ALIGNOF_I64;
               }
               break;
             case IREE_VM_CCONV_TYPE_REF:
