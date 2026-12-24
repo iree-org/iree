@@ -36,11 +36,48 @@ iree_hal_local_profile_recorder_supported_data_families(void) {
          IREE_HAL_DEVICE_PROFILING_DATA_COMMAND_REGION_EVENTS;
 }
 
+// Producer-defined counter description.
+//
+// Each counter occupies exactly one uint64_t value slot in every sample of its
+// owning counter set: counter |i| of a set is stored at sample value index |i|.
+typedef struct iree_hal_local_profile_counter_info_t {
+  // Flags describing counter properties.
+  iree_hal_profile_counter_flags_t flags;
+
+  // Display unit for sample values.
+  iree_hal_profile_counter_unit_t unit;
+
+  // Optional hardware block or component name.
+  iree_string_view_t block_name;
+
+  // Counter name displayed by tooling. Must be non-empty.
+  iree_string_view_t name;
+
+  // Optional human-readable counter description.
+  iree_string_view_t description;
+} iree_hal_local_profile_counter_info_t;
+
+// Producer-defined counter set: the value-vector layout of its samples.
+typedef struct iree_hal_local_profile_counter_set_info_t {
+  // Counter set name displayed by tooling. Must be non-empty.
+  iree_string_view_t name;
+
+  // Session-local physical device ordinal associated with this counter set.
+  uint32_t physical_device_ordinal;
+
+  // Number of counters in |counters|. Must be nonzero.
+  iree_host_size_t counter_count;
+
+  // Borrowed counter descriptions in sample value order.
+  const iree_hal_local_profile_counter_info_t* counters;
+} iree_hal_local_profile_counter_set_info_t;
+
 // Metadata needed to begin a local CPU profiling session.
 //
-// The recorder writes the supplied device and queue records during creation and
-// does not retain the record arrays. |name| is copied into recorder-owned
-// storage because flush/end can happen after profiling_begin returns.
+// The recorder writes the supplied device, queue and counter records during
+// creation and does not retain the borrowed arrays. |name| is copied into
+// recorder-owned storage because flush/end can happen after profiling_begin
+// returns.
 typedef struct iree_hal_local_profile_recorder_options_t {
   // Human-readable producer name used on session and metadata chunks.
   iree_string_view_t name;
@@ -87,6 +124,18 @@ typedef struct iree_hal_local_profile_recorder_options_t {
   // Maximum command region events retained between flushes; 0 selects the
   // default.
   iree_host_size_t command_region_event_capacity;
+
+  // Number of counter sets in |counter_sets|.
+  //
+  // The counter sets the producer emits samples for; at least one is required
+  // when counter samples are requested. Set i has counter_set_id i + 1.
+  iree_host_size_t counter_set_count;
+
+  // Borrowed counter set descriptions emitted at session begin.
+  const iree_hal_local_profile_counter_set_info_t* counter_sets;
+
+  // Maximum counter samples retained between flushes; 0 selects the default.
+  iree_host_size_t counter_sample_capacity;
 } iree_hal_local_profile_recorder_options_t;
 
 // Queue identity shared by local profiling records.
@@ -441,6 +490,65 @@ iree_hal_local_profile_command_region_event_info_default(void) {
   return info;
 }
 
+// Producer counter data used to append one counter sample record.
+typedef struct iree_hal_local_profile_counter_sample_info_t {
+  // Flags describing which correlation fields are valid.
+  iree_hal_profile_counter_sample_flags_t flags;
+
+  // Scope measured by this sample.
+  iree_hal_profile_counter_sample_scope_t scope_kind;
+
+  // Queue metadata identity stored in the sample record.
+  iree_hal_local_profile_queue_scope_t scope;
+
+  // Counter set identifier (counter set index + 1) defining |values|.
+  uint64_t counter_set_id;
+
+  // Dispatch event identifier from append_dispatch_event, required when
+  // IREE_HAL_PROFILE_COUNTER_SAMPLE_FLAG_DISPATCH_EVENT is set.
+  uint64_t dispatch_event_id;
+
+  // Queue submission epoch associated with this sample, or 0 when absent.
+  uint64_t submission_id;
+
+  // Session-local command-buffer identifier, or 0 when absent.
+  uint64_t command_buffer_id;
+
+  // Session-local executable identifier, or 0 when absent.
+  uint64_t executable_id;
+
+  // Command ordinal within a command buffer, or UINT32_MAX when absent.
+  uint32_t command_index;
+
+  // Executable function ordinal, or UINT32_MAX when absent.
+  uint32_t function_ordinal;
+
+  // Device timestamp when sampling began, valid with
+  // IREE_HAL_PROFILE_COUNTER_SAMPLE_FLAG_DEVICE_TICK_RANGE.
+  uint64_t start_tick;
+
+  // Device timestamp when sampling ended, valid with
+  // IREE_HAL_PROFILE_COUNTER_SAMPLE_FLAG_DEVICE_TICK_RANGE.
+  uint64_t end_tick;
+
+  // Number of values in |values|; must equal the counter set's counter count.
+  iree_host_size_t value_count;
+
+  // Borrowed sample values; values[i] belongs to counter i of the set.
+  const uint64_t* values;
+} iree_hal_local_profile_counter_sample_info_t;
+
+// Returns default counter sample append data.
+static inline iree_hal_local_profile_counter_sample_info_t
+iree_hal_local_profile_counter_sample_info_default(void) {
+  iree_hal_local_profile_counter_sample_info_t info;
+  memset(&info, 0, sizeof(info));
+  info.scope = iree_hal_local_profile_queue_scope_default();
+  info.command_index = UINT32_MAX;
+  info.function_ordinal = UINT32_MAX;
+  return info;
+}
+
 // Begins a local CPU profiling session and returns its recorder.
 //
 // Returns OK with |out_recorder| set to NULL when
@@ -511,6 +619,17 @@ iree_status_t iree_hal_local_profile_recorder_append_dispatch_event(
     iree_hal_local_profile_recorder_t* recorder,
     const iree_hal_local_profile_dispatch_event_info_t* event_info,
     uint64_t* out_event_id);
+
+// Appends one producer-owned counter sample to |recorder|.
+//
+// Returns OK without work when counter samples were not requested.
+// |sample_info->values| is copied. Counter samples are lossless like dispatch
+// events: a full ring is flushed synchronously before appending, and a flush
+// failure is returned to the producer with pending records preserved. Within a
+// flush, counter samples are written after dispatch events.
+iree_status_t iree_hal_local_profile_recorder_append_counter_sample(
+    iree_hal_local_profile_recorder_t* recorder,
+    const iree_hal_local_profile_counter_sample_info_t* sample_info);
 
 // Appends one host-timestamped queue event to |recorder|.
 //
