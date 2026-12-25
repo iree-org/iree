@@ -92,6 +92,7 @@ iree_cc_library(
 
 # TODO(*): figure out how to make this work on Bazel+Windows.
 if(MSVC)
+  set(IREE_MASM_COMPILER "ml64" CACHE STRING "MASM-compatible x64 assembler.")
   # CMake + MASM does not work well and CMake ends up passing all our C/C++
   # flags confusing MASM. We invoke MASM directly (ml.exe/ml64.exe) to keep it
   # quiet.
@@ -105,7 +106,7 @@ if(MSVC)
     add_custom_command(
       OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/arch/x86_64_msvc.obj
       DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/arch/x86_64_msvc.asm
-      COMMAND ml64 /nologo /Zi /c /Fo ${CMAKE_CURRENT_BINARY_DIR}/arch/x86_64_msvc.obj ${CMAKE_CURRENT_SOURCE_DIR}/arch/x86_64_msvc.asm
+      COMMAND ${IREE_MASM_COMPILER} /nologo /Zi /c /Fo ${CMAKE_CURRENT_BINARY_DIR}/arch/x86_64_msvc.obj ${CMAKE_CURRENT_SOURCE_DIR}/arch/x86_64_msvc.asm
       VERBATIM
     )
   endif()
