@@ -2152,9 +2152,11 @@ def IREELinalgExt_ChooseQParamsAffineOp
     SmallVector<utils::IteratorType> getLoopIteratorTypes();
 
     // Returns the zero point of the `symmetric` mapping, the middle of
-    // `[quantMin, quantMax]`.
+    // `[quantMin, quantMax]`: `(quantMin + quantMax + 1) floordiv 2`, written
+    // as a ceil division because adding 1 can overflow. The sum itself cannot,
+    // since the range includes 0.
     static int64_t getSymmetricZeroPoint(int64_t quantMin, int64_t quantMax) {
-      return llvm::divideFloorSigned(quantMin + quantMax + 1, 2);
+      return llvm::divideCeilSigned(quantMin + quantMax, 2);
     }
 
     // Method to implement for specifying output range for
@@ -2164,6 +2166,8 @@ def IREELinalgExt_ChooseQParamsAffineOp
                                  /*length=*/getZeroPoint() ? 2 : 1);
     }
   }];
+
+  let hasCanonicalizer = 1;
 }
 
 } // OpGroupAffineQuantizationOps

@@ -296,7 +296,7 @@ bool isaTransposeOpInterface(linalg::LinalgOp linalgOp);
 Value getReshapeSource(Value value);
 
 /// True when `value`, or the source of the reshapes producing it, is a constant
-/// that is zero in every element.
+/// or a `linalg.fill` that is zero in every element.
 bool isKnownZero(Value value);
 
 /// If the value is defined by a chain of unary side effect-free ops, go up the
