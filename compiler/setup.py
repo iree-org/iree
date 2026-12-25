@@ -42,15 +42,6 @@ from setuptools.command.build_ext import build_ext as _build_ext
 from setuptools.command.build_py import build_py as _build_py
 from setuptools.command.egg_info import egg_info
 
-# Detect whether we should build an abi3 (Stable ABI) wheel.
-# This applies to CPython 3.12+ when not in free-threaded mode.
-_is_abi3_build = (
-    sys.version_info >= (3, 12)
-    and not sysconfig.get_config_var("Py_GIL_DISABLED")
-    # Substituted by CMake in a build tree, which may have turned it off.
-    and "@IREE_ENABLE_PYTHON_STABLE_ABI@".upper() not in ["OFF", "0", "FALSE"]
-)
-
 
 def check_pip_version():
     # Pip versions < 22.0.3 default to out of tree builds, which is quite
@@ -114,6 +105,15 @@ else:
         f"SOURCE_DIR = {IREE_SOURCE_DIR} "
         f"BINARY_DIR = {IREE_BINARY_DIR}",
         file=sys.stderr,
+    )
+
+# Detect whether we should build an abi3 (Stable ABI) wheel.
+if IS_CONFIGURED:
+    _is_abi3_build = "@IREE_PYTHON_USE_ABI3@" == "ON"
+else:
+    # This applies to CPython 3.12+ when not in free-threaded mode.
+    _is_abi3_build = sys.version_info >= (3, 12) and not sysconfig.get_config_var(
+        "Py_GIL_DISABLED"
     )
 
 # Setup and get version information.

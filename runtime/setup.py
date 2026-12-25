@@ -40,15 +40,6 @@ from setuptools import Extension, find_namespace_packages, setup
 from setuptools.command.build_ext import build_ext as _build_ext
 from setuptools.command.build_py import build_py as _build_py
 
-# Detect whether we should build an abi3 (Stable ABI) wheel.
-# This applies to CPython 3.12+ when not in free-threaded mode.
-_is_abi3_build = (
-    sys.version_info >= (3, 12)
-    and not sysconfig.get_config_var("Py_GIL_DISABLED")
-    # Substituted by CMake in a build tree, which may have turned it off.
-    and "@IREE_ENABLE_PYTHON_STABLE_ABI@".upper() not in ["OFF", "0", "FALSE"]
-)
-
 
 def getenv_bool(key: str, cmake_arg: str, default_value="OFF"):
     if cmake_arg == "" or cmake_arg[0] != "@":
@@ -163,6 +154,15 @@ else:
         f"SOURCE_DIR = {IREE_SOURCE_DIR} "
         f"BINARY_DIR = {IREE_BINARY_DIR}",
         file=sys.stderr,
+    )
+
+# Detect whether we should build an abi3 (Stable ABI) wheel.
+if IS_CONFIGURED:
+    _is_abi3_build = "@IREE_PYTHON_USE_ABI3@" == "ON"
+else:
+    # This applies to CPython 3.12+ when not in free-threaded mode.
+    _is_abi3_build = sys.version_info >= (3, 12) and not sysconfig.get_config_var(
+        "Py_GIL_DISABLED"
     )
 
 # Setup and get version information.

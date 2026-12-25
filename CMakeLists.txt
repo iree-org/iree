@@ -815,8 +815,12 @@ if(IREE_BUILD_PYTHON_BINDINGS)
     set(IREE_ENABLE_PYTHON_STABLE_ABI ON CACHE BOOL
       "Build Python bindings with Stable ABI (abi3) for Python 3.12+")
   endif()
+  # Normalized for setup.py, as CMake accepts many spellings of a boolean.
   if(IREE_ENABLE_PYTHON_STABLE_ABI)
+    set(IREE_PYTHON_USE_ABI3 ON)
     message(STATUS "IREE Python Stable ABI (abi3) enabled")
+  else()
+    set(IREE_PYTHON_USE_ABI3 OFF)
   endif()
 elseif(IREE_BUILD_COMPILER OR IREE_BUILD_TESTS)
   find_package(Python3 COMPONENTS Interpreter REQUIRED)
