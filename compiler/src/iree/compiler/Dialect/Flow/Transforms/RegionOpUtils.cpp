@@ -31,6 +31,7 @@
 #include "mlir/Dialect/Linalg/Utils/Utils.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/Dialect/Tensor/Utils/Utils.h"
+#include "mlir/Dialect/UB/IR/UBOps.h"
 #include "mlir/Dialect/Utils/StructuredOpsUtils.h"
 #include "mlir/IR/Block.h"
 #include "mlir/IR/BuiltinTypes.h"
@@ -750,7 +751,7 @@ static bool isUncloneableOp(Operation *op) {
   if (!isa<affine::AffineDialect, arith::ArithDialect, complex::ComplexDialect,
            IREE::Encoding::IREEEncodingDialect,
            IREE::LinalgExt::IREELinalgExtDialect, linalg::LinalgDialect,
-           tensor::TensorDialect>(op->getDialect())) {
+           tensor::TensorDialect, ub::UBDialect>(op->getDialect())) {
     return true;
   }
 
@@ -879,6 +880,10 @@ bool isCloneableIntoDispatchOp(Operation *op,
                                CloneableIntoDispatchOptions options) {
   if (isUncloneableOp(op)) {
     return false;
+  }
+
+  if (auto poisonOp = dyn_cast<ub::PoisonOp>(op)) {
+    return !isa<TensorType>(poisonOp.getType());
   }
 
   // Operand fills also retain the full K dimension when mmt4d uses a ukernel.

@@ -966,3 +966,46 @@ util.func public @dont_clone_gather_like(%arg0: tensor<4x1x4xi64>, %arg1: tensor
 //       CHECK:      %[[ATTENTION:.+]] = iree_linalg_ext.attention
 //       CHECK:        ins({{.*}}, %[[DISPATCHK]], %[[DISPATCHV]]
 //       CHECK:      flow.return %[[ATTENTION]]
+
+// -----
+
+// CHECK-LABEL: util.func public @clone_poison_vector_padding
+// CHECK-NOT: ub.poison
+// CHECK: flow.dispatch.region
+// CHECK: %[[PADDING:.+]] = ub.poison : f32
+// CHECK: vector.transfer_read {{.*}}, %[[PADDING]] {in_bounds = [true]}
+// CHECK: flow.return
+util.func public @clone_poison_vector_padding(%input: tensor<8xf32>) -> tensor<f32> {
+  %zero = arith.constant 0 : index
+  %padding = ub.poison : f32
+  %result = flow.dispatch.region -> (tensor<f32>) {
+    %values = vector.transfer_read %input[%zero], %padding {in_bounds = [true]} : tensor<8xf32>, vector<8xf32>
+    %sum = vector.reduction <add>, %values : vector<8xf32> into f32
+    %out = tensor.from_elements %sum : tensor<f32>
+    flow.return %out : tensor<f32>
+  }
+  util.return %result : tensor<f32>
+}
+
+// -----
+
+// CHECK-LABEL: util.func public @clone_vector_poison
+// CHECK: %[[TENSOR:.+]] = ub.poison : tensor<8xf32>
+// CHECK-NOT: ub.poison
+// CHECK: flow.dispatch.region
+// CHECK: %[[VECTOR:.+]] = ub.poison : vector<8xf32>
+// CHECK: tensor.extract %[[TENSOR]]
+// CHECK: vector.extract %[[VECTOR]]
+util.func public @clone_vector_poison() -> tensor<f32> {
+  %tensor = ub.poison : tensor<8xf32>
+  %vector = ub.poison : vector<8xf32>
+  %zero = arith.constant 0 : index
+  %result = flow.dispatch.region -> (tensor<f32>) {
+    %a = tensor.extract %tensor[%zero] : tensor<8xf32>
+    %b = vector.extract %vector[0] : f32 from vector<8xf32>
+    %sum = arith.addf %a, %b : f32
+    %out = tensor.from_elements %sum : tensor<f32>
+    flow.return %out : tensor<f32>
+  }
+  util.return %result : tensor<f32>
+}
