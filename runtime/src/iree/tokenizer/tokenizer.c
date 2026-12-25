@@ -1606,8 +1606,9 @@ iree_status_t iree_tokenizer_encode_state_calculate_size(
                                 NULL),
       IREE_STRUCT_FIELD_ALIGNED(model_state_size, uint8_t, iree_max_align_t,
                                 NULL),
-      IREE_STRUCT_FIELD(tokenizer->segment_batch_size, iree_tokenizer_segment_t,
-                        NULL));
+      IREE_STRUCT_FIELD_ALIGNED(tokenizer->segment_batch_size,
+                                iree_tokenizer_segment_t, iree_max_align_t,
+                                NULL));
 }
 
 iree_status_t iree_tokenizer_encode_state_initialize(
@@ -1648,8 +1649,9 @@ iree_status_t iree_tokenizer_encode_state_initialize(
                                 &segmenter_offset),
       IREE_STRUCT_FIELD_ALIGNED(model_state_size, uint8_t, iree_max_align_t,
                                 &model_offset),
-      IREE_STRUCT_FIELD(tokenizer->segment_batch_size, iree_tokenizer_segment_t,
-                        &segments_offset));
+      IREE_STRUCT_FIELD_ALIGNED(tokenizer->segment_batch_size,
+                                iree_tokenizer_segment_t, iree_max_align_t,
+                                &segments_offset));
 
   if (iree_status_is_ok(status) && state_storage.data_length < total_size) {
     status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,

@@ -560,15 +560,18 @@ iree_status_t iree_tokenizer_regex_stride_allocate(
           (dfa->lookahead[s].type == IREE_TOKENIZER_UTIL_REGEX_LOOKAHEAD_NONE);
     }
     if (dfa->start_anchor_bitmap) {
-      boring &= (dfa->start_anchor_bitmap[s / 64] & (1ULL << (s % 64))) == 0;
+      boring &= (iree_unaligned_load_le_u64(&dfa->start_anchor_bitmap[s / 64]) &
+                 (1ULL << (s % 64))) == 0;
     }
     if (dfa->end_anchor_bitmap) {
-      boring &= (dfa->end_anchor_bitmap[s / 64] & (1ULL << (s % 64))) == 0;
+      boring &= (iree_unaligned_load_le_u64(&dfa->end_anchor_bitmap[s / 64]) &
+                 (1ULL << (s % 64))) == 0;
     }
     if (dfa->alive_branches) {
       // A state is boring for branch purposes only if all branches are still
       // alive (no branch has died, so no commit check can trigger).
-      boring &= (dfa->alive_branches[s / 64] == ~0ULL);
+      boring &=
+          (iree_unaligned_load_le_u64(&dfa->alive_branches[s / 64]) == ~0ULL);
     }
     if (boring) {
       boring_bitmap[s / 8] |= (uint8_t)(1 << (s % 8));
@@ -765,7 +768,8 @@ static inline bool iree_tokenizer_regex_has_lookahead(
 static inline bool iree_tokenizer_regex_requires_start_anchor(
     const iree_tokenizer_regex_dfa_t* dfa, uint16_t state) {
   if (!dfa->start_anchor_bitmap) return false;
-  return (dfa->start_anchor_bitmap[state / 64] & (1ULL << (state % 64))) != 0;
+  return (iree_unaligned_load_le_u64(&dfa->start_anchor_bitmap[state / 64]) &
+          (1ULL << (state % 64))) != 0;
 }
 
 // Returns true if the given accepting state requires end anchor ($ pattern).
@@ -773,7 +777,8 @@ static inline bool iree_tokenizer_regex_requires_start_anchor(
 static inline bool iree_tokenizer_regex_requires_end_anchor(
     const iree_tokenizer_regex_dfa_t* dfa, uint16_t state) {
   if (!dfa->end_anchor_bitmap) return false;
-  return (dfa->end_anchor_bitmap[state / 64] & (1ULL << (state % 64))) != 0;
+  return (iree_unaligned_load_le_u64(&dfa->end_anchor_bitmap[state / 64]) &
+          (1ULL << (state % 64))) != 0;
 }
 
 //===----------------------------------------------------------------------===//
@@ -799,7 +804,8 @@ static inline bool iree_tokenizer_regex_update_best_candidate(
     iree_host_size_t match_end, bool lookahead_confirmed) {
   if (!iree_tokenizer_regex_has_branches(dfa)) return false;
 
-  uint64_t accepting = dfa->accepting_branches[dfa_state];
+  uint64_t accepting =
+      iree_unaligned_load_le_u64(&dfa->accepting_branches[dfa_state]);
   if (!accepting) return false;
 
   // Find highest-priority accepting branch (lowest bit set).
@@ -824,7 +830,8 @@ static inline bool iree_tokenizer_regex_update_best_candidate(
   // no higher-priority branches can take over.
   // Higher priority = lower branch index.
   if (state->best_branch_idx < 64) {
-    uint64_t alive = dfa->alive_branches[dfa_state];
+    uint64_t alive =
+        iree_unaligned_load_le_u64(&dfa->alive_branches[dfa_state]);
     uint64_t higher_priority_mask = (1ULL << state->best_branch_idx) - 1;
 
     // Commit when:
