@@ -38,6 +38,11 @@ typedef struct iree_tokenizer_segmenter_split_state_t {
   iree_tokenizer_regex_exec_state_t regex_state;
 
   // Position tracking (all absolute byte offsets).
+  // First byte not reported as consumed. Segment offsets are relative to it.
+  // Behind bytes_processed while scanned bytes may still be emitted (pending
+  // segment, ISOLATED+invert trailing gap); the caller passes them again.
+  iree_host_size_t bytes_consumed;
+  // End of the bytes fed to the pattern matcher.
   iree_host_size_t bytes_processed;
   iree_host_size_t last_emit_end;
 
@@ -51,10 +56,11 @@ typedef struct iree_tokenizer_segmenter_split_state_t {
   bool is_literal;
   bool has_pending;
 
-  // Set when process() caps consumed due to a pending regex match. The regex
-  // state was reset to avoid position underflow, but finalize() will re-scan
-  // the unconsumed bytes to emit the deferred match. has_pending() checks this
-  // flag to correctly indicate that finalize() is needed.
+  // Set when process() rewinds the scan for a pending regex match in
+  // ISOLATED+invert mode, or when finalize() fills its output before the end
+  // of its input. The regex state was reset, but finalize() will re-scan the
+  // remaining bytes. has_pending() checks this flag to correctly indicate that
+  // finalize() is needed.
   bool deferred_to_finalize;
 
   // Set after finalize's feed+regex phases complete. Prevents re-running them
@@ -718,7 +724,15 @@ static iree_status_t iree_tokenizer_segmenter_split_state_process(
     return iree_ok_status();
   }
 
-  iree_host_size_t chunk_base = self->bytes_processed;
+  iree_host_size_t chunk_base = self->bytes_consumed;
+
+  // Bytes before bytes_processed were already fed to the pattern matcher.
+  iree_host_size_t scanned_length = self->bytes_processed - chunk_base;
+  if (scanned_length >= input.size) {
+    return iree_ok_status();
+  }
+  iree_string_view_t scan_input = iree_make_string_view(
+      input.data + scanned_length, input.size - scanned_length);
 
   // Set up emitter and callback context. The context holds a transient copy
   // of mutable state that the inline callback updates per-match.
@@ -726,7 +740,7 @@ static iree_status_t iree_tokenizer_segmenter_split_state_process(
       .output = output,
       .chunk_base = chunk_base,
       .count = 0,
-      .last_end = self->last_emit_end,
+      .last_end = chunk_base,
       .full = false,
   };
   iree_tokenizer_split_callback_context_t context = {
@@ -743,13 +757,13 @@ static iree_status_t iree_tokenizer_segmenter_split_state_process(
   // Feed pattern matcher; matches are processed inline via callback.
   iree_status_t feed_status;
   if (self->is_literal) {
-    feed_status = iree_tokenizer_split_literal_process(segmenter, self, input,
-                                                       chunk_base, &context);
+    feed_status = iree_tokenizer_split_literal_process(
+        segmenter, self, scan_input, self->bytes_processed, &context);
   } else {
     feed_status = iree_tokenizer_regex_exec_feed(
-        &segmenter->regex.dfa, &self->regex_state, input, chunk_base,
-        segmenter->regex.stride, iree_tokenizer_split_inline_callback,
-        &context);
+        &segmenter->regex.dfa, &self->regex_state, scan_input,
+        self->bytes_processed, segmenter->regex.stride,
+        iree_tokenizer_split_inline_callback, &context);
   }
   if (!iree_status_is_ok(feed_status) &&
       !iree_status_is_resource_exhausted(feed_status)) {
@@ -766,6 +780,7 @@ static iree_status_t iree_tokenizer_segmenter_split_state_process(
     // Discard any pending state accumulated after the last emit — those bytes
     // are beyond our consumption point and will be re-fed on the next call.
     *out_consumed = emitter.last_end - chunk_base;
+    self->bytes_consumed = emitter.last_end;
     self->bytes_processed = emitter.last_end;
     self->last_emit_end = emitter.last_end;
     self->has_pending = false;
@@ -784,7 +799,7 @@ static iree_status_t iree_tokenizer_segmenter_split_state_process(
                                            &segmenter->regex.dfa);
     }
   } else {
-    // Normal case: consume all input, commit full callback state.
+    // Normal case: all input scanned, commit full callback state.
     self->bytes_processed = chunk_base + input.size;
     self->last_emit_end = context.last_emit_end;
     self->has_pending = context.has_pending;
@@ -795,56 +810,50 @@ static iree_status_t iree_tokenizer_segmenter_split_state_process(
     // A pending regex match exists when in_match is true AND there's an
     // accepting position (either lookahead-passed or fallback).
     //
-    // CRITICAL: When there's a pending regex match, we must NOT consume past
-    // last_emit_end. The regex tracks match positions cumulatively from init,
-    // but finalize() uses chunk_base=bytes_processed for position arithmetic.
-    // If we consume past the pending match's start position, finalize() will
-    // compute start - chunk_base = underflow.
-    //
     // Example: Input "    if" matches [0,3) and [3,6). The [3,6) match is
-    // pending after process() (greedy match waits for confirming byte).
-    // If we set bytes_processed=6, finalize() gets chunk_base=6 and computes
-    // 3 - 6 = underflow. By capping at last_emit_end=3, finalize() gets
-    // chunk_base=3 and re-scans " if", producing the correct [0,3) relative
-    // position (absolute [3,6)).
+    // pending after process() (greedy match waits for confirming byte). The
+    // scan is rewound to last_emit_end=3 and the next call re-scans " if".
     bool has_pending_regex_match =
         !self->is_literal && self->regex_state.in_match &&
         (self->regex_state.has_accept || self->regex_state.has_accept_fallback);
 
-    // Check if we should use wraparound arithmetic for this behavior.
-    // ISOLATED+invert needs wraparound because trailing gaps must be emitted
-    // and has_pending relies on last_emit_end < bytes_processed.
-    bool uses_wraparound =
+    // ISOLATED+invert keeps its trailing gap scanned: has_pending() relies on
+    // last_emit_end < bytes_processed.
+    bool keeps_trailing_gap =
         self->invert &&
         self->behavior == IREE_TOKENIZER_UTIL_REGEX_SPLIT_ISOLATED;
 
-    // Determine if we need to cap consumed bytes:
-    // 1. Pending regex match: ALWAYS cap to avoid position underflow
-    // 2. Trailing data: cap when not handled by pending segment logic
+    // Determine if we need to rewind the scan:
+    // 1. Pending regex match: always
+    // 2. Trailing data: when not handled by pending segment logic
     bool has_trailing_data = self->last_emit_end < self->bytes_processed;
     bool should_cap_trailing =
-        !self->has_pending && !uses_wraparound && has_trailing_data;
+        !self->has_pending && !keeps_trailing_gap && has_trailing_data;
 
     if (has_pending_regex_match || should_cap_trailing) {
-      // Cap consumed at last emitted segment. The unconsumed bytes will be
-      // passed to finalize(), which can re-scan them with correct chunk_base.
-      *out_consumed = self->last_emit_end - chunk_base;
+      // Rewind the scan to the last emitted segment. The next process() or
+      // finalize() call re-scans the bytes after it.
       self->bytes_processed = self->last_emit_end;
       self->literal_match_position = 0;
       if (!self->is_literal) {
         iree_tokenizer_regex_exec_initialize(&self->regex_state,
                                              &segmenter->regex.dfa);
       }
-      // Set deferred flag only when capping specifically for the pending regex
-      // match case that previously used wraparound arithmetic. This preserves
-      // has_pending()=true for ISOLATED+invert mode, which relies on it.
-      // For other cases (should_cap_trailing), the original behavior was
-      // has_pending()=false after capping.
-      self->deferred_to_finalize = has_pending_regex_match && uses_wraparound;
+      // Set deferred flag only when rewinding for a pending regex match in
+      // ISOLATED+invert mode. This preserves has_pending()=true for that mode,
+      // which relies on it. For other cases (should_cap_trailing), the
+      // original behavior was has_pending()=false after capping.
+      self->deferred_to_finalize =
+          has_pending_regex_match && keeps_trailing_gap;
     } else {
-      *out_consumed = input.size;
       self->deferred_to_finalize = false;
     }
+
+    // Leave unconsumed what a later segment can still include: the bytes from
+    // the pending segment start, or else from the last emitted segment end.
+    self->bytes_consumed =
+        self->has_pending ? self->pending_start : self->last_emit_end;
+    *out_consumed = self->bytes_consumed - chunk_base;
   }
 
   *out_segment_count = emitter.count;
@@ -862,7 +871,16 @@ static iree_status_t iree_tokenizer_segmenter_split_state_finalize(
 
   *out_segment_count = 0;
 
-  iree_host_size_t chunk_base = self->bytes_processed;
+  iree_host_size_t chunk_base = self->bytes_consumed;
+
+  // Bytes before bytes_processed were already fed to the pattern matcher.
+  iree_host_size_t scanned_length =
+      iree_min(self->bytes_processed - chunk_base, remaining_input.size);
+  iree_string_view_t scan_input = iree_string_view_empty();
+  if (scanned_length < remaining_input.size) {
+    scan_input = iree_make_string_view(remaining_input.data + scanned_length,
+                                       remaining_input.size - scanned_length);
+  }
 
   // Set up emitter and callback context (same pattern as process).
   iree_tokenizer_split_emitter_t emitter = {
@@ -892,7 +910,7 @@ static iree_status_t iree_tokenizer_segmenter_split_state_finalize(
     if (self->is_literal) {
       // Literal mode: finalize handles partial matches and remaining input.
       iree_status_t finalize_status = iree_tokenizer_split_literal_finalize(
-          segmenter, self, remaining_input, chunk_base, &context);
+          segmenter, self, scan_input, chunk_base + scanned_length, &context);
       if (iree_status_is_resource_exhausted(finalize_status)) {
         // Output full - translate to emitter.full flag.
         iree_status_ignore(finalize_status);
@@ -902,13 +920,13 @@ static iree_status_t iree_tokenizer_segmenter_split_state_finalize(
       }
     } else {
       // Regex mode: feed remaining input through regex.
-      if (remaining_input.size > 0) {
+      if (scan_input.size > 0) {
         iree_status_t feed_status = iree_tokenizer_regex_exec_feed(
-            &segmenter->regex.dfa, &self->regex_state, remaining_input,
-            chunk_base, segmenter->regex.stride,
+            &segmenter->regex.dfa, &self->regex_state, scan_input,
+            chunk_base + scanned_length, segmenter->regex.stride,
             iree_tokenizer_split_inline_callback, &context);
         if (iree_status_is_resource_exhausted(feed_status)) {
-          // Output full during feed - preserve regex state for re-entry.
+          // Output full during feed.
           iree_status_ignore(feed_status);
           emitter.full = true;
         } else if (!iree_status_is_ok(feed_status)) {
@@ -926,8 +944,7 @@ static iree_status_t iree_tokenizer_segmenter_split_state_finalize(
           iree_tokenizer_regex_exec_initialize(&self->regex_state,
                                                &segmenter->regex.dfa);
         } else if (iree_status_is_resource_exhausted(finalize_status)) {
-          // Final match couldn't be emitted - preserve regex state for
-          // re-entry.
+          // Final match couldn't be emitted.
           iree_status_ignore(finalize_status);
           emitter.full = true;
         } else {
@@ -936,10 +953,23 @@ static iree_status_t iree_tokenizer_segmenter_split_state_finalize(
       }
     }
 
-    // Commit progress. When full, commit partial progress so re-entry doesn't
-    // re-emit. When complete, commit full progress and mark phase done.
+    // Commit progress. When full, keep the emitted segments and, as process()
+    // does, re-scan the bytes after them with a fresh matcher on re-entry.
+    // When complete, commit full progress and mark phase done.
     if (emitter.full) {
-      self->last_emit_end = emitter.last_end;
+      iree_host_size_t restart_position = emitter.last_end;
+      if (emitter.count == 0 && self->has_pending) {
+        restart_position = self->pending_start;
+      }
+      self->last_emit_end = restart_position;
+      self->bytes_processed = restart_position;
+      self->has_pending = false;
+      self->deferred_to_finalize = true;
+      self->literal_match_position = 0;
+      if (!self->is_literal) {
+        iree_tokenizer_regex_exec_initialize(&self->regex_state,
+                                             &segmenter->regex.dfa);
+      }
     } else {
       self->last_emit_end = context.last_emit_end;
       self->has_pending = context.has_pending;
@@ -1012,7 +1042,8 @@ static iree_status_t iree_tokenizer_segmenter_split_state_finalize(
     self->last_emit_end = emitter.last_end;
     return iree_ok_status();
   }
-  // All phases complete. Advance bytes_processed and reset for potential reuse.
+  // All phases complete. Advance positions and reset for potential reuse.
+  self->bytes_consumed = input_end;
   self->bytes_processed = input_end;
   self->finalize_feed_done = false;
   return iree_ok_status();
@@ -1030,6 +1061,9 @@ static bool iree_tokenizer_segmenter_split_state_has_pending(
   // The regex state was reset, but finalize() will re-scan the unconsumed
   // bytes to emit the deferred match.
   if (self->deferred_to_finalize) return true;
+
+  // Check if a finalize() call returned before its trailing segments.
+  if (self->finalize_feed_done) return true;
 
   // Check if the regex has a partial match that finalize() will complete.
   // This is critical for patterns like \w+ where the match extends to end of
@@ -1171,6 +1205,7 @@ static iree_status_t iree_tokenizer_segmenter_split_state_flush(
   // Reset position tracking to 0. After flush, the tokenizer compacts the
   // buffer and refills from position 0, so our next process() call will
   // receive a fresh chunk at offset 0.
+  self->bytes_consumed = 0;
   self->bytes_processed = 0;
   self->last_emit_end = 0;
 

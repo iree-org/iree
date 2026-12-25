@@ -701,8 +701,10 @@ static iree_status_t iree_tokenizer_segmenter_sequence_state_finalize(
   // We save base_offset so we can adjust output segments back to the caller's
   // coordinate system before returning.
   iree_host_size_t base_offset = state->finalize_input_offset;
-  remaining_input.data += base_offset;
-  remaining_input.size -= base_offset;
+  if (base_offset > 0) {
+    remaining_input.data += base_offset;
+    remaining_input.size -= base_offset;
+  }
 
   iree_host_size_t final_level = segmenter->child_count - 2;
 
