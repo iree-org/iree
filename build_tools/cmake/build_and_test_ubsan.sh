@@ -79,6 +79,9 @@ export IREE_METAL_DISABLE=1
 export IREE_CUDA_DISABLE=1
 export IREE_HIP_DISABLE=1
 
+# Fail a test on its first UBSan report instead of only printing it.
+export UBSAN_OPTIONS="${UBSAN_OPTIONS:-halt_on_error=1:print_stacktrace=1}"
+
 echo "::group::Running tests"
 build_tools/cmake/ctest_all.sh "${BUILD_DIR}"
 echo "::endgroup::"
