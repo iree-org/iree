@@ -216,6 +216,16 @@ void buildGlobalOptimizationPassPipeline(
       // producer. The contraction then reads its operands at their native
       // rank and consumes its dequantize producers directly.
       .addPass(createFoldBroadcastIntoBatchMatmulPass);
+  // Rebase quantized operands to the signedness the target tiles before packing
+  // and the QDQ rewrite read their storage. Data tiling decides the layout, and
+  // hoisting and const-eval fold the shift of constant data.
+  if (clConvertQDQToIntegerMath &&
+      (transformOptions.dataTiling || transformOptions.earlyDataTiling ||
+       transformOptions.dispatchCreationDataTiling) &&
+      transformOptions.constExprHoisting &&
+      transformOptions.buildConstEvalPassPipeline) {
+    mainPassManager.addPass(createRebaseQuantizedOperandsPass());
+  }
   // Pack sub-byte constants between propagation, which moves reshapes onto the
   // i8 values, and the QDQ rewrite, so the integer contraction reads the packed
   // storage. Without hoisting and const-eval, the packing would run at runtime.
