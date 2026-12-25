@@ -115,8 +115,7 @@ IREE_UK_MMT4D_TILE_FUNC_IMPL_FOR_M0(
 // This int4 conversion trick is borrowed from the `qd8-f32-qc4w-gemm*`
 // kernels in https://github.com/google/XNNPACK.
 
-IREE_UK_ATTRIBUTE_ALWAYS_INLINE inline void
-iree_uk_mmt4d_tile_s8s4s32_1x8x16_arm_64_i8mm(
+void iree_uk_mmt4d_tile_s8s4s32_1x8x16_arm_64_i8mm(
     void* IREE_UK_RESTRICT out_tile, const void* IREE_UK_RESTRICT lhs_panel,
     const void* IREE_UK_RESTRICT rhs_panel,
     const iree_uk_mmt4d_params_t* params) {
