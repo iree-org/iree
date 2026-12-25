@@ -669,8 +669,8 @@ iree_status_t iree_vm_bytecode_function_verify(
         iree_vm_ImportFunctionDef_vec_len(verify_state->imported_functions)); \
   }
 #define IREE_VM_ISA_VERIFY_FUNCTION_ORDINAL(name)                           \
-  if (IREE_UNLIKELY((name)) >= iree_vm_FunctionDescriptor_vec_len(          \
-                                   verify_state->function_descriptors)) {   \
+  if (IREE_UNLIKELY((name) >= iree_vm_FunctionDescriptor_vec_len(           \
+                                  verify_state->function_descriptors))) {   \
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,                   \
                             "function ordinal %u out of range %zu", (name), \
                             iree_vm_FunctionDescriptor_vec_len(             \
