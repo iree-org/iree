@@ -24,7 +24,7 @@ func.func @batchless_conv_2d_nhwc_hwcf(%input: tensor<16x16x4xf32>, %filter: ten
   return %0 : tensor<14x14x16xf32>
 }
 
-// CHECK:       #[[CONFIG:.+]] = #iree_cpu.lowering_config<
+// CHECK:       #[[$CONFIG:.+]] = #iree_cpu.lowering_config<
 // CHECK-SAME:    cache_reduction = []
 // CHECK-SAME:    distribution = {sizes = [0, 7, 14, 16, 0, 0, 0], interchange = [0, 2, 1, 3, 4, 5, 6]}
 // CHECK-SAME:    vector_common_parallel = [0, 1, 2, [4], 0, 0, 0]
@@ -39,7 +39,7 @@ func.func @batchless_conv_2d_nhwc_hwcf(%input: tensor<16x16x4xf32>, %filter: ten
 // CHECK-SAME:    iterator_types = ["parallel", "parallel", "parallel", "parallel", "reduction", "reduction", "reduction"]
 // CHECK-SAME:    ins(%[[EXPANDED_INPUT]], %[[FILTER]] : tensor<1x16x16x4xf32>, tensor<3x3x4x16xf32>)
 // CHECK-SAME:    outs(%[[EXPANDED_OUTPUT]] : tensor<1x14x14x16xf32>)
-// CHECK-SAME:    attrs = {lowering_config = #[[CONFIG]]}
+// CHECK-SAME:    attrs = {lowering_config = #[[$CONFIG]]}
 // CHECK:       %[[RESULT:.+]] = tensor.collapse_shape %[[CONV]] {{\[}}[0, 1], [2], [3]{{\]}} : tensor<1x14x14x16xf32> into tensor<14x14x16xf32>
 // CHECK:       return %[[RESULT]] : tensor<14x14x16xf32>
 
