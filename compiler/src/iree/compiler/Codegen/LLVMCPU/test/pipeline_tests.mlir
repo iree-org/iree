@@ -762,3 +762,42 @@ func.func @batchless_conv_vectorized() attributes {hal.executable.target = #exec
 }
 // CHECK-LABEL: func.func @batchless_conv_vectorized
 //       CHECK:   vector.fma
+
+// -----
+
+// The unchanneled 2D convolution must be tiled and decomposed to a 1D
+// convolution before the vectorizer can unroll the filter row.
+#layout = #hal.pipeline.layout<bindings = [
+  #hal.pipeline.binding<storage_buffer>,
+  #hal.pipeline.binding<storage_buffer>,
+  #hal.pipeline.binding<storage_buffer>
+]>
+#target = #hal.executable.target<"llvm-cpu", "embedded-elf-arm_64", {native_vector_size = 16 : index, target_triple = "aarch64-none-elf"}>
+func.func @conv_2d_vectorized() attributes {hal.executable.target = #target} {
+  %c0 = arith.constant 0 : index
+  %zero = arith.constant 0.0 : f32
+  %input = hal.interface.binding.subspan layout(#layout) binding(0) alignment(64) offset(%c0) : !iree_tensor_ext.dispatch.tensor<readonly:tensor<18x34xf32>>
+  %filter = hal.interface.binding.subspan layout(#layout) binding(1) alignment(64) offset(%c0) : !iree_tensor_ext.dispatch.tensor<readonly:tensor<3x3xf32>>
+  %output = hal.interface.binding.subspan layout(#layout) binding(2) alignment(64) offset(%c0) : !iree_tensor_ext.dispatch.tensor<writeonly:tensor<16x32xf32>>
+  %image = iree_tensor_ext.dispatch.tensor.load %input, offsets = [0, 0], sizes = [18, 34], strides = [1, 1] : !iree_tensor_ext.dispatch.tensor<readonly:tensor<18x34xf32>> -> tensor<18x34xf32>
+  %kernel = iree_tensor_ext.dispatch.tensor.load %filter, offsets = [0, 0], sizes = [3, 3], strides = [1, 1] : !iree_tensor_ext.dispatch.tensor<readonly:tensor<3x3xf32>> -> tensor<3x3xf32>
+  %empty = tensor.empty() : tensor<16x32xf32>
+  %init = linalg.fill ins(%zero : f32) outs(%empty : tensor<16x32xf32>) -> tensor<16x32xf32>
+  %result = linalg.generic {
+    indexing_maps = [affine_map<(i, j, h, w) -> (i + h, j + w)>,
+                     affine_map<(i, j, h, w) -> (h, w)>,
+                     affine_map<(i, j, h, w) -> (i, j)>],
+    iterator_types = ["parallel", "parallel", "reduction", "reduction"]
+  } ins(%image, %kernel : tensor<18x34xf32>, tensor<3x3xf32>) outs(%init : tensor<16x32xf32>) {
+  ^bb0(%x: f32, %weight: f32, %acc: f32):
+    %product = arith.mulf %x, %weight : f32
+    %sum = arith.addf %acc, %product : f32
+    linalg.yield %sum : f32
+  } -> tensor<16x32xf32>
+  iree_tensor_ext.dispatch.tensor.store %result, %output, offsets = [0, 0], sizes = [16, 32], strides = [1, 1] : tensor<16x32xf32> -> !iree_tensor_ext.dispatch.tensor<writeonly:tensor<16x32xf32>>
+  return
+}
+// CHECK-LABEL: func.func @conv_2d_vectorized
+//   CHECK-NOT: linalg.generic
+// CHECK-COUNT-3: vector.fma
+//   CHECK-NOT: linalg.generic

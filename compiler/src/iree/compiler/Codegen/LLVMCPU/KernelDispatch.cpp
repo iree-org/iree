@@ -2939,39 +2939,42 @@ static Conv2DDimOrder getConv2DDimOrder(linalg::LinalgOp op) {
   llvm::llvm_unreachable_internal("unsupported conv op");
 }
 
-/// Sets lowering configuration for conv ops. See below for supported conv ops.
-static LogicalResult
-setConvRootConfig(mlir::FunctionOpInterface entryPointFn,
-                  linalg::LinalgOp convOp, ArrayRef<int64_t> targetTileSizes,
-                  int64_t vectorSize,
-                  VectorPreProcStrategy vecPreProcStrategy) {
-  if (!is2DConvOp(convOp) && !is2DDepthConvOp(convOp) &&
-      !is2DPoolingOp(convOp)) {
-    return failure();
-  }
+/// Sets the lowering configuration for 2D convolutions and pooling.
+static LogicalResult setConvRootConfig(mlir::FunctionOpInterface entryPointFn,
+                                       linalg::LinalgOp convOp,
+                                       ArrayRef<int64_t> targetTileSizes,
+                                       int64_t vectorSize, bool isUnchanneled) {
   assert(!getLoweringConfig(convOp) && "expected lowering_config is not set");
 
   unsigned numLoops = convOp.getNumLoops();
+  assert(targetTileSizes.size() == numLoops);
+  auto vecPreProcStrategy = getVectorPreProcStrategy(convOp);
   DistributionHeuristicConfig distConfig;
 
-  // Give the vector size hint on OC.
+  // An unchanneled convolution has [OH, OW, KH, KW] loops and vectorizes
+  // across OW. The channeled layouts use the existing channel hint.
   distConfig.vectorSizeHints.append(numLoops, 1);
-  distConfig.vectorSizeHints[3] = vectorSize;
+  distConfig.vectorSizeHints[isUnchanneled ? 1 : 3] = vectorSize;
+  if (isUnchanneled && vecPreProcStrategy == VectorPreProcStrategy::Peeling) {
+    distConfig.allowIncompleteTile = true;
+    distConfig.minTileSizes = distConfig.vectorSizeHints;
+  }
 
   SmallVector<int64_t> distTileSizes =
       getDefaultDistributedLevelTileSizes(convOp, distConfig);
 
-  // Shapes of N, OH, OW, OC, KH, KW, (IC)
   SmallVector<int64_t> shapes = convOp.getStaticLoopRanges();
   SmallVector<int64_t> vecTileSizes(targetTileSizes.begin(),
                                     targetTileSizes.end());
   for (auto i : llvm::seq<unsigned>(0, vecTileSizes.size())) {
     auto tileSize = distTileSizes[i] ? distTileSizes[i] : shapes[i];
-    // If the tile size is intended to be 1, do not adjust it to `vectorSize`.
-    // The ops will be decomposed to lower-rank named ops.
+    // Preserve size-one tiles for decomposition to a lower-rank convolution.
     if (vecTileSizes[i] != 1) {
+      // The 1D vectorizer unrolls KW. Choose a divisor of the filter width
+      // independently of the SIMD width to avoid a dynamic reduction tail.
+      int64_t alignment = isUnchanneled && i == 3 ? 1 : vectorSize;
       vecTileSizes[i] =
-          getMaxVectorTileSize(tileSize, vecTileSizes[i], vectorSize);
+          getMaxVectorTileSize(tileSize, vecTileSizes[i], alignment);
     }
   }
   limitVectorTileSizes(convOp, vecTileSizes);
@@ -3105,11 +3108,8 @@ setConvInterfaceRootConfig(mlir::FunctionOpInterface entryPointFn,
     break;
   }
 
-  auto vecPreProcStrategy =
-      getVectorPreProcStrategy(cast<linalg::LinalgOp>(convOp.getOperation()));
-  return setConvRootConfig(entryPointFn,
-                           cast<linalg::LinalgOp>(convOp.getOperation()),
-                           targetTileSizes, vectorSize, vecPreProcStrategy);
+  return setConvRootConfig(entryPointFn, convOp, targetTileSizes, vectorSize,
+                           /*isUnchanneled=*/false);
 }
 
 static LogicalResult setRootConfig(mlir::FunctionOpInterface entryPointFn,
@@ -3589,10 +3589,19 @@ setRootConfigImpl(mlir::FunctionOpInterface entryPointFn, Operation *op,
     return result;
   }
 
-  // Check for linalg.generic ops that match convolution patterns using
-  // isaConvolutionOpOfType. This allows generalized conv ops to use the
-  // specialized CPUConvTileAndDecomposeExpert pipeline.
+  // Match both named and generalized convolutions.
   if (auto linalgOp = dyn_cast<linalg::LinalgOp>(op)) {
+    auto conv = linalg::matchConvolutionOpOfType<linalg::Conv2DOp>(linalgOp);
+    // The unchanneled 1D vectorizer requires contiguous windows.
+    if (conv && linalgOp.hasPureTensorSemantics() && conv->strides[1] == 1 &&
+        conv->dilations[1] == 1) {
+      int64_t vectorSize = getVectorSize(
+          entryPointFn, cast<ShapedType>(linalgOp->getResultTypes()[0]));
+      // Tile OH and KH to one for decomposition and bound KW unrolling.
+      return setConvRootConfig(entryPointFn, linalgOp,
+                               {1, vectorSize, 1, 4 * vectorSize}, vectorSize,
+                               /*isUnchanneled=*/true);
+    }
     if (is2DConvOp(linalgOp) || is2DDepthConvOp(linalgOp) ||
         is2DPoolingOp(linalgOp)) {
       return setConvInterfaceRootConfig(entryPointFn, linalgOp);
