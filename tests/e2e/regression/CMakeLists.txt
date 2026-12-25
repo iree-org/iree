@@ -36,6 +36,24 @@ iree_lit_test_suite(
     "hostonly"
 )
 
+iree_lit_test_suite(
+  NAME
+    lit_cuda_regression
+  SRCS
+    "batch_reduce_matmul_dynamic_cuda.mlir"
+  TOOLS
+    ${IREE_LLD_TARGET}
+    iree-compile
+    iree-run-module
+  LABELS
+    "driver=cuda"
+    "noasan"
+    "nomsan"
+    "notsan"
+    "noubsan"
+    "requires-gpu-nvidia"
+)
+
 iree_check_single_backend_test_suite(
   NAME
     check_fp_reassoc_regression_llvm-cpu

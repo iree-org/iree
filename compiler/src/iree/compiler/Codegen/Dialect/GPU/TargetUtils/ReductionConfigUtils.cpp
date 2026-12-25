@@ -736,6 +736,17 @@ LogicalResult setReductionConfig(IREE::GPU::TargetAttr target,
   SmallVector<int64_t> bounds =
       cast<IndexingMapOpInterface>(op).getStaticLoopRanges();
   IREE::GPU::TargetWgpAttr wgp = target.getWgp();
+  bool hasDynamicInnerReductionDim =
+      ShapedType::isDynamic(bounds[reductionDims.back()]);
+
+  // A dynamic inner reduction makes the vector-distribution configuration use
+  // a virtual reduction extent. For batch_reduce_matmul, the loop-carried
+  // accumulator loses its distributed layout during bufferization, so the
+  // final reduction remains thread-local. Fall back to the
+  // correctness-preserving pipeline until that path is supported end-to-end.
+  if (isa<linalg::BatchReduceMatmulOp>(op) && hasDynamicInnerReductionDim) {
+    return failure();
+  }
 
   // First consider the inner reduction dimension. If this is a multiple of a
   // subgroup size choice, use this as the reduction dimension, and choose
