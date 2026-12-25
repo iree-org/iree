@@ -11,18 +11,21 @@
 # complete stack trace functionality including unwinding and symbol resolution
 # with file:line:function information.
 
+add_library(libbacktrace_libbacktrace INTERFACE)
+add_library(libbacktrace::libbacktrace ALIAS libbacktrace_libbacktrace)
+iree_install_targets(
+  TARGETS libbacktrace_libbacktrace
+  COMPONENT IREEBundledLibraries
+  EXPORT_SET Runtime
+)
+
 # Only build libbacktrace on Linux when enabled.
 # Other platforms have their own stack trace implementations:
 # - Windows: dbghelp
 # - macOS: backtrace+dladdr
-if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR NOT IREE_ENABLE_LIBBACKTRACE)
-  # Set empty target variable for consumers to use in DEPS.
-  set(IREE_LIBBACKTRACE_TARGET "" CACHE INTERNAL "libbacktrace target (empty when disabled)")
+if(NOT IREE_ENABLE_LIBBACKTRACE)
   return()
 endif()
-
-# Set target variable for consumers to use in DEPS.
-set(IREE_LIBBACKTRACE_TARGET "libbacktrace::libbacktrace" CACHE INTERNAL "libbacktrace target")
 
 include(CheckSymbolExists)
 include(FetchContent)
@@ -142,13 +145,9 @@ target_compile_options(libbacktrace_impl
     -Wno-cast-function-type
 )
 
-# Create libbacktrace::libbacktrace as an IMPORTED INTERFACE library.
-# IMPORTED libraries don't get tracked for export, which is what we want
-# since libbacktrace is only used internally during build.
 # Threads::Threads is needed for pthread_once used in status_stack_trace.c.
 # CMAKE_DL_LIBS is needed for dladdr used in status_stack_trace.c.
 # On modern glibc (2.34+), dladdr is in libc, but older systems need libdl.
-add_library(libbacktrace_libbacktrace INTERFACE IMPORTED GLOBAL)
 target_link_libraries(libbacktrace_libbacktrace
   INTERFACE
     libbacktrace_impl
@@ -161,4 +160,8 @@ target_include_directories(libbacktrace_libbacktrace
 target_compile_definitions(libbacktrace_libbacktrace
   INTERFACE IREE_HAVE_LIBBACKTRACE=1
 )
-add_library(libbacktrace::libbacktrace ALIAS libbacktrace_libbacktrace)
+iree_install_targets(
+  TARGETS libbacktrace_impl
+  COMPONENT IREEBundledLibraries
+  EXPORT_SET Runtime
+)

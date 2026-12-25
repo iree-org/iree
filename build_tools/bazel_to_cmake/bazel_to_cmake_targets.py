@@ -21,6 +21,9 @@ class TargetConverter:
                 f"{iree_core_repo}//build_tools:pthreads": [],
                 f"{iree_core_repo}//build_tools:dl": ["${CMAKE_DL_LIBS}"],
                 f"{iree_core_repo}//build_tools:rt": [],
+                f"{iree_core_repo}//build_tools/third_party/libbacktrace": [
+                    "libbacktrace::libbacktrace"
+                ],
                 # CMake test macros set LSAN_OPTIONS from driver labels.
                 f"{iree_core_repo}//build_tools/sanitizer:lsan_suppressions_rocm.txt": [],
                 f"{iree_core_repo}//build_tools/sanitizer:lsan_suppressions_vulkan.txt": [],
@@ -190,7 +193,6 @@ class TargetConverter:
                     "hexagon_sdk::cdsprpc_android_aarch64"
                 ],
                 "@hexagon_sdk//:fastrpc_headers": ["hexagon_sdk::fastrpc_headers"],
-                "@libbacktrace": ["libbacktrace::libbacktrace"],
                 "@webgpu_headers": [],
                 # py_binary targets have no CMake equivalent.
                 # This is the only target bazel needs to execute the lit tests.
