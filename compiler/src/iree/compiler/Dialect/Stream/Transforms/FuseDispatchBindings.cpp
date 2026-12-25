@@ -11,6 +11,8 @@
 #include "iree/compiler/Dialect/Stream/Transforms/Passes.h"
 #include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/EquivalenceClasses.h"
+#include "llvm/ADT/MapVector.h"
+#include "llvm/ADT/StringSet.h"
 #include "llvm/Support/Debug.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/IR/AsmState.h"
@@ -19,6 +21,7 @@
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/Matchers.h"
+#include "mlir/IR/SymbolTable.h"
 #include "mlir/Interfaces/FunctionInterfaces.h"
 #include "mlir/Pass/Pass.h"
 
@@ -71,10 +74,7 @@ struct Binding {
 };
 
 // Builds a set of fused bindings based on dispatches.
-// Each dispatch may have a unique binding set and we conservatively fuse only
-// those we can prove are the same. We could in the future introduce new entry
-// points if we had minor divergence in order to gain more fusion in the common
-// cases.
+// Only bindings correlated across every supplied dispatch site are fused.
 static SmallVector<Binding>
 findCorrelatedBindings(unsigned bindingCount,
                        ArrayRef<IREE::Stream::CmdDispatchOp> dispatchOps,
@@ -312,19 +312,78 @@ static void updateDispatchSite(IREE::Stream::CmdDispatchOp dispatchOp,
 }
 
 // Fuses bindings on an |exportOp| based on all |dispatchOps| invoking it.
-static void
+static LogicalResult
 fuseDispatchBindings(IREE::Stream::ExecutableOp executableOp,
                      IREE::Stream::ExecutableExportOp exportOp,
                      ArrayRef<IREE::Stream::CmdDispatchOp> dispatchOps,
-                     MemoizedCmdZeros &memoizedZeros) {
+                     MemoizedCmdZeros &memoizedZeros,
+                     llvm::StringSet<> &usedSymbolNames) {
   if (dispatchOps.empty()) {
-    return; // no-op if no dispatches
+    return success(); // no-op if no dispatches
   }
   auto anyDispatchOp = dispatchOps.front();
   unsigned bindingCount = anyDispatchOp.getResources().size();
 
   auto configAttr = IREE::Stream::ResourceConfigAttr::lookup(exportOp);
   bool aliasMutableBindings = configAttr.getAliasMutableBindings();
+
+  // Specialize differing alias patterns before fusing bindings.
+  if (aliasMutableBindings && dispatchOps.size() > 1 &&
+      llvm::hasSingleElement(
+          executableOp.getOps<IREE::Stream::ExecutableExportOp>()) &&
+      llvm::all_of(dispatchOps,
+                   [](auto op) { return op.getEntryPoints().size() == 1; })) {
+    llvm::MapVector<SmallVector<unsigned>,
+                    SmallVector<IREE::Stream::CmdDispatchOp>>
+        groups;
+    for (auto op : dispatchOps) {
+      DenseMap<Value, unsigned> leaders;
+      SmallVector<unsigned> pattern;
+      for (Value resource : op.getResources()) {
+        auto [it, inserted] = leaders.try_emplace(resource, leaders.size());
+        pattern.push_back(it->second);
+      }
+      groups[pattern].push_back(op);
+    }
+    if (groups.size() > 1) {
+      SymbolTable parentSymbols(executableOp->getParentOp());
+      unsigned uniquingCounter = 0;
+      for (auto &group : llvm::drop_begin(groups)) {
+        auto specialized =
+            cast<IREE::Stream::ExecutableOp>(executableOp->clone());
+        parentSymbols.insert(specialized);
+        auto specializedExport =
+            *specialized.getOps<IREE::Stream::ExecutableExportOp>().begin();
+        // Keep entry point names unique across executables for linking.
+        auto newName = SymbolTable::generateSymbolName<64>(
+            specializedExport.getFunctionRef(),
+            [&](StringRef name) {
+              return !usedSymbolNames.insert(name).second;
+            },
+            uniquingCounter);
+        SymbolTable innerSymbols(specialized.getInnerModule());
+        if (failed(innerSymbols.rename(specializedExport.lookupFunctionRef(),
+                                       newName))) {
+          return specializedExport.emitOpError("failed to rename entry point");
+        }
+        specializedExport.setSymName(newName);
+        specializedExport.setFunctionRef(newName);
+        auto entry = SymbolRefAttr::get(
+            executableOp.getContext(), specialized.getSymName(),
+            {FlatSymbolRefAttr::get(specializedExport.getSymNameAttr())});
+        for (auto op : group.second) {
+          op.setEntryPointsAttr(ArrayAttr::get(op.getContext(), {entry}));
+        }
+        if (failed(fuseDispatchBindings(specialized, specializedExport,
+                                        group.second, memoizedZeros,
+                                        usedSymbolNames))) {
+          return failure();
+        }
+      }
+      return fuseDispatchBindings(executableOp, exportOp, groups.front().second,
+                                  memoizedZeros, usedSymbolNames);
+    }
+  }
 
   LLVM_DEBUG({
     AsmState asmState(executableOp->getParentOp());
@@ -407,6 +466,7 @@ fuseDispatchBindings(IREE::Stream::ExecutableOp executableOp,
     updateDispatchSite(dispatchOp, bindings, memoizedZeros);
   }
   bindings.clear(); // invalidated above
+  return success();
 }
 
 //===----------------------------------------------------------------------===//
@@ -440,6 +500,17 @@ struct FuseDispatchBindingsPass
       });
     });
 
+    // Reserve existing executable symbols before creating specializations.
+    llvm::StringSet<> usedSymbolNames;
+    for (auto executableOp :
+         getOperation().getOps<IREE::Stream::ExecutableOp>()) {
+      if (auto innerModule = executableOp.getInnerModule()) {
+        for (auto symbol : innerModule.getOps<SymbolOpInterface>()) {
+          usedSymbolNames.insert(symbol.getName());
+        }
+      }
+    }
+
     // Perform fusion for each executable entry point using all known dispatches
     // as source material.
     MemoizedCmdZeros memoizedZeros;
@@ -450,8 +521,11 @@ struct FuseDispatchBindingsPass
       }
       for (auto exportOp :
            executableOp.getOps<IREE::Stream::ExecutableExportOp>()) {
-        fuseDispatchBindings(executableOp, exportOp, entryDispatchMap[exportOp],
-                             memoizedZeros);
+        if (failed(fuseDispatchBindings(executableOp, exportOp,
+                                        entryDispatchMap[exportOp],
+                                        memoizedZeros, usedSymbolNames))) {
+          return signalPassFailure();
+        }
       }
     }
   }
