@@ -11,6 +11,7 @@
 //   tok = Tokenizer.from_file("tokenizer.json")
 //   tok.decode([...], skip_special_tokens=False)
 
+#include <cstdio>
 #include <string>
 #include <vector>
 
@@ -1312,7 +1313,8 @@ TEST_F(TokenizerDecodeTest, SkipSpecialTokensOneShotAPI) {
 // for the 99.9% of tokens that aren't byte tokens.
 
 // Builds a Gemma-like tokenizer with Sequence(Replace(▁→space), ByteFallback).
-iree_tokenizer_t* BuildByteFallbackTokenizer(iree_tokenizer_vocab_t* vocab) {
+iree_status_t TryBuildByteFallbackTokenizer(iree_tokenizer_vocab_t* vocab,
+                                            iree_tokenizer_t** out_tokenizer) {
   ScopedBuilder builder;
   iree_tokenizer_builder_set_segmenter(builder.get(),
                                        CreateWhitespaceSegmenter());
@@ -1338,7 +1340,13 @@ iree_tokenizer_t* BuildByteFallbackTokenizer(iree_tokenizer_vocab_t* vocab) {
       children, 2, iree_allocator_system(), &sequence_decoder));
 
   iree_tokenizer_builder_set_decoder(builder.get(), sequence_decoder);
-  return BuildTokenizer(builder.get());
+  return iree_tokenizer_builder_build(builder.get(), out_tokenizer);
+}
+
+iree_tokenizer_t* BuildByteFallbackTokenizer(iree_tokenizer_vocab_t* vocab) {
+  iree_tokenizer_t* tokenizer = nullptr;
+  iree_status_ignore(TryBuildByteFallbackTokenizer(vocab, &tokenizer));
+  return tokenizer;
 }
 
 TEST_F(TokenizerDecodeTest, ByteFallbackNormalTokens) {
@@ -1506,6 +1514,47 @@ TEST_F(TokenizerDecodeTest, ByteFallbackNonContiguousRange) {
   // Using the gap token (tab) between byte tokens.
   IREE_ASSERT_OK_AND_ASSIGN(std::string result2, Decode(tokenizer, {0, 2}));
   EXPECT_EQ(result2, "Hello\t");
+
+  iree_tokenizer_free(tokenizer);
+}
+
+TEST_F(TokenizerDecodeTest, ByteFallbackMoreThan256ByteTokensRejected) {
+  // Byte tokens with upper- and lowercase hex digits both parse, so a vocab can
+  // hold 257 of them. Their ID range does not fit the 256-entry byte token
+  // bitmap.
+  ScopedVocabBuilder vocab_builder;
+  for (int i = 0; i < 256; ++i) {
+    char text[8];
+    snprintf(text, sizeof(text), "<0x%02X>", i);
+    vocab_builder.AddToken(i, text);
+  }
+  vocab_builder.AddToken(256, "<0x0a>");
+  ScopedVocab vocab = vocab_builder.Build();
+
+  iree_tokenizer_t* tokenizer = nullptr;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      TryBuildByteFallbackTokenizer(vocab.release(), &tokenizer));
+  EXPECT_EQ(tokenizer, nullptr);
+}
+
+TEST_F(TokenizerDecodeTest, ByteFallback256ByteTokensAccepted) {
+  // 256 byte tokens over exactly 256 IDs fill the bitmap. The last one uses
+  // lowercase hex digits.
+  ScopedVocabBuilder vocab_builder;
+  for (int i = 0; i < 255; ++i) {
+    char text[8];
+    snprintf(text, sizeof(text), "<0x%02X>", i);
+    vocab_builder.AddToken(i, text);
+  }
+  vocab_builder.AddToken(255, "<0x4a>");
+  ScopedVocab vocab = vocab_builder.Build();
+
+  iree_tokenizer_t* tokenizer = BuildByteFallbackTokenizer(vocab.release());
+  ASSERT_NE(tokenizer, nullptr);
+
+  IREE_ASSERT_OK_AND_ASSIGN(std::string result, Decode(tokenizer, {0x42, 255}));
+  EXPECT_EQ(result, "BJ");
 
   iree_tokenizer_free(tokenizer);
 }
