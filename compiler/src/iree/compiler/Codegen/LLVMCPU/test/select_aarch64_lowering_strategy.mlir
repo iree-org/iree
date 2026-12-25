@@ -374,3 +374,56 @@ func.func @gather_attention(
 // CHECK-SAME:     lowering_config = #[[GATHER_CONFIG]]
 //      CHECK:   iree_linalg_ext.online_attention
 // CHECK-SAME:     lowering_config = #[[ATTN_CONFIG]]
+
+// -----
+
+// A gather whose result is sliced before its consumer is not the root: the
+// consumer is, and the gather fuses into it as a producer.
+
+#executable_target = #hal.executable.target<"llvm-cpu", "embedded-elf-arm_64", {cpu = "generic", cpu_features = "+reserve-x18", data_layout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128-Fn32", native_vector_size = 16 : i64, target_triple = "aarch64-unknown-unknown-eabi-elf"}>
+func.func @gather_slice_consumer(%source: tensor<900x10xf16>, %indices: tensor<300xi64>) -> tensor<300xf16>
+    attributes {hal.executable.target = #executable_target} {
+  %empty = tensor.empty() : tensor<300x10xf16>
+  %gather = iree_linalg_ext.gather dimension_map = [0]
+      ins(%source, %indices : tensor<900x10xf16>, tensor<300xi64>)
+      outs(%empty : tensor<300x10xf16>) -> tensor<300x10xf16>
+  %slice = tensor.extract_slice %gather[0, 2] [300, 1] [1, 1] : tensor<300x10xf16> to tensor<300xf16>
+  %init = tensor.empty() : tensor<300xf16>
+  %neg = linalg.generic {indexing_maps = [affine_map<(d0) -> (d0)>, affine_map<(d0) -> (d0)>], iterator_types = ["parallel"]}
+      ins(%slice : tensor<300xf16>) outs(%init : tensor<300xf16>) {
+  ^bb0(%in: f16, %out: f16):
+    %0 = arith.negf %in : f16
+    linalg.yield %0 : f16
+  } -> tensor<300xf16>
+  return %neg : tensor<300xf16>
+}
+//  CHECK-DAG: #[[GATHER_CONFIG:.+]] = #iree_cpu.lowering_config<>
+//  CHECK-DAG: #[[GENERIC_CONFIG:.+]] = #iree_cpu.lowering_config<distribution = [300], vector_common_parallel = [4]>
+//  CHECK-DAG: #[[TRANSLATION:.+]] = #iree_codegen.translation_info<pipeline = #iree_cpu.pipeline<DoubleTilingExpert>
+//      CHECK: func.func @gather_slice_consumer(
+// CHECK-SAME:     translation_info = #[[TRANSLATION]]
+//      CHECK:   iree_linalg_ext.gather
+// CHECK-SAME:     lowering_config = #[[GATHER_CONFIG]]
+//      CHECK:   linalg.generic
+// CHECK-SAME:     lowering_config = #[[GENERIC_CONFIG]]
+
+// -----
+
+// A gather feeding a slice stays the root when no other compute op is there.
+
+#executable_target = #hal.executable.target<"llvm-cpu", "embedded-elf-arm_64", {cpu = "generic", cpu_features = "+reserve-x18", data_layout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128-Fn32", native_vector_size = 16 : i64, target_triple = "aarch64-unknown-unknown-eabi-elf"}>
+func.func @gather_slice_no_consumer(%source: tensor<900x10xf16>, %indices: tensor<300xi64>) -> tensor<300xf16>
+    attributes {hal.executable.target = #executable_target} {
+  %empty = tensor.empty() : tensor<300x10xf16>
+  %gather = iree_linalg_ext.gather dimension_map = [0]
+      ins(%source, %indices : tensor<900x10xf16>, tensor<300xi64>)
+      outs(%empty : tensor<300x10xf16>) -> tensor<300x10xf16>
+  %slice = tensor.extract_slice %gather[0, 2] [300, 1] [1, 1] : tensor<300x10xf16> to tensor<300xf16>
+  return %slice : tensor<300xf16>
+}
+//  CHECK-DAG: #[[CONFIG:.+]] = #iree_cpu.lowering_config<distribution = [30, 10], vector_common_parallel = [1, 8]>
+//  CHECK-DAG: #[[TRANSLATION:.+]] = #iree_codegen.translation_info<pipeline = #iree_cpu.pipeline<LinalgExtTileAndVectorize>>
+//      CHECK: func.func @gather_slice_no_consumer(
+// CHECK-SAME:     translation_info = #[[TRANSLATION]]
+//      CHECK:   iree_linalg_ext.gather
+// CHECK-SAME:     lowering_config = #[[CONFIG]]
