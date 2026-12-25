@@ -1525,3 +1525,60 @@ func.func @matmul_add_empty_tiles(%lhs: tensor<8x8xf32>, %rhs: tensor<8x8xf32>, 
 // CHECK-SAME: outs(%[[EMPTY]] : tensor<4x4xf32>)
 // CHECK: linalg.matmul
 // CHECK-SAME: outs(%[[ZEROS]] : tensor<4x4xf32>)
+
+// -----
+
+// The fill that produces the LHS is also the init of the accumulator fill, and
+// both fills are yielded. The loop must start from their destination, not from
+// the fill computed outside the loop or the loop's own result.
+
+func.func @matmul_yield_fill_used_as_init(%a: tensor<128x128xf32>) -> (tensor<128x128xf32>, tensor<128x128xf32>, tensor<128x128xf32>) {
+  %one = arith.constant 1.0 : f32
+  %zero = arith.constant 0.0 : f32
+  %e = tensor.empty() : tensor<128x128xf32>
+  %v = linalg.fill ins(%one : f32) outs(%e : tensor<128x128xf32>) -> tensor<128x128xf32>
+  %f = linalg.fill ins(%zero : f32) outs(%v : tensor<128x128xf32>) -> tensor<128x128xf32>
+  %w = linalg.matmul {lowering_config = #iree_codegen.lowering_config<tile_sizes = [[64, 0, 0]]>}
+      ins(%v, %a : tensor<128x128xf32>, tensor<128x128xf32>) outs(%f : tensor<128x128xf32>) -> tensor<128x128xf32>
+  return %w, %v, %f : tensor<128x128xf32>, tensor<128x128xf32>, tensor<128x128xf32>
+}
+// CHECK-LABEL: func.func @matmul_yield_fill_used_as_init(
+//       CHECK:   %[[EMPTY:.+]] = tensor.empty() : tensor<128x128xf32>
+//   CHECK-NOT:   linalg.fill
+//       CHECK:   %[[RESULT:.+]]:3 = scf.forall
+//  CHECK-SAME:       shared_outs(%[[W_OUT:.+]] = %[[EMPTY]], %[[F_OUT:.+]] = %[[EMPTY]], %[[V_OUT:.+]] = %[[EMPTY]])
+//       CHECK:     %[[LHS:.+]] = linalg.fill
+//       CHECK:     %[[V_SLICE:.+]] = tensor.extract_slice %[[V_OUT]]
+//       CHECK:     %[[V:.+]] = linalg.fill {{.*}} outs(%[[V_SLICE]]
+//       CHECK:     %[[F:.+]] = linalg.fill {{.*}} outs(%[[V]]
+//       CHECK:     %[[W:.+]] = linalg.matmul {{.*}} ins(%[[LHS]], {{.*}} outs(%[[F]]
+//       CHECK:     tensor.parallel_insert_slice %[[W]] into %[[W_OUT]]
+//       CHECK:     tensor.parallel_insert_slice %[[F]] into %[[F_OUT]]
+//       CHECK:     tensor.parallel_insert_slice %[[V]] into %[[V_OUT]]
+//       CHECK:   return %[[RESULT]]#0, %[[RESULT]]#2, %[[RESULT]]#1
+
+// -----
+
+// Same as above with dynamic shapes, where only the matmul result is returned.
+
+func.func @matmul_fill_used_as_init_dynamic(%a: tensor<?x?xf32>, %n: index, %m: index) -> tensor<?x?xf32> {
+  %one = arith.constant 1.0 : f32
+  %zero = arith.constant 0.0 : f32
+  %e = tensor.empty(%n, %m) : tensor<?x?xf32>
+  %v = linalg.fill ins(%one : f32) outs(%e : tensor<?x?xf32>) -> tensor<?x?xf32>
+  %f = linalg.fill ins(%zero : f32) outs(%v : tensor<?x?xf32>) -> tensor<?x?xf32>
+  %w = linalg.matmul {lowering_config = #iree_codegen.lowering_config<tile_sizes = [[64, 0, 0]]>}
+      ins(%v, %a : tensor<?x?xf32>, tensor<?x?xf32>) outs(%f : tensor<?x?xf32>) -> tensor<?x?xf32>
+  return %w : tensor<?x?xf32>
+}
+// CHECK-LABEL: func.func @matmul_fill_used_as_init_dynamic(
+//       CHECK:   %[[EMPTY:.+]] = tensor.empty(%{{.+}}, %{{.+}}) : tensor<?x?xf32>
+//   CHECK-NOT:   linalg.fill
+//       CHECK:   %[[RESULT:.+]] = scf.forall
+//  CHECK-SAME:       shared_outs(%[[OUT:.+]] = %[[EMPTY]]) -> (tensor<?x?xf32>)
+//       CHECK:     %[[LHS:.+]] = linalg.fill
+//       CHECK:     %[[ONES:.+]] = linalg.fill
+//       CHECK:     %[[ZEROS:.+]] = linalg.fill {{.*}} outs(%[[ONES]]
+//       CHECK:     %[[W:.+]] = linalg.matmul {{.*}} ins(%[[LHS]], {{.*}} outs(%[[ZEROS]]
+//       CHECK:     tensor.parallel_insert_slice %[[W]] into %[[OUT]]
+//       CHECK:   return %[[RESULT]]
