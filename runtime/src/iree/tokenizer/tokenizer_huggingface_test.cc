@@ -502,6 +502,36 @@ TEST_F(PostNormSpecialTokenTest, SmallBufferWithInterleavedTokens) {
   }
 }
 
+// A post-norm special token after a space makes encode finalize the Sequence
+// pre-tokenizer on the space. The text after the token is still segmented to
+// its end. Expected IDs are from HuggingFace tokenizers 0.23.
+TEST(PostNormSpecialTokenSequenceTest, TextAfterLimitedFinalize) {
+  const char* json = R"({
+    "added_tokens": [{"id": 5, "content": "<|s|>", "single_word": false,
+                      "lstrip": false, "rstrip": false, "normalized": true,
+                      "special": true}],
+    "pre_tokenizer": {"type": "Sequence", "pretokenizers": [
+      {"type": "Split", "pattern": {"Regex": "\\s+"}, "behavior": "Removed",
+       "invert": false},
+      {"type": "Punctuation", "behavior": "Isolated"}]},
+    "model": {"type": "BPE", "unk_token": "<unk>",
+              "vocab": {"<unk>": 0, " ": 1, "a": 2, "b": 3, ".": 4,
+                        "<|s|>": 5},
+              "merges": []}
+  })";
+  iree_tokenizer_t* raw_tokenizer = nullptr;
+  IREE_ASSERT_OK(iree_tokenizer_from_huggingface_json(
+      iree_make_string_view(json, strlen(json)), iree_allocator_system(),
+      &raw_tokenizer));
+  ScopedTokenizer tokenizer(raw_tokenizer);
+  IREE_ASSERT_OK_AND_ASSIGN(
+      auto ids, EncodeOneShot(tokenizer.get(), IREE_SV(" <|s|> a b")));
+  EXPECT_EQ(ids, std::vector<iree_tokenizer_token_id_t>({5, 2, 3}));
+  IREE_ASSERT_OK_AND_ASSIGN(
+      ids, EncodeOneShot(tokenizer.get(), IREE_SV(" <|s|> a.b")));
+  EXPECT_EQ(ids, std::vector<iree_tokenizer_token_id_t>({5, 2, 4, 3}));
+}
+
 //===----------------------------------------------------------------------===//
 // Whitespace Pre-Tokenizer Tests
 //===----------------------------------------------------------------------===//
@@ -797,6 +827,286 @@ TEST_P(RejectedSpecialTokenPrefixTest, PrefixEndsInsideCharacter) {
 
 INSTANTIATE_TEST_SUITE_P(NFCAndLowercase, RejectedSpecialTokenPrefixTest,
                          ::testing::Values("NFC", "Lowercase"));
+
+//===----------------------------------------------------------------------===//
+// Sequence Pre-Tokenizer Starting With a Split That Holds Scanned Bytes
+//===----------------------------------------------------------------------===//
+
+// Split, mostly in Sequence(Split, Punctuation), where the Split keeps scanned
+// bytes for a later
+// segment: a pending delimiter (MergedWithNext, Contiguous) or a trailing gap
+// (Isolated with invert). BPE vocab: "<unk>" = 0, " " = 1, "a" = 2, "b" = 3,
+// "x" = 4, "y" = 5, "." = 6, "," = 7, and the merges " a" = 8, "a," = 9,
+// "ab" = 10, so wrong split points change the IDs. "<|e|>" = 11 is a special
+// token. Expected IDs are from HuggingFace tokenizers 0.23.
+class SplitHoldingScannedBytesTest : public ::testing::Test {
+ protected:
+  // Builds the tokenizer with Sequence(|split_json|, Punctuation), or with
+  // only |split_json| when |in_sequence| is false.
+  void Build(const char* split_json, bool in_sequence = true) {
+    std::string pre_tokenizer = split_json;
+    if (in_sequence) {
+      pre_tokenizer =
+          std::string(R"({"type": "Sequence", "pretokenizers": [)") +
+          split_json + R"(, {"type": "Punctuation", "behavior": "Isolated"}]})";
+    }
+    std::string json = R"({"pre_tokenizer": )" + pre_tokenizer + R"(,
+      "model": {
+        "type": "BPE",
+        "unk_token": "<unk>",
+        "vocab": {"<unk>": 0, " ": 1, "a": 2, "b": 3, "x": 4, "y": 5,
+                  ".": 6, ",": 7, " a": 8, "a,": 9, "ab": 10},
+        "merges": [[" ", "a"], ["a", ","], ["a", "b"]]
+      },
+      "added_tokens": [{"id": 11, "content": "<|e|>", "single_word": false,
+                        "lstrip": false, "rstrip": false,
+                        "normalized": false, "special": true}]
+    })";
+    iree_tokenizer_t* tokenizer = nullptr;
+    IREE_ASSERT_OK(iree_tokenizer_from_huggingface_json(
+        iree_make_string_view(json.data(), json.size()),
+        iree_allocator_system(), &tokenizer));
+    tokenizer_.reset(tokenizer);
+  }
+
+  // Expects |expected| from one-shot and streaming encoding of |text|.
+  void ExpectTokens(iree_string_view_t text,
+                    const std::vector<iree_tokenizer_token_id_t>& expected) {
+    SCOPED_TRACE(std::string(text.data, text.size));
+    IREE_ASSERT_OK_AND_ASSIGN(auto one_shot,
+                              EncodeOneShot(tokenizer_.get(), text));
+    EXPECT_EQ(one_shot, expected);
+    for (iree_host_size_t chunk_size : {0, 1, 2, 3}) {
+      SCOPED_TRACE(::testing::Message() << "chunk_size=" << chunk_size);
+      IREE_ASSERT_OK_AND_ASSIGN(
+          auto streaming,
+          EncodeStreaming(tokenizer_.get(), text, 4096, chunk_size));
+      EXPECT_EQ(streaming, expected);
+    }
+  }
+
+  ScopedTokenizer tokenizer_;
+};
+
+TEST_F(SplitHoldingScannedBytesTest, MergedWithNext) {
+  Build(R"({"type": "Split", "pattern": {"Regex": "\\s+"},
+            "behavior": "MergedWithNext", "invert": false})");
+  ExpectTokens(IREE_SV(" a"), {8});
+  ExpectTokens(IREE_SV("x. y"), {4, 6, 1, 5});
+  ExpectTokens(IREE_SV("a b  y "), {2, 1, 3, 1, 1, 5, 1});
+  ExpectTokens(IREE_SV(" a a"), {8, 8});
+  ExpectTokens(IREE_SV(" a<|e|>"), {8, 11});
+  ExpectTokens(IREE_SV("a b<|e|> a b"), {2, 1, 3, 11, 8, 1, 3});
+}
+
+TEST_F(SplitHoldingScannedBytesTest, Contiguous) {
+  Build(R"({"type": "Split", "pattern": {"Regex": ","},
+            "behavior": "Contiguous", "invert": false})");
+  ExpectTokens(IREE_SV("a,,b"), {2, 7, 7, 3});
+  ExpectTokens(IREE_SV("a,b,"), {2, 7, 3, 7});
+  ExpectTokens(IREE_SV(",x, a"), {7, 4, 7, 8});
+  ExpectTokens(IREE_SV("a,,<|e|>"), {2, 7, 7, 11});
+  ExpectTokens(IREE_SV("a,<|e|>a,b"), {2, 7, 11, 2, 7, 3});
+  ExpectTokens(IREE_SV("a,,<|e|>a,"), {2, 7, 7, 11, 2, 7});
+}
+
+TEST_F(SplitHoldingScannedBytesTest, IsolatedInvert) {
+  Build(R"({"type": "Split", "pattern": {"Regex": "a"},
+            "behavior": "Isolated", "invert": true})");
+  ExpectTokens(IREE_SV("xaby"), {4, 2, 3, 5});
+  ExpectTokens(IREE_SV("ab"), {2, 3});
+  ExpectTokens(IREE_SV(" a a"), {1, 2, 1, 2});
+  ExpectTokens(IREE_SV("ab<|e|>"), {2, 3, 11});
+  ExpectTokens(IREE_SV("xab<|e|>ab"), {4, 2, 3, 11, 2, 3});
+}
+
+TEST_F(SplitHoldingScannedBytesTest, TopLevelSplitAroundSpecialToken) {
+  // Without a following Punctuation step, a missed split point before or after
+  // the special token shows up as an "a," or "ab" merge.
+  Build(R"({"type": "Split", "pattern": {"String": ","},
+            "behavior": "MergedWithNext", "invert": false})",
+        /*in_sequence=*/false);
+  ExpectTokens(IREE_SV("a,b<|e|>a,b"), {2, 7, 3, 11, 2, 7, 3});
+  Build(R"({"type": "Split", "pattern": {"String": ","},
+            "behavior": "Contiguous", "invert": false})",
+        /*in_sequence=*/false);
+  ExpectTokens(IREE_SV("a,,<|e|>"), {2, 7, 7, 11});
+  ExpectTokens(IREE_SV("a,<|e|>a,b"), {2, 7, 11, 2, 7, 3});
+  Build(R"({"type": "Split", "pattern": {"String": "a"},
+            "behavior": "Isolated", "invert": true})",
+        /*in_sequence=*/false);
+  ExpectTokens(IREE_SV("xab<|e|>ab"), {4, 2, 3, 11, 2, 3});
+}
+
+TEST_F(SplitHoldingScannedBytesTest, FinalSegmentsExceedSegmentBatch) {
+  // Punctuation splits the final " ,,,..." into more segments than the
+  // tokenizer's segment batch holds.
+  Build(R"({"type": "Split", "pattern": {"Regex": "\\s+"},
+            "behavior": "MergedWithNext", "invert": false})");
+  std::string text = " " + std::string(70, ',');
+  std::vector<iree_tokenizer_token_id_t> expected = {1};
+  expected.insert(expected.end(), 70, 7);
+  ExpectTokens(iree_make_string_view(text.data(), text.size()), expected);
+}
+
+TEST_F(SplitHoldingScannedBytesTest, PendingDelimiterBeforeLongWord) {
+  // The pending " " is followed by more bytes than the transform buffer holds.
+  Build(R"({"type": "Split", "pattern": {"Regex": "\\s+"},
+            "behavior": "MergedWithNext", "invert": false})");
+  std::string text = " " + std::string(20000, 'a') + " b";
+  std::vector<iree_tokenizer_token_id_t> expected = {8};
+  expected.insert(expected.end(), 19999, 2);
+  expected.insert(expected.end(), {1, 3});
+  std::vector<iree_tokenizer_token_id_t> ids(expected.size() + 1);
+  iree_host_size_t count = 0;
+  IREE_ASSERT_OK(iree_tokenizer_encode(
+      tokenizer_.get(), iree_make_string_view(text.data(), text.size()),
+      IREE_TOKENIZER_ENCODE_FLAG_NONE,
+      iree_tokenizer_make_token_output(ids.data(), nullptr, nullptr,
+                                       ids.size()),
+      iree_allocator_system(), &count));
+  ids.resize(count);
+  EXPECT_EQ(ids, expected);
+}
+
+//===----------------------------------------------------------------------===//
+// Bytes Passed to the Model Without the Segmenter
+//===----------------------------------------------------------------------===//
+
+// For a word longer than the transform buffer, encode passes the ring bytes
+// that the segmenter holds to the model without it (partial segment mode).
+// The segmenter must start over after them.
+// BPE vocab: "<unk>" = 0, " " = 1, "a" = 2, "b" = 3, "x" = 4, "," = 5,
+// "b " = 6, "b," = 7, "<|s|>" = 8. The merges only apply where a pre-tokenizer
+// split is missing. Expected IDs are from HuggingFace tokenizers 0.23.
+class SegmenterBypassTest : public ::testing::Test {
+ protected:
+  void Build(const char* pre_tokenizer_json) {
+    std::string json = std::string(R"({
+      "added_tokens": [{"id": 8, "content": "<|s|>", "single_word": false,
+                        "lstrip": false, "rstrip": false, "normalized": false,
+                        "special": true}],
+      "pre_tokenizer": )") +
+                       pre_tokenizer_json +
+                       R"(,
+      "model": {
+        "type": "BPE",
+        "unk_token": "<unk>",
+        "vocab": {"<unk>": 0, " ": 1, "a": 2, "b": 3, "x": 4, ",": 5,
+                  "b ": 6, "b,": 7, "<|s|>": 8},
+        "merges": [["b", " "], ["b", ","]]
+      }
+    })";
+    iree_tokenizer_t* tokenizer = nullptr;
+    IREE_ASSERT_OK(iree_tokenizer_from_huggingface_json(
+        iree_make_string_view(json.data(), json.size()),
+        iree_allocator_system(), &tokenizer));
+    tokenizer_.reset(tokenizer);
+  }
+
+  // Encodes |text| in one feed() call through a 4096-byte transform buffer.
+  StatusOr<std::vector<iree_tokenizer_token_id_t>> EncodeWithSmallBuffer(
+      const std::string& text) {
+    iree_host_size_t state_size = 0;
+    IREE_RETURN_IF_ERROR(iree_tokenizer_encode_state_calculate_size(
+        tokenizer_.get(), &state_size));
+    std::vector<uint8_t> state_storage(state_size);
+    std::vector<uint8_t> transform_buffer(4096);
+    iree_tokenizer_encode_state_t* state = nullptr;
+    IREE_RETURN_IF_ERROR(iree_tokenizer_encode_state_initialize(
+        tokenizer_.get(),
+        iree_make_byte_span(state_storage.data(), state_storage.size()),
+        iree_make_byte_span(transform_buffer.data(), transform_buffer.size()),
+        iree_tokenizer_offset_run_list_empty(),
+        IREE_TOKENIZER_ENCODE_FLAG_AT_INPUT_START, &state));
+    std::vector<iree_tokenizer_token_id_t> ids(text.size() + 1);
+    iree_host_size_t consumed = 0;
+    iree_host_size_t count = 0;
+    iree_status_t status = iree_tokenizer_encode_state_feed(
+        state, iree_make_string_view(text.data(), text.size()),
+        iree_tokenizer_make_token_output(ids.data(), nullptr, nullptr,
+                                         ids.size()),
+        &consumed, &count);
+    iree_host_size_t final_count = 0;
+    if (iree_status_is_ok(status)) {
+      status = iree_tokenizer_encode_state_finalize(
+          state,
+          iree_tokenizer_make_token_output(ids.data() + count, nullptr, nullptr,
+                                           ids.size() - count),
+          &final_count);
+    }
+    iree_tokenizer_encode_state_deinitialize(state);
+    IREE_RETURN_IF_ERROR(status);
+    if (consumed != text.size()) {
+      return iree_make_status(IREE_STATUS_INTERNAL, "feed consumed %" PRIhsz,
+                              consumed);
+    }
+    ids.resize(count + final_count);
+    return ids;
+  }
+
+  // Returns |prefix|, 20000 times "a", and |suffix|.
+  static std::vector<iree_tokenizer_token_id_t> WithLongWord(
+      std::vector<iree_tokenizer_token_id_t> prefix,
+      const std::vector<iree_tokenizer_token_id_t>& suffix) {
+    prefix.insert(prefix.end(), 20000, 2);
+    prefix.insert(prefix.end(), suffix.begin(), suffix.end());
+    return prefix;
+  }
+
+  ScopedTokenizer tokenizer_;
+};
+
+TEST_F(SegmenterBypassTest, LongWordAfterHeldDelimiter) {
+  // The segmenter holds the leading delimiter until the word ends.
+  std::string word(20000, 'a');
+  struct {
+    const char* pre_tokenizer;
+    std::string text;
+    std::vector<iree_tokenizer_token_id_t> expected;
+  } cases[] = {
+      {R"({"type": "Punctuation", "behavior": "MergedWithNext"})",
+       "," + word + ",x", WithLongWord({5}, {5, 4})},
+      {R"({"type": "Punctuation", "behavior": "Contiguous"})",
+       "," + word + ",x", WithLongWord({5}, {5, 4})},
+      {R"({"type": "Split", "pattern": {"Regex": "\\s+"},
+           "behavior": "MergedWithNext", "invert": false})",
+       " " + word + " b", WithLongWord({1}, {1, 3})},
+      {R"({"type": "Split", "pattern": {"Regex": ","},
+           "behavior": "Contiguous", "invert": false})",
+       "," + word + ",x", WithLongWord({5}, {5, 4})},
+      {R"({"type": "Split", "pattern": {"Regex": "x"},
+           "behavior": "Isolated", "invert": true})",
+       "x" + word + "xb", WithLongWord({4}, {4, 3})},
+      {R"({"type": "Sequence", "pretokenizers": [
+           {"type": "Split", "pattern": {"Regex": "\\s+"},
+            "behavior": "MergedWithNext", "invert": false},
+           {"type": "Punctuation", "behavior": "Isolated"}]})",
+       " " + word + " b", WithLongWord({1}, {1, 3})},
+  };
+  for (const auto& test_case : cases) {
+    SCOPED_TRACE(test_case.pre_tokenizer);
+    Build(test_case.pre_tokenizer);
+    IREE_ASSERT_OK_AND_ASSIGN(auto ids, EncodeWithSmallBuffer(test_case.text));
+    EXPECT_EQ(ids, test_case.expected);
+  }
+}
+
+TEST_F(SegmenterBypassTest, SpecialTokenAfterLongWord) {
+  // The special token ends partial segment mode; the text after it is
+  // segmented from scratch.
+  std::string word(20000, 'a');
+  Build(R"({"type": "Split", "pattern": {"Regex": "\\s+"},
+            "behavior": "MergedWithNext", "invert": false})");
+  IREE_ASSERT_OK_AND_ASSIGN(auto ids,
+                            EncodeWithSmallBuffer(" " + word + "<|s|>b x"));
+  EXPECT_EQ(ids, WithLongWord({1}, {8, 3, 1, 4}));
+
+  Build(R"({"type": "Punctuation", "behavior": "Contiguous"})");
+  IREE_ASSERT_OK_AND_ASSIGN(ids,
+                            EncodeWithSmallBuffer("," + word + "<|s|>b,x"));
+  EXPECT_EQ(ids, WithLongWord({5}, {8, 3, 5, 4}));
+}
 
 //===----------------------------------------------------------------------===//
 // Expanding Sequence Normalizer With Small Transform Buffers
