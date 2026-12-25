@@ -293,10 +293,12 @@ def IREEGPU_MMAAttr : AttrDef<IREEGPU_Dialect, "MMA", [
 
   let parameters = (ins
     EnumParameter<IREEGPU_MMAIntrinsic>:$intrinsic,
-    DefaultValuedParameter<"bool", "false">:$col_major
+    DefaultValuedParameter<"bool", "false">:$col_major,
+    DefaultValuedParameter<"bool", "false">:$unsigned_a,
+    DefaultValuedParameter<"bool", "false">:$unsigned_b
   );
 
-  let assemblyFormat = "`<` $intrinsic (`,` `col_major` `=` $col_major^)? `>`";
+  let assemblyFormat = "`<` $intrinsic (`,` `col_major` `=` $col_major^)? (`,` `unsigned_a` `=` $unsigned_a^)? (`,` `unsigned_b` `=` $unsigned_b^)? `>`";
 
   let builders = [
     AttrBuilder<(ins "MMAIntrinsic":$intrinsic)>
@@ -308,6 +310,8 @@ def IREEGPU_MMAAttr : AttrDef<IREEGPU_Dialect, "MMA", [
     SmallVector<VirtualMMAIntrinsic> getVirtualIntrinsics() const;
 
     bool isBlockIntrinsic() const;
+
+    bool supportsUnsignedI8() const;
   }];
 }
 
