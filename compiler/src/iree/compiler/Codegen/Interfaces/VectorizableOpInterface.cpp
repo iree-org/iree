@@ -1232,14 +1232,13 @@ struct InnerTiledOpVectorizationModel
 
     // If no vector sizes are provided, use static loop ranges and the inBounds
     // attribute instead of masking.
-    bool needsMasking = true;
-    if (vectorSizes.empty()) {
-      SmallVector<int64_t> loopRanges;
+    bool needsMasking = !vectorSizes.empty();
+    SmallVector<int64_t> loopRanges;
+    if (!needsMasking) {
       tiledOp.getIterationBounds(loopRanges);
       assert(ShapedType::isStaticShape(loopRanges) &&
              "unable to infer vector sizes");
       vectorSizes = loopRanges;
-      needsMasking = false;
     }
 
     // Construct the zero padding value for each operand. Ideally, we'd need the
@@ -1252,33 +1251,38 @@ struct InnerTiledOpVectorizationModel
               rewriter, loc, rewriter.getZeroAttr(argType.getElementType()));
         });
 
-    // Compute the read shape for each operand.
-    SmallVector<SmallVector<int64_t>> readShapes;
-    for (auto [i, argType] : llvm::enumerate(argTypes)) {
-      if (!needsMasking) {
-        readShapes.push_back(llvm::to_vector(argType.getShape()));
-        continue;
-      }
-      // Outer dimensions come from vector sizes via the indexing map, inner
-      // dimensions are static.
+    SmallVector<VectorType> tileTypes;
+    tiledOp.getSemantics().getTileTypes(tiledOp.getKind(), tileTypes);
+    SmallVector<Value> newOperands;
+    for (auto [i, tuple] : llvm::enumerate(llvm::zip_equal(
+             tiledOp->getOperands(), indexingMaps, tileTypes, padValues))) {
+      auto [operand, map, tileType, padValue] = tuple;
       SmallVector<int64_t> readShape;
-      AffineMap map = indexingMaps[i];
       for (AffineExpr expr : map.getResults()) {
-        auto dimExpr = cast<AffineDimExpr>(expr);
-        readShape.push_back(vectorSizes[dimExpr.getPosition()]);
+        unsigned dim = cast<AffineDimExpr>(expr).getPosition();
+        readShape.push_back(vectorSizes[dim]);
       }
-      ArrayRef<int64_t> innerShape = tiledOp.getOperandInnerShape(i);
-      readShape.append(innerShape.begin(), innerShape.end());
-      readShapes.push_back(std::move(readShape));
-    }
+      SmallVector<bool> readScalableDims(readShape.size(), false);
 
-    // Read each operand into a vector, with masking if needed.
-    SmallVector<Value> newOperands(tiledOp->getOperands());
-    for (auto [operand, readShape, padValue] :
-         llvm::zip_equal(newOperands, readShapes, padValues)) {
-      operand = vector::createReadOrMaskedRead(
+      // Tensor tiles represent scalable dimensions with '?'. Read them as
+      // scalable vectors using the matching MMA extents. Static unit dims may
+      // have been folded, so match just the dynamic dimensions in order.
+      SmallVector<int64_t> scalableSizes;
+      for (auto [size, scalable] :
+           llvm::zip_equal(tileType.getShape(), tileType.getScalableDims())) {
+        if (scalable) {
+          scalableSizes.push_back(size);
+        }
+      }
+      unsigned scalableIndex = 0;
+      for (int64_t size : tiledOp.getOperandInnerShape(i)) {
+        bool scalable = ShapedType::isDynamic(size);
+        readShape.push_back(scalable ? scalableSizes[scalableIndex++] : size);
+        readScalableDims.push_back(scalable);
+      }
+      newOperands.push_back(vector::createReadOrMaskedRead(
           rewriter, loc, operand, readShape, padValue,
-          /*useInBoundsInsteadOfMasking=*/!needsMasking);
+          /*useInBoundsInsteadOfMasking=*/!needsMasking, readScalableDims));
     }
 
     auto newTiledOp = IREE::Codegen::InnerTiledOp::create(

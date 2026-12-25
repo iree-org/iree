@@ -240,7 +240,12 @@ collapseForAllOpDimensions(RewriterBase &rewriter, scf::ForallOp forallOp,
         getInvertedMappingPermutation<IREE::Codegen::WorkgroupMappingAttr>(
             collapsedAttrs);
     applyPermutationToVector(nIters, invertPermutation);
-    SmallVector<OpFoldResult> basis = llvm::to_vector(nIters);
+    // The loop bound still uses the original zero, so the body never runs.
+    // Use 1 in the basis because affine.delinearize_index requires positive sizes.
+    SmallVector<OpFoldResult> basis =
+        llvm::map_to_vector(nIters, [&](OpFoldResult dim) {
+          return getConstantIntValue(dim) == 0 ? one : dim;
+        });
 
     std::optional<SmallVector<Value>> ivs = newForOp.getLoopInductionVars();
     auto delinearizeOp = affine::AffineDelinearizeIndexOp::create(

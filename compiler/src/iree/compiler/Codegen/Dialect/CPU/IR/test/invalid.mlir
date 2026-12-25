@@ -112,14 +112,14 @@ func.func @cpu_inner_tiled_element_type_mismatch(
   affine_map<(i, j, k) -> (i, j)>
 ]
 func.func @cpu_inner_tiled_sve_rhs_n_must_be_dynamic(
-    %lhs: tensor<1x1x1x1xf32>, %rhs: tensor<1x1x4x1xf32>, %acc: tensor<1x1x1x?xf32>) -> tensor<1x1x1x?xf32> {
-  // expected-error @+1 {{'iree_codegen.inner_tiled' op operand #1 inner tile 'tensor<4x1xf32>' is incompatible with expected MMA tile type 'vector<[4]x1xf32>'}}
+    %lhs: tensor<1x1x1x1xf32>, %rhs: tensor<1x1x1x4xf32>, %acc: tensor<1x1x1x?xf32>) -> tensor<1x1x1x?xf32> {
+  // expected-error @+1 {{'iree_codegen.inner_tiled' op operand #1 inner tile 'tensor<1x4xf32>' is incompatible with expected MMA tile type 'vector<1x[4]xf32>'}}
   %0 = iree_codegen.inner_tiled ins(%lhs, %rhs) outs(%acc) <
     indexing_maps = #contraction_accesses,
     iterator_types = [#linalg.iterator_type<parallel>, #linalg.iterator_type<parallel>, #linalg.iterator_type<reduction>],
     kind = #iree_cpu.data_tiled_mma_layout<intrinsic = MMA_ARM_SVE_FMLA_1x4VLx1_F32_F32>,
     semantics = #iree_cpu.mma_semantics<>
-  > : tensor<1x1x1x1xf32>, tensor<1x1x4x1xf32> into tensor<1x1x1x?xf32>
+  > : tensor<1x1x1x1xf32>, tensor<1x1x1x4xf32> into tensor<1x1x1x?xf32>
   return %0 : tensor<1x1x1x?xf32>
 }
 
