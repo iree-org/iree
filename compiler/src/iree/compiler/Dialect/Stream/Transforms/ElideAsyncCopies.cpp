@@ -617,6 +617,14 @@ public:
     explorer.setOpAction<IREE::Stream::ExecutableOp>(TraversalAction::IGNORE);
     explorer.initialize();
 
+    rootOp->walk([&](IREE::Stream::AsyncTransferOp transferOp) {
+      if (transferOp.getEffectiveStorage() == TransferStorage::Reuse) {
+        hasExplicitReuseTransfer = true;
+        return WalkResult::interrupt();
+      }
+      return WalkResult::advance();
+    });
+
     assert(rootOp->getNumRegions() == 1 && "expected module-like root op");
     topLevelOps = llvm::to_vector(
         rootOp->getRegions().front().getOps<mlir::CallableOpInterface>());
@@ -741,6 +749,49 @@ public:
     return foundTransfer || traversalResult == TraversalResult::INCOMPLETE;
   }
 
+  // A reusable transfer can alias a clone source through a sibling use. Walk
+  // the queried value's uses first (including block arguments), then those of
+  // its possible tied or forwarded definitions. A clone is needed if either
+  // its result or the reusable transfer result may be written.
+  bool mayAliasThroughReuseUser(Value value, bool cloneMayMutate) {
+    // Without an explicit reuse request, an incomplete walk cannot hide this
+    // particular alias and must not pessimize default-copy programs.
+    if (!hasExplicitReuseTransfer) {
+      return false;
+    }
+
+    bool foundHazard = false;
+    bool incomplete = false;
+    auto walkUses = [&](Value source) {
+      if (foundHazard) {
+        return;
+      }
+      auto result = explorer.walkTransitiveUses(source, [&](OpOperand &use) {
+        if (auto transferOp =
+                dyn_cast<IREE::Stream::AsyncTransferOp>(use.getOwner())) {
+          if (use.get() == transferOp.getSource() &&
+              transferOp.getEffectiveStorage() == TransferStorage::Reuse &&
+              (cloneMayMutate || !isNeverMutated(transferOp.getResult()))) {
+            foundHazard = true;
+            return WalkResult::interrupt();
+          }
+        }
+        return WalkResult::advance();
+      });
+      incomplete |= result == TraversalResult::INCOMPLETE;
+    };
+
+    walkUses(value);
+    if (!foundHazard) {
+      auto result = explorer.walkDefiningOps(value, [&](OpResult definition) {
+        walkUses(definition);
+        return foundHazard ? WalkResult::interrupt() : WalkResult::advance();
+      });
+      incomplete |= result == TraversalResult::INCOMPLETE;
+    }
+    return foundHazard || incomplete;
+  }
+
   // Attempts to infer the affinity of |value| by walking up its defining ops
   // and checking for explicit affinity annotations or default affinities.
   // Returns nullptr if no affinity can be determined.
@@ -850,6 +901,7 @@ private:
   llvm::BumpPtrAllocator allocator;
   DFX::Solver solver;
   SmallVector<mlir::CallableOpInterface> topLevelOps;
+  bool hasExplicitReuseTransfer = false;
 };
 
 //===----------------------------------------------------------------------===//
@@ -954,6 +1006,12 @@ static bool isSafeToElideCloneOp(IREE::Stream::AsyncCloneOp cloneOp,
   // the imported SSA value has no remaining local uses: without the clone, the
   // mutation would be performed in-place on the caller's buffer.
   bool resultSafe = analysis.isNeverMutated(cloneOp.getResult());
+  if (analysis.mayAliasThroughReuseUser(cloneOp.getSource(), !resultSafe)) {
+    LLVM_DEBUG(llvm::dbgs()
+               << "  - clone source may alias a reusable transfer result; "
+                  "cannot elide\n");
+    return false;
+  }
   if (analysis.containsBorrowedStorage(cloneOp.getSource()) && !resultSafe) {
     LLVM_DEBUG(llvm::dbgs()
                << "  - clone protects borrowed storage from mutation; cannot "
@@ -1003,7 +1061,7 @@ static void elideCloneOp(IREE::Stream::AsyncCloneOp cloneOp) {
 // IREE::Stream::AsyncTransferOp elision
 //===----------------------------------------------------------------------===//
 
-enum class TransferElisionAction { Preserve, Elide, Reuse };
+enum class TransferElisionAction { Preserve, Elide };
 
 // Returns how |transferOp| can be simplified when sharing its source is safe.
 //
@@ -1011,7 +1069,7 @@ enum class TransferElisionAction { Preserve, Elide, Reuse };
 // 1. No-op transfers (same affinity + same type)
 // 2. Same-lifetime copies with compatible types
 // 3. Transfer chain collapsing (A->B->C becomes A->C)
-// 4. Topology-based storage reuse (unified memory between devices)
+// 4. Topology-based elision (unified memory between devices)
 //
 // The analysis must ensure we don't share storage for protective copies needed
 // for:
@@ -1093,12 +1151,6 @@ static TransferElisionAction getTransferElisionAction(
     return TransferElisionAction::Preserve;
   }
 
-  // Topology can select reuse for an unannotated transfer. An explicit copy
-  // still follows the pre-PR elision path.
-  const auto elisionAction = topologyAllowsElision && !transferOp.getStorage()
-                                 ? TransferElisionAction::Reuse
-                                 : TransferElisionAction::Elide;
-
   // Same affinity can be a no-op; shared cross-device storage follows the
   // same elision safety checks.
   const bool isSameType =
@@ -1150,7 +1202,7 @@ static TransferElisionAction getTransferElisionAction(
     }
     LLVM_DEBUG(llvm::dbgs()
                << "  + transfer source SSA value has one use; can simplify\n");
-    return elisionAction;
+    return TransferElisionAction::Elide;
   }
 
   // If this is the last user of the source SSA value then we can share its
@@ -1160,14 +1212,14 @@ static TransferElisionAction getTransferElisionAction(
     LLVM_DEBUG(
         llvm::dbgs()
         << "  + transfer source use is the last and same type; can simplify\n");
-    return elisionAction;
+    return TransferElisionAction::Elide;
   }
 
   // Special case: same-type transfers can share storage regardless of multiple
   // users.
   if (isSameType) {
     LLVM_DEBUG(llvm::dbgs() << "  + same-type transfer can share storage\n");
-    return elisionAction;
+    return TransferElisionAction::Elide;
   }
 
   // Now we have multiple users, are not the last user, or have a type-changing
@@ -1624,17 +1676,15 @@ static void elideUpdateOp(IREE::Stream::AsyncUpdateOp updateOp) {
 struct ElisionResults {
   unsigned clonesElided = 0;
   unsigned transfersElided = 0;
-  unsigned transfersReused = 0;
   unsigned slicesElided = 0;
   unsigned updatesElided = 0;
   bool didChange() const {
-    return clonesElided > 0 || transfersElided > 0 || transfersReused > 0 ||
-           slicesElided > 0 || updatesElided > 0;
+    return clonesElided > 0 || transfersElided > 0 || slicesElided > 0 ||
+           updatesElided > 0;
   }
   void add(ElisionResults &other) {
     clonesElided += other.clonesElided;
     transfersElided += other.transfersElided;
-    transfersReused += other.transfersReused;
     slicesElided += other.slicesElided;
     updatesElided += other.updatesElided;
   }
@@ -1662,12 +1712,6 @@ static ElisionResults tryElideAsyncCopiesInRegion(
             case TransferElisionAction::Elide:
               elideTransferOp(transferOp);
               ++results.transfersElided;
-              break;
-            case TransferElisionAction::Reuse:
-              transferOp.setStorageAttr(IREE::Stream::TransferStorageAttr::get(
-                  transferOp.getContext(),
-                  IREE::Stream::TransferStorage::Reuse));
-              ++results.transfersReused;
               break;
             case TransferElisionAction::Preserve:
               break;
@@ -1707,8 +1751,7 @@ static ElisionResults tryElideAsyncCopiesInRegion(
 // a resource) and the last users of all cloned values. Once analyzed all copies
 // in the program are checked to see if they can be safely removed and if so are
 // rerouted to the cloned source value. This process repeats until no more
-// copies are elided or transfers are marked for reuse. Each transfer is marked
-// at most once and no new ops are introduced, so this reaches a fixed point.
+// copies are elided. No new ops are introduced, so this reaches a fixed point.
 struct ElideAsyncCopiesPass
     : IREE::Stream::impl::ElideAsyncCopiesPassBase<ElideAsyncCopiesPass> {
   void runOnOperation() override {
