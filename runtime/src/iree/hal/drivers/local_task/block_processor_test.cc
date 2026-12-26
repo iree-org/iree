@@ -6,19 +6,52 @@
 
 #include "iree/hal/drivers/local_task/block_processor.h"
 
+#include <chrono>
+#include <condition_variable>
 #include <cstring>
+#include <mutex>
 #include <vector>
 
+#include "iree/async/frontier_tracker.h"
+#include "iree/async/util/proactor_pool.h"
 #include "iree/base/threading/thread.h"
 #include "iree/hal/drivers/local_task/block_builder.h"
 #include "iree/hal/drivers/local_task/block_command_buffer.h"
 #include "iree/hal/drivers/local_task/block_isa.h"
 #include "iree/hal/drivers/local_task/task_queue.h"
+#include "iree/hal/drivers/local_task/task_semaphore.h"
 #include "iree/hal/local/local_executable.h"
+#include "iree/task/topology.h"
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
 
 namespace {
+
+struct FlushGate {
+  std::mutex mutex;
+  std::condition_variable condition;
+  bool entered = false;
+  bool released = false;
+
+  void BlockUntilReleased() {
+    std::unique_lock<std::mutex> lock(mutex);
+    entered = true;
+    condition.notify_all();
+    condition.wait(lock, [&] { return released; });
+  }
+
+  bool WaitUntilEntered() {
+    std::unique_lock<std::mutex> lock(mutex);
+    return condition.wait_for(lock, std::chrono::seconds(5),
+                              [&] { return entered; });
+  }
+
+  void Release() {
+    std::lock_guard<std::mutex> lock(mutex);
+    released = true;
+    condition.notify_all();
+  }
+};
 
 struct CountingBuffer {
   iree_hal_buffer_t base;
@@ -32,6 +65,8 @@ struct CountingBuffer {
   iree_atomic_int64_t flush_length = IREE_ATOMIC_VAR_INIT(0);
   iree_atomic_int64_t invalidate_offset = IREE_ATOMIC_VAR_INIT(0);
   iree_atomic_int64_t invalidate_length = IREE_ATOMIC_VAR_INIT(0);
+  bool fail_on_flush = false;
+  FlushGate* flush_gate = nullptr;
   bool mutate_on_flush = false;
   uint8_t observed_before_flush = 0;
 };
@@ -70,6 +105,10 @@ static iree_status_t IREE_API_PTR counting_buffer_flush_range(
                     iree_memory_order_relaxed);
   iree_atomic_store(&buffer->flush_length, byte_length,
                     iree_memory_order_relaxed);
+  if (buffer->flush_gate) buffer->flush_gate->BlockUntilReleased();
+  if (buffer->fail_on_flush) {
+    return iree_make_status(IREE_STATUS_DATA_LOSS, "injected flush failure");
+  }
   if (buffer->mutate_on_flush) {
     buffer->observed_before_flush = buffer->storage[0];
     buffer->storage[0] = 0x22;
@@ -1436,6 +1475,40 @@ TEST_P(BlockProcessorTest, DirectCacheCommandsExecuteOnce) {
   iree_hal_buffer_release(&buffer.base);
 }
 
+TEST_P(BlockProcessorTest, FlushFailureStopsAfterBarrier) {
+  CountingBuffer buffer = {};
+  counting_buffer_initialize(&buffer);
+  buffer.fail_on_flush = true;
+
+  iree_hal_command_buffer_t* command_buffer = nullptr;
+  IREE_ASSERT_OK(create_command_buffer(&command_buffer));
+  IREE_ASSERT_OK(iree_hal_command_buffer_begin(command_buffer));
+  IREE_ASSERT_OK(iree_hal_command_buffer_flush_buffer(
+      command_buffer, iree_hal_make_buffer_ref(&buffer.base, 0, 64)));
+  IREE_ASSERT_OK(iree_hal_command_buffer_execution_barrier(
+      command_buffer, IREE_HAL_EXECUTION_STAGE_TRANSFER,
+      IREE_HAL_EXECUTION_STAGE_TRANSFER, IREE_HAL_EXECUTION_BARRIER_FLAG_NONE,
+      /*memory_barrier_count=*/0, /*memory_barriers=*/nullptr,
+      /*buffer_barrier_count=*/0, /*buffer_barriers=*/nullptr));
+  IREE_ASSERT_OK(iree_hal_command_buffer_invalidate_buffer(
+      command_buffer, iree_hal_make_buffer_ref(&buffer.base, 0, 64)));
+  IREE_ASSERT_OK(iree_hal_command_buffer_end(command_buffer));
+
+  iree_status_t status = execute(
+      iree_hal_block_command_buffer_recording(command_buffer), nullptr, 0);
+  EXPECT_EQ(iree_status_code(status), IREE_STATUS_DATA_LOSS);
+  iree_status_ignore(status);
+  EXPECT_EQ(iree_atomic_load(&buffer.flush_count, iree_memory_order_relaxed),
+            1);
+  EXPECT_EQ(iree_atomic_load(&buffer.unmap_count, iree_memory_order_relaxed),
+            1);
+  EXPECT_EQ(
+      iree_atomic_load(&buffer.invalidate_count, iree_memory_order_relaxed), 0);
+
+  iree_hal_command_buffer_release(command_buffer);
+  iree_hal_buffer_release(&buffer.base);
+}
+
 TEST_P(BlockProcessorTest, CacheBindingAccessIsPerSlot) {
   iree_hal_command_buffer_t* command_buffer = nullptr;
   IREE_ASSERT_OK(
@@ -1550,11 +1623,60 @@ TEST_P(BlockProcessorTest, IndirectCacheCommandsUseSubmittedMapping) {
   EXPECT_EQ(
       iree_atomic_load(&buffer.invalidate_length, iree_memory_order_relaxed),
       13);
+
+  CountingBuffer second_buffer = {};
+  counting_buffer_initialize(&second_buffer);
+  iree_hal_buffer_mapping_t second_mapping;
+  IREE_ASSERT_OK(iree_hal_buffer_map_range(
+      &second_buffer.base, IREE_HAL_MAPPING_MODE_SCOPED,
+      IREE_HAL_MEMORY_ACCESS_ANY | IREE_HAL_MEMORY_ACCESS_READ |
+          IREE_HAL_MEMORY_ACCESS_WRITE,
+      /*byte_offset=*/32, /*byte_length=*/64, &second_mapping));
+  iree_hal_cmd_binding_entry_t second_entry = {
+      second_mapping.contents.data, second_mapping.contents.data_length,
+      &second_mapping, 24};
+
+  IREE_ASSERT_OK(
+      execute(iree_hal_block_command_buffer_recording(command_buffer),
+              &second_entry, 1));
+  EXPECT_EQ(
+      iree_atomic_load(&second_buffer.map_count, iree_memory_order_relaxed), 1);
+  EXPECT_EQ(
+      iree_atomic_load(&second_buffer.unmap_count, iree_memory_order_relaxed),
+      0);
+  EXPECT_EQ(
+      iree_atomic_load(&second_buffer.flush_count, iree_memory_order_relaxed),
+      1);
+  EXPECT_EQ(iree_atomic_load(&second_buffer.invalidate_count,
+                             iree_memory_order_relaxed),
+            1);
+  EXPECT_EQ(
+      iree_atomic_load(&second_buffer.flush_offset, iree_memory_order_relaxed),
+      39);
+  EXPECT_EQ(
+      iree_atomic_load(&second_buffer.flush_length, iree_memory_order_relaxed),
+      17);
+  EXPECT_EQ(iree_atomic_load(&second_buffer.invalidate_offset,
+                             iree_memory_order_relaxed),
+            41);
+  EXPECT_EQ(iree_atomic_load(&second_buffer.invalidate_length,
+                             iree_memory_order_relaxed),
+            13);
+  EXPECT_EQ(iree_atomic_load(&buffer.flush_count, iree_memory_order_relaxed),
+            1);
+  EXPECT_EQ(
+      iree_atomic_load(&buffer.invalidate_count, iree_memory_order_relaxed), 1);
+
+  IREE_ASSERT_OK(iree_hal_buffer_unmap_range(&second_mapping));
+  EXPECT_EQ(
+      iree_atomic_load(&second_buffer.unmap_count, iree_memory_order_relaxed),
+      1);
   IREE_ASSERT_OK(iree_hal_buffer_unmap_range(&mapping));
   EXPECT_EQ(iree_atomic_load(&buffer.unmap_count, iree_memory_order_relaxed),
             1);
 
   iree_hal_command_buffer_release(command_buffer);
+  iree_hal_buffer_release(&second_buffer.base);
   iree_hal_buffer_release(&buffer.base);
 }
 
@@ -1623,6 +1745,153 @@ TEST_P(BlockProcessorTest, BarriersOrderCacheMaintenance) {
   iree_hal_cmd_block_recording_release(&recording);
   iree_hal_cmd_block_builder_deinitialize(&builder);
   iree_hal_buffer_release(&buffer.base);
+}
+
+class LocalTaskQueueFailureTest : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    counting_buffer_initialize(&buffer_);
+    buffer_.fail_on_flush = true;
+    buffer_.flush_gate = &flush_gate_;
+
+    iree_arena_block_pool_initialize(4096, iree_allocator_system(),
+                                     &small_block_pool_);
+    iree_arena_block_pool_initialize(32768, iree_allocator_system(),
+                                     &large_block_pool_);
+    iree_task_topology_t topology;
+    iree_task_topology_initialize_from_group_count(2, &topology);
+    iree_task_executor_options_t options;
+    iree_task_executor_options_initialize(&options);
+    iree_status_t status = iree_task_executor_create(
+        options, &topology, iree_allocator_system(), &executor_);
+    iree_task_topology_deinitialize(&topology);
+    IREE_ASSERT_OK(status);
+    IREE_ASSERT_OK(iree_async_proactor_pool_create(
+        1, /*node_ids=*/nullptr, iree_async_proactor_pool_options_default(),
+        iree_allocator_system(), &proactor_pool_));
+    IREE_ASSERT_OK(iree_async_proactor_pool_get_for_node(
+        proactor_pool_, iree_task_executor_node_id(executor_), &proactor_));
+    IREE_ASSERT_OK(iree_hal_allocator_create_heap(
+        iree_make_cstring_view("local"), iree_allocator_system(),
+        iree_allocator_system(), &device_allocator_));
+    IREE_ASSERT_OK(iree_async_frontier_tracker_create(
+        iree_async_frontier_tracker_options_default(), iree_allocator_system(),
+        &frontier_tracker_));
+    IREE_ASSERT_OK(iree_hal_task_queue_initialize(
+        iree_make_cstring_view("test"), /*affinity=*/1,
+        IREE_TASK_SCOPE_FLAG_NONE, executor_, proactor_,
+        /*inline_transfer_threshold=*/256 * 1024, &small_block_pool_,
+        &large_block_pool_, device_allocator_, &queue_));
+    queue_initialized_ = true;
+    IREE_ASSERT_OK(iree_hal_task_queue_assign_frontier(
+        &queue_, frontier_tracker_, iree_async_axis_make_queue(1, 0, 0, 0)));
+    IREE_ASSERT_OK(iree_hal_task_semaphore_create(
+        proactor_, 0, iree_allocator_system(), &signal_));
+    IREE_ASSERT_OK(iree_hal_task_semaphore_create(
+        proactor_, 0, iree_allocator_system(), &completion_));
+  }
+
+  void TearDown() override {
+    // Release a callback blocked by an early assertion, then cancel any
+    // dependent wait before queue teardown waits for outstanding operations.
+    flush_gate_.Release();
+    if (queue_initialized_ && signal_) {
+      iree_hal_semaphore_fail(
+          signal_, iree_make_status(IREE_STATUS_CANCELLED, "test cleanup"));
+    }
+    FinishQueue();
+    iree_hal_command_buffer_release(fill_commands_);
+    iree_hal_command_buffer_release(flush_commands_);
+    iree_hal_semaphore_release(completion_);
+    iree_hal_semaphore_release(signal_);
+    iree_async_frontier_tracker_release(frontier_tracker_);
+    iree_hal_allocator_release(device_allocator_);
+    iree_async_proactor_pool_release(proactor_pool_);
+    iree_task_executor_release(executor_);
+    iree_arena_block_pool_deinitialize(&large_block_pool_);
+    iree_arena_block_pool_deinitialize(&small_block_pool_);
+    iree_hal_buffer_release(&buffer_.base);
+  }
+
+  iree_status_t CreateCommandBuffer(iree_hal_command_buffer_t** out_buffer) {
+    return iree_hal_block_command_buffer_create(
+        device_allocator_, IREE_HAL_COMMAND_BUFFER_MODE_ONE_SHOT,
+        IREE_HAL_COMMAND_CATEGORY_TRANSFER, /*queue_affinity=*/1,
+        /*binding_capacity=*/0, &large_block_pool_, iree_allocator_system(),
+        out_buffer);
+  }
+
+  void FinishQueue() {
+    if (queue_initialized_) {
+      iree_hal_task_queue_deinitialize(&queue_);
+      queue_initialized_ = false;
+    }
+  }
+
+  CountingBuffer buffer_ = {};
+  FlushGate flush_gate_;
+  iree_arena_block_pool_t small_block_pool_;
+  iree_arena_block_pool_t large_block_pool_;
+  iree_task_executor_t* executor_ = nullptr;
+  iree_async_proactor_pool_t* proactor_pool_ = nullptr;
+  iree_async_proactor_t* proactor_ = nullptr;
+  iree_hal_allocator_t* device_allocator_ = nullptr;
+  iree_async_frontier_tracker_t* frontier_tracker_ = nullptr;
+  iree_hal_task_queue_t queue_ = {};
+  bool queue_initialized_ = false;
+  iree_hal_semaphore_t* signal_ = nullptr;
+  iree_hal_semaphore_t* completion_ = nullptr;
+  iree_hal_command_buffer_t* flush_commands_ = nullptr;
+  iree_hal_command_buffer_t* fill_commands_ = nullptr;
+};
+
+TEST_F(LocalTaskQueueFailureTest, FailedFlushFailsDependentSubmission) {
+  constexpr iree_device_size_t kSentinelOffset = 128;
+  buffer_.storage[kSentinelOffset] = 0x5a;
+
+  IREE_ASSERT_OK(CreateCommandBuffer(&flush_commands_));
+  IREE_ASSERT_OK(iree_hal_command_buffer_begin(flush_commands_));
+  IREE_ASSERT_OK(iree_hal_command_buffer_flush_buffer(
+      flush_commands_, iree_hal_make_buffer_ref(&buffer_.base, 0, 64)));
+  IREE_ASSERT_OK(iree_hal_command_buffer_end(flush_commands_));
+
+  IREE_ASSERT_OK(CreateCommandBuffer(&fill_commands_));
+  IREE_ASSERT_OK(iree_hal_command_buffer_begin(fill_commands_));
+  const uint8_t pattern = 0xa5;
+  IREE_ASSERT_OK(iree_hal_command_buffer_fill_buffer(
+      fill_commands_,
+      iree_hal_make_buffer_ref(&buffer_.base, kSentinelOffset, 1), &pattern,
+      sizeof(pattern), IREE_HAL_FILL_FLAG_NONE));
+  IREE_ASSERT_OK(iree_hal_command_buffer_end(fill_commands_));
+
+  uint64_t value = 1;
+  iree_hal_task_submission_batch_t producer = {};
+  producer.command_buffer = flush_commands_;
+  producer.signal_semaphores.count = 1;
+  producer.signal_semaphores.semaphores = &signal_;
+  producer.signal_semaphores.payload_values = &value;
+  IREE_ASSERT_OK(iree_hal_task_queue_submit_commands(&queue_, 1, &producer));
+  ASSERT_TRUE(flush_gate_.WaitUntilEntered());
+
+  iree_hal_task_submission_batch_t consumer = {};
+  consumer.command_buffer = fill_commands_;
+  consumer.wait_semaphores.count = 1;
+  consumer.wait_semaphores.semaphores = &signal_;
+  consumer.wait_semaphores.payload_values = &value;
+  consumer.signal_semaphores.count = 1;
+  consumer.signal_semaphores.semaphores = &completion_;
+  consumer.signal_semaphores.payload_values = &value;
+  IREE_ASSERT_OK(iree_hal_task_queue_submit_commands(&queue_, 1, &consumer));
+  flush_gate_.Release();
+
+  iree_status_t status =
+      iree_hal_semaphore_wait(completion_, value, iree_make_timeout_ms(5000),
+                              IREE_ASYNC_WAIT_FLAG_NONE);
+  const iree_status_code_t completion_code = iree_status_code(status);
+  iree_status_ignore(status);
+  ASSERT_EQ(completion_code, IREE_STATUS_DATA_LOSS);
+  FinishQueue();
+  EXPECT_EQ(buffer_.storage[kSentinelOffset], 0x5a);
 }
 
 // Run all tests with 1, 2, 4, and 8 workers.

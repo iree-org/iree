@@ -439,7 +439,7 @@ static iree_status_t iree_hal_block_command_buffer_get_late_binding_slot(
           .buffer = buffer_ref.buffer,
           .offset = buffer_ref.offset,
           .length = buffer_ref.length,
-  };
+      };
   *out_slot = (uint16_t)slot;
   return iree_ok_status();
 }
@@ -675,7 +675,8 @@ static iree_status_t iree_hal_block_command_buffer_begin(
     iree_hal_command_buffer_t* base_command_buffer) {
   iree_hal_block_command_buffer_t* command_buffer =
       iree_hal_block_command_buffer_cast(base_command_buffer);
-  IREE_RETURN_IF_ERROR(iree_hal_cmd_block_builder_begin(&command_buffer->builder));
+  IREE_RETURN_IF_ERROR(
+      iree_hal_cmd_block_builder_begin(&command_buffer->builder));
   if (command_buffer->cache_binding_access) {
     memset(command_buffer->cache_binding_access, 0,
            command_buffer->base.binding_capacity *
