@@ -77,7 +77,7 @@ func.func @unpack(%arg0 : tensor<128x10x?x8x?xf32>) -> tensor<128x80x320xf32> at
 //       CHECK: func.func @unpack
 //  CHECK-SAME:     translation_info = #[[TRANSLATION]]
 //       CHECK:   linalg.unpack
-//  CHECK-SAME:       inner_tile_alignments = #iree_cpu.inner_tile_alignments<vector_common_parallel = [Unknown, Unknown, Equal]>
+//  CHECK-SAME:       inner_tile_alignments = #iree_cpu.inner_tile_alignments<distribution = [Unknown, Unknown, Multiple], vector_common_parallel = [Unknown, Unknown, Equal]>
 //  CHECK-SAME:       lowering_config = #[[CONFIG]]
 
 // -----
@@ -99,7 +99,7 @@ func.func @unpack_outer_dynamic(%arg0 : tensor<?x?x32x?xf32>, %dim0 : index, %di
 //       CHECK: func.func @unpack_outer_dynamic
 //  CHECK-SAME:     translation_info = #[[TRANSLATION]]
 //       CHECK:   linalg.unpack
-//  CHECK-SAME:       inner_tile_alignments = #iree_cpu.inner_tile_alignments<vector_common_parallel = [Unknown, Equal]>
+//  CHECK-SAME:       inner_tile_alignments = #iree_cpu.inner_tile_alignments<distribution = [Unknown, Multiple], vector_common_parallel = [Unknown, Equal]>
 //  CHECK-SAME:       lowering_config = #[[CONFIG]]
 
 // -----
@@ -121,7 +121,7 @@ func.func @pack(%arg0: tensor<20x48xf32>) -> tensor<2x?x16x?xf32> attributes {ha
 //      CHECK: func.func @pack(
 // CHECK-SAME:     translation_info = #[[TRANSLATION]]
 //      CHECK:   linalg.pack
-// CHECK-SAME:       inner_tile_alignments = #iree_cpu.inner_tile_alignments<vector_common_parallel = [Unknown, Equal]>
+// CHECK-SAME:       inner_tile_alignments = #iree_cpu.inner_tile_alignments<distribution = [Unknown, Multiple], vector_common_parallel = [Unknown, Equal]>
 // CHECK-SAME:       lowering_config = #[[CONFIG]]
 
 // -----
@@ -152,7 +152,7 @@ func.func @elem_pack(%arg0: tensor<128x384xf32>) -> tensor<16x?x8x?xf32> attribu
 //      CHECK:   linalg.generic
 // CHECK-SAME:       lowering_config = #[[CONFIG1]]
 //      CHECK:   linalg.pack
-// CHECK-SAME:       inner_tile_alignments = #iree_cpu.inner_tile_alignments<vector_common_parallel = [Unknown, Equal]>
+// CHECK-SAME:       inner_tile_alignments = #iree_cpu.inner_tile_alignments<distribution = [Unknown, Multiple], vector_common_parallel = [Unknown, Equal]>
 // CHECK-SAME:       lowering_config = #[[CONFIG2]]
 
 // -----
@@ -194,15 +194,93 @@ func.func @mmt4d_generic_unpack_pack(%arg0: tensor<5x4096x7x1xf16>, %arg1: tenso
 // CHECK-SAME:      {lowering_config = #[[$CONFIG1]]}
 // CHECK:         linalg.generic
 // CHECK-SAME:      {lowering_config = #[[$CONFIG0]]}
-// The producer unpack carries a precomputed inner-tile alignment hint.
+// The unpack carries precomputed distribution and vector inner-tile alignment hints.
 // CHECK:         linalg.unpack
-// CHECK-SAME:      inner_tile_alignments = #iree_cpu.inner_tile_alignments<vector_common_parallel = [Unknown, Equal]>
+// CHECK-SAME:      inner_tile_alignments = #iree_cpu.inner_tile_alignments<distribution = [Unknown, Equal], vector_common_parallel = [Unknown, Equal]>
 // CHECK-SAME:      lowering_config = #[[$CONFIG2]]
-// The consumer pack also carries a precomputed inner-tile alignment hint and
-// has no lowering config of its own.
+// The consumer pack carries the same hints and has no lowering config of its own.
 // CHECK:         linalg.pack
-// CHECK-SAME:      inner_tile_alignments = #iree_cpu.inner_tile_alignments<vector_common_parallel = [Unknown, Equal]>
+// CHECK-SAME:      inner_tile_alignments = #iree_cpu.inner_tile_alignments<distribution = [Unknown, Equal], vector_common_parallel = [Unknown, Equal]>
 // CHECK-NOT:       lowering_config
+// CHECK:         return
+
+// -----
+
+// Chain with several outer N tiles per workgroup. The consumer unpack gets
+// `Equal` on N (its packed inner dim is untiled), while the downstream pack
+// compares the unpacked-domain distribution tile 16 x 8 * vscale with its own
+// inner tile and gets `Multiple`, not `Equal`.
+
+#executable_target_riscv64 = #hal.executable.target<"llvm-cpu", "embedded-elf-riscv_64", {cpu_features = "+v", data_layout = "e-m:e-p:64:64-i64:64-i128:128-n32:64-S128", native_vector_size = 16 : index, target_triple = "riscv64-unknown-unknown-eabi-elf", vscale_range = [1, 16]}>
+#map = affine_map<(d0, d1, d2, d3) -> (d0, d1, d2, d3)>
+#map1 = affine_map<()[s0] -> (1024 ceildiv s0)>
+func.func @mmt4d_generic_unpack_pack_multi_tile(%arg0: tensor<32x128x7x1xf32>, %arg1: tensor<?x128x?x1xf32>) -> tensor<32x?x7x?xf32> attributes {hal.executable.target = #executable_target_riscv64} {
+  %cst = arith.constant 0.000000e+00 : f32
+  %c8 = arith.constant 8 : index
+  %vscale = vector.vscale
+  %c8_vscale = arith.muli %vscale, %c8 : index
+  %n0 = affine.apply #map1()[%c8_vscale]
+  %0 = tensor.empty(%n0, %c8_vscale) : tensor<32x?x7x?xf32>
+  %1 = linalg.fill ins(%cst : f32) outs(%0 : tensor<32x?x7x?xf32>) -> tensor<32x?x7x?xf32>
+  %2 = linalg.mmt4d ins(%arg0, %arg1 : tensor<32x128x7x1xf32>, tensor<?x128x?x1xf32>) outs(%1 : tensor<32x?x7x?xf32>) -> tensor<32x?x7x?xf32>
+  %3 = linalg.generic {indexing_maps = [#map, #map], iterator_types = ["parallel", "parallel", "parallel", "parallel"]} ins(%2 : tensor<32x?x7x?xf32>) outs(%0 : tensor<32x?x7x?xf32>) {
+  ^bb0(%in: f32, %out: f32):
+    %5 = arith.maximumf %in, %cst : f32
+    linalg.yield %5 : f32
+  } -> tensor<32x?x7x?xf32>
+  %4 = tensor.empty() : tensor<224x1024xf32>
+  %unpack = linalg.unpack %3 outer_dims_perm = [0, 1] inner_dims_pos = [0, 1] inner_tiles = [7, %c8_vscale] into %4 : tensor<32x?x7x?xf32> -> tensor<224x1024xf32>
+  %pack = linalg.pack %unpack outer_dims_perm = [0, 1] inner_dims_pos = [0, 1] inner_tiles = [7, %c8_vscale] into %0 : tensor<224x1024xf32> -> tensor<32x?x7x?xf32>
+  return %pack : tensor<32x?x7x?xf32>
+}
+// CHECK-DAG:   #[[$CONFIG1:.+]] = #iree_cpu.lowering_config<distribution = [32, 16, 0, 0, 0, 0], vector_common_parallel = [1, 1, 0, 7, [8], 0], vector_reduction = [0, 0, 1, 0, 0, 1]>
+// CHECK-LABEL: func.func @mmt4d_generic_unpack_pack_multi_tile(
+// CHECK:         linalg.mmt4d
+// CHECK-SAME:      {lowering_config = #[[$CONFIG1]]}
+// CHECK:         linalg.unpack
+// CHECK-SAME:      inner_tile_alignments = #iree_cpu.inner_tile_alignments<distribution = [Unknown, Equal], vector_common_parallel = [Unknown, Equal]>
+// CHECK:         linalg.pack
+// CHECK-SAME:      inner_tile_alignments = #iree_cpu.inner_tile_alignments<distribution = [Unknown, Multiple], vector_common_parallel = [Unknown, Equal]>
+// CHECK-NOT:       lowering_config
+// CHECK:         return
+
+// -----
+
+// A recorded vscale range whose minimum is not a power of two: the backend
+// raises 7 to 8 for `+zvl512b`, so vscale is 8 or 16. The scalable loop tiles
+// on N (16 x 8 * vscale and 8 * vscale) are multiples of the pack's static
+// inner tile 7 at vscale 7, but not at any admissible vscale, so the pack gets
+// no `Multiple` hint.
+
+#executable_target_riscv64 = #hal.executable.target<"llvm-cpu", "embedded-elf-riscv_64", {cpu_features = "+v,+zvl512b", data_layout = "e-m:e-p:64:64-i64:64-i128:128-n32:64-S128", native_vector_size = 16 : index, target_triple = "riscv64-unknown-unknown-eabi-elf", vscale_range = [7, 16]}>
+#map = affine_map<(d0, d1, d2, d3) -> (d0, d1, d2, d3)>
+#map1 = affine_map<()[s0] -> (1024 ceildiv s0)>
+func.func @mmt4d_generic_unpack_pack_non_pow2_vscale_min(%arg0: tensor<32x128x7x1xf32>, %arg1: tensor<?x128x?x1xf32>) -> tensor<32x147x7x7xf32> attributes {hal.executable.target = #executable_target_riscv64} {
+  %cst = arith.constant 0.000000e+00 : f32
+  %c8 = arith.constant 8 : index
+  %vscale = vector.vscale
+  %c8_vscale = arith.muli %vscale, %c8 : index
+  %n0 = affine.apply #map1()[%c8_vscale]
+  %0 = tensor.empty(%n0, %c8_vscale) : tensor<32x?x7x?xf32>
+  %1 = linalg.fill ins(%cst : f32) outs(%0 : tensor<32x?x7x?xf32>) -> tensor<32x?x7x?xf32>
+  %2 = linalg.mmt4d ins(%arg0, %arg1 : tensor<32x128x7x1xf32>, tensor<?x128x?x1xf32>) outs(%1 : tensor<32x?x7x?xf32>) -> tensor<32x?x7x?xf32>
+  %3 = linalg.generic {indexing_maps = [#map, #map], iterator_types = ["parallel", "parallel", "parallel", "parallel"]} ins(%2 : tensor<32x?x7x?xf32>) outs(%0 : tensor<32x?x7x?xf32>) {
+  ^bb0(%in: f32, %out: f32):
+    %5 = arith.maximumf %in, %cst : f32
+    linalg.yield %5 : f32
+  } -> tensor<32x?x7x?xf32>
+  %4 = tensor.empty() : tensor<224x1024xf32>
+  %unpack = linalg.unpack %3 outer_dims_perm = [0, 1] inner_dims_pos = [0, 1] inner_tiles = [7, %c8_vscale] into %4 : tensor<32x?x7x?xf32> -> tensor<224x1024xf32>
+  %5 = tensor.empty() : tensor<32x147x7x7xf32>
+  %pack = linalg.pack %unpack padding_value(%cst : f32) outer_dims_perm = [0, 1] inner_dims_pos = [0, 1] inner_tiles = [7, 7] into %5 : tensor<224x1024xf32> -> tensor<32x147x7x7xf32>
+  return %pack : tensor<32x147x7x7xf32>
+}
+// CHECK-LABEL: func.func @mmt4d_generic_unpack_pack_non_pow2_vscale_min(
+// CHECK:         linalg.unpack
+// CHECK-SAME:      inner_tile_alignments = #iree_cpu.inner_tile_alignments<distribution = [Unknown, Equal], vector_common_parallel = [Unknown, Equal]>
+// CHECK:         linalg.pack
+// CHECK-NOT:       inner_tile_alignments
+// CHECK:         return
 
 // -----
 
