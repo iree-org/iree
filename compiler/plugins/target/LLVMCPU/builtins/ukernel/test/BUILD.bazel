@@ -29,6 +29,7 @@ iree_lit_test_suite(
         exclude = [
             "ukernel_inlining_aarch64.mlir",
             "ukernel_inlining_riscv64.mlir",
+            "ukernel_inlining_wasm.mlir",
         ],
     ),
     cfg = "//compiler:lit.cfg.py",
@@ -86,6 +87,30 @@ iree_lit_test_suite(
     tools = [
         "//tools:iree-compile",
         "@llvm-project//lld",
+        "@llvm-project//llvm:FileCheck",
+    ],
+)
+
+iree_cmake_extra_content(
+    content = """
+endif()
+""",
+    inline = True,
+)
+
+iree_cmake_extra_content(
+    content = """
+if(IREE_TARGET_BACKEND_LLVM_CPU_WASM)
+""",
+    inline = True,
+)
+
+iree_lit_test_suite(
+    name = "lit_wasm",
+    srcs = ["ukernel_inlining_wasm.mlir"],
+    cfg = "//compiler:lit.cfg.py",
+    tools = [
+        "//tools:iree-compile",
         "@llvm-project//llvm:FileCheck",
     ],
 )
