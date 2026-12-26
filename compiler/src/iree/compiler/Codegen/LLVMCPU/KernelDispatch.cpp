@@ -1504,6 +1504,11 @@ getMatmulVectorSizes(mlir::FunctionOpInterface entryPointFn,
   // TODO: Compute vector tile sizes using heuristics.
 
   if (targetAttr && isAArch64(targetAttr.getConfiguration())) {
+    // Dot products have no parallel dimension to vectorize.
+    if (op.getNumLoops() == 1) {
+      return {{vectorSize}, {false}};
+    }
+
     if (isScalableVectorizationEnabled() && !clDisableArmSMETiling &&
         hasSMEFeature(targetAttr.getConfiguration())) {
       // Note: This may not pick any sizes (which will fallback to the scalable
