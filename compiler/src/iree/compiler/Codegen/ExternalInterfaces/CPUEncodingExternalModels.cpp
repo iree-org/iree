@@ -426,6 +426,8 @@ getMmaIntrinsicRequiredFeatures(IREE::CPU::MMAIntrinsic intr) {
     return {"+avx512vnni"};
   case MMAIntrinsic::MMA_RISCV_V_VFMACC_1x8VLsx1_F32_F32:
   case MMAIntrinsic::MMA_RISCV_V_VFMACC_8VLsx1x1_F32_F32:
+  case MMAIntrinsic::MMA_RISCV_V_VWMACC_1x8VLsx1_I32_I8_CASTI16:
+  case MMAIntrinsic::MMA_RISCV_V_VWMACC_8VLsx1x1_I32_I8_CASTI16:
     return {"+v"};
   case MMAIntrinsic::MMA_RISCV_V_VFMACC_1x8VLsx1_F16_F16:
   case MMAIntrinsic::MMA_RISCV_V_VFMACC_8VLsx1x1_F16_F16:
@@ -639,6 +641,8 @@ getMmaIntrinsicsForTargetConfig(DictionaryAttr config) {
         MMAIntrinsic::MMA_RISCV_V_VFMACC_8VLsx1x1_F16_F16_WIDENF32,
         MMAIntrinsic::MMA_RISCV_V_VFWMACCBF16_1x8VLsx1_F32_BF16,
         MMAIntrinsic::MMA_RISCV_V_VFWMACCBF16_8VLsx1x1_F32_BF16,
+        MMAIntrinsic::MMA_RISCV_V_VWMACC_1x8VLsx1_I32_I8_CASTI16,
+        MMAIntrinsic::MMA_RISCV_V_VWMACC_8VLsx1x1_I32_I8_CASTI16,
     };
     checkIntrinsicRequiredFeatures(config, kAllRiscvV, out);
   }
@@ -721,6 +725,17 @@ getIntrinsicInfo(MLIRContext *ctx, ArrayRef<Type> elementTypes,
       info.lhsBits = 32;
     } else {
       info.rhsBits = 32;
+    }
+  }
+  // CASTI16 keeps the vector operand in an i16 LMUL=2 register group.
+  if (intr ==
+          IREE::CPU::MMAIntrinsic::MMA_RISCV_V_VWMACC_1x8VLsx1_I32_I8_CASTI16 ||
+      intr ==
+          IREE::CPU::MMAIntrinsic::MMA_RISCV_V_VWMACC_8VLsx1x1_I32_I8_CASTI16) {
+    if (IREE::CPU::isMNSwapped(intr)) {
+      info.lhsBits = 16;
+    } else {
+      info.rhsBits = 16;
     }
   }
   return info;
