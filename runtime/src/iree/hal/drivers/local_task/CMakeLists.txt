@@ -129,11 +129,16 @@ iree_cc_test(
     "block_processor_test.cc"
   DEPS
     ::block_builder
+    ::block_command_buffer
     ::block_isa
     ::block_processor
+    ::task_driver
+    iree::async
+    iree::async::util::proactor_pool
     iree::base::internal::arena
     iree::base::threading::thread
     iree::hal::local::executable_loader
+    iree::task
     iree::testing::gtest
     iree::testing::gtest_main
 )
