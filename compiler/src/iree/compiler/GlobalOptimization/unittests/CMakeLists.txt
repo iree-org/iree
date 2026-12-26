@@ -24,10 +24,10 @@ iree_cc_test(
     MLIRParser
     MLIRTensorDialect
     gmock
+    gmock_main
     gtest
     iree::compiler::Dialect::LinalgExt::IR
     iree::compiler::GlobalOptimization::QuantizedContraction
-    iree::testing::gtest_main
 )
 
 iree_cc_test(
@@ -37,9 +37,9 @@ iree_cc_test(
     "QuantizationUtilsTest.cpp"
   DEPS
     gmock
+    gmock_main
     gtest
     iree::compiler::GlobalOptimization::QuantizationUtils
-    iree::testing::gtest_main
 )
 
 ### BAZEL_TO_CMAKE_PRESERVES_ALL_CONTENT_BELOW_THIS_LINE ###
