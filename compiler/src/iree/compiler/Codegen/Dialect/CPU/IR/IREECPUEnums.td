@@ -167,6 +167,13 @@ def MMA_X86_AVX512VNNI_16x1x4_I32_I8_UI8
 def MMA_X86_AVX512VNNI_16x16x2_I32_I8_CASTI16
     : I32EnumAttrCase<"MMA_X86_AVX512VNNI_16x16x2_I32_I8_CASTI16", 0x13C6>;
 
+// AArch64 NEON `sdot`: each i32 lane accumulates four signed i8 products.
+// One 4-byte K group is shared across the four output lanes.
+def MMA_ARM_NEON_SDOT_1x4x4_I32_I8
+    : I32EnumAttrCase<"MMA_ARM_NEON_SDOT_1x4x4_I32_I8", 0x21C0>;
+def MMA_ARM_NEON_SDOT_4x1x4_I32_I8
+    : I32EnumAttrCase<"MMA_ARM_NEON_SDOT_4x1x4_I32_I8", 0x21C1>;
+
 // AArch64 SVE `fmla` (f32, f32): N×1×1 or 1×N×1 matmul tile; N is a scalable
 // vector of 4 f32 lanes per 128-bit chunk (see `ArmSveVLIn128bitUnits`).
 def MMA_ARM_SVE_FMLA_1x4VLx1_F32_F32
@@ -265,6 +272,9 @@ def IREECPU_MMAIntrinsic
            MMA_X86_AVX512VNNI_1x16x4_I32_UI8_I8,
            MMA_X86_AVX512VNNI_16x1x4_I32_I8_UI8,
            MMA_X86_AVX512VNNI_16x16x2_I32_I8_CASTI16,
+
+           // Arm NEON
+           MMA_ARM_NEON_SDOT_1x4x4_I32_I8, MMA_ARM_NEON_SDOT_4x1x4_I32_I8,
 
            // Arm SVE
            MMA_ARM_SVE_FMLA_1x4VLx1_F32_F32, MMA_ARM_SVE_FMLA_4VLx1x1_F32_F32,

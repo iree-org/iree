@@ -1135,3 +1135,63 @@ module attributes { transform.with_named_sequence } {
 //  CHECK-SAME:     (%{{.*}} = %[[RES]])
 //       CHECK:     vector.scalable.extract {{.*}} : vector<32xf32> from vector<[8]xf32>
 //       CHECK:   return %[[OUT]]
+
+// -----
+
+#contraction_accesses = [affine_map<() -> ()>, affine_map<() -> ()>,
+                         affine_map<() -> ()>]
+
+// CHECK-LABEL: func @lower_neon_sdot_1x4x4(
+//  CHECK-SAME:   %[[LHS:[a-z0-9]+]]: vector<1x4xi8>, %[[RHS:[a-z0-9]+]]: vector<4x4xi8>, %[[ACC:[a-z0-9]+]]: vector<1x4xi32>
+//   CHECK-DAG:   %[[FULL:[0-9]+]] = vector.shape_cast %[[RHS]] : vector<4x4xi8> to vector<16xi8>
+//   CHECK-DAG:   %[[NARROW:[0-9]+]] = vector.shape_cast %[[LHS]] : vector<1x4xi8> to vector<4xi8>
+//       CHECK:   %[[ACC_FLAT:[0-9]+]] = util.hoistable_conversion "data_tiled_acc_distribute"{{.*}} = %[[ACC]])
+//       CHECK:   %[[PACKED:[0-9]+]] = vector.bitcast %[[NARROW]] : vector<4xi8> to vector<1xi32>
+//       CHECK:   %[[GROUP:[0-9]+]] = vector.extract %[[PACKED]][0]
+//       CHECK:   %[[BCAST:[0-9]+]] = vector.broadcast %[[GROUP]] : i32 to vector<4xi32>
+//       CHECK:   %[[BY_ELEM:[0-9]+]] = vector.bitcast %[[BCAST]] : vector<4xi32> to vector<16xi8>
+//       CHECK:   llvm.call_intrinsic "llvm.aarch64.neon.sdot.v4i32.v16i8"(%[[ACC_FLAT]], %[[FULL]], %[[BY_ELEM]])
+func.func @lower_neon_sdot_1x4x4(
+    %lhs: vector<1x4xi8>, %rhs: vector<4x4xi8>, %acc: vector<1x4xi32>)
+    -> vector<1x4xi32> {
+  %0 = iree_codegen.inner_tiled ins(%lhs, %rhs) outs(%acc) <
+    indexing_maps = #contraction_accesses,
+    iterator_types = [],
+    kind = #iree_cpu.data_tiled_mma_layout<intrinsic = MMA_ARM_NEON_SDOT_1x4x4_I32_I8>,
+    semantics = #iree_cpu.mma_semantics<>
+  > : vector<1x4xi8>, vector<4x4xi8> into vector<1x4xi32>
+  return %0 : vector<1x4xi32>
+}
+
+// CHECK-LABEL: func @lower_neon_sdot_4x1x4(
+//  CHECK-SAME:   %[[LHS:[a-z0-9]+]]: vector<4x4xi8>, %[[RHS:[a-z0-9]+]]: vector<1x4xi8>, %[[ACC:[a-z0-9]+]]: vector<4x1xi32>
+//   CHECK-DAG:   %[[FULL:[0-9]+]] = vector.shape_cast %[[LHS]] : vector<4x4xi8> to vector<16xi8>
+//   CHECK-DAG:   %[[NARROW:[0-9]+]] = vector.shape_cast %[[RHS]] : vector<1x4xi8> to vector<4xi8>
+//       CHECK:   %[[ACC_FLAT:[0-9]+]] = util.hoistable_conversion "data_tiled_acc_distribute"{{.*}} = %[[ACC]])
+//       CHECK:   %[[PACKED:[0-9]+]] = vector.bitcast %[[NARROW]] : vector<4xi8> to vector<1xi32>
+//       CHECK:   %[[GROUP:[0-9]+]] = vector.extract %[[PACKED]][0]
+//       CHECK:   %[[BCAST:[0-9]+]] = vector.broadcast %[[GROUP]] : i32 to vector<4xi32>
+//       CHECK:   %[[BY_ELEM:[0-9]+]] = vector.bitcast %[[BCAST]] : vector<4xi32> to vector<16xi8>
+//       CHECK:   llvm.call_intrinsic "llvm.aarch64.neon.sdot.v4i32.v16i8"(%[[ACC_FLAT]], %[[FULL]], %[[BY_ELEM]])
+func.func @lower_neon_sdot_4x1x4(
+    %lhs: vector<4x4xi8>, %rhs: vector<1x4xi8>, %acc: vector<4x1xi32>)
+    -> vector<4x1xi32> {
+  %0 = iree_codegen.inner_tiled ins(%lhs, %rhs) outs(%acc) <
+    indexing_maps = #contraction_accesses,
+    iterator_types = [],
+    kind = #iree_cpu.data_tiled_mma_layout<intrinsic = MMA_ARM_NEON_SDOT_4x1x4_I32_I8>,
+    semantics = #iree_cpu.mma_semantics<>
+  > : vector<4x4xi8>, vector<1x4xi8> into vector<4x1xi32>
+  return %0 : vector<4x1xi32>
+}
+
+module attributes { transform.with_named_sequence } {
+  transform.named_sequence @__transform_main(%root: !transform.any_op {transform.readonly}) {
+    %func = transform.structured.match ops{["func.func"]} in %root
+        : (!transform.any_op) -> !transform.any_op
+    transform.apply_patterns to %func {
+      transform.apply_patterns.iree.lower_inner_tiled
+    } : !transform.any_op
+    transform.yield
+  }
+}
