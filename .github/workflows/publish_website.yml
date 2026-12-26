@@ -1,7 +1,12 @@
-# Builds the website sourced from docs/website/ using `mkdocs` and pushes
-# to the gh-pages branch for publishing on GitHub Pages.
+# Builds the website sourced from docs/website/ using `mkdocs` and deploys it to
+# GitHub Pages with actions/deploy-pages.
 #
-# See https://squidfunk.github.io/mkdocs-material/publishing-your-site/
+# See https://squidfunk.github.io/mkdocs-material/publishing-your-site/ and
+# https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages
+#
+# Setup outside this file:
+#   * The source of the repository's GitHub Pages site is "GitHub Actions".
+#   * The `github-pages` environment only allows deployments from `main`.
 
 name: Publish Website
 
@@ -37,12 +42,38 @@ on:
 permissions:
   contents: read
 
+# Runs on main wait for each other, so that the newest one deploys last. GitHub
+# keeps only the newest waiting run. Runs on other refs only build, so they get
+# their own group and cannot replace a waiting run on main.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
-  publish_website:
-    if: ${{ github.repository_owner == 'iree-org' || github.event_name == 'workflow_dispatch' }}
+  # A release event runs this workflow at the release tag, but the website is
+  # always built from main. So the run only starts this workflow on main, which
+  # regenerates the release index.
+  start_main_run:
+    name: Start a run on main
+    if: ${{ github.event_name == 'release' && github.repository_owner == 'iree-org' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write # Start this workflow on main.
+    steps:
+      - name: Starting a run on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh workflow run publish_website.yml --ref main
+
+  build_website:
+    name: Build website
+    if: ${{ github.event_name != 'release' && (github.repository_owner == 'iree-org' || github.event_name == 'workflow_dispatch') }}
 
     # Note: a clean build of `iree-tblgen` takes ~5 minutes on standard runners.
     runs-on: ubuntu-24.04
+    # Runs on main wait for this one, so a hung build must not block them long.
+    timeout-minutes: 60
     env:
       CC: clang
       CXX: clang++
@@ -51,11 +82,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
-          token: ${{ secrets.WRITE_ACCESS_TOKEN }}
           persist-credentials: false
-      - name: Fetching base gh-pages branch
-        # We have to explicitly fetch the gh-pages branch as well to preserve history
-        run: git fetch --no-tags --prune --depth=1 origin "gh-pages:gh-pages"
       - name: Setting up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -92,26 +119,27 @@ jobs:
           key: ${{ github.job }}
       - name: Building documentation files
         run: ./docs/website/generate_extra_files.sh
-      # Release candidate releases (tags like `iree-3.6.0rc20250910`) are
-      # published automatically by the candidate release workflows. Deploying
-      # the website from them would overwrite the site last published from
-      # main, so for those runs everything above only serves to verify that
-      # the website still builds and the deployment steps are skipped.
-      - name: Skipping deployment (release candidate)
-        if: ${{ github.event_name == 'release' && contains(github.event.release.tag_name, 'rc') }}
-        run: |
-          echo "Triggered by a release candidate release; skipping deploy to gh-pages."
-
-      - name: Setting git config
-        if: ${{ github.event_name != 'release' || !contains(github.event.release.tag_name, 'rc') }}
-        run: |
-          git config --local user.email "iree-github-actions-bot@google.com"
-          git config --local user.name "Website Publish Action"
-      - name: Deploying to gh-pages
-        if: ${{ github.event_name != 'release' || !contains(github.event.release.tag_name, 'rc') }}
+      - name: Building website
         working-directory: docs/website
-        env:
-          GH_TOKEN: ${{ secrets.WRITE_ACCESS_TOKEN }}
-        run: |
-          git remote set-url --push origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
-          mkdocs gh-deploy
+        run: mkdocs build
+      - name: Uploading website
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: docs/website/site
+
+  deploy_website:
+    name: Deploy website
+    needs: build_website
+    # Only main is deployed. A manual run on another branch only builds.
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    permissions:
+      pages: write # Deploy to GitHub Pages.
+      id-token: write # Lets GitHub Pages verify the workflow that deploys.
+    steps:
+      - name: Deploying to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
