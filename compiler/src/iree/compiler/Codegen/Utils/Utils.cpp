@@ -6,6 +6,7 @@
 
 #include "iree/compiler/Codegen/Utils/Utils.h"
 
+#include "iree/compiler/Codegen/Dialect/CPU/IR/IREECPUTypes.h"
 #include "iree/compiler/Codegen/Dialect/Codegen/IR/IREECodegenAttrs.h"
 #include "iree/compiler/Codegen/Dialect/Codegen/IR/IREECodegenOps.h"
 #include "iree/compiler/Codegen/Dialect/Codegen/IR/UKernelOps.h"
@@ -2069,19 +2070,146 @@ getVectorInputSizesFromUnpackedDomain(linalg::PackOp op,
   return SizesAndScalableFlags{writeSizes, writeScalableFlags};
 }
 
+/// Returns true if the inner tile of `op` at index `innerIdx` is known to equal
+/// `baseSize * vscale`. This holds if the vector-level inner-tile alignment
+/// hint states that the vector tile equals the inner tile for the tiled dest
+/// dim, or if it can be proven from the IR with the target's vscale range.
+static bool isInnerTileEqualToScalableSize(linalg::UnPackOp op,
+                                           int64_t innerIdx, int64_t baseSize) {
+  int64_t destDim = op.getInnerDimsPos()[innerIdx];
+  if (auto hint = IREE::CPU::InnerTileAlignmentsAttr::getFromOp(op)) {
+    auto alignments = hint.getAlignments().getAs<DenseI64ArrayAttr>(
+        IREE::CPU::getTilingLevelName(
+            IREE::CPU::TilingLevel::VectorCommonParallelTiles));
+    if (alignments && alignments.size() == op.getDestRank() &&
+        alignments[destDim] ==
+            static_cast<int64_t>(mlir::InnerTileAlignment::Equal)) {
+      return true;
+    }
+  }
+
+  auto targetAttr = IREE::HAL::ExecutableTargetAttr::lookup(op);
+  std::optional<vector::VscaleRange> vscaleRange = getVscaleRange(targetAttr);
+  if (!vscaleRange) {
+    return false;
+  }
+  auto innerTile = dyn_cast<Value>(op.getMixedTiles()[innerIdx]);
+  if (!innerTile) {
+    return false;
+  }
+  FailureOr<DimBound> bound =
+      vector::ScalableValueBoundsConstraintSet::computeScalableBound(
+          innerTile, /*dim=*/std::nullopt, vscaleRange->vscaleMin,
+          vscaleRange->vscaleMax, presburger::BoundType::EQ);
+  if (failed(bound)) {
+    return false;
+  }
+  FailureOr<DimBoundSize> size = bound->getSize();
+  if (failed(size)) {
+    return false;
+  }
+  if (size->scalable) {
+    return size->baseSize == baseSize;
+  }
+  // With a fixed vscale the bound folds to a constant.
+  return vscaleRange->vscaleMin == vscaleRange->vscaleMax &&
+         size->baseSize ==
+             baseSize * static_cast<int64_t>(vscaleRange->vscaleMin);
+}
+
+/// Returns true if dim `dim` of the shaped value `value` is known to be at
+/// most 1.
+static bool isAtMostOne(Value value, int64_t dim) {
+  int64_t size = cast<ShapedType>(value.getType()).getDimSize(dim);
+  if (ShapedType::isStatic(size)) {
+    return size <= 1;
+  }
+  FailureOr<int64_t> ub = ValueBoundsConstraintSet::computeConstantBound(
+      presburger::BoundType::UB, {value, dim}, /*stopCondition=*/nullptr,
+      ValueBoundsOptions{/*closedUB=*/true});
+  return succeeded(ub) && *ub <= 1;
+}
+
 std::optional<SizesAndScalableFlags>
 getVectorInputSizesFromDestTiles(linalg::UnPackOp op,
                                  ArrayRef<int64_t> writeVectorSizes,
                                  ArrayRef<bool> scalableFlags) {
   assert(writeVectorSizes.size() == op.getDestRank());
-  if (llvm::any_of(scalableFlags, [](bool val) { return val == true; })) {
-    return std::nullopt;
-  }
-
   ArrayRef<int64_t> innerDimPos = op.getInnerDimsPos();
   ArrayRef<int64_t> innerTiles = op.getStaticInnerTiles();
   ArrayRef<int64_t> sourceShape = op.getSourceType().getShape();
   ArrayRef<int64_t> outerDimsPerm = op.getOuterDimsPerm();
+
+  // Scalable dest sizes. A scalable dest size `[s]` over a dynamic inner tile
+  // that equals `s * vscale` reads one outer tile and `[s]` inner elements.
+  // Every other inner dim must be static with a non-scalable dest size.
+  // Reading a single outer tile is only valid if the source holds at most one
+  // outer tile along the scalable dim, i.e. the op was tiled at an
+  // inner-tile-aligned offset; neither the `Equal` hint nor the value-bounds
+  // proof shows that, so it is checked on the source shape.
+  if (llvm::is_contained(scalableFlags, true)) {
+    // Vectorizing a linalg.unpack supports one scalable dim only.
+    if (llvm::count(scalableFlags, true) != 1) {
+      return std::nullopt;
+    }
+    // The target lowering of the transposes and shape casts created for the
+    // unpack requires the scalable dim to be trailing, so it must be the
+    // innermost dest dim (and, below, the innermost source dim).
+    int64_t scalableDim = op.getDestRank() - 1;
+    if (!scalableFlags[scalableDim]) {
+      return std::nullopt;
+    }
+    // A scalable vector over a static extent can lose its mask in the transfer
+    // helpers (the extent is compared with the base size only), so the
+    // scalable dim must be dynamic in the dest and in the source.
+    if (!op.getDestType().isDynamicDim(scalableDim) ||
+        !ShapedType::isDynamic(sourceShape.back())) {
+      return std::nullopt;
+    }
+    SmallVector<int64_t> outerSizes(writeVectorSizes);
+    SmallVector<bool> outerFlags(scalableFlags);
+    SmallVector<int64_t> innerSizes;
+    SmallVector<bool> innerFlags;
+    for (auto [index, tile] : llvm::enumerate(innerTiles)) {
+      int64_t dim = innerDimPos[index];
+      if (ShapedType::isDynamic(tile)) {
+        if (!scalableFlags[dim] ||
+            !isInnerTileEqualToScalableSize(op, index, writeVectorSizes[dim])) {
+          return std::nullopt;
+        }
+        int64_t sourceOuterDim =
+            outerDimsPerm.empty() ? dim
+                                  : invertPermutationVector(outerDimsPerm)[dim];
+        if (!isAtMostOne(op.getSource(), sourceOuterDim)) {
+          return std::nullopt;
+        }
+        innerSizes.push_back(writeVectorSizes[dim]);
+        innerFlags.push_back(true);
+        outerSizes[dim] = 1;
+        outerFlags[dim] = false;
+        continue;
+      }
+      if (scalableFlags[dim]) {
+        return std::nullopt;
+      }
+      innerSizes.push_back(tile);
+      innerFlags.push_back(false);
+      outerSizes[dim] = llvm::divideCeil(writeVectorSizes[dim], tile);
+    }
+    if (!outerDimsPerm.empty()) {
+      applyPermutationToVector(outerSizes, outerDimsPerm);
+      applyPermutationToVector(outerFlags, outerDimsPerm);
+    }
+    SizesAndScalableFlags result;
+    llvm::append_range(result.first, outerSizes);
+    llvm::append_range(result.first, innerSizes);
+    llvm::append_range(result.second, outerFlags);
+    llvm::append_range(result.second, innerFlags);
+    if (!result.second.back()) {
+      return std::nullopt;
+    }
+    return result;
+  }
 
   // readVectorSizes is the size of tensor used to read and apply mask. It is
   // set like this: Let's say the vectorSize (VS) array is size 'N' and

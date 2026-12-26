@@ -105,6 +105,31 @@ getRootLoweringConfig(FunctionOpInterface funcOp) {
   return nullptr;
 }
 
+/// Returns true if any op in `funcOp` has a CPU lowering config with a scalable
+/// size at a vector tiling level. Each level is inspected on its own, because
+/// the levels of a config may have different lengths.
+static bool hasScalableVectorLoweringConfig(FunctionOpInterface funcOp) {
+  using IREE::CPU::TilingLevel;
+  WalkResult result = funcOp.walk([](Operation *op) {
+    auto config = getLoweringConfig<IREE::CPU::LoweringConfigAttr>(op);
+    if (!config) {
+      return WalkResult::advance();
+    }
+    for (TilingLevel level : {TilingLevel::VectorCommonParallelTiles,
+                              TilingLevel::VectorReductionTiles,
+                              TilingLevel::VectorInnerParallelTiles}) {
+      auto levelAttr =
+          dyn_cast_if_present<IREE::Codegen::LoweringConfigTilingLevelAttr>(
+              config.getTilingLevelAttr(llvm::to_underlying(level)));
+      if (levelAttr && llvm::is_contained(levelAttr.getScalableFlags(), true)) {
+        return WalkResult::interrupt();
+      }
+    }
+    return WalkResult::advance();
+  });
+  return result.wasInterrupted();
+}
+
 void LLVMCPULowerExecutableTargetPass::runOnOperation() {
   mlir::FunctionOpInterface funcOp = getOperation();
   auto target = IREE::HAL::ExecutableTargetAttr::lookup(funcOp);
@@ -136,7 +161,14 @@ void LLVMCPULowerExecutableTargetPass::runOnOperation() {
     });
   }
 
-  if (isX86(targetConfig) || isRISCV(targetConfig)) {
+  // RISC-V infers vector sizes from the IR, which gives exact sizes for peeled
+  // remainders. Inference cannot size an unpack whose inner tiles are not
+  // constant (e.g., a fused unpack with a scalable `8 * vscale` inner tile), so
+  // functions with scalable vector-level lowering configs use the configured
+  // sizes instead.
+  if (isX86(targetConfig) ||
+      (isRISCV(targetConfig) && !(isScalableVectorizationEnabled() &&
+                                  hasScalableVectorLoweringConfig(funcOp)))) {
     pipelineOpts.useConfiguredVectorSizes = false;
   }
   pipelineOpts.decomposePackUnPackOps =
