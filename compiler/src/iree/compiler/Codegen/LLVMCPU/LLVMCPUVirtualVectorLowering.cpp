@@ -241,7 +241,6 @@ void LLVMCPUVirtualVectorLoweringPass::runOnOperation() {
         patterns, vectorMultiReductionLowering);
     vector::populateVectorMultiReductionUnrollingPatterns(
         patterns, vectorMultiReductionLowering);
-    populateVectorTransferFullPartialPatterns(patterns, vectorTransformOptions);
 
     // Lower vector-semantics `iree_codegen.inner_tiled` ops (e.g. data-tiled
     // matmul on CPU) the same way we lower other high-level vector ops: unroll
