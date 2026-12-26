@@ -426,8 +426,9 @@ void iree_async_io_uring_unregister_relay(
   IREE_TRACE_ZONE_BEGIN(z0);
 
   // PENDING_REARM and FAULTED relays have no in-flight kernel operation — the
-  // FUTEX_WAIT completed (triggering the re-arm attempt) and no new SQE was
-  // successfully submitted. There's nothing to cancel, so clean up immediately.
+  // source operation completed (triggering the re-arm attempt) and no new SQE
+  // was successfully submitted. There's nothing to cancel, so clean up
+  // immediately.
   if (relay->platform.io_uring.state ==
           IREE_ASYNC_IO_URING_RELAY_STATE_PENDING_REARM ||
       relay->platform.io_uring.state ==
@@ -544,7 +545,7 @@ void iree_async_io_uring_handle_relay_cqe(
         // drained; with multishot POLL_ADD, the kernel would otherwise deliver
         // CQEs continuously. Futex mode is edge-triggered and doesn't need
         // this.
-        if (is_persistent && has_more && !is_futex_source) {
+        if (is_persistent && !is_futex_source) {
           if (!iree_async_io_uring_relay_drain_source(relay)) {
             int saved_errno = errno;
             iree_async_io_uring_relay_fault(
@@ -578,17 +579,26 @@ void iree_async_io_uring_handle_relay_cqe(
     // If SQ was full, the multishot keeps delivering CQEs so we retry.
   }
 
+  if (relay->platform.io_uring.state ==
+          IREE_ASYNC_IO_URING_RELAY_STATE_ACTIVE &&
+      is_persistent && !has_more && !is_futex_source && result < 0) {
+    iree_async_io_uring_relay_fault(
+        relay, iree_make_status(iree_status_code_from_errno(-result),
+                                "relay source poll failed"));
+  }
+
   // Determine if this is the final CQE for this relay.
   // Faulted relays always need cleanup regardless of has_more.
   bool is_final = !has_more || relay->platform.io_uring.state ==
                                    IREE_ASYNC_IO_URING_RELAY_STATE_FAULTED;
 
-  // For persistent relays with notification sources in futex mode,
-  // we need to re-submit the FUTEX_WAIT after each completion.
+  // Persistent relays re-submit their source monitoring when the kernel
+  // operation ends: FUTEX_WAIT completes on every wake, and the kernel ends a
+  // multishot POLL_ADD when it cannot post a CQE (completion queue full).
   // Skip if zombie, faulted, or has_more (multishot still active).
   if (relay->platform.io_uring.state ==
           IREE_ASYNC_IO_URING_RELAY_STATE_ACTIVE &&
-      is_persistent && is_final && is_futex_source) {
+      is_persistent && is_final) {
     // Try to get an SQE. Use direct check to avoid status allocation for
     // expected SQ backpressure.
     iree_io_uring_ring_sq_lock(&proactor->ring);
@@ -607,7 +617,7 @@ void iree_async_io_uring_handle_relay_cqe(
         // Unrecoverable syscall error (EINTR handled internally by submit).
         // Transfer status ownership to fault handler.
         iree_async_io_uring_relay_fault(relay, status);
-      } else {
+      } else if (is_futex_source) {
         // Re-armed: new FUTEX_WAIT is in-flight.
         iree_atomic_fetch_add(
             &relay->source.notification->platform.io_uring.futex_relay_count, 1,
@@ -622,7 +632,8 @@ void iree_async_io_uring_handle_relay_cqe(
   }
 
   // Clean up if this is the final CQE. One-shot relays clean up after first
-  // completion; persistent poll-based relays clean up when multishot ends.
+  // completion; persistent relays clean up when they fault or, once
+  // unregistered, when their source operation ends.
   if (is_final) {
     iree_async_io_uring_relay_cleanup(proactor, relay);
   }
