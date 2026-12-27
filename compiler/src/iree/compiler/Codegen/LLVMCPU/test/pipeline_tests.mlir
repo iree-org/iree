@@ -818,3 +818,20 @@ func.func @conv_2d_vectorized() attributes {hal.executable.target = #target} {
 //   CHECK-NOT: linalg.generic
 // CHECK-COUNT-3: vector.fma
 //   CHECK-NOT: linalg.generic
+
+// -----
+
+#target = #hal.executable.target<"llvm-cpu", "embedded-elf-arm_64", {native_vector_size = 16 : index, target_triple = "aarch64-none-elf"}>
+func.func @conv_2d_remainder(%image: tensor<11x7xf32>, %filter: tensor<3x3xf32>,
+                            %out: memref<9x5xf32>)
+    attributes {hal.executable.target = #target} {
+  %init = iree_codegen.load_from_buffer %out : memref<9x5xf32> -> tensor<9x5xf32>
+  %result = linalg.conv_2d
+      ins(%image, %filter : tensor<11x7xf32>, tensor<3x3xf32>)
+      outs(%init : tensor<9x5xf32>) -> tensor<9x5xf32>
+  iree_codegen.store_to_buffer %result, %out : tensor<9x5xf32> into memref<9x5xf32>
+  return
+}
+// CHECK-LABEL: func.func @conv_2d_remainder
+//       CHECK: vector.fma {{.*}} : vector<4xf32>
+//       CHECK: vector.fma {{.*}} : vector<1xf32>
