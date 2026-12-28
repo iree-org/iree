@@ -1217,7 +1217,9 @@ TEST(BPEEndOfWordSuffixTest, BacktrackingAppliesSuffixToLastMergedToken) {
   builder.AddToken(0, "a");
   builder.AddToken(1, "aa");
   builder.AddToken(2, "aa</w>");  // Suffixed merged token
-  builder.AddMerge(0, 0);         // a + a -> aa
+  builder.AddToken(3, "a</w>");
+  builder.AddMerge(0, 0);  // a + a -> aa
+  builder.AddMerge(0, 3);  // a + a</w> -> aa</w>
 
   auto vocab = ScopedVocab(builder.Build());
   iree_tokenizer_model_t* raw_model = nullptr;
@@ -1503,7 +1505,9 @@ TEST(BPEEndOfWordSuffixTest, LongerSequenceMultipleMerges) {
   builder.AddToken(4, "bbb");
   builder.AddToken(5, "bbb</w>");
   builder.AddMerge(0, 0);  // b + b -> bb
+  builder.AddMerge(0, 1);  // b + b</w> -> bb</w>
   builder.AddMerge(2, 0);  // bb + b -> bbb
+  builder.AddMerge(2, 1);  // bb + b</w> -> bbb</w>
 
   auto vocab = ScopedVocab(builder.Build());
   iree_tokenizer_model_t* raw_model = nullptr;
@@ -2440,54 +2444,20 @@ TEST(BPEByteLevelSuffixTest, KhmerByteFallbackWithSuffix) {
 }
 
 //===----------------------------------------------------------------------===//
-// Suffix-Blocked Pair Validation
-// Tests that pair validation accepts token pairs when the merge was
-// intentionally deferred by suffix_blocked for better suffix merges.
+// Repeated Tokens With Suffix Merges
 //===----------------------------------------------------------------------===//
 
-// Tests the CLIP repeated emoji pattern where suffix_blocked causes pair
-// validation to see adjacent copies of a shorter token.
-//
-// Problem scenario (simplified from CLIP 10-emoji input):
-//   Input: "AAAA" (4 units)
-//   Vocabulary: A (single), AA (double), AA</w> (double+suffix), AAA</w>
-//   (triple+suffix)
-//   Merges: A+A->AA (rank 2), A+AA</w>->AAA</w> (rank 1)
-//
-// At position 2 (after consuming "AA"):
-//   - Token AA would be blocked by suffix_blocked because suffix(AA)=A can
-//     merge with remaining "AA</w>" to form AAA</w> at rank 1 < AA's rank 2
-//   - We fall back to token A
-//   - pair_ok(A, A) would fail without the fix because merge(A,A)=AA exists
-//   - With the fix, pair_ok knows the merge was intentionally deferred
-//
-// Expected output: [AA, A, AAA</w>] (consuming 2 + 1 + 3 = 6 bytes, but we're
-// using 4-byte input "AAAA", so we expect [AA, AA</w>] or [A, AAA</w>]).
-//
-// Actually for "AAAA" (4 A's) with suffix </w>:
-//   - Best tokenization depends on merge ranks
-//   - If A+AA</w>->AAA</w> at rank 1 < A+A->AA at rank 2:
-//     Position 0: AA would be suffix_blocked (A + AA</w> = AAA</w>)
-//     Position 0: A accepted
-//     Position 1: AA would be suffix_blocked
-//     Position 1: A accepted (pair A,A now uses deferred_merge_rank)
-//     Position 2: AA</w> accepted via suffix lookup
-//   Result: [A, A, AA</w>] but then A+AA</w>->AAA</w> fires in post-processing
-//   Final: [A, AAA</w>]
-//
-// This test verifies pair validation doesn't reject the (A, A) pair.
+// Tests the CLIP repeated emoji pattern, where a merge with the suffixed token
+// has a lower rank than the merge of two plain tokens.
 TEST(BPESuffixBlockedPairValidationTest, RepeatedTokenWithSuffixMerge) {
   ScopedVocabBuilder builder;
   builder.AddToken(0, "A");
   builder.AddToken(1, "AA");
-  builder.AddToken(2,
-                   "A</w>");  // Need this for suffix_blocked at later positions
+  builder.AddToken(2, "A</w>");
   builder.AddToken(3, "AA</w>");
   builder.AddToken(4, "AAA</w>");
 
   // Key: A+AA</w>->AAA</w> has LOWER rank than A+A->AA
-  // This means suffix_blocked will trigger for AA at certain positions.
-  // Also need A+A</w>->AA</w> for suffix_blocked to work at all positions.
   builder.AddMerge(0, 3);  // Rank 0: A + AA</w> -> AAA</w>
   builder.AddMerge(0, 2);  // Rank 1: A + A</w> -> AA</w>
   builder.AddMerge(0, 0);  // Rank 2: A + A -> AA
@@ -2501,28 +2471,15 @@ TEST(BPESuffixBlockedPairValidationTest, RepeatedTokenWithSuffixMerge) {
   IREE_ASSERT_OK(iree_tokenizer_bpe_model_set_end_of_word_suffix(
       model.get(), iree_make_cstring_view("</w>")));
 
-  // Input "AAAA" (4 A's).
-  // Without the fix: would fall back to byte-level due to pair validation
-  // failure.
-  // With the fix: should produce [A, AAA</w>] after suffix post-processing.
+  // "AAAA" -> [A, A, AA</w>] -> [A, AAA</w>].
   auto tokens = EncodeAndFinalize(model.get(), "AAAA",
                                   /*expect_pending_after_encode=*/false);
-  // The exact output depends on the algorithm, but it should NOT be 4 separate
-  // tokens (which would indicate byte-level fallback). We expect either
-  // [A, AAA</w>] (2 tokens) or [AA, AA</w>] (2 tokens).
-  ASSERT_LE(tokens.size(), 2u);
-  // Verify we got meaningful tokens, not byte fallback.
-  // Token 0 is "A", token 1 is "AA", token 2 is "A</w>", token 3 is "AA</w>",
-  // token 4 is "AAA</w>".
-  for (int32_t token : tokens) {
-    EXPECT_GE(token, 0);
-    EXPECT_LE(token, 4);
-  }
+  ASSERT_EQ(tokens.size(), 2u);
+  EXPECT_EQ(tokens[0], 0);  // "A"
+  EXPECT_EQ(tokens[1], 4);  // "AAA</w>"
 }
 
 // Tests a longer repeated pattern similar to CLIP's 10-emoji input.
-// This exercises the case where multiple suffix-blocked deferrals happen
-// in sequence.
 TEST(BPESuffixBlockedPairValidationTest, LongRepeatedPattern) {
   ScopedVocabBuilder builder;
   builder.AddToken(0, "X");
@@ -2533,8 +2490,6 @@ TEST(BPESuffixBlockedPairValidationTest, LongRepeatedPattern) {
 
   // Merge hierarchy:
   // X + XX</w> -> XXX</w> has lower rank than X + X -> XX
-  // This causes suffix_blocked to trigger when we could form XXX</w>.
-  // Need X + X</w> -> XX</w> for suffix_blocked to trigger at all positions.
   builder.AddMerge(0, 3);  // Rank 0: X + XX</w> -> XXX</w>
   builder.AddMerge(0, 2);  // Rank 1: X + X</w> -> XX</w>
   builder.AddMerge(0, 0);  // Rank 2: X + X -> XX
@@ -2565,8 +2520,7 @@ TEST(BPESuffixBlockedPairValidationTest, LongRepeatedPattern) {
   }
 }
 
-// Tests that the deferred merge rank is properly scoped to prefix attempts
-// within a single position, not carried across positions incorrectly.
+// Tests that a lower ranked A + A</w> does not affect the merge of A + B.
 TEST(BPESuffixBlockedPairValidationTest, DeferredRankScopedToPosition) {
   ScopedVocabBuilder builder;
   builder.AddToken(0, "A");
@@ -2576,8 +2530,6 @@ TEST(BPESuffixBlockedPairValidationTest, DeferredRankScopedToPosition) {
   builder.AddToken(4, "A</w>");
   builder.AddToken(5, "AA</w>");
 
-  // Setup where AA is suffix-blocked but AB is not.
-  // A + A</w> -> AA</w> has lower rank, triggering suffix_blocked for AA.
   builder.AddMerge(0, 4);  // Rank 0: A + A</w> -> AA</w>
   builder.AddMerge(0, 0);  // Rank 1: A + A -> AA
   builder.AddMerge(0, 1);  // Rank 2: A + B -> AB
@@ -2591,8 +2543,6 @@ TEST(BPESuffixBlockedPairValidationTest, DeferredRankScopedToPosition) {
   IREE_ASSERT_OK(iree_tokenizer_bpe_model_set_end_of_word_suffix(
       model.get(), iree_make_cstring_view("</w>")));
 
-  // Input "AB" - no suffix blocking should occur here.
-  // AB should be accepted directly.
   auto tokens = EncodeAndFinalize(model.get(), "AB",
                                   /*expect_pending_after_encode=*/false);
   // Should get AB</w> if suffixed version exists, or just AB.
@@ -3241,14 +3191,16 @@ TEST(BPEEndOfWordSuffixTest, SuffixBlockingMustCheckPairValidity) {
 
   // Merge order (rank = order in list, 0 = highest priority):
   // CRITICAL: li and sh must have LOWER ranks than is so lish is reachable.
-  builder.AddMerge(0, 1);   // Rank 0: l + i -> li (consumes 'i' at rank 0)
-  builder.AddMerge(2, 3);   // Rank 1: s + h -> sh (consumes 's' at rank 1)
-  builder.AddMerge(1, 2);   // Rank 2: i + s -> is (too late! i,s consumed)
-  builder.AddMerge(5, 6);   // Rank 3: e + n -> en
-  builder.AddMerge(11, 7);  // Rank 4: en + t -> ent
-  builder.AddMerge(4, 13);  // Rank 5: m + ent -> ment
-  builder.AddMerge(9, 17);  // Rank 6: sh + ment</w> -> shment</w>
-  builder.AddMerge(8, 9);   // Rank 7: li + sh -> lish (rank > sh+ment</w>!)
+  builder.AddMerge(0, 1);    // Rank 0: l + i -> li (consumes 'i' at rank 0)
+  builder.AddMerge(2, 3);    // Rank 1: s + h -> sh (consumes 's' at rank 1)
+  builder.AddMerge(1, 2);    // Rank 2: i + s -> is (too late! i,s consumed)
+  builder.AddMerge(5, 6);    // Rank 3: e + n -> en
+  builder.AddMerge(11, 7);   // Rank 4: en + t -> ent
+  builder.AddMerge(4, 13);   // Rank 5: m + ent -> ment
+  builder.AddMerge(11, 15);  // Rank 6: en + t</w> -> ent</w>
+  builder.AddMerge(4, 16);   // Rank 7: m + ent</w> -> ment</w>
+  builder.AddMerge(9, 17);   // Rank 8: sh + ment</w> -> shment</w>
+  builder.AddMerge(8, 9);    // Rank 9: li + sh -> lish (rank > sh+ment</w>!)
 
   auto vocab = ScopedVocab(builder.Build());
   iree_tokenizer_model_t* raw_model = nullptr;
@@ -3262,14 +3214,14 @@ TEST(BPEEndOfWordSuffixTest, SuffixBlockingMustCheckPairValidity) {
   // Input "lishment" with </w> suffix should produce [li, shment</w>].
   //
   // Why suffix blocking DOES apply here:
-  // - lish = li + sh has rank 7
+  // - lish = li + sh has rank 9
   // - The decomposition (li, sh) IS reachable because:
   //   - 'i' (boundary of li) is consumed at rank 0 (when l+i→li)
   //   - 's' (boundary of sh) is consumed at rank 1 (when s+h→sh)
   //   - The i+s merge at rank 2 cannot fire because both 'i' and 's' are
   //     already consumed by their respective parent merges
   // - Therefore 'sh' is collected as a valid suffix of 'lish'
-  // - sh + ment</w> → shment</w> at rank 6 < lish rank 7
+  // - sh + ment</w> → shment</w> at rank 8 < lish rank 9
   // - So 'lish' IS suffix-blocked, and we backtrack to 'li'
   //
   // This is correct BPE behavior: the sh+ment</w> merge has higher priority

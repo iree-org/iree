@@ -214,8 +214,8 @@ iree_status_t iree_tokenizer_bpe_model_allocate(
         model->cache_capacity > 0 ? model->cache_capacity - 1 : 0;
 
     // Pair validation cache: always enabled for the backtracking path.
-    // Memoizes valid (true) pair validation results to avoid repeated
-    // recursive decomposition when the same token pairs recur across segments.
+    // Memoizes pair validation results because the same token pairs recur
+    // across segments.
     model->pair_cache_capacity = IREE_TOKENIZER_BPE_PAIR_CACHE_CAPACITY_DEFAULT;
   }
 
@@ -298,6 +298,10 @@ iree_status_t iree_tokenizer_bpe_model_set_end_of_word_suffix(
   }
   memcpy(model->end_of_word_suffix, suffix.data, suffix.size);
   model->end_of_word_suffix_length = suffix.size;
+  if (suffix.size > 0) {
+    // The suffix changes which tokens BPE starts from.
+    iree_tokenizer_bpe_compute_reachability(model);
+  }
   return iree_ok_status();
 }
 
