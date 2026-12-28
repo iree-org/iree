@@ -10,7 +10,7 @@ Vulkan (CPUs count too!). Each implementation of the HAL interface can:
 * Provide explicit synchronization primitives for ordering submissions
 
 Refer to IREE's
-[presentations and talks](../../README.md#presentations-and-talks) for further
+[presentations and talks](/README.md#presentations-and-talks) for further
 details.
 
 ## Testing

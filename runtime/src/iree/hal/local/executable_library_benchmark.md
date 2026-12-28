@@ -56,7 +56,7 @@ iree/hal/local/executable_library_benchmark --flagfile=my_flags.txt
 For an example, the flags for an x86-64 run of a simple element-wise multiply:
 
 ```
-iree/hal/local/executable_library_benchmark --flagfile=iree/hal/local/testdata/elementwise_mul_benchmark.txt
+iree/hal/local/executable_library_benchmark --flagfile=iree/hal/local/elf/testdata/elementwise_mul_benchmark.txt
 ```
 
 ---
@@ -73,7 +73,7 @@ ensure that what's being tested is relatively immune to the potential effects
 
 1. Hand-author a `hal.executable.source` op or extract a `hal.executable`
 
-See [iree/hal/local/testdata/elementwise_mul.mlir](/runtime/src/iree/hal/local/testdata/elementwise_mul.mlir)
+See [iree/hal/local/elf/testdata/elementwise_mul.mlir](/runtime/src/iree/hal/local/elf/testdata/elementwise_mul.mlir)
 for an example of the former that allows for the same source to be retargeted
 to many different formats/architectures.
 
@@ -82,7 +82,7 @@ to many different formats/architectures.
 ```
 iree-compile \
     --compile-mode=hal-executable \
-    iree/hal/local/testdata/elementwise_mul.mlir \
+    iree/hal/local/elf/testdata/elementwise_mul.mlir \
     -o=elementwise_mul.so \
     --iree-hal-target-device=local \
     --iree-hal-local-target-device-backends=llvm-cpu \
@@ -91,7 +91,7 @@ iree-compile \
 ```
 
 Note that the architecture and other related LLVM flags must be specified by the
-user. Some examples can be seen in [iree/hal/local/testdata/generate.sh](/runtime/src/iree/hal/local/testdata/generate.sh).
+user. Some examples can be seen in [iree/hal/local/elf/testdata/generate.sh](/runtime/src/iree/hal/local/elf/testdata/generate.sh).
 
 3. Setup flags
 
