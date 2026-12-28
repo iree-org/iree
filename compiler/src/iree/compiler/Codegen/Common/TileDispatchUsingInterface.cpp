@@ -306,11 +306,12 @@ tileDispatchUsingSCFForOp(RewriterBase &rewriter, TilingInterface op,
     if (isZeroInteger(tileSize)) {
       continue;
     }
-    // If number of tiles is statically know to be 1, the loop isnt tiled.
+    // Keep inner unit tiles to preserve the processor axes of outer loops.
     OpFoldResult numTiles = affine::makeComposedFoldedAffineApply(
         rewriter, loc, numTilesExprs,
         {range.offset, range.size, range.stride, tileSize});
-    if (isOneInteger(numTiles)) {
+    if (isOneInteger(numTiles) &&
+        (!options.distribution || !tilingResult.tiledLoops.any())) {
       continue;
     }
 
