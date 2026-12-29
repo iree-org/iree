@@ -217,9 +217,11 @@ class VMBytecodeModuleTest : public ::testing::Test {
     kOpCoreListAlloc = 18,
     kOpCoreAddI32 = 34,
     kOpCoreBranch = 86,
+    kOpCoreCall = 88,
     kOpCoreReturn = 90,
     kOpCoreBlock = 121,
     kOpCoreDiscardRefs = 133,
+    kOpCoreCallYieldable = 135,
   };
 
   struct BytecodeBuilder {
@@ -656,6 +658,51 @@ TEST_F(VMBytecodeModuleTest,
   EXPECT_THAT(Status(VerifyMutatedModule("0i_i", /*i32_regs=*/2, /*ref_regs=*/1,
                                          b.code)),
               StatusIs(StatusCode::kInvalidArgument));
+}
+
+TEST_F(VMBytecodeModuleTest, VerifierCallFunctionOrdinalOutOfRangeRejected) {
+  if (!IsBytecodeFunctionVerificationEnabled()) {
+    GTEST_SKIP() << "Bytecode function verification is disabled in this build.";
+  }
+
+  auto verify_call = [&](uint32_t callee_ordinal) {
+    BytecodeBuilder b;
+    b.EmitU8(kOpCoreBlock);
+    b.EmitU8(kOpCoreCall);
+    b.EmitU32(callee_ordinal);
+    b.EmitU16(0);  // operands
+    b.EmitU16(0);  // results
+    b.EmitU8(kOpCoreReturn);
+    b.Align2();
+    b.EmitU16(0);
+    return Status(
+        VerifyMutatedModule("0v_v", /*i32_regs=*/0, /*ref_regs=*/0, b.code));
+  };
+  auto verify_call_yieldable = [&](uint32_t callee_ordinal) {
+    BytecodeBuilder b;
+    b.EmitU8(kOpCoreBlock);
+    b.EmitU8(kOpCoreCallYieldable);
+    b.EmitU32(callee_ordinal);
+    b.EmitU16(0);  // operands
+    b.EmitU32(0);  // resume at the entry block
+    b.EmitU16(0);  // results
+    return Status(
+        VerifyMutatedModule("0v_v", /*i32_regs=*/0, /*ref_regs=*/0, b.code));
+  };
+
+  // FuncIOEmpty has ordinal 0 and the same signature as the calls.
+  IREE_EXPECT_OK(verify_call(0));
+  IREE_EXPECT_OK(verify_call_yieldable(0));
+
+  // The test module has 4 functions. 0x10000 is 0 when truncated to the 16 bits
+  // that iree_vm_function_t::ordinal can hold.
+  for (uint32_t callee_ordinal : {4u, 0x10000u, 0x7FFFFFFFu}) {
+    SCOPED_TRACE(callee_ordinal);
+    EXPECT_THAT(verify_call(callee_ordinal),
+                StatusIs(StatusCode::kInvalidArgument));
+    EXPECT_THAT(verify_call_yieldable(callee_ordinal),
+                StatusIs(StatusCode::kInvalidArgument));
+  }
 }
 
 }  // namespace
