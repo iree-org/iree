@@ -771,6 +771,20 @@ static iree_status_t iree_hal_tlsf_pool_acquire_reservation(
                               selected_result == IREE_HAL_POOL_ACQUIRE_OK_FRESH;
   }
 
+  // Before growing, try every committed slab. The preferred slab and reuse
+  // candidates are only hints: a slab that has dropped out of both may be free,
+  // and skipping it would let the pool grow without bound.
+  for (uint16_t slab_index = 0;
+       slab_index < pool->slab_count && iree_status_is_ok(status) &&
+       !has_selected_allocation;
+       ++slab_index) {
+    status = iree_hal_tlsf_pool_try_acquire_from_slab(
+        pool, slab_index, size, requester_frontier,
+        /*record_reuse_miss=*/false, &selected_allocation, &selected_result);
+    has_selected_allocation = selected_result == IREE_HAL_POOL_ACQUIRE_OK ||
+                              selected_result == IREE_HAL_POOL_ACQUIRE_OK_FRESH;
+  }
+
   if (iree_status_is_ok(status) && !has_selected_allocation) {
     if (iree_all_bits_set(flags, IREE_HAL_POOL_RESERVE_FLAG_DISALLOW_GROWTH)) {
       growth_required = true;
