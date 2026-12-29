@@ -10,6 +10,7 @@
 # written using the IREE Check framework.
 # See https://iree.dev/developers/general/testing-guide/#iree-core-end-to-end-e2e-tests.
 
+load("//build_tools/bazel:build_defs.oss.bzl", "iree_cmake_extra_content")
 load("//build_tools/bazel:enforce_glob.bzl", "enforce_glob")
 load("//build_tools/bazel:iree_check_test.bzl", "iree_check_single_backend_test_suite")
 
@@ -41,6 +42,7 @@ LLVM_SRCS = enforce_glob(
         "argmax.mlir",
         "index.mlir",
         "large_linalg_matmul.mlir",
+        "scalable_dt_matmul_chain.mlir",
     ],
 )
 
@@ -113,6 +115,44 @@ iree_check_single_backend_test_suite(
     target_backend = "llvm-cpu",
 )
 
+# Data-tiled matmul chains with scalable vectorization. Same flags as
+# e2e_matmul_cpu_dt_scalable_riscv_small_f32_f32 in tests/e2e/matmul: vscale 8
+# matches the VLEN of 512 bits that the tests run with under QEMU
+# (RISCV_QEMU_CPU_FLAGS in build_tools/cmake/linux_riscv64.cmake). On RISC-V,
+# the CMake test rules add the target triple, ABI and the default CPU features
+# (RISCV64_TEST_DEFAULT_FEAT_FLAGS, +zvl512b).
+# The RISC-V coverage comes from CMake, where the guard below restricts the
+# suite to RISC-V builds. Bazel ignores the guard and compiles the suite for its
+# default (host) target with these flags.
+
+iree_cmake_extra_content(
+    content = """
+if(IREE_ARCH STREQUAL "riscv_64")
+""",
+    inline = True,
+)
+
+iree_check_single_backend_test_suite(
+    name = "check_llvm-cpu_dt_scalable_riscv_local-task",
+    srcs = ["scalable_dt_matmul_chain.mlir"],
+    compiler_flags = [
+        "--iree-opt-data-tiling",
+        "--iree-llvmcpu-enable-ukernels=none",
+        "--iree-llvmcpu-enable-scalable-vectorization",
+        "--iree-experimental-vscale-value=8",
+        "--iree-llvmcpu-vscale-range=8,8",
+    ],
+    driver = "local-task",
+    target_backend = "llvm-cpu",
+)
+
+iree_cmake_extra_content(
+    content = """
+endif()
+""",
+    inline = True,
+)
+
 VMVX_SRCS = enforce_glob(
     # keep sorted
     [
@@ -136,6 +176,7 @@ VMVX_SRCS = enforce_glob(
         "early_data_tiling_convolutions.mlir",
         "early_data_tiling_matmuls.mlir",
         "large_linalg_matmul.mlir",
+        "scalable_dt_matmul_chain.mlir",
     ],
 )
 
@@ -191,6 +232,7 @@ VULKAN_SRCS = enforce_glob(
         "pack.mlir",
         "pack_dynamic_inner_tiles.mlir",
         "pack_i8.mlir",
+        "scalable_dt_matmul_chain.mlir",
         "unpack.mlir",
     ],
 )
@@ -252,6 +294,7 @@ CUDA_SRCS = enforce_glob(
         # See bug #20294
         "pack.mlir",
         "pack_dynamic_inner_tiles.mlir",
+        "scalable_dt_matmul_chain.mlir",
         "small_float_arith.mlir",
     ],
 )
@@ -296,6 +339,7 @@ ROCM_SRCS = enforce_glob(
         # See bug #20294
         "pack.mlir",
         "pack_dynamic_inner_tiles.mlir",
+        "scalable_dt_matmul_chain.mlir",
     ],
 )
 

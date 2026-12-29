@@ -615,6 +615,39 @@ iree_generated_e2e_runner_test(
     ("f32", "f32"),
 ]]
 
+# RISC-V only (in CMake): data tiling with scalable vectorization (no
+# ukernels), small shapes. The host-side code (storage sizes, workgroup counts)
+# needs the runtime vscale at compile time: vscale 8 matches the VLEN of 512
+# bits that the tests run with under QEMU (RISCV_QEMU_CPU_FLAGS in
+# build_tools/cmake/linux_riscv64.cmake), and the range pins the device code to
+# it. The generated calls module requires the "v" and "zvl512b" runtime
+# features, so the test runs its cases only where VLEN is at least 512 bits.
+# Bazel ignores the "riscv_64:" variant and builds the test for a generic host
+# CPU, so the RVV coverage comes from CMake.
+iree_generated_e2e_runner_test(
+    name = "e2e_matmul_cpu_dt_scalable_riscv_small_f32_f32",
+    compiler_flags = [
+        "--iree-opt-data-tiling",
+        "--iree-llvmcpu-enable-ukernels=none",
+        "--iree-llvmcpu-enable-scalable-vectorization",
+        "--iree-experimental-vscale-value=8",
+        "--iree-llvmcpu-vscale-range=8,8",
+    ],
+    generator = ":generate_e2e_matmul_tests",
+    generator_args = [
+        "--lhs_rhs_type=f32",
+        "--acc_type=f32",
+        "--shapes=small",
+    ],
+    target_backends_and_drivers = [
+        ("llvm-cpu", "local-task"),
+    ],
+    # RISC-V only.
+    target_cpu_features_variants = ["riscv_64:rvv_scalable:+m,+a,+f,+d,+c,+v,+zvl512b"],
+    test_runner = "//tools/testing/e2e:iree-e2e-matmul-test",
+    test_type = "matmul",
+)
+
 [iree_generated_e2e_runner_test(
     name = "e2e_matmul_vmvx_experimental_dt%s_%s_%s" % (
         ("_uk" if use_uk else ""),

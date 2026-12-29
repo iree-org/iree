@@ -1396,6 +1396,33 @@ iree_generated_e2e_runner_test(
 
 iree_generated_e2e_runner_test(
   NAME
+    e2e_matmul_cpu_dt_scalable_riscv_small_f32_f32
+  TEST_TYPE
+    matmul
+  GENERATOR
+    "generate_e2e_matmul_tests.py"
+  GENERATOR_ARGS
+    "--lhs_rhs_type=f32"
+    "--acc_type=f32"
+    "--shapes=small"
+  TEST_RUNNER
+    iree_tools_testing_e2e_iree-e2e-matmul-test
+  TARGET_BACKENDS
+    "llvm-cpu"
+  DRIVERS
+    "local-task"
+  COMPILER_FLAGS
+    "--iree-opt-data-tiling"
+    "--iree-llvmcpu-enable-ukernels=none"
+    "--iree-llvmcpu-enable-scalable-vectorization"
+    "--iree-experimental-vscale-value=8"
+    "--iree-llvmcpu-vscale-range=8,8"
+  TARGET_CPU_FEATURES_VARIANTS
+    "riscv_64:rvv_scalable:+m,+a,+f,+d,+c,+v,+zvl512b"
+)
+
+iree_generated_e2e_runner_test(
+  NAME
     e2e_matmul_vmvx_experimental_dt_f32_f32
   TEST_TYPE
     matmul
