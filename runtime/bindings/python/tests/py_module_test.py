@@ -289,6 +289,120 @@ class PyModuleInterfaceTest(unittest.TestCase):
         print("REF RESULTS:", results)
         self.assertEqual(repr(results), "<VmVariantList(2): [List[42], List[84]]>")
 
+    def testMixedWidthArguments(self):
+        values = []
+
+        class Methods:
+            def __init__(self, iface):
+                pass
+
+            def do_it(self, a, b):
+                values.append((a, b))
+
+        iface = rt.PyModuleInterface("test1", Methods)
+        iface.export("do_it_i32_i64", "0iI", Methods.do_it)
+        iface.export("do_it_f32_f64", "0fF", Methods.do_it)
+        m = iface.create()
+        context = rt.VmContext(self._instance, modules=(m,))
+
+        results = rt.VmVariantList(0)
+        args = rt.VmVariantList(2)
+        args.push_int(42)
+        args.push_int(43)
+        context.invoke(m.lookup_function("do_it_i32_i64"), args, results)
+
+        args = rt.VmVariantList(2)
+        args.push_float(2.0)
+        args.push_float(4.0)
+        context.invoke(m.lookup_function("do_it_f32_f64"), args, results)
+
+        self.assertEqual(repr(values), "[(42, 43), (2.0, 4.0)]")
+
+        # Make sure no circular refs and that everything frees.
+        context = None
+        m = None
+        gc.collect()
+        self.assertTrue(iface.destroyed)
+
+    def testMixedWidthResults(self):
+        next_results = None
+
+        class Methods:
+            def __init__(self, iface):
+                pass
+
+            def do_it(self):
+                return next_results
+
+        iface = rt.PyModuleInterface("test1", Methods)
+        iface.export("do_it_i32_i64", "0v_iI", Methods.do_it)
+        iface.export("do_it_f32_f64", "0v_fF", Methods.do_it)
+        m = iface.create()
+        context = rt.VmContext(self._instance, modules=(m,))
+
+        args = rt.VmVariantList(0)
+
+        results = rt.VmVariantList(2)
+        next_results = (42, 43)
+        context.invoke(m.lookup_function("do_it_i32_i64"), args, results)
+        self.assertEqual(repr(results), "<VmVariantList(2): [42, 43]>")
+
+        results = rt.VmVariantList(2)
+        next_results = (2.0, 4.0)
+        context.invoke(m.lookup_function("do_it_f32_f64"), args, results)
+        self.assertEqual(repr(results), "<VmVariantList(2): [2.000000, 4.000000]>")
+
+        # Make sure no circular refs and that everything frees.
+        context = None
+        m = None
+        gc.collect()
+        self.assertTrue(iface.destroyed)
+
+    def testMixedWidthRefArguments(self):
+        values = []
+
+        class Methods:
+            def __init__(self, iface):
+                pass
+
+            def do_it(self, a, b):
+                values.append((a, b.deref(rt.VmVariantList)))
+
+        iface = rt.PyModuleInterface("test1", Methods)
+        iface.export("do_it", "0ir", Methods.do_it)
+        m = iface.create()
+        context = rt.VmContext(self._instance, modules=(m,))
+
+        arg1 = rt.VmVariantList(1)
+        arg1.push_int(84)
+
+        args = rt.VmVariantList(2)
+        args.push_int(42)
+        args.push_list(arg1)
+        results = rt.VmVariantList(0)
+        context.invoke(m.lookup_function("do_it"), args, results)
+        self.assertEqual(repr(values), "[(42, <VmVariantList(1): [84]>)]")
+
+    def testMixedWidthRefResults(self):
+        class Methods:
+            def __init__(self, iface):
+                pass
+
+            def do_it(self):
+                r1 = rt.VmVariantList(1)
+                r1.push_int(84)
+                return 42, r1.ref
+
+        iface = rt.PyModuleInterface("test1", Methods)
+        iface.export("do_it", "0v_ir", Methods.do_it)
+        m = iface.create()
+        context = rt.VmContext(self._instance, modules=(m,))
+
+        args = rt.VmVariantList(0)
+        results = rt.VmVariantList(2)
+        context.invoke(m.lookup_function("do_it"), args, results)
+        self.assertEqual(repr(results), "<VmVariantList(2): [42, List[84]]>")
+
 
 if __name__ == "__main__":
     unittest.main()
