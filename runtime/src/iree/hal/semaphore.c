@@ -369,6 +369,13 @@ IREE_API_EXPORT iree_status_t iree_hal_semaphore_list_wait(
     iree_hal_semaphore_list_t semaphore_list, iree_timeout_t timeout,
     iree_async_wait_flags_t flags) {
   if (!semaphore_list.count) return iree_ok_status();
+  // Preserve driver-specific wait behavior for a single timepoint, including
+  // whether the current execution context supports blocking waits.
+  if (semaphore_list.count == 1) {
+    return iree_hal_semaphore_wait(semaphore_list.semaphores[0],
+                                   semaphore_list.payload_values[0], timeout,
+                                   flags);
+  }
   // HAL semaphores embed async semaphores at offset 0 (toll-free bridge).
   return iree_async_semaphore_multi_wait(
       IREE_ASYNC_WAIT_MODE_ALL,
