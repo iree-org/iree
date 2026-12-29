@@ -1180,9 +1180,11 @@ bool MMAAttr::supportsUnsignedI8() const {
 
 // Creates the target-specific MMA operation for the selected intrinsic layout.
 static FailureOr<Value> createMmaOp(OpBuilder &builder, Location loc,
-                         MMAIntrinsic intrinsic, Type resultType, Value lhs,
-                         Value rhs, Value acc, bool colMajor = false,
-                         bool unsignedA = false, bool unsignedB = false) {
+                                    MMAIntrinsic intrinsic, Type resultType,
+                                    Value lhs, Value rhs, Value acc,
+                                    bool colMajor = false,
+                                    bool unsignedA = false,
+                                    bool unsignedB = false) {
   auto getVecOrSingleElem = [&](Value vec) -> Value {
     bool one = cast<VectorType>(vec.getType()).getNumElements() == 1;
     return one ? vector::ExtractOp::create(builder, loc, vec, 0) : vec;
@@ -1335,10 +1337,9 @@ LogicalResult MMAAttr::buildUnderlyingOperations(
     return failure();
   }
 
-  FailureOr<Value> maybeValue =
-      createMmaOp(builder, loc, getIntrinsic(), outputs[0].getType(),
-                  inputs[0], inputs[1], outputs[0], getColMajor(),
-                  getUnsignedA(), getUnsignedB());
+  FailureOr<Value> maybeValue = createMmaOp(
+      builder, loc, getIntrinsic(), outputs[0].getType(), inputs[0], inputs[1],
+      outputs[0], getColMajor(), getUnsignedA(), getUnsignedB());
   if (failed(maybeValue)) {
     return failure();
   }
