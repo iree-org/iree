@@ -127,8 +127,11 @@ IREE_CPU_FEATURE_BIT(RISCV_64, 0, 1, ZVFHMIN, "zvfhmin")
 IREE_CPU_FEATURE_BIT(RISCV_64, 0, 2, ZVFH, "zvfh")
 IREE_CPU_FEATURE_BIT(RISCV_64, 0, 3, ZVFBFWMA, "zvfbfwma")
 IREE_CPU_FEATURE_BIT(RISCV_64, 0, 4, XSMTVDOT, "xsmtvdot")
-// Minimum VLEN guarantees (LLVM zvl*b) used to gate SpaceMiT IME
-// tile shapes that require a full vmadot operand panel in one vector register.
+// Minimum VLEN guarantees (LLVM zvl*b). zvl256b, zvl1024b and zvl4096b gate
+// SpaceMiT IME tile shapes that require a full vmadot operand panel in one
+// vector register. zvl512b lets modules compiled for a VLEN of at least 512
+// bits (e.g. with a fixed vscale of 8) require it at runtime.
 IREE_CPU_FEATURE_BIT(RISCV_64, 0, 5, ZVL256B, "zvl256b")
 IREE_CPU_FEATURE_BIT(RISCV_64, 0, 6, ZVL1024B, "zvl1024b")
 IREE_CPU_FEATURE_BIT(RISCV_64, 0, 7, ZVL4096B, "zvl4096b")
+IREE_CPU_FEATURE_BIT(RISCV_64, 0, 8, ZVL512B, "zvl512b")
