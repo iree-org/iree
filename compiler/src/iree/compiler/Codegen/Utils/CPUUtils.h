@@ -93,7 +93,7 @@ void addConfigVscaleRange(MLIRContext *context, int64_t vscaleMin,
 
 /// Returns the default vscale range for the given target, independent of any
 /// user-specified range. Currently only returns a range for AArch64 targets
-/// with SVE/SVE2 enabled.
+/// with SVE/SVE2 or SME enabled.
 std::optional<vector::VscaleRange>
 getDefaultVscaleRange(IREE::HAL::ExecutableTargetAttr targetAttr);
 
