@@ -103,8 +103,7 @@ void buildLLVMCPUVectorLoweringPipeline(
   funcPassManager.addPass(createHoistInnerTiledAccReshapesPass());
   funcPassManager.addPass(createLLVMCPUVirtualVectorLoweringPass(
       LLVMCPUVirtualVectorLoweringPassOptions{
-          options.splitVectorTransfersTo, options.enableArmI8mm,
-          options.skipIntermediateRoundings}));
+          options.enableArmI8mm, options.skipIntermediateRoundings}));
 
   // Make sure we remove redundant vector ops (e.g., vector transposes) before
   // we lower them and can't be optimized away anymore.
@@ -162,7 +161,6 @@ void addCPUBufferOpsTileAndVectorizePipeline(
   {
     LLVMCPUVectorLoweringPassOptions options;
     options.lowerVectorTransposeToAVX2 = pipelineOpt.lowerToAVX2;
-    options.splitVectorTransfersTo = "linalg-copy";
     options.enableArmI8mm = pipelineOpt.enableAArch64I8mm;
     options.enableArmSME = pipelineOpt.enableAArch64SME;
     options.skipIntermediateRoundings =
@@ -264,7 +262,6 @@ void addMultiTilingExpertPassPipeline(
   {
     LLVMCPUVectorLoweringPassOptions options;
     options.lowerVectorTransposeToAVX2 = pipelineOpt.lowerToAVX2;
-    options.splitVectorTransfersTo = "linalg-copy";
     options.enableArmI8mm = pipelineOpt.enableAArch64I8mm;
     options.enableArmSME = pipelineOpt.enableAArch64SME;
     options.skipIntermediateRoundings =
@@ -324,7 +321,6 @@ void addConvTileAndDecomposeExpertPassPipeline(
   {
     LLVMCPUVectorLoweringPassOptions options;
     options.lowerVectorTransposeToAVX2 = pipelineOpt.lowerToAVX2;
-    options.splitVectorTransfersTo = "shuffle";
     options.enableArmI8mm = pipelineOpt.enableAArch64I8mm;
     options.enableArmSME = pipelineOpt.enableAArch64SME;
     options.skipIntermediateRoundings =
@@ -398,7 +394,6 @@ void addMmt4dTilingExpertPassPipeline(
   // Generic vector lowering.
   LLVMCPUVectorLoweringPassOptions options;
   options.lowerVectorTransposeToAVX2 = pipelineOpt.lowerToAVX2;
-  options.splitVectorTransfersTo = "linalg-copy";
   options.enableArmI8mm = pipelineOpt.enableAArch64I8mm;
   options.enableArmSME = pipelineOpt.enableAArch64SME;
   options.skipIntermediateRoundings =
@@ -442,7 +437,6 @@ void addCPUDataTilingPipeline(OpPassManager &funcPassManager,
   {
     LLVMCPUVectorLoweringPassOptions options;
     options.lowerVectorTransposeToAVX2 = pipelineOpt.lowerToAVX2;
-    options.splitVectorTransfersTo = "linalg-copy";
     options.enableArmI8mm = pipelineOpt.enableAArch64I8mm;
     options.enableArmSME = pipelineOpt.enableAArch64SME;
     options.skipIntermediateRoundings =
@@ -485,7 +479,6 @@ void addCPULinalgExtTileAndVectorizePipeline(
   {
     LLVMCPUVectorLoweringPassOptions options;
     options.lowerVectorTransposeToAVX2 = pipelineOpt.lowerToAVX2;
-    options.splitVectorTransfersTo = "linalg-copy";
     options.enableArmI8mm = pipelineOpt.enableAArch64I8mm;
     options.enableArmSME = pipelineOpt.enableAArch64SME;
     options.skipIntermediateRoundings =
@@ -855,7 +848,6 @@ void registerCodegenLLVMCPUPasses() {
       "Runs the translation strategy configuration pipeline on Linalg for CPU",
       [](OpPassManager &funcPassManager) {
         LLVMCPUVectorLoweringPassOptions options;
-        options.splitVectorTransfersTo = "linalg-copy";
         buildLLVMCPUVectorLoweringPipeline(funcPassManager, options);
       });
 
