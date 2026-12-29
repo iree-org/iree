@@ -1,4 +1,5 @@
 // RUN: iree-opt --split-input-file --iree-hal-memoize-device-queries --canonicalize %s | FileCheck %s
+// RUN: iree-opt --split-input-file --iree-hal-memoize-device-queries --iree-hal-initialize-devices --canonicalize --iree-util-fold-globals --canonicalize %s | FileCheck --check-prefix=CLEANUP %s
 
 // Tests that unknown devices (here passed as an arg on a public function) don't
 // get memoized.
@@ -68,4 +69,25 @@ util.func public @single_device_memoized_1() -> (i1, i1) {
   // CHECK-NEXT: = util.global.load @__device_query_1_hal_device_id_id1 : i1
   %id1_ok, %id1 = hal.device.query<%device : !hal.device> key("hal.device.id" :: "id1") : i1, i1 = false
   util.return %id1_ok, %id1 : i1, i1
+}
+
+// -----
+
+util.global private @required = #hal.device.target<"local", [
+  #hal.executable.target<"backend", "required_format">
+]> : !hal.device
+
+// CLEANUP: key("hal.executable.format" :: "required_format")
+// CLEANUP-NOT: hal.device.query
+// CLEANUP: util.status.check_ok {{.+}}, "HAL device `required` not found
+// CLEANUP-NOT: __required_query_
+// CLEANUP-NOT: hal.device.query
+// CLEANUP-LABEL: util.func public @required_format
+// CLEANUP-NEXT: %[[TRUE:.+]] = arith.constant true
+// CLEANUP-NEXT: util.return %[[TRUE]], %[[TRUE]], %[[TRUE]], %[[TRUE]]
+util.func public @required_format() -> (i1, i1, i1, i1) {
+  %device = util.global.load @required : !hal.device
+  %ok0, %value0 = hal.device.query<%device : !hal.device> key("hal.executable.format" :: "required_format") : i1, i1
+  %ok1, %value1 = hal.device.query<%device : !hal.device> key("hal.executable.format" :: "required_format") : i1, i1 = false
+  util.return %ok0, %value0, %ok1, %value1 : i1, i1, i1, i1
 }
