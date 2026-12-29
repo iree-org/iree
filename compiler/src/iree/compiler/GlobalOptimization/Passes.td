@@ -93,6 +93,15 @@ def DemoteContractionInputsPass
                         "none",
                         "Demote no contraction ops.")
            )}]>,
+       // A contraction with reduction extent 1 is an outer product for an M x N
+       // result: each result is a single product, and the inputs (M + N
+       // elements) are small relative to the output (M * N). Narrowing them
+       // saves little memory and passes the rounding error directly to the
+       // result, hence the default of 2.
+       Option<"minReductionSize", "min-reduction-size", "int64_t",
+              /*default=*/"2",
+              "Only demote contractions whose static reduction extent is at "
+              "least this large.">,
   ];
 }
 
@@ -258,13 +267,22 @@ def ConvertQDQToIntegerMathPass :
       C = sA*sB*(D - zB*RA - zA*RB + N*zA*zB)
 
     Matches a plain floating-point multiply-add body with a zero init. Integer
-    reduction dimensions must have positive static extents whose products and
-    zero point corrections fit in signed i32. Dimensions along which a
-    quantization parameter varies remain floating-point reductions over partial
-    integer contractions. Unsupported cases retain the original computation.
+    reduction dimensions must have positive static extents whose products fit
+    in signed i32, as do the zero point corrections unless an i32 conversion is
+    replaced as described below. Dimensions along which a quantization
+    parameter varies remain floating-point reductions over partial integer
+    contractions. Unsupported cases retain the original computation.
 
     Scaling and partial-result accumulation use at least f32, preserving wider
     scale and output types, before conversion to the output type.
+
+    With unit scales and no floating-point reduction, an elementwise
+    `linalg.generic` that only applies `arith.fptosi` to i32 and is the
+    result's only use, possibly through reshapes, is replaced by the integer
+    result. This skips the rounding to the contraction's floating-point type,
+    so for an f16, bf16 or f32 contraction the i32 result can differ from the
+    rounded floating-point one. The i32 intermediates may wrap, but the result
+    is exact modulo 2^32 and thus exact whenever it fits in i32.
 
     Numerical stability is best effort. Reassociation changes floating-point
     rounding; no fixed error bound or preservation of signed zero, NaNs,
@@ -383,6 +401,44 @@ def SplitLargeConstantsPass :
     "mlir::tensor::TensorDialect",
     "IREE::Stream::StreamDialect",
     "IREE::Util::UtilDialect",
+  ];
+}
+
+def SplitLargeComputedTensorsPass :
+    InterfacePass<"iree-global-opt-split-large-computed-tensors", "mlir::FunctionOpInterface"> {
+  let summary = "Splits computed tensors larger than the max allocation size into shards.";
+  let description = [{
+    The counterpart of `iree-global-opt-split-large-constants` for tensors
+    computed at run time. Collects the ops connected through values whose
+    storage exceeds the max allocation size, finds a dimension that is parallel
+    in all of them, and tiles them along it, so that only single shards of the
+    oversized values are allocated. Only the results of the ops that end the
+    group, which fit into one allocation, are materialized as a whole.
+
+    This bounds the size of each allocation, not the peak memory: the scheduler
+    may still run the end of one shard concurrently with the start of the next.
+
+    Up to `max-unrolled-shards` shards are written out one after the other.
+    With more shards they remain a loop on the host, which keeps the program
+    size independent of the number of shards.
+
+    Groups without such a dimension, or with a dynamic shape on any of their
+    ops, are left unchanged with a warning, as are oversized results of ops
+    other than linalg ops and softmax. Values that are dynamic themselves are
+    ignored, as their size is not known at compile time.
+  }];
+  let options = [
+    Option<"maxUnrolledShards", "max-unrolled-shards", "int64_t",
+           /*default=*/"16",
+           "Keeps a loop over the shards if there are more than this many.">,
+  ];
+  let dependentDialects = [
+    "mlir::affine::AffineDialect",
+    "mlir::arith::ArithDialect",
+    "mlir::linalg::LinalgDialect",
+    "mlir::scf::SCFDialect",
+    "mlir::tensor::TensorDialect",
+    "IREE::Stream::StreamDialect",
   ];
 }
 

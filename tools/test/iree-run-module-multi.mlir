@@ -4,18 +4,18 @@
 // resources for the test and still verifies the compiler/runtime tooling
 // rendezvous of devices as specified on the command line.
 
-// RUN: (iree-compile %s \
-// RUN:      --iree-execution-model=async-external \
-// RUN:      --iree-hal-target-device=device_a=local[0] \
-// RUN:      --iree-hal-target-device=device_b=local[1] \
-// RUN:      --iree-hal-local-target-device-backends=vmvx | \
-// RUN:  iree-run-module \
-// RUN:      --module=- \
-// RUN:      --function=multi_device_mul \
-// RUN:      --input=4xf32=10,11,12,13 \
-// RUN:      --device=local-task \
-// RUN:      --device=local-task \
-// RUN:      --task_topology_group_count=1) | \
+// RUN: iree-compile %s \
+// RUN:     --iree-execution-model=async-external \
+// RUN:     --iree-hal-target-device=device_a=local[0] \
+// RUN:     --iree-hal-target-device=device_b=local[1] \
+// RUN:     --iree-hal-local-target-device-backends=vmvx | \
+// RUN: iree-run-module \
+// RUN:     --module=- \
+// RUN:     --function=multi_device_mul \
+// RUN:     --input=4xf32=10,11,12,13 \
+// RUN:     --device=local-task \
+// RUN:     --device=local-task \
+// RUN:     --task_topology_group_count=1 | \
 // RUN: FileCheck %s
 
 // CHECK: EXEC @multi_device_mul

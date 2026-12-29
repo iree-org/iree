@@ -12,6 +12,8 @@
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
 #include "iree/tokenizer/normalizer/deferred.h"
+#include "iree/tokenizer/normalizer/lowercase.h"
+#include "iree/tokenizer/normalizer/nfc.h"
 #include "iree/tokenizer/normalizer/normalizer_test_util.h"
 #include "iree/tokenizer/normalizer/passthrough.h"
 #include "iree/tokenizer/normalizer/prepend.h"
@@ -63,10 +65,32 @@ class SequenceNormalizerTest : public ::testing::Test {
     return ScopedNormalizer(raw);
   }
 
+  // Creates an NFC normalizer.
+  ScopedNormalizer CreateNFC() {
+    iree_tokenizer_normalizer_t* raw = nullptr;
+    iree_status_t status =
+        iree_tokenizer_normalizer_nfc_allocate(iree_allocator_system(), &raw);
+    if (!iree_status_is_ok(status)) {
+      return ScopedNormalizer(nullptr);
+    }
+    return ScopedNormalizer(raw);
+  }
+
   // Creates a deferred normalizer (buffers during process, emits on finalize).
   ScopedNormalizer CreateDeferred() {
     iree_tokenizer_normalizer_t* raw = nullptr;
     iree_status_t status = iree_tokenizer_normalizer_deferred_allocate(
+        iree_allocator_system(), &raw);
+    if (!iree_status_is_ok(status)) {
+      return ScopedNormalizer(nullptr);
+    }
+    return ScopedNormalizer(raw);
+  }
+
+  // Creates a lowercase normalizer.
+  ScopedNormalizer CreateLowercase() {
+    iree_tokenizer_normalizer_t* raw = nullptr;
+    iree_status_t status = iree_tokenizer_normalizer_lowercase_allocate(
         iree_allocator_system(), &raw);
     if (!iree_status_is_ok(status)) {
       return ScopedNormalizer(nullptr);
@@ -354,6 +378,212 @@ TEST_F(SequenceNormalizerTest, FlatteningSingleChildReturnsChildDirectly) {
 
   TestWithAllChunkSizes(normalizer.get(), "hello world", "hello world",
                         /*expect_pending_after_process=*/false);
+}
+
+iree_status_t FailingAllocatorCtl(void*, iree_allocator_command_t, const void*,
+                                  void**) {
+  return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                          "test allocator fails every request");
+}
+
+TEST_F(SequenceNormalizerTest, FlatteningAllocationFailureKeepsChildren) {
+  std::vector<ScopedNormalizer> inner_children;
+  inner_children.push_back(CreatePassthrough());
+  inner_children.push_back(CreatePassthrough());
+  auto inner_seq = CreateSequence(std::move(inner_children));
+  ASSERT_NE(inner_seq.get(), nullptr);
+  auto passthrough = CreatePassthrough();
+  ASSERT_NE(passthrough.get(), nullptr);
+
+  // On failure the caller keeps both children and the nested sequence keeps
+  // its own children.
+  std::vector<iree_tokenizer_normalizer_t*> raw_children = {inner_seq.get(),
+                                                            passthrough.get()};
+  iree_allocator_t failing_allocator = {/*self=*/nullptr,
+                                        /*ctl=*/FailingAllocatorCtl};
+  iree_tokenizer_normalizer_t* raw_normalizer = nullptr;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED,
+                        iree_tokenizer_normalizer_sequence_allocate(
+                            raw_children.data(), raw_children.size(),
+                            failing_allocator, &raw_normalizer));
+  EXPECT_EQ(raw_normalizer, nullptr);
+  TestWithAllChunkSizes(inner_seq.get(), "hello world", "hello world",
+                        /*expect_pending_after_process=*/false);
+}
+
+//===----------------------------------------------------------------------===//
+// Tile Boundaries
+//===----------------------------------------------------------------------===//
+
+TEST_F(SequenceNormalizerTest, TileBoundaryInsideCharacter) {
+  // 22 x U+65E5 (E6 97 A5) is 66 bytes, so the 64-byte tile boundary falls
+  // inside the last character.
+  std::string input;
+  for (int i = 0; i < 22; ++i) {
+    input += "\xE6\x97\xA5";
+  }
+
+  std::vector<ScopedNormalizer> nfc_first;
+  nfc_first.push_back(CreateNFC());
+  nfc_first.push_back(CreateSpaceToMetaspace());
+  auto normalizer = CreateSequence(std::move(nfc_first));
+  ASSERT_NE(normalizer.get(), nullptr);
+  TestWithAllChunkSizes(normalizer.get(), input, input,
+                        /*expect_pending_after_process=*/true);
+
+  std::vector<ScopedNormalizer> nfc_last;
+  nfc_last.push_back(CreateSpaceToMetaspace());
+  nfc_last.push_back(CreateNFC());
+  normalizer = CreateSequence(std::move(nfc_last));
+  ASSERT_NE(normalizer.get(), nullptr);
+  TestWithAllChunkSizes(normalizer.get(), input, input,
+                        /*expect_pending_after_process=*/true);
+}
+
+TEST_F(SequenceNormalizerTest, FinalizeBoundaryInsideCharacter) {
+  // Deferred emits all 300 bytes on finalize, and the sequence passes them on
+  // in 64-byte pieces; byte 64 falls inside the 22nd character.
+  std::string input;
+  for (int i = 0; i < 100; ++i) {
+    input += "\xE6\x97\xA5";
+  }
+
+  std::vector<ScopedNormalizer> children;
+  children.push_back(CreateDeferred());
+  children.push_back(CreateNFC());
+  auto normalizer = CreateSequence(std::move(children));
+  ASSERT_NE(normalizer.get(), nullptr);
+  TestWithAllChunkSizes(normalizer.get(), input, input,
+                        /*expect_pending_after_process=*/true);
+}
+
+TEST_F(SequenceNormalizerTest, FinalizeSpilloverAfterCharacterCut) {
+  // Deferred emits all 512 bytes on finalize; a piece ends before the 4-byte
+  // U+1F600 at byte 253, and a one-byte output keeps the rest of the
+  // middle stage's output and the leftover input in spillover.
+  std::string input =
+      std::string(253, 'a') + "\xF0\x9F\x98\x80" + std::string(255, 'b');
+  std::vector<ScopedNormalizer> children;
+  children.push_back(CreateDeferred());
+  children.push_back(CreatePrependMetaspace(/*skip_if_prefix_matches=*/true));
+  children.push_back(CreatePassthrough());
+  auto normalizer = CreateSequence(std::move(children));
+  ASSERT_NE(normalizer.get(), nullptr);
+  TestLimitedOutputCapacity(normalizer.get(), input, "\xE2\x96\x81" + input);
+}
+
+//===----------------------------------------------------------------------===//
+// Consumed Count Check
+//===----------------------------------------------------------------------===//
+
+// Normalizer that reports consuming one byte more than its input.
+void OverConsumingDestroy(iree_tokenizer_normalizer_t* normalizer) {
+  iree_allocator_free(iree_allocator_system(), normalizer);
+}
+iree_status_t OverConsumingStateInitialize(
+    const iree_tokenizer_normalizer_t* normalizer, void* storage,
+    iree_tokenizer_normalizer_state_t** out_state) {
+  auto* state = static_cast<iree_tokenizer_normalizer_state_t*>(storage);
+  state->normalizer = normalizer;
+  *out_state = state;
+  return iree_ok_status();
+}
+void OverConsumingStateDeinitialize(iree_tokenizer_normalizer_state_t*) {}
+iree_status_t OverConsumingStateProcess(iree_tokenizer_normalizer_state_t*,
+                                        iree_string_view_t input,
+                                        iree_mutable_string_view_t,
+                                        iree_tokenizer_normalizer_flags_t,
+                                        iree_host_size_t* out_consumed,
+                                        iree_host_size_t* out_written) {
+  *out_consumed = input.size + 1;
+  *out_written = 0;
+  return iree_ok_status();
+}
+iree_status_t OverConsumingStateFinalize(iree_tokenizer_normalizer_state_t*,
+                                         iree_mutable_string_view_t,
+                                         iree_host_size_t* out_written) {
+  *out_written = 0;
+  return iree_ok_status();
+}
+bool OverConsumingStateHasPending(const iree_tokenizer_normalizer_state_t*) {
+  return false;
+}
+const iree_tokenizer_normalizer_vtable_t kOverConsumingVTable = {
+    OverConsumingDestroy,           OverConsumingStateInitialize,
+    OverConsumingStateDeinitialize, OverConsumingStateProcess,
+    OverConsumingStateFinalize,     OverConsumingStateHasPending,
+};
+
+TEST_F(SequenceNormalizerTest, OverReportedConsumptionIsAnError) {
+  iree_tokenizer_normalizer_t* raw = nullptr;
+  IREE_ASSERT_OK(iree_allocator_malloc(iree_allocator_system(), sizeof(*raw),
+                                       (void**)&raw));
+  iree_tokenizer_normalizer_initialize(
+      raw, &kOverConsumingVTable, sizeof(iree_tokenizer_normalizer_state_t));
+  ScopedNormalizer over_consuming(raw);
+
+  char output[16];
+  iree_host_size_t consumed = 0;
+  iree_host_size_t written = 0;
+  {
+    ScopedNormalizerState state(over_consuming.get());
+    IREE_EXPECT_STATUS_IS(
+        IREE_STATUS_INTERNAL,
+        iree_tokenizer_normalizer_state_process(
+            state.get(), IREE_SV("abc"),
+            iree_make_mutable_string_view(output, sizeof(output)),
+            IREE_TOKENIZER_NORMALIZER_FLAG_NONE, &consumed, &written));
+  }
+
+  // The sequence returns the error of a later child.
+  std::vector<ScopedNormalizer> children;
+  children.push_back(CreatePassthrough());
+  children.push_back(std::move(over_consuming));
+  auto normalizer = CreateSequence(std::move(children));
+  ASSERT_NE(normalizer.get(), nullptr);
+  ScopedNormalizerState state(normalizer.get());
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INTERNAL,
+      iree_tokenizer_normalizer_state_process(
+          state.get(), IREE_SV("abc"),
+          iree_make_mutable_string_view(output, sizeof(output)),
+          IREE_TOKENIZER_NORMALIZER_FLAG_NONE, &consumed, &written));
+}
+
+TEST_F(SequenceNormalizerTest, DeferredConsumptionOverShorterInputs) {
+  std::vector<ScopedNormalizer> children;
+  children.push_back(CreatePassthrough());
+  children.push_back(CreatePassthrough());
+  auto normalizer = CreateSequence(std::move(children));
+  ASSERT_NE(normalizer.get(), nullptr);
+  ScopedNormalizerState state(normalizer.get());
+
+  // A one-byte output keeps "ello" in spillover and defers the consumption of
+  // all five bytes.
+  char output[16];
+  iree_host_size_t consumed = 0;
+  iree_host_size_t written = 0;
+  IREE_ASSERT_OK(iree_tokenizer_normalizer_state_process(
+      state.get(), IREE_SV("hello"), iree_make_mutable_string_view(output, 1),
+      IREE_TOKENIZER_NORMALIZER_FLAG_NONE, &consumed, &written));
+  EXPECT_EQ(consumed, 0u);
+  std::string result(output, written);
+
+  // Passed again in two pieces, the five bytes are consumed once.
+  IREE_ASSERT_OK(iree_tokenizer_normalizer_state_process(
+      state.get(), IREE_SV("he"),
+      iree_make_mutable_string_view(output, sizeof(output)),
+      IREE_TOKENIZER_NORMALIZER_FLAG_NONE, &consumed, &written));
+  EXPECT_EQ(consumed, 2u);
+  result.append(output, written);
+  IREE_ASSERT_OK(iree_tokenizer_normalizer_state_process(
+      state.get(), IREE_SV("llo"),
+      iree_make_mutable_string_view(output, sizeof(output)),
+      IREE_TOKENIZER_NORMALIZER_FLAG_NONE, &consumed, &written));
+  EXPECT_EQ(consumed, 3u);
+  result.append(output, written);
+  EXPECT_EQ(result, "hello");
+  EXPECT_FALSE(iree_tokenizer_normalizer_state_has_pending(state.get()));
 }
 
 //===----------------------------------------------------------------------===//
@@ -965,6 +1195,101 @@ TEST_F(SequenceNormalizerTest, FinalizeMiddleChildExceedsIntermediateBuffer) {
   // The middle child buffers all input, then emits 300 bytes on finalize.
   TestWithAllChunkSizes(normalizer.get(), input, input,
                         /*expect_pending_after_process=*/true);
+}
+
+TEST_F(SequenceNormalizerTest, FinalizeLeftoverPassesMiddleChild) {
+  // Deferred emits all 300 bytes on finalize; the pieces after the first one
+  // must also pass through Lowercase.
+  std::vector<ScopedNormalizer> children;
+  children.push_back(CreateDeferred());
+  children.push_back(CreateLowercase());
+  children.push_back(CreatePassthrough());
+  auto normalizer = CreateSequence(std::move(children));
+  ASSERT_NE(normalizer.get(), nullptr);
+  std::string input(300, 'A');
+  std::string expected(300, 'a');
+  TestWithAllChunkSizes(normalizer.get(), input, expected,
+                        /*expect_pending_after_process=*/true);
+  TestLimitedOutputCapacity(normalizer.get(), input, expected);
+}
+
+TEST_F(SequenceNormalizerTest, FinalizeMiddleChildExpands) {
+  // Deferred emits 256 spaces on finalize, and the middle child triples each.
+  std::vector<ScopedNormalizer> children;
+  children.push_back(CreateDeferred());
+  children.push_back(CreateSpaceToMetaspace());
+  children.push_back(CreatePassthrough());
+  auto normalizer = CreateSequence(std::move(children));
+  ASSERT_NE(normalizer.get(), nullptr);
+  std::string input(256, ' ');
+  std::string expected;
+  for (int i = 0; i < 256; ++i) expected += "\xE2\x96\x81";
+  TestWithAllChunkSizes(normalizer.get(), input, expected,
+                        /*expect_pending_after_process=*/true);
+  TestLimitedOutputCapacity(normalizer.get(), input, expected);
+}
+
+TEST_F(SequenceNormalizerTest, MiddleChildOverflowIsAnError) {
+  // Three tripling children turn a 64-byte tile into 576 bytes, more than the
+  // 256-byte intermediate buffer of the middle child.
+  std::vector<ScopedNormalizer> children;
+  children.push_back(CreateSpaceToMetaspace());
+  iree_tokenizer_normalizer_t* raw = nullptr;
+  IREE_ASSERT_OK(iree_tokenizer_normalizer_replace_allocate(
+      IREE_SV("\xE2\x96\x81"), IREE_SV("   "), iree_allocator_system(), &raw));
+  children.push_back(ScopedNormalizer(raw));
+  children.push_back(CreateSpaceToMetaspace());
+  children.push_back(CreatePassthrough());
+  auto normalizer = CreateSequence(std::move(children));
+  ASSERT_NE(normalizer.get(), nullptr);
+  ScopedNormalizerState state(normalizer.get());
+  std::string input(64, ' ');
+  std::vector<char> output(4096);
+  iree_host_size_t consumed = 0;
+  iree_host_size_t written = 0;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_RESOURCE_EXHAUSTED,
+      iree_tokenizer_normalizer_state_process(
+          state.get(), iree_make_string_view(input.data(), input.size()),
+          iree_make_mutable_string_view(output.data(), output.size()),
+          IREE_TOKENIZER_NORMALIZER_FLAG_NONE, &consumed, &written));
+}
+
+TEST_F(SequenceNormalizerTest, SegmentEndOnlyAfterLastTile) {
+  // The spaces end the first 64-byte tile, but not the segment, so Strip must
+  // keep them.
+  std::vector<ScopedNormalizer> children;
+  children.push_back(CreateStrip(/*left=*/true, /*right=*/true));
+  children.push_back(CreatePassthrough());
+  auto normalizer = CreateSequence(std::move(children));
+  ASSERT_NE(normalizer.get(), nullptr);
+  ScopedNormalizerState state(normalizer.get());
+  std::string input = std::string(60, 'a') + "    b ";
+  std::vector<char> output(256);
+  iree_host_size_t consumed = 0;
+  iree_host_size_t written = 0;
+  IREE_ASSERT_OK(iree_tokenizer_normalizer_state_process(
+      state.get(), iree_make_string_view(input.data(), input.size()),
+      iree_make_mutable_string_view(output.data(), output.size()),
+      IREE_TOKENIZER_NORMALIZER_FLAG_SEGMENT_END, &consumed, &written));
+  EXPECT_EQ(consumed, input.size());
+  EXPECT_EQ(std::string(output.data(), written),
+            std::string(60, 'a') + "    b");
+}
+
+TEST_F(SequenceNormalizerTest, SegmentEndOnlyAfterLastFinalizePiece) {
+  // Deferred emits all bytes on finalize; the spaces end the first 64-byte
+  // piece, but not the segment, so Strip must keep them.
+  std::vector<ScopedNormalizer> children;
+  children.push_back(CreateDeferred());
+  children.push_back(CreateStrip(/*left=*/true, /*right=*/true));
+  auto normalizer = CreateSequence(std::move(children));
+  ASSERT_NE(normalizer.get(), nullptr);
+  std::string input = std::string(60, 'a') + "    b ";
+  std::string expected = std::string(60, 'a') + "    b";
+  TestWithAllChunkSizes(normalizer.get(), input, expected,
+                        /*expect_pending_after_process=*/true);
+  TestLimitedOutputCapacity(normalizer.get(), input, expected);
 }
 
 //===----------------------------------------------------------------------===//

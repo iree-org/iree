@@ -160,9 +160,9 @@ AMDGPU_CLANG_RESOURCE_HEADERS = "@llvm-project//clang:builtin_headers_gen"
 AMDGPU_CLANG_RESOURCE_MARKER = ""
 AMDGPU_CLANG_RESOURCE_INCLUDE_ARGS = [
     "--clang-resource-include",
-    "$(BINDIR)/external/+_repo_rules+llvm-project/clang/staging/include/",
+    "$(BINDIR)/external/%s/clang/staging/include/",
 ]
-"""
+""" % Label("@llvm-project//clang:builtin_headers_gen").repo_name
 
 def _split_env_list(value):
     if not value:

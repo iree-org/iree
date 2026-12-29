@@ -126,15 +126,34 @@ struct TileMxNxK {
 FailureOr<MaterializeEncodingInfo>
 getEncodingInfoForMatmul(Encoding::EncodingAttr encoding, TileMxNxK tileMxNxK);
 
-/// Tile sizes for convolution encoding.
+/// Order of the two inner dimensions of a packed convolution filter
+/// [OC/k0, IC/c0, FH, FW, <inner block>]. The kernel that reads the filter
+/// determines it.
+enum class ConvFilterInnerBlock {
+  /// [c0, k0]: the k0 output channels of one input channel are adjacent. For
+  /// kernels that broadcast an input element and accumulate into a vector of
+  /// k0 output channels.
+  C0K0,
+  /// [k0, c0]: the c0 input channels of one output channel are adjacent. For
+  /// kernels that reduce over c0 with a dot-product instruction.
+  K0C0,
+};
+
+/// Tile sizes and filter layout for convolution encoding.
 struct TileOCxIC {
   int64_t OC = 1; // k0: output channel tile
   int64_t IC = 1; // c0: input channel tile
+  ConvFilterInnerBlock filterInnerBlock = ConvFilterInnerBlock::C0K0;
 };
 
 /// Returns MaterializeEncodingInfo for a convolution operand.
 FailureOr<MaterializeEncodingInfo>
 getEncodingInfoForConv(Encoding::EncodingAttr encoding, TileOCxIC tile);
+
+/// Returns the inner block order of a convolution filter that is packed with
+/// `filterInfo`, the result of getEncodingInfoForConv for the filter operand.
+ConvFilterInnerBlock
+getConvFilterInnerBlock(const MaterializeEncodingInfo &filterInfo);
 
 //===---------------------------------------------------------------------===//
 // Data-tiled convolution utilities.
@@ -147,12 +166,13 @@ getEncodingInfoForConv(Encoding::EncodingAttr encoding, TileOCxIC tile);
 ///   Loop dims: (n, oc_outer, oh, ow, ic_outer, fh, fw, oc_inner, ic_inner)
 ///               d0  d1        d2  d3  d4        d5  d6  d7        d8
 ///   input:  -> (d0, d4, d2*sH + d5*dH, d3*sW + d6*dW, d8)
-///   filter: -> (d1, d4, d5, d6, d8, d7)
+///   filter: -> (d1, d4, d5, d6, d8, d7) for ConvFilterInnerBlock::C0K0
+///              (d1, d4, d5, d6, d7, d8) for ConvFilterInnerBlock::K0C0
 ///   output: -> (d0, d1, d2, d3, d7)
 ///
 /// corresponding to packed operand layouts:
 ///   input:  [N, IC/c0, H, W, c0]
-///   filter: [OC/k0, IC/c0, FH, FW, c0, k0]
+///   filter: [OC/k0, IC/c0, FH, FW, c0, k0] or [OC/k0, IC/c0, FH, FW, k0, c0]
 ///   output: [N, OC/k0, OH, OW, k0]
 struct DataTiledConvIterationSpace {
   SmallVector<AffineMap> indexingMaps;
@@ -160,14 +180,30 @@ struct DataTiledConvIterationSpace {
 };
 
 /// Returns the indexing maps and iterator types for a data-tiled 2D
-/// convolution with the given strides and dilations.
+/// convolution with the given strides, dilations, and filter inner block.
 DataTiledConvIterationSpace
 getDataTiledConvIterationSpace(MLIRContext *ctx, ArrayRef<int64_t> strides,
-                               ArrayRef<int64_t> dilations);
+                               ArrayRef<int64_t> dilations,
+                               ConvFilterInnerBlock filterInnerBlock);
 
-/// Returns true if `op` is a 9D data-tiled convolution generic emitted by
-/// encoding materialization (matched by iterator types, operand ranks,
-/// indexing maps, and multiply-accumulate body).
+/// Returns true if `body` is the multiply-accumulate
+///   yield(add(mul(src(in0), src(in1)), acc))
+/// of its three block arguments, with the operands of the add and the mul in
+/// either order and no other ops. src(x) is x itself, or a cast of x for which
+/// `isAllowedCast` returns true.
+bool isMultiplyAccumulateBody(Block &body,
+                              function_ref<bool(Operation *)> isAllowedCast);
+
+/// Returns the filter inner block of `op` if it is a 9D data-tiled convolution
+/// generic emitted by encoding materialization (matched by iterator types,
+/// operand ranks, indexing maps, and multiply-accumulate body), and
+/// std::nullopt otherwise. The body must be exactly the one the
+/// materialization emits; integer inputs may only be sign-extended.
+std::optional<ConvFilterInnerBlock>
+getDataTiledConvFilterInnerBlock(Operation *op);
+
+/// Returns true if `op` is a 9D data-tiled convolution generic (see
+/// getDataTiledConvFilterInnerBlock).
 bool isDataTiledConvGeneric(Operation *op);
 
 } // namespace mlir::iree_compiler::IREE::Codegen

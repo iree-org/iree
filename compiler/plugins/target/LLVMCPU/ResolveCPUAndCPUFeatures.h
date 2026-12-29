@@ -17,7 +17,8 @@ enum class ResolveCPUAndCPUFeaturesStatus {
   UnknownCPU,
   InconsistentHost,
   UnimplementedMapping,
-  ImplicitGenericFallback
+  ImplicitGenericFallback,
+  UnsupportedTriple
 };
 
 // Given an input `triple` and the input-output parameters `cpu` and

@@ -16,7 +16,7 @@ on:
       - '**.h'
       - '**.c'
       - '**.cpp'
-      - '.clang-tidy'
+      - '**/.clang-tidy'
       - '.github/workflows/clang_tidy.yml'
 
 permissions:
@@ -55,7 +55,9 @@ jobs:
       - name: Initialize submodules
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          git submodule update --init --depth=1
+          bash ./build_tools/scripts/git/run_with_github_token.sh git submodule update --init --depth=1
+        env:
+          GH_TOKEN: ${{ github.token }}
 
       - name: Download iree-clang-tidy artifact
         uses: dawidd6/action-download-artifact@a92c7ae74cf1df8810783758581e485ac3aaa309 # v28
@@ -72,9 +74,19 @@ jobs:
           cat .iree-clang-tidy/llvm-project-revision.txt
           .iree-clang-tidy/clang-tidy --version
 
+      - name: Verify clang-tidy configs
+        run: |
+          # clang-tidy silently ignores unknown check names and options.
+          status=0
+          while IFS= read -r config; do
+            echo "Verifying ${config}"
+            .iree-clang-tidy/clang-tidy --verify-config --config-file="${config}" || status=1
+          done < <(git ls-files ':(glob)**/.clang-tidy')
+          exit "${status}"
+
       # Use uv instead of plain pip since cpp-linter uses it anyway.
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.13.7"
           # uv-x86_64-unknown-linux-gnu.tar.gz, as published in uv's release.
@@ -113,7 +125,7 @@ jobs:
 
       - name: Run clang-tidy
         if: steps.tidy-diff-mode.outputs.use_cpp_linter == 'true'
-        uses: cpp-linter/cpp-linter-action@71cf8e84d4876ee304e3330f314df15b9da49c67 # v2.24.1
+        uses: cpp-linter/cpp-linter-action@f00129419240baeb5d34e89d087f5f013514b309 # v2.24.2
         id: linter
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

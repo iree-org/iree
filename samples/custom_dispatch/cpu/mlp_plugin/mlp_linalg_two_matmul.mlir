@@ -1,6 +1,6 @@
 // RUN: iree-compile --iree-preprocessing-pdl-spec-filename=%p/mlp_linalg_spec.pdl.mlir %s | \
 // RUN:   iree-run-module --device=local-sync \
-// RUN:     --executable_plugin=$IREE_BINARY_DIR/samples/custom_dispatch/cpu/mlp_plugin/mlp_plugin$IREE_DYLIB_EXT \
+// RUN:     --executable_plugin=%iree_binary_dir/samples/custom_dispatch/cpu/mlp_plugin/mlp_plugin%iree_dylib_ext \
 // RUN:     --module=- \
 // RUN:     --function=mlp_invocation \
 // RUN:     --input="8x8xf32=6" \
@@ -9,7 +9,7 @@
 
 // RUN: iree-compile --iree-preprocessing-transform-spec-filename=%p/mlp_spec_matmul.mlir %s | \
 // RUN:   iree-run-module --device=local-sync \
-// RUN:     --executable_plugin=$IREE_BINARY_DIR/samples/custom_dispatch/cpu/mlp_plugin/mlp_plugin$IREE_DYLIB_EXT \
+// RUN:     --executable_plugin=%iree_binary_dir/samples/custom_dispatch/cpu/mlp_plugin/mlp_plugin%iree_dylib_ext \
 // RUN:     --module=- \
 // RUN:     --function=mlp_invocation \
 // RUN:     --input="8x8xf32=6" \

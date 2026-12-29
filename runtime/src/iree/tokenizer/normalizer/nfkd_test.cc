@@ -287,5 +287,19 @@ TEST_F(NFKDNormalizerTest, CanonicalDecompositionSameAsNFD) {
   EXPECT_EQ(result, "e\xCC\x81");
 }
 
+//===----------------------------------------------------------------------===//
+// Malformed UTF-8
+//===----------------------------------------------------------------------===//
+
+TEST_F(NFKDNormalizerTest, MalformedSequenceAtEndOfInput) {
+  // E2 starts a 3-byte sequence, but only "b" follows it.
+  TestWithAllChunkSizes(normalizer(),
+                        "a\xE2"
+                        "b",
+                        "a\xEF\xBF\xBD"
+                        "b",
+                        /*expect_pending_after_process=*/true);
+}
+
 }  // namespace
 }  // namespace iree::tokenizer

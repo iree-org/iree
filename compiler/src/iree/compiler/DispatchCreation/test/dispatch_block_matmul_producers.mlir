@@ -278,3 +278,92 @@ util.func public @gather_feeds_non_contraction_consumer_not_blocked(%source : te
 //       CHECK:     %[[GATHERED:.+]] = iree_linalg_ext.gather
 //       CHECK:     linalg.generic
 //  CHECK-SAME:       ins(%[[GATHERED]]
+
+// -----
+// Operand fills must be separate when K tiling happens inside a CPU ukernel.
+// The accumulator fill stays cloned into the contraction dispatch.
+#exec_target_cpu_mmt4d = #hal.executable.target<"llvm-cpu", "embedded-elf-x86_64", {ukernels = "all"}>
+#device_target_cpu_mmt4d = #hal.device.target<"local", {ordinal = 0 : index}, [#exec_target_cpu_mmt4d]> : !hal.device
+util.global private @device_target_cpu_mmt4d = #device_target_cpu_mmt4d
+
+util.func public @fill_mmt4d_operands(%value: f32) -> tensor<1x1x16x16xf32> {
+  %operand_empty = tensor.empty() : tensor<1x1024x16x1xf32>
+  %lhs = linalg.fill ins(%value : f32) outs(%operand_empty : tensor<1x1024x16x1xf32>) -> tensor<1x1024x16x1xf32>
+  %rhs = linalg.fill ins(%value : f32) outs(%operand_empty : tensor<1x1024x16x1xf32>) -> tensor<1x1024x16x1xf32>
+  %acc_empty = tensor.empty() : tensor<1x1x16x16xf32>
+  %acc = linalg.fill ins(%value : f32) outs(%acc_empty : tensor<1x1x16x16xf32>) -> tensor<1x1x16x16xf32>
+  %result = flow.dispatch.region -> (tensor<1x1x16x16xf32>) {
+    %mm = linalg.mmt4d ins(%lhs, %rhs : tensor<1x1024x16x1xf32>, tensor<1x1024x16x1xf32>) outs(%acc : tensor<1x1x16x16xf32>) -> tensor<1x1x16x16xf32>
+    flow.return %mm : tensor<1x1x16x16xf32>
+  }
+  util.return %result : tensor<1x1x16x16xf32>
+}
+// CHECK-LABEL: util.func public @fill_mmt4d_operands
+// BLOCK:      %[[LHS:.+]] = linalg.fill
+// BLOCK:      %[[RHS:.+]] = linalg.fill
+// BLOCK:      flow.dispatch.region
+// BLOCK:        %[[ACC:.+]] = linalg.fill
+// BLOCK:        linalg.mmt4d ins(%[[LHS]], %[[RHS]]
+// BLOCK-SAME:      outs(%[[ACC]]
+// BLOCK:        flow.return
+// NO-BLOCK:   flow.dispatch.region
+// NO-BLOCK-COUNT-3: linalg.fill
+// NO-BLOCK:   linalg.mmt4d
+// NO-BLOCK:   flow.return
+
+// -----
+// Operand fills must be separate when K tiling happens inside a CPU ukernel.
+// The accumulator fill stays cloned into the contraction dispatch.
+#exec_target_cpu_mmt4d = #hal.executable.target<"llvm-cpu", "embedded-elf-x86_64", {ukernels = "all"}>
+#device_target_cpu_mmt4d = #hal.device.target<"local", {ordinal = 0 : index}, [#exec_target_cpu_mmt4d]> : !hal.device
+util.global private @device_target_cpu_mmt4d = #device_target_cpu_mmt4d
+
+util.func public @fill_batch_mmt4d_operands(%value: f32) -> tensor<2x1x1x16x16xf32> {
+  %operand_empty = tensor.empty() : tensor<2x1x1024x16x1xf32>
+  %lhs = linalg.fill ins(%value : f32) outs(%operand_empty : tensor<2x1x1024x16x1xf32>) -> tensor<2x1x1024x16x1xf32>
+  %rhs = linalg.fill ins(%value : f32) outs(%operand_empty : tensor<2x1x1024x16x1xf32>) -> tensor<2x1x1024x16x1xf32>
+  %acc_empty = tensor.empty() : tensor<2x1x1x16x16xf32>
+  %acc = linalg.fill ins(%value : f32) outs(%acc_empty : tensor<2x1x1x16x16xf32>) -> tensor<2x1x1x16x16xf32>
+  %result = flow.dispatch.region -> (tensor<2x1x1x16x16xf32>) {
+    %mm = linalg.batch_mmt4d ins(%lhs, %rhs : tensor<2x1x1024x16x1xf32>, tensor<2x1x1024x16x1xf32>) outs(%acc : tensor<2x1x1x16x16xf32>) -> tensor<2x1x1x16x16xf32>
+    flow.return %mm : tensor<2x1x1x16x16xf32>
+  }
+  util.return %result : tensor<2x1x1x16x16xf32>
+}
+// CHECK-LABEL: util.func public @fill_batch_mmt4d_operands
+// BLOCK:      %[[LHS:.+]] = linalg.fill
+// BLOCK:      %[[RHS:.+]] = linalg.fill
+// BLOCK:      flow.dispatch.region
+// BLOCK:        %[[ACC:.+]] = linalg.fill
+// BLOCK:        linalg.batch_mmt4d ins(%[[LHS]], %[[RHS]]
+// BLOCK-SAME:      outs(%[[ACC]]
+// BLOCK:        flow.return
+// NO-BLOCK:   flow.dispatch.region
+// NO-BLOCK-COUNT-3: linalg.fill
+// NO-BLOCK:   linalg.batch_mmt4d
+// NO-BLOCK:   flow.return
+
+// -----
+// Operand fills must be separate when K tiling happens inside a CPU ukernel.
+// The accumulator fill stays cloned into the contraction dispatch.
+#exec_target_no_ukernel = #hal.executable.target<"llvm-cpu", "embedded-elf-x86_64", {ukernels = "none"}>
+#device_target_no_ukernel = #hal.device.target<"local", [#exec_target_no_ukernel]> : !hal.device
+util.global private @device_no_ukernel = #device_target_no_ukernel
+
+util.func public @fill_mmt4d_no_ukernel(%value: f32) -> tensor<1x1x16x16xf32> {
+  %operand_empty = tensor.empty() : tensor<1x1024x16x1xf32>
+  %lhs = linalg.fill ins(%value : f32) outs(%operand_empty : tensor<1x1024x16x1xf32>) -> tensor<1x1024x16x1xf32>
+  %rhs = linalg.fill ins(%value : f32) outs(%operand_empty : tensor<1x1024x16x1xf32>) -> tensor<1x1024x16x1xf32>
+  %acc_empty = tensor.empty() : tensor<1x1x16x16xf32>
+  %acc = linalg.fill ins(%value : f32) outs(%acc_empty : tensor<1x1x16x16xf32>) -> tensor<1x1x16x16xf32>
+  %result = flow.dispatch.region -> (tensor<1x1x16x16xf32>) {
+    %mm = linalg.mmt4d ins(%lhs, %rhs : tensor<1x1024x16x1xf32>, tensor<1x1024x16x1xf32>) outs(%acc : tensor<1x1x16x16xf32>) -> tensor<1x1x16x16xf32>
+    flow.return %mm : tensor<1x1x16x16xf32>
+  }
+  util.return %result : tensor<1x1x16x16xf32>
+}
+// CHECK-LABEL: util.func public @fill_mmt4d_no_ukernel
+// CHECK:         flow.dispatch.region
+// CHECK-COUNT-3: linalg.fill
+// CHECK:         linalg.mmt4d
+// CHECK:         flow.return

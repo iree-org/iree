@@ -1263,7 +1263,7 @@ struct ExpandDestinationForallOp final
     argReplacements.append(newForallOp.getRegionIterArgs().begin(),
                            newForallOp.getRegionIterArgs().end());
     scf::InParallelOp parallelTerminator = newForallOp.getTerminator();
-    parallelTerminator->erase();
+    rewriter.eraseOp(parallelTerminator);
     rewriter.mergeBlocks(forallOp.getBody(), newForallOp.getBody(),
                          argReplacements);
 
@@ -1407,7 +1407,7 @@ struct CollapseDestinationForallOp final
     argReplacements.append(newForallOp.getRegionIterArgs().begin(),
                            newForallOp.getRegionIterArgs().end());
     scf::InParallelOp parallelTerminator = newForallOp.getTerminator();
-    parallelTerminator->erase();
+    rewriter.eraseOp(parallelTerminator);
     rewriter.mergeBlocks(forallOp.getBody(), newForallOp.getBody(),
                          argReplacements);
 

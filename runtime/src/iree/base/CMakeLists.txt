@@ -86,7 +86,7 @@ iree_cc_library(
     iree::base::internal
     iree::base::internal::time
     iree::base::tracing::provider
-    ${IREE_LIBBACKTRACE_TARGET}
+    libbacktrace::libbacktrace
     ${_IREE_ALLOCATOR_SYSTEM_DEPS}
   PUBLIC
 )

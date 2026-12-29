@@ -22,6 +22,10 @@ include(AddMLIRPython)
 # TODO: Add an upstream cmake param for this vs having a global here.
 add_compile_definitions("MLIR_PYTHON_PACKAGE_PREFIX=iree.compiler.")
 
+# Unique nanobind domain to avoid clashes with other MLIR-based packages.
+# See https://github.com/llvm/llvm-project/blob/dcd189e31e9d5b4423bf87433203476057aeb77e/mlir/cmake/modules/AddMLIRPython.cmake#L489
+set(MLIR_BINDINGS_PYTHON_NB_DOMAIN "iree")
+
 set(_PYTHON_BUILD_PREFIX "${IREE_BINARY_DIR}/compiler/bindings/python")
 set(_PYTHON_INSTALL_PREFIX "python_packages/iree_compiler")
 
@@ -152,8 +156,28 @@ declare_mlir_python_sources(IREECompilerAPIPythonCore
   ROOT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/iree/compiler"
   SOURCES
     _package_test.py
+    _env.py
+    driver.py
+    exceptions.py
+    profiling/__init__.py
+    profiling/dump.py
     api/__init__.py
     api/ctypes_dl.py
+)
+
+declare_mlir_python_sources(IREECompilerPythonBackends
+  ADD_TO_PARENT IREEPythonSources
+  ROOT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/iree/compiler"
+  SOURCES
+    backends/__init__.py
+    backends/backend_config.py
+    backends/backends.py
+    backends/general_backend.py
+    tools/cpu_utils.py
+    tools/formatting.py
+    backends/configs/host-cpu.json
+    backends/configs/metal.json
+    backends/configs/rpi-5.json
 )
 
 # Note that some tools rely on optional features but we unconditionally
@@ -171,12 +195,21 @@ declare_mlir_python_sources(IREECompilerAPIPythonTools
     tools/binaries.py
     tools/core.py
     tools/debugging.py
+    tools/encode_parameters.py
+    tools/run_iree_opt.py
+    tools/run_pass_pipeline.py
+    importer/__init__.py
+    importer/importer.py
+    importer/registry.py
     tools/tf.py
     tools/tflite.py
     tools/import_onnx/__main__.py
     tools/import_onnx/importer_externalization_overrides.py
     tools/ir_tool/__main__.py
+    tools/model_tools/__main__.py
+    tools/model_tools/host_cpu_config_gen.py
     tools/scripts/iree_compile/__main__.py
+    tools/scripts/iree_encode_params/__main__.py
     tools/scripts/iree_link/__main__.py
     tools/scripts/iree_opt/__main__.py
 )
@@ -319,10 +352,11 @@ add_mlir_python_modules(IREECompilerBuildPythonModules
 add_dependencies(IREECompilerPythonModules IREECompilerBuildPythonModules)
 
 ################################################################################
-# Tools linked against the shared CAPI library
+# Tools
 ################################################################################
 
 if(IREE_BUILD_COMPILER_PYTHON_TOOLS)
+  # Linked against the shared CAPI library.
   function(add_iree_compiler_busybox_tool target)
     cmake_parse_arguments(ARG
       ""
@@ -345,6 +379,31 @@ if(IREE_BUILD_COMPILER_PYTHON_TOOLS)
     mlir_python_setup_extension_rpath(${target})
     add_dependencies(IREECompilerPythonModules ${target})
     install(TARGETS ${target}
+      DESTINATION "${_PYTHON_INSTALL_PREFIX}/iree/compiler/_mlir_libs"
+    )
+  endfunction()
+
+  # Built in tools/.
+  function(add_iree_compiler_bundled_tool target)
+    cmake_parse_arguments(ARG
+      ""
+      "TOOL_TARGET"
+      ""
+      ${ARGN})
+
+    set(_tool_path
+      "${_PYTHON_BUILD_PREFIX}/iree/compiler/_mlir_libs/${ARG_TOOL_TARGET}${CMAKE_EXECUTABLE_SUFFIX}")
+    add_custom_command(
+      OUTPUT "${_tool_path}"
+      DEPENDS ${ARG_TOOL_TARGET}
+      COMMAND ${CMAKE_COMMAND} -E create_symlink
+        "$<TARGET_FILE:${ARG_TOOL_TARGET}>" "${_tool_path}"
+    )
+    add_custom_target(${target}
+      DEPENDS "${_tool_path}"
+    )
+    add_dependencies(IREECompilerPythonModules ${target})
+    install(TARGETS ${ARG_TOOL_TARGET}
       DESTINATION "${_PYTHON_INSTALL_PREFIX}/iree/compiler/_mlir_libs"
     )
   endfunction()
@@ -378,6 +437,11 @@ if(IREE_BUILD_COMPILER_PYTHON_TOOLS)
         LldTool.c
     )
   endif()
+
+  add_iree_compiler_bundled_tool(
+    IREECompilerEncodeParametersTool
+    TOOL_TARGET iree-encode-parameters
+  )
 endif()
 
 ################################################################################

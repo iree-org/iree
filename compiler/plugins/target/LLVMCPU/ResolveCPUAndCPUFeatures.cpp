@@ -12,6 +12,7 @@
 #include "llvm/Support/FormatVariadic.h"
 #include "llvm/TargetParser/AArch64TargetParser.h"
 #include "llvm/TargetParser/Host.h"
+#include "llvm/TargetParser/PPCTargetParser.h"
 #include "llvm/TargetParser/RISCVTargetParser.h"
 #include "llvm/TargetParser/SubtargetFeature.h"
 #include "llvm/TargetParser/Triple.h"
@@ -111,6 +112,19 @@ resolveCPUFeaturesForCPU(const llvm::Triple &triple, std::string &cpu,
     for (const auto &feature : features) {
       targetCpuFeatures.AddFeature(feature);
     }
+  } else if (triple.isPPC64()) {
+    // PowerPC CPU names have aliases (e.g. "power10" == "pwr10"); normalize
+    // to LLVM's canonical spelling before validating so the backend sees a
+    // single form. Features are not expanded here: the PowerPC subtarget
+    // derives them from the CPU name itself, and
+    // llvm::PPC::getPPCDefaultTargetFeatures() emits lower-cased keys (e.g.
+    // "fast-mflr") that the backend's feature table spells differently and
+    // would reject with a warning.
+    std::string normalizedCpu = llvm::PPC::normalizeCPUName(cpu).str();
+    if (!llvm::PPC::isValidCPU(normalizedCpu)) {
+      return ResolveCPUAndCPUFeaturesStatus::UnknownCPU;
+    }
+    cpu = std::move(normalizedCpu);
   } else {
     return ResolveCPUAndCPUFeaturesStatus::UnimplementedMapping;
   }
@@ -211,6 +225,13 @@ std::string getUnknownCPUMessage(std::string_view triple_str) {
     llvm::raw_string_ostream s(msg);
     llvm::interleaveComma(allAcceptedCpus, s);
     msg += "\n";
+  } else if (triple.isPPC64()) {
+    msg += "List of accepted CPUs: ";
+    llvm::SmallVector<llvm::StringRef> allAcceptedCpus;
+    llvm::PPC::fillValidCPUList(allAcceptedCpus);
+    llvm::raw_string_ostream s(msg);
+    llvm::interleaveComma(allAcceptedCpus, s);
+    msg += "\n";
   }
   return msg;
 }
@@ -264,6 +285,8 @@ std::string getMessage(ResolveCPUAndCPUFeaturesStatus status,
            "CPU-features, or implement the missing mapping.\n";
   case ResolveCPUAndCPUFeaturesStatus::UnknownCPU:
     return getUnknownCPUMessage(triple_str);
+  case ResolveCPUAndCPUFeaturesStatus::UnsupportedTriple:
+    return llvm::formatv("Target triple '{0}' is not supported.\n", triple_str);
   default:
     assert(false);
     return "";

@@ -18,6 +18,7 @@
 #include "mlir/Dialect/Vector/Transforms/VectorTransforms.h"
 #include "mlir/IR/Dominance.h"
 #include "mlir/Interfaces/SubsetOpInterface.h"
+#include "mlir/Interfaces/ValueBoundsOpInterface.h"
 #include "mlir/Pass/Pass.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "mlir/Transforms/LoopInvariantCodeMotionUtils.h"
@@ -249,7 +250,18 @@ static bool areEquivalentMasks(Value lhs, Value rhs) {
   auto lhsCreateMask = lhs.getDefiningOp<vector::CreateMaskOp>();
   auto rhsCreateMask = rhs.getDefiningOp<vector::CreateMaskOp>();
   if (lhsCreateMask && rhsCreateMask) {
-    return lhsCreateMask.getOperands() == rhsCreateMask.getOperands();
+    // Masks of the same tile often take their sizes from different but equal
+    // values, such as dims of different tensors of that tile.
+    return llvm::all_of_zip(
+        lhsCreateMask.getOperands(), rhsCreateMask.getOperands(),
+        [](Value lhsSize, Value rhsSize) {
+          if (lhsSize == rhsSize) {
+            return true;
+          }
+          FailureOr<bool> equal =
+              ValueBoundsConstraintSet::areEqual(lhsSize, rhsSize);
+          return succeeded(equal) && *equal;
+        });
   }
   auto lhsConstantMask = lhs.getDefiningOp<vector::ConstantMaskOp>();
   auto rhsConstantMask = rhs.getDefiningOp<vector::ConstantMaskOp>();

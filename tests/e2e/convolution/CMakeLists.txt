@@ -150,6 +150,318 @@ iree_generated_e2e_runner_test(
 
 iree_generated_e2e_runner_test(
   NAME
+    e2e_conv2d_cpu_dt_i8_i8_i32_small
+  TEST_TYPE
+    conv2d
+  GENERATOR
+    "generate_e2e_conv2d_tests.py"
+  GENERATOR_ARGS
+    "--input_type=i8"
+    "--kernel_type=i8"
+    "--acc_type=i32"
+    "--shapes=small"
+  TEST_RUNNER
+    iree_tools_testing_e2e_iree-e2e-conv2d-test
+  TARGET_BACKENDS
+    "llvm-cpu"
+  DRIVERS
+    "local-task"
+  COMPILER_FLAGS
+    "--iree-opt-experimental-early-data-tiling"
+    "--iree-dispatch-creation-experimental-set-data-tiling-ops=convolution"
+    "--iree-global-opt-use-im2col-for-convs=false"
+    "--iree-llvmcpu-enable-ukernels=none"
+  LABELS
+    "hostonly"
+    "local"
+  TARGET_CPU_FEATURES_VARIANTS
+    "generic"
+    "arm_64:dotprod:+dotprod"
+)
+
+iree_generated_e2e_runner_test(
+  NAME
+    e2e_conv2d_cpu_dt_i8_i8_i32_medium
+  TEST_TYPE
+    conv2d
+  GENERATOR
+    "generate_e2e_conv2d_tests.py"
+  GENERATOR_ARGS
+    "--input_type=i8"
+    "--kernel_type=i8"
+    "--acc_type=i32"
+    "--shapes=medium"
+  TEST_RUNNER
+    iree_tools_testing_e2e_iree-e2e-conv2d-test
+  TARGET_BACKENDS
+    "llvm-cpu"
+  DRIVERS
+    "local-task"
+  COMPILER_FLAGS
+    "--iree-opt-experimental-early-data-tiling"
+    "--iree-dispatch-creation-experimental-set-data-tiling-ops=convolution"
+    "--iree-global-opt-use-im2col-for-convs=false"
+    "--iree-llvmcpu-enable-ukernels=none"
+  LABELS
+    "hostonly"
+    "local"
+  TARGET_CPU_FEATURES_VARIANTS
+    "generic"
+    "arm_64:dotprod:+dotprod"
+)
+
+iree_generated_e2e_runner_test(
+  NAME
+    e2e_conv2d_cpu_dt_i8_i8_i32_large
+  TEST_TYPE
+    conv2d
+  GENERATOR
+    "generate_e2e_conv2d_tests.py"
+  GENERATOR_ARGS
+    "--input_type=i8"
+    "--kernel_type=i8"
+    "--acc_type=i32"
+    "--shapes=large"
+  TEST_RUNNER
+    iree_tools_testing_e2e_iree-e2e-conv2d-test
+  TARGET_BACKENDS
+    "llvm-cpu"
+  DRIVERS
+    "local-task"
+  COMPILER_FLAGS
+    "--iree-opt-experimental-early-data-tiling"
+    "--iree-dispatch-creation-experimental-set-data-tiling-ops=convolution"
+    "--iree-global-opt-use-im2col-for-convs=false"
+    "--iree-llvmcpu-enable-ukernels=none"
+  LABELS
+    "hostonly"
+    "local"
+  TARGET_CPU_FEATURES_VARIANTS
+    "generic"
+    "arm_64:dotprod:+dotprod"
+)
+
+iree_generated_e2e_runner_test(
+  NAME
+    e2e_conv2d_cpu_dt_i8_i8_i32_edge_cases
+  TEST_TYPE
+    conv2d
+  GENERATOR
+    "generate_e2e_conv2d_tests.py"
+  GENERATOR_ARGS
+    "--input_type=i8"
+    "--kernel_type=i8"
+    "--acc_type=i32"
+    "--shapes=edge_cases"
+  TEST_RUNNER
+    iree_tools_testing_e2e_iree-e2e-conv2d-test
+  TARGET_BACKENDS
+    "llvm-cpu"
+  DRIVERS
+    "local-task"
+  COMPILER_FLAGS
+    "--iree-opt-experimental-early-data-tiling"
+    "--iree-dispatch-creation-experimental-set-data-tiling-ops=convolution"
+    "--iree-global-opt-use-im2col-for-convs=false"
+    "--iree-llvmcpu-enable-ukernels=none"
+  LABELS
+    "hostonly"
+    "local"
+  TARGET_CPU_FEATURES_VARIANTS
+    "generic"
+    "arm_64:dotprod:+dotprod"
+)
+
+iree_generated_e2e_runner_test(
+  NAME
+    e2e_conv2d_cpu_dt_i8_i8_i32_edge_cases_stride2
+  TEST_TYPE
+    conv2d
+  GENERATOR
+    "generate_e2e_conv2d_tests.py"
+  GENERATOR_ARGS
+    "--input_type=i8"
+    "--kernel_type=i8"
+    "--acc_type=i32"
+    "--shapes=edge_cases"
+    "--stride=2,2"
+  TEST_RUNNER
+    iree_tools_testing_e2e_iree-e2e-conv2d-test
+  TARGET_BACKENDS
+    "llvm-cpu"
+  DRIVERS
+    "local-task"
+  COMPILER_FLAGS
+    "--iree-opt-experimental-early-data-tiling"
+    "--iree-dispatch-creation-experimental-set-data-tiling-ops=convolution"
+    "--iree-global-opt-use-im2col-for-convs=false"
+    "--iree-llvmcpu-enable-ukernels=none"
+  LABELS
+    "hostonly"
+    "local"
+  TARGET_CPU_FEATURES_VARIANTS
+    "generic"
+    "arm_64:dotprod:+dotprod"
+)
+
+iree_generated_e2e_runner_test(
+  NAME
+    e2e_conv2d_cpu_dt_uk_i8_i8_i32_small
+  TEST_TYPE
+    conv2d
+  GENERATOR
+    "generate_e2e_conv2d_tests.py"
+  GENERATOR_ARGS
+    "--input_type=i8"
+    "--kernel_type=i8"
+    "--acc_type=i32"
+    "--shapes=small"
+  TEST_RUNNER
+    iree_tools_testing_e2e_iree-e2e-conv2d-test
+  TARGET_BACKENDS
+    "llvm-cpu"
+  DRIVERS
+    "local-task"
+  COMPILER_FLAGS
+    "--iree-opt-experimental-early-data-tiling"
+    "--iree-dispatch-creation-experimental-set-data-tiling-ops=convolution"
+    "--iree-global-opt-use-im2col-for-convs=false"
+    "--iree-llvmcpu-enable-ukernels=all"
+  LABELS
+    "hostonly"
+    "local"
+  TARGET_CPU_FEATURES_VARIANTS
+    "generic"
+    "arm_64:dotprod:+dotprod"
+)
+
+iree_generated_e2e_runner_test(
+  NAME
+    e2e_conv2d_cpu_dt_uk_i8_i8_i32_medium
+  TEST_TYPE
+    conv2d
+  GENERATOR
+    "generate_e2e_conv2d_tests.py"
+  GENERATOR_ARGS
+    "--input_type=i8"
+    "--kernel_type=i8"
+    "--acc_type=i32"
+    "--shapes=medium"
+  TEST_RUNNER
+    iree_tools_testing_e2e_iree-e2e-conv2d-test
+  TARGET_BACKENDS
+    "llvm-cpu"
+  DRIVERS
+    "local-task"
+  COMPILER_FLAGS
+    "--iree-opt-experimental-early-data-tiling"
+    "--iree-dispatch-creation-experimental-set-data-tiling-ops=convolution"
+    "--iree-global-opt-use-im2col-for-convs=false"
+    "--iree-llvmcpu-enable-ukernels=all"
+  LABELS
+    "hostonly"
+    "local"
+  TARGET_CPU_FEATURES_VARIANTS
+    "generic"
+    "arm_64:dotprod:+dotprod"
+)
+
+iree_generated_e2e_runner_test(
+  NAME
+    e2e_conv2d_cpu_dt_uk_i8_i8_i32_large
+  TEST_TYPE
+    conv2d
+  GENERATOR
+    "generate_e2e_conv2d_tests.py"
+  GENERATOR_ARGS
+    "--input_type=i8"
+    "--kernel_type=i8"
+    "--acc_type=i32"
+    "--shapes=large"
+  TEST_RUNNER
+    iree_tools_testing_e2e_iree-e2e-conv2d-test
+  TARGET_BACKENDS
+    "llvm-cpu"
+  DRIVERS
+    "local-task"
+  COMPILER_FLAGS
+    "--iree-opt-experimental-early-data-tiling"
+    "--iree-dispatch-creation-experimental-set-data-tiling-ops=convolution"
+    "--iree-global-opt-use-im2col-for-convs=false"
+    "--iree-llvmcpu-enable-ukernels=all"
+  LABELS
+    "hostonly"
+    "local"
+  TARGET_CPU_FEATURES_VARIANTS
+    "generic"
+    "arm_64:dotprod:+dotprod"
+)
+
+iree_generated_e2e_runner_test(
+  NAME
+    e2e_conv2d_cpu_dt_uk_i8_i8_i32_edge_cases
+  TEST_TYPE
+    conv2d
+  GENERATOR
+    "generate_e2e_conv2d_tests.py"
+  GENERATOR_ARGS
+    "--input_type=i8"
+    "--kernel_type=i8"
+    "--acc_type=i32"
+    "--shapes=edge_cases"
+  TEST_RUNNER
+    iree_tools_testing_e2e_iree-e2e-conv2d-test
+  TARGET_BACKENDS
+    "llvm-cpu"
+  DRIVERS
+    "local-task"
+  COMPILER_FLAGS
+    "--iree-opt-experimental-early-data-tiling"
+    "--iree-dispatch-creation-experimental-set-data-tiling-ops=convolution"
+    "--iree-global-opt-use-im2col-for-convs=false"
+    "--iree-llvmcpu-enable-ukernels=all"
+  LABELS
+    "hostonly"
+    "local"
+  TARGET_CPU_FEATURES_VARIANTS
+    "generic"
+    "arm_64:dotprod:+dotprod"
+)
+
+iree_generated_e2e_runner_test(
+  NAME
+    e2e_conv2d_cpu_dt_uk_i8_i8_i32_edge_cases_stride2
+  TEST_TYPE
+    conv2d
+  GENERATOR
+    "generate_e2e_conv2d_tests.py"
+  GENERATOR_ARGS
+    "--input_type=i8"
+    "--kernel_type=i8"
+    "--acc_type=i32"
+    "--shapes=edge_cases"
+    "--stride=2,2"
+  TEST_RUNNER
+    iree_tools_testing_e2e_iree-e2e-conv2d-test
+  TARGET_BACKENDS
+    "llvm-cpu"
+  DRIVERS
+    "local-task"
+  COMPILER_FLAGS
+    "--iree-opt-experimental-early-data-tiling"
+    "--iree-dispatch-creation-experimental-set-data-tiling-ops=convolution"
+    "--iree-global-opt-use-im2col-for-convs=false"
+    "--iree-llvmcpu-enable-ukernels=all"
+  LABELS
+    "hostonly"
+    "local"
+  TARGET_CPU_FEATURES_VARIANTS
+    "generic"
+    "arm_64:dotprod:+dotprod"
+)
+
+iree_generated_e2e_runner_test(
+  NAME
     e2e_winograd_conv2d_cpu_f32_f32_f32_small
   TEST_TYPE
     conv2d

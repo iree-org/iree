@@ -37,6 +37,7 @@ def iree_default_compiler_plugins():
         "input_torch": "//compiler/plugins/input/Torch:registration",
         # Target plugins.
         "hal_target_cuda": "//compiler/plugins/target/CUDA",
+        "hal_target_hexagon": "//experimental/compiler/plugins/target/Hexagon",
         "hal_target_llvm_cpu": "//compiler/plugins/target/LLVMCPU",
         "hal_target_local": "//compiler/plugins/target/Local",
         "hal_target_metal_spirv": "//compiler/plugins/target/MetalSPIRV",

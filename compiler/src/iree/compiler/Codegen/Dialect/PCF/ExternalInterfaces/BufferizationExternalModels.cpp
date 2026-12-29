@@ -14,6 +14,7 @@
 #include "iree/compiler/Codegen/Dialect/PCF/IR/PCFAttrs.h"
 #include "iree/compiler/Codegen/Dialect/PCF/IR/PCFOps.h"
 #include "iree/compiler/Codegen/Dialect/PCF/IR/PCFTypes.h"
+#include "iree/compiler/Utils/RewriteUtils.h"
 #include "mlir/Dialect/Bufferization/IR/BufferizableOpInterface.h"
 #include "mlir/IR/BuiltinAttributeInterfaces.h"
 #include "mlir/IR/BuiltinAttributes.h"
@@ -94,8 +95,9 @@ struct GenericOpInterface
     // need to preserve it from the original op since the execute region's
     // block arguments include leading args from the initialize region.
     newGenericOp.setNumLeadingArgs(genericOp.getNumLeadingArgs());
-    newGenericOp.getRegion().takeBody(genericOp.getRegion());
-    newGenericOp.getInitializer().takeBody(genericOp.getInitializer());
+    moveRegionBody(rewriter, genericOp.getRegion(), newGenericOp.getRegion());
+    moveRegionBody(rewriter, genericOp.getInitializer(),
+                   newGenericOp.getInitializer());
 
     // For results with tied inits, use the init buffer directly so
     // bufferization knows the result aliases the init (avoids extraneous
@@ -208,7 +210,7 @@ struct LoopOpInterface
         rewriter, loc, newResultTypes, loopOp.getScope(), loopOp.getCount(),
         newInits, loopOp.getDynamicSizes(), loopOp.getIsTied(),
         loopOp.getSyncOnReturn());
-    newLoopOp.getRegion().takeBody(loopOp.getRegion());
+    moveRegionBody(rewriter, loopOp.getRegion(), newLoopOp.getRegion());
 
     // For results with tied inits, use the init buffer directly so
     // bufferization knows the result aliases the init (avoids extraneous

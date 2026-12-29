@@ -215,6 +215,32 @@ SmallVector<ReassociationIndices> getCollapsibleLoops(Operation *op) {
   return contiguousLoops;
 }
 
+// Collapsing e.g. 1x256 reconstructs the inner index as (i % 256).
+// The collapsed loop already bounds i to [0, 256). Keep the original index
+// in this case so that codegen sees the same gather addresses after reshaping.
+struct FoldBoundedIndexRemainder : OpRewritePattern<arith::RemSIOp> {
+  using Base::Base;
+
+  LogicalResult matchAndRewrite(arith::RemSIOp rem,
+                                PatternRewriter &rewriter) const override {
+    auto index = rem.getLhs().getDefiningOp<linalg::IndexOp>();
+    auto divisor = getConstantIntValue(rem.getRhs());
+    if (!index || !divisor || *divisor <= 0) {
+      return failure();
+    }
+    auto generic = dyn_cast<linalg::GenericOp>(index->getParentOp());
+    if (!generic || !generic.getShapesToLoopsMap()) {
+      return failure();
+    }
+    int64_t extent = generic.getStaticLoopRanges()[index.getDim()];
+    if (ShapedType::isDynamic(extent) || extent > *divisor) {
+      return failure();
+    }
+    rewriter.replaceOp(rem, index.getResult());
+    return success();
+  }
+};
+
 /// Collapses the loops of `linalgOp` along `reassociation`. Upstream collapses
 /// a named op by cloning it with collapsed operands, which is only valid when
 /// the collapse keeps the op's structure (e.g. linalg.fill). A named
@@ -1333,6 +1359,7 @@ void CollapseDimensionsPass::runOnOperation() {
     assert(llvm::hasSingleElement(body) && "expected op with a single body");
     Block &block = body.front();
     RewritePatternSet moveReshapeOps(&getContext());
+    moveReshapeOps.add<FoldBoundedIndexRemainder>(context);
     linalg::FillOp::getCanonicalizationPatterns(moveReshapeOps, context);
     memref::populateResolveRankedShapedTypeResultDimsPatterns(moveReshapeOps);
     tensor::populateFoldTensorEmptyPatterns(moveReshapeOps);

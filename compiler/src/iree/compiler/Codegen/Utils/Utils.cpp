@@ -198,6 +198,11 @@ const char *getIreeArchNameForTargetTriple(llvm::Triple triple) {
   if (triple.isRISCV32()) {
     return "riscv_32";
   }
+  if (triple.getArch() == llvm::Triple::ppc64le) {
+    // Big-endian ppc64 is rejected by the LLVMCPU target; only the
+    // little-endian ELFv2 ABI has a runtime loader.
+    return "ppc_64le";
+  }
   return "unknown";
 }
 

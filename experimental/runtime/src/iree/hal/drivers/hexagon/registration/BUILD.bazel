@@ -1,0 +1,44 @@
+# Copyright 2026 The IREE Authors
+#
+# Licensed under the Apache License v2.0 with LLVM Exceptions.
+# See https://llvm.org/LICENSE.txt for license information.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
+load("//build_tools/bazel:build_defs.oss.bzl", "iree_runtime_cc_library")
+
+package(
+    default_visibility = ["//visibility:public"],
+    features = ["layering_check"],
+    licenses = ["notice"],  # Apache 2.0
+)
+
+iree_runtime_cc_library(
+    name = "registration",
+    srcs = ["driver_module.c"],
+    hdrs = ["driver_module.h"],
+    target_compatible_with = [
+        "@platforms//cpu:aarch64",
+        "@platforms//os:android",
+    ],
+    deps = [
+        "//experimental/runtime/src:runtime_defines",
+        "//experimental/runtime/src/iree/hal/drivers/hexagon",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/hal",
+    ],
+)
+
+# Enables the driver in the tools with
+#   --//experimental/runtime/src/iree/hal/drivers/hexagon/registration:enable
+# (see --config=hexagon). The external_hal_driver tag in the root MODULE.bazel
+# registers the driver with Bazel, the root CMakeLists.txt with CMake.
+bool_flag(
+    name = "enable",
+    build_setting_default = False,
+)
+
+config_setting(
+    name = "enabled",
+    flag_values = {":enable": "True"},
+)

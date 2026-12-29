@@ -107,6 +107,72 @@ duplicateExecutablesPerLayoutVariant(ModuleOp moduleOp,
                                      SymbolTable &symbolTable,
                                      ArrayRef<TensorDispatchOp> candidates);
 
+//===----------------------------------------------------------------------===//
+// Slice Packing Utilities
+//===----------------------------------------------------------------------===//
+
+/// Returns the static size of a stream.resource.pack slice if |sizeValue| is
+/// defined by an index constant. Slices for which this returns std::nullopt are
+/// packed as dynamic slices.
+std::optional<int64_t> getStaticSliceSize(Value sizeValue);
+
+/// Returns the maximum size in bytes of a single allocation as specified by
+/// |resourceConfig|. Values <= 0 (such as when max_allocation_size is omitted
+/// from a #stream.resource_config) are treated as unlimited and INT64_MAX is
+/// returned.
+int64_t getMaxAllocationSizeOrUnlimited(
+    IREE::Stream::ResourceConfigAttr resourceConfig);
+
+/// Greedy strip packer for statically-sized slices with lifetime intervals.
+/// Slices with overlapping lifetime intervals (inclusive) never overlap in
+/// memory; slices with disjoint lifetimes may alias. Offsets are aligned to
+/// |offsetAlignment| and slice sizes to |rangeAlignment|.
+///
+/// Slices are placed one at a time in the order they are added and are never
+/// moved afterwards. The layout of a sequence of slices therefore does not
+/// depend on slices added later, which allows predicting the total size of a
+/// stream.resource.pack op before creating it by adding its static slices in
+/// operand order.
+///
+/// This is the algorithm used by --iree-stream-layout-slices for static slices.
+class StaticSlicePacker {
+public:
+  StaticSlicePacker(int64_t offsetAlignment, int64_t rangeAlignment)
+      : offsetAlignment(offsetAlignment), rangeAlignment(rangeAlignment) {}
+
+  /// Returns true if no slices have been added.
+  bool empty() const { return reservations.empty(); }
+
+  /// Returns the offset a slice would be placed at if it were added next.
+  int64_t findOffset(int64_t lifetimeStart, int64_t lifetimeEnd,
+                     int64_t size) const;
+
+  /// Returns the total size of the packed slices if a slice were added next.
+  int64_t getTotalSizeWith(int64_t lifetimeStart, int64_t lifetimeEnd,
+                           int64_t size) const;
+
+  /// Adds a slice and returns the offset it was placed at.
+  int64_t add(int64_t lifetimeStart, int64_t lifetimeEnd, int64_t size);
+
+  /// Returns the total size of all added slices aligned to |rangeAlignment|.
+  int64_t getTotalSize() const;
+
+private:
+  struct Reservation {
+    int64_t lifetimeStart = 0;
+    int64_t lifetimeEnd = 0;
+    int64_t offset = 0;
+    int64_t alignedSize = 0;
+  };
+
+  int64_t offsetAlignment;
+  int64_t rangeAlignment;
+  // Reservations sorted by ascending offset.
+  SmallVector<Reservation> reservations;
+  // End of the highest reservation (not aligned).
+  int64_t highwaterMark = 0;
+};
+
 } // namespace mlir::iree_compiler::IREE::Stream
 
 #endif // IREE_COMPILER_DIALECT_STREAM_TRANSFORMS_UTILS_H_

@@ -673,6 +673,36 @@ struct ExtendFOpConversion : OpConversionPattern<arith::ExtFOp> {
   }
 };
 
+struct TruncateFOpConversion : OpConversionPattern<arith::TruncFOp> {
+  using Base::Base;
+  LogicalResult
+  matchAndRewrite(arith::TruncFOp srcOp, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto srcType = dyn_cast_if_present<FloatType>(srcOp.getIn().getType());
+    auto resultType = dyn_cast_if_present<FloatType>(srcOp.getType());
+    if (!srcType || !resultType) {
+      return failure();
+    }
+    if (srcType.getWidth() != 64 || resultType.getWidth() != 32) {
+      return rewriter.notifyMatchFailure(srcOp,
+                                         "unsupported truncf conversion");
+    }
+    Type dstType = getTypeConverter()->convertType(resultType);
+    if (!dstType) {
+      return rewriter.notifyMatchFailure(srcOp, "unsupported result type");
+    }
+    // Without the f64 extension, f64 values are already truncated to f32 by
+    // the type converter and the truncation is a no-op.
+    if (adaptor.getIn().getType() == dstType) {
+      rewriter.replaceOp(srcOp, adaptor.getIn());
+      return success();
+    }
+    rewriter.replaceOpWithNewOp<IREE::VM::TruncF64F32Op>(srcOp, dstType,
+                                                         adaptor.getIn());
+    return success();
+  }
+};
+
 struct SIToFPOpConversion : OpConversionPattern<arith::SIToFPOp> {
   using Base::Base;
   LogicalResult
@@ -911,8 +941,8 @@ void populateArithToVMPatterns(MLIRContext *context,
   patterns.insert<IndexCastOpConversion<arith::IndexCastOp, arith::ExtSIOp>,
                   IndexCastOpConversion<arith::IndexCastUIOp, arith::ExtUIOp>,
                   ZeroExtendIOpConversion, SignExtendIOpConversion,
-                  ExtendFOpConversion, TruncateIOpConversion>(typeConverter,
-                                                              context);
+                  ExtendFOpConversion, TruncateFOpConversion,
+                  TruncateIOpConversion>(typeConverter, context);
 
   // Integer arithmetic ops.
   patterns

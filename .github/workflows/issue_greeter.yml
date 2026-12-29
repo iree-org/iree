@@ -11,15 +11,17 @@ on:
     types:
       - opened
 
-permissions:
-  contents: read
+permissions: {}
 
 jobs:
   issue-greeter:
     runs-on: ubuntu-24.04
     permissions:
-      contents: read
       issues: write
+    container:
+      # Update both greeters together. Edit greetings in
+      # https://github.com/iree-org/base-docker-images/blob/main/build_tools/github_automation.py
+      image: ghcr.io/iree-org/github_automation@sha256:5a9aa00017bb752e2ab6d3cfa003ea73b04af61d99baa56e59ad65c1ba37c64b
     # Only comment on issues opened by someone new to IREE or to GitHub as a whole.
     if: >-
       github.repository == 'iree-org/iree' &&
@@ -29,21 +31,13 @@ jobs:
       github.event.issue.author_association != 'MEMBER' &&
       github.event.issue.author_association != 'OWNER'
     steps:
-      - name: Checking out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Setting up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-      - name: Installing dependencies
-        run: python -m pip install --disable-pip-version-check PyGithub==2.4.0
       - name: Greet first-time contributor
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ISSUE_NUMBER: ${{ github.event.issue.number }}
           ISSUE_AUTHOR: ${{ github.event.issue.user.login }}
         run: |
-          python ./build_tools/github_actions/github_automation.py \
+          github-automation.py \
             --token "$GH_TOKEN" \
             issue-greeter \
             --issue-number "$ISSUE_NUMBER" \

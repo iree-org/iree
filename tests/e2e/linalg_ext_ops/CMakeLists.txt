@@ -54,6 +54,24 @@ iree_check_single_backend_test_suite(
 
 iree_check_single_backend_test_suite(
   NAME
+    check_attention_decomposed_llvm-cpu_local-task
+  SRCS
+    "attention.mlir"
+    "attention_i1_mask.mlir"
+    "dynamic_attention.mlir"
+  TARGET_BACKEND
+    "llvm-cpu"
+  DRIVER
+    "local-task"
+  COMPILER_FLAGS
+    "--iree-llvmcpu-target-cpu=generic"
+    "--iree-preprocessing-pass-pipeline=builtin.module\(util.func\(iree-linalg-ext-decompose-aggregated-ops{filter-ops=iree_linalg_ext.attention}\)\)"
+  LABELS
+    "nowasm"
+)
+
+iree_check_single_backend_test_suite(
+  NAME
     check_vmvx_local-task
   SRCS
     "arg_compare.mlir"

@@ -139,3 +139,72 @@ func.func @vectorize_scan_maxsi(
   return %0#0, %0#1 : tensor<8xi32>, tensor<i32>
 }
 // CHECK: vector.scan <maxsi>
+
+// -----
+
+// The TransferWriteOp canonicalization SwapExtractSliceOfTransferWrite wraps
+// the moved write in vector.mask. Check that the pass lowers it even with
+// masking disabled.
+
+// CHECK-LABEL: func.func @swap_extract_slice_of_transfer_write
+// CHECK-SAME:    %[[VEC:[a-zA-Z0-9]+]]: vector<8x16xf32>
+// CHECK-SAME:    %[[DEST:[a-zA-Z0-9]+]]: tensor<27x37xf32>
+// CHECK-SAME:    %[[SZ0:[a-zA-Z0-9]+]]: index, %[[SZ1:[a-zA-Z0-9]+]]: index
+// CHECK:         %[[SLICE:.+]] = tensor.extract_slice %[[DEST]]
+// CHECK:         %[[MASK:.+]] = vector.create_mask %[[SZ0]], %[[SZ1]] : vector<8x16xi1>
+// CHECK:         %[[WRITE:.+]] = vector.transfer_write %[[VEC]], %[[SLICE]]{{.+}}, %[[MASK]] {in_bounds = [true, true]}
+// CHECK-NOT:     vector.mask
+// CHECK:         tensor.insert_slice %[[WRITE]] into %[[DEST]]
+func.func @swap_extract_slice_of_transfer_write(
+    %v: vector<8x16xf32>, %t: tensor<8x16xf32>, %dest: tensor<27x37xf32>,
+    %sz0: index, %sz1: index, %iv0: index, %iv1: index) -> tensor<27x37xf32> {
+  %c0 = arith.constant 0 : index
+  %w = vector.transfer_write %v, %t[%c0, %c0] {in_bounds = [true, true]}
+      : vector<8x16xf32>, tensor<8x16xf32>
+  %e = tensor.extract_slice %w[0, 0] [%sz0, %sz1] [1, 1]
+      : tensor<8x16xf32> to tensor<?x?xf32>
+  %r = tensor.insert_slice %e into %dest[%iv0, %iv1] [%sz0, %sz1] [1, 1]
+      : tensor<?x?xf32> into tensor<27x37xf32>
+  return %r : tensor<27x37xf32>
+}
+
+// -----
+
+// CHECK-LABEL: func.func @linalg_ext_gather
+// CHECK-SAME:    %[[SOURCE:[a-zA-Z0-9]+]]
+// CHECK-SAME:    %[[INDICES:[a-zA-Z0-9]+]]
+// CHECK:         %[[EMPTY:.+]] = tensor.empty() : tensor<10x128xi32>
+// CHECK:         %[[IDX:.+]] = vector.transfer_read %[[INDICES]]{{.*}} : tensor<10xi32>, vector<10xi32>
+// CHECK:         %[[IDX_CAST:.+]] = arith.index_cast %[[IDX]] : vector<10xi32> to vector<10xindex>
+// CHECK:         %[[GATHER:.+]] = iree_vector_ext.transfer_gather %[[SOURCE]]
+// CHECK-SAME:      [%[[IDX_CAST]] : vector<10xindex>]
+// CHECK-SAME:      : tensor<1024x128xi32>, vector<10x128xi32>
+// CHECK:         %[[RESULT:.+]] = vector.transfer_write %[[GATHER]], %[[EMPTY]]
+// CHECK:         return %[[RESULT]]
+func.func @linalg_ext_gather(%source : tensor<1024x128xi32>, %indices : tensor<10xi32>) -> (tensor<10x128xi32>) {
+  %empty = tensor.empty() : tensor<10x128xi32>
+  %result = iree_linalg_ext.gather dimension_map = [0]
+                          ins(%source, %indices : tensor<1024x128xi32>, tensor<10xi32>)
+                          outs(%empty: tensor<10x128xi32>) -> tensor<10x128xi32>
+  return %result : tensor<10x128xi32>
+}
+
+// -----
+
+// Without masking, a gather with a dynamic output shape stays scalar.
+// CHECK-LABEL: func.func @linalg_ext_gather_dynamic
+// CHECK-SAME:    %[[SOURCE:[a-zA-Z0-9]+]]
+// CHECK-SAME:    %[[INDICES:[a-zA-Z0-9]+]]
+// CHECK-SAME:    %[[INIT:[a-zA-Z0-9]+]]
+// CHECK-NOT:     vector.
+// CHECK:         %[[GATHER:.+]] = iree_linalg_ext.gather dimension_map = [0]
+// CHECK-SAME:      ins(%[[SOURCE]], %[[INDICES]] : tensor<900x?xf16>, tensor<1xi64>)
+// CHECK-SAME:      outs(%[[INIT]] : tensor<1x?xf16>)
+// CHECK-NOT:     vector.
+// CHECK:         return %[[GATHER]]
+func.func @linalg_ext_gather_dynamic(%source : tensor<900x?xf16>, %indices : tensor<1xi64>, %init : tensor<1x?xf16>) -> (tensor<1x?xf16>) {
+  %result = iree_linalg_ext.gather dimension_map = [0]
+                          ins(%source, %indices : tensor<900x?xf16>, tensor<1xi64>)
+                          outs(%init : tensor<1x?xf16>) -> tensor<1x?xf16>
+  return %result : tensor<1x?xf16>
+}

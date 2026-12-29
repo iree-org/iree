@@ -38,6 +38,35 @@ static void iree_uk_conv_nchwc_reference_innerloop_f32f32f32(
   *out_ptr = acc;
 }
 
+// s8 x s8 -> s32 variant. The filter inner block is [k0, c0] for this type
+// (see conv_nchwc_internal.h), so `f_slice` points at
+// filter[oc_o, 0, 0, 0, ko, 0] and consecutive ci are contiguous.
+static void iree_uk_conv_nchwc_reference_innerloop_s8s8s32(
+    iree_uk_int32_t* out_ptr, const iree_uk_int8_t* in_window,
+    const iree_uk_int8_t* f_slice, const iree_uk_conv_nchwc_params_t* params) {
+  iree_uk_int32_t acc =
+      params->flags & IREE_UK_FLAG_CONV_NCHWC_ACCUMULATE ? *out_ptr : 0;
+  const iree_uk_index_t c0 = params->c0;
+  const iree_uk_index_t k0 = params->k0;
+  for (iree_uk_index_t ic_o = 0; ic_o < params->IC_outer; ++ic_o) {
+    const iree_uk_int8_t* in_ic =
+        in_window + ic_o * params->input_stride_ic_outer;
+    const iree_uk_int8_t* f_ic =
+        f_slice + ic_o * params->filter_stride_ic_outer;
+    for (iree_uk_index_t fh = 0; fh < params->FH; ++fh) {
+      const iree_uk_int8_t* in_fh = in_ic + fh * params->input_stride_h;
+      const iree_uk_int8_t* f_fh = f_ic + fh * params->filter_stride_fh;
+      for (iree_uk_index_t fw = 0; fw < params->FW; ++fw) {
+        const iree_uk_int8_t* f_fw = f_fh + fw * (c0 * k0);
+        for (iree_uk_index_t ci = 0; ci < c0; ++ci) {
+          acc += (iree_uk_int32_t)in_fh[fw * c0 + ci] * f_fw[ci];
+        }
+      }
+    }
+  }
+  *out_ptr = acc;
+}
+
 static void iree_uk_conv_nchwc_reference(
     const iree_uk_conv_nchwc_params_t* params) {
   iree_uk_conv_nchwc_type_t type = iree_uk_conv_nchwc_type(params->flags);
@@ -53,6 +82,11 @@ static void iree_uk_conv_nchwc_reference(
       (const char*)params->filter_buffer + params->filter_offset * f_elem_size;
   char* out_base =
       (char*)params->output_buffer + params->output_offset * out_elem_size;
+
+  // Distance between the filter elements of consecutive ko: 1 for the [c0, k0]
+  // filter inner block, c0 for the [k0, c0] one.
+  const iree_uk_index_t f_ko_stride =
+      type == iree_uk_conv_nchwc_type_s8s8s32 ? params->c0 : 1;
 
   for (iree_uk_index_t n = 0; n < params->N; ++n) {
     for (iree_uk_index_t oc_o = 0; oc_o < params->OC_outer; ++oc_o) {
@@ -71,13 +105,19 @@ static void iree_uk_conv_nchwc_reference(
           for (iree_uk_index_t ko = 0; ko < params->k0; ++ko) {
             const char* f_slice =
                 f_base +
-                (oc_o * params->filter_stride_oc_outer + ko) * f_elem_size;
+                (oc_o * params->filter_stride_oc_outer + ko * f_ko_stride) *
+                    f_elem_size;
             void* out_ptr = out_pixel + ko * out_elem_size;
             switch (params->flags & IREE_UK_FLAG_CONV_NCHWC_TYPE_MASK) {
               case IREE_UK_FLAG_CONV_NCHWC_TYPE_F32F32F32:
                 iree_uk_conv_nchwc_reference_innerloop_f32f32f32(
                     (float*)out_ptr, (const float*)in_window,
                     (const float*)f_slice, params);
+                break;
+              case IREE_UK_FLAG_CONV_NCHWC_TYPE_S8S8S32:
+                iree_uk_conv_nchwc_reference_innerloop_s8s8s32(
+                    (iree_uk_int32_t*)out_ptr, (const iree_uk_int8_t*)in_window,
+                    (const iree_uk_int8_t*)f_slice, params);
                 break;
               default:
                 IREE_UK_ASSERT(false && "unhandled type");
@@ -240,7 +280,10 @@ static void iree_uk_test_conv_nchwc_for_tile_params(iree_uk_test_t* test,
       {2, 2, 5, 5, 2, 3, 3, 1, 1},
       {1, 1, 3, 3, 1, 1, 1, 1, 1},
       {1, 1, 5, 5, 1, 3, 3, 2, 2},
+      {1, 1, 2, 13, 2, 3, 3, 2, 2},
+      {1, 1, 2, 13, 2, 3, 3, 1, 2},
       {1, 1, 1, 33, 1, 3, 3, 1, 1},
+      {1, 2, 2, 12, 9, 3, 3, 1, 1},
   };
   for (int i = 0; i < (int)IREE_ARRAYSIZE(shapes); ++i) {
     iree_uk_conv_nchwc_params_t params;
@@ -297,15 +340,20 @@ static void iree_uk_test_conv_nchwc(iree_uk_uint32_t flags, int k0, int c0,
 }
 
 int main(int argc, char** argv) {
-  // Generic (no CPU features). Exercises the generic fallback tile.
+  // Generic (no CPU features). Exercises the generic fallback tiles.
   iree_uk_test_conv_nchwc(IREE_UK_FLAG_CONV_NCHWC_TYPE_F32F32F32, 16, 16, "");
-  // A tile shape no arch dispatch table matches — exercises the generic
+  iree_uk_test_conv_nchwc(IREE_UK_FLAG_CONV_NCHWC_TYPE_S8S8S32, 16, 4, "");
+  // Tile shapes no arch dispatch table matches — exercises the generic
   // fallback even when arch-specific tiles are compiled in.
   iree_uk_test_conv_nchwc(IREE_UK_FLAG_CONV_NCHWC_TYPE_F32F32F32, 4, 4, "");
+  iree_uk_test_conv_nchwc(IREE_UK_FLAG_CONV_NCHWC_TYPE_S8S8S32, 4, 4, "");
 
 #if defined(IREE_ARCH_ARM_64)
-  // Baseline NEON tile; needs no CPU feature beyond plain aarch64.
+  // NEON tiles. The f32 one needs no CPU feature beyond plain aarch64, the
+  // s8s8s32 one needs dotprod.
   iree_uk_test_conv_nchwc(IREE_UK_FLAG_CONV_NCHWC_TYPE_F32F32F32, 8, 8, "");
+  iree_uk_test_conv_nchwc(IREE_UK_FLAG_CONV_NCHWC_TYPE_S8S8S32, 16, 4,
+                          "dotprod");
 #elif defined(IREE_ARCH_X86_64)
   iree_uk_test_conv_nchwc(IREE_UK_FLAG_CONV_NCHWC_TYPE_F32F32F32, 16, 16,
                           "avx512_base");

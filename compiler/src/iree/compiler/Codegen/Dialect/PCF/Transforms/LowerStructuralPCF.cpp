@@ -168,7 +168,7 @@ struct LowerLoopOp final : OpRewritePattern<IREE::PCF::LoopOp> {
         rewriter, loc, lbs, ubs, steps, ValueRange(), /*mapping=*/std::nullopt);
     // We can take the body of the loop op directly since the index body args
     // already represent the tile ids.
-    forallOp.getRegion().takeBody(loopOp.getRegion());
+    moveRegionBody(rewriter, loopOp.getRegion(), forallOp.getRegion());
     Block *body = forallOp.getBody();
 
     // Since forall loop ids are ordered from slowest to fastest varying we need

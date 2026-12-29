@@ -66,7 +66,8 @@ jobs:
             echo "This run has no iree-base-core wheel, skipping its tests"
             exit 0
           fi
-          python core/python/test/package_test.py
+          python -m iree.core._package_test
+          python -m pytest core/python/test
       - name: Validate runtime wheel
         run: |
           source ${VENV_DIR}/bin/activate
@@ -83,18 +84,21 @@ jobs:
           source ${VENV_DIR}/bin/activate
           echo "Testing compiler package:"
           python -m iree.compiler._package_test
+          python -m pytest compiler/bindings/python/test/backends/
+          python -m pytest compiler/bindings/python/test/importer/
+          python -m pytest compiler/bindings/python/test/driver/
 
       # Test tools and importers that require additional deps.
       - name: Test ONNX importer
         run: |
           source ${VENV_DIR}/bin/activate
-          python -m pip install onnx>=1.16.0
-          python compiler/bindings/python/test/tools/import_onnx_test.py
+          python -m pip install "onnx>=1.16.0"
+          python -m pytest compiler/bindings/python/test/tools/import_onnx_test.py
           python compiler/bindings/python/test/extras/onnx_importer_test.py
       - name: Test FX (PyTorch) importer
         run: |
           source ${VENV_DIR}/bin/activate
-          python -m pip install torch>=2.3.0
+          python -m pip install "torch>=2.3.0"
           python compiler/bindings/python/test/extras/fx_importer_test.py
       - name: Test TensorFlow importer
         run: |

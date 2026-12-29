@@ -103,7 +103,8 @@ void populateSinkTransposeThroughUnaryElementwiseInputPattern(
 
 // Folds a transpose of a matmul or batch_matmul operand into the transposed
 // named op variant, and a transposed named op input back into the plain op.
-void populateFoldTransposeIntoNamedMatmulPatterns(
+// Also folds a transposed matvec matrix into a vecmat.
+void populateFoldTransposeIntoNamedContractionPatterns(
     RewritePatternSet &patterns, ControlTransposePropagationFn controlFn,
     PatternBenefit benefit = 1);
 

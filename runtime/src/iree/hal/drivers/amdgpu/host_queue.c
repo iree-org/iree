@@ -1389,7 +1389,7 @@ static const iree_hal_amdgpu_virtual_queue_vtable_t
     iree_hal_amdgpu_host_queue_vtable = {
         .deinitialize = iree_hal_amdgpu_host_queue_deinitialize_vtable,
         .trim = iree_hal_amdgpu_host_queue_trim,
-        .alloca = iree_hal_amdgpu_host_queue_alloca,
+        .allocate = iree_hal_amdgpu_host_queue_alloca,
         .dealloca = iree_hal_amdgpu_host_queue_dealloca,
         .fill = iree_hal_amdgpu_host_queue_fill,
         .update = iree_hal_amdgpu_host_queue_update,

@@ -705,6 +705,32 @@ func.func @fold_masked_transfer_raw_masked_write_unmasked_read(%t: tensor<128xf1
 // -----
 
 // Test for FoldMaskedTransferRAW.
+// The masks take their sizes from different but equal values, the dims of the
+// tensor before and after the write, so the read needs no original contents.
+func.func @fold_masked_transfer_raw_masks_of_equal_sizes(%t: tensor<?xf32>) -> vector<4xf32> {
+  %c0 = arith.constant 0 : index
+  %pad = arith.constant 0.0 : f32
+  %val = arith.constant dense<1.0> : vector<4xf32>
+  %dim = tensor.dim %t, %c0 : tensor<?xf32>
+  %wmask = vector.create_mask %dim : vector<4xi1>
+  %w = vector.transfer_write %val, %t[%c0], %wmask {in_bounds = [true]}
+     : vector<4xf32>, tensor<?xf32>
+  %written_dim = tensor.dim %w, %c0 : tensor<?xf32>
+  %rmask = vector.create_mask %written_dim : vector<4xi1>
+  %r = vector.transfer_read %w[%c0], %pad, %rmask {in_bounds = [true]}
+     : tensor<?xf32>, vector<4xf32>
+  return %r : vector<4xf32>
+}
+// CHECK-LABEL: func.func @fold_masked_transfer_raw_masks_of_equal_sizes
+// CHECK-DAG:     %[[PAD:.*]] = arith.constant dense<0.000000e+00> : vector<4xf32>
+// CHECK-DAG:     %[[VAL:.*]] = arith.constant dense<1.000000e+00> : vector<4xf32>
+// CHECK-NOT:     vector.transfer_read
+// CHECK:         %[[SEL:.*]] = arith.select %{{.*}}, %[[VAL]], %[[PAD]]
+// CHECK:         return %[[SEL]]
+
+// -----
+
+// Test for FoldMaskedTransferRAW.
 // Both unmasked: the read is directly replaced by the written value.
 func.func @fold_masked_transfer_raw_both_unmasked(%t: tensor<128xf16>) -> vector<128xf16> {
   %c0 = arith.constant 0 : index

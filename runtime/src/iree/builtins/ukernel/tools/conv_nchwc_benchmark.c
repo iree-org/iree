@@ -128,15 +128,19 @@ int main(int argc, char** argv) {
 #if defined(IREE_ARCH_ARM_64)
   iree_uk_benchmark_register_conv_nchwc(IREE_UK_FLAG_CONV_NCHWC_TYPE_F32F32F32,
                                         8, 8, "");
+  iree_uk_benchmark_register_conv_nchwc(IREE_UK_FLAG_CONV_NCHWC_TYPE_S8S8S32,
+                                        16, 4, "dotprod");
 #elif defined(IREE_ARCH_X86_64)
   iree_uk_benchmark_register_conv_nchwc(IREE_UK_FLAG_CONV_NCHWC_TYPE_F32F32F32,
                                         16, 16, "avx512_base");
 #endif
-  // Generic fallback (no CPU features), for comparison against the arch tile.
-  // No arch provides a baseline 16x16 tile, so this always selects the generic
-  // tile function.
+  // Generic fallback (no CPU features), for comparison against the arch tiles.
+  // No arch provides a baseline f32 16x16 tile, and the arm_64 s8s8s32 16x4
+  // tile requires dotprod, so these always select the generic tile functions.
   iree_uk_benchmark_register_conv_nchwc(IREE_UK_FLAG_CONV_NCHWC_TYPE_F32F32F32,
                                         16, 16, "");
+  iree_uk_benchmark_register_conv_nchwc(IREE_UK_FLAG_CONV_NCHWC_TYPE_S8S8S32,
+                                        16, 4, "");
 
   iree_uk_benchmark_run_and_cleanup();
 }

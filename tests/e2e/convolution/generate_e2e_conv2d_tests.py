@@ -19,6 +19,7 @@ class KernelElemTypeId(enum.Enum):
     NONE = ""
     F32 = "f32"
     F16 = "f16"
+    I8 = "i8"
 
 
 # Data type of input entries. The string values must match MLIR data types.
@@ -27,6 +28,16 @@ class InputElemTypeId(enum.Enum):
     NONE = ""
     F32 = "f32"
     F16 = "f16"
+    I8 = "i8"
+
+
+# Data type of accumulator entries. The string values must match MLIR data types.
+@enum.unique
+class AccElemTypeId(enum.Enum):
+    NONE = ""
+    F32 = "f32"
+    F16 = "f16"
+    I32 = "i32"
 
 
 # Enumerates of the collections of shapes that we can generate tests for.
@@ -36,6 +47,7 @@ class ShapesId(enum.Enum):
     SMALL = "small"
     MEDIUM = "medium"
     LARGE = "large"
+    EDGE_CASES = "edge_cases"
 
 
 # Enumerates ways to construct MLIR tensor types.
@@ -123,6 +135,15 @@ def get_test_shapes(shapes_id: ShapesId):
         return [
             TestShape(n=2, c=4, h=128, w=128, kh=3, kw=3, f=8, accumulate=True),
             TestShape(n=2, c=3, h=128, w=128, kh=3, kw=3, f=12, accumulate=True),
+        ]
+    if shapes_id == ShapesId.EDGE_CASES:
+        # Channel counts that are not multiples of the data-tiling inner tiles,
+        # several channel tiles, an output width that is not a multiple of the
+        # ukernel width, and both an accumulating and a zero-initialized
+        # convolution.
+        return [
+            TestShape(n=2, c=6, h=9, w=17, kh=3, kw=3, f=24, accumulate=True),
+            TestShape(n=2, c=6, h=9, w=17, kh=3, kw=3, f=24, accumulate=False),
         ]
 
     raise ValueError(shapes_id)
@@ -278,7 +299,7 @@ def get_tensor_shape(
 def generate_function_name(
     input_type: InputElemTypeId,
     kernel_type: KernelElemTypeId,
-    output_type: InputElemTypeId,
+    output_type: AccElemTypeId,
     shapes: TestInputTensorShapes,
     accumulate: bool,
 ):
@@ -317,7 +338,7 @@ def generate_function(
     input_layout: InputLayout,
     kernel_type: KernelElemTypeId,
     kernel_layout: KernelLayout,
-    acc_type: InputElemTypeId,
+    acc_type: AccElemTypeId,
     conv2d_attr: ConvAttrs,
     shape: TestShape,
     dynamicity: Dynamicity,
@@ -337,7 +358,7 @@ def generate_function(
     input_tensor_type = f"tensor<{input_shape[0]}x{input_shape[1]}x{input_shape[2]}x{input_shape[3]}x{input_type.value}>"
     kernel_tensor_type = f"tensor<{kernel_shape[0]}x{kernel_shape[1]}x{kernel_shape[2]}x{kernel_shape[3]}x{kernel_type.value}>"
 
-    acc_tensor_type = f"tensor<{output_shape[0]}x{output_shape[1]}x{output_shape[2]}x{output_shape[3]}x{input_type.value}>"
+    acc_tensor_type = f"tensor<{output_shape[0]}x{output_shape[1]}x{output_shape[2]}x{output_shape[3]}x{acc_type.value}>"
 
     op_name = None
     if input_layout == InputLayout.NCHW:
@@ -354,10 +375,23 @@ def generate_function(
     # Compilation info is optional; prints empty string by default.
     func_definition = ""
 
-    signature = f"({input_tensor_type}, {kernel_tensor_type}, {acc_tensor_type}) -> {acc_tensor_type}"
-    import_declaration = f"func.func private @module.{func_name}(%input: !hal.buffer_view, %kernel: !hal.buffer_view, %acc: !hal.buffer_view) -> !hal.buffer_view"
+    if shape.accumulate:
+        signature = f"({input_tensor_type}, {kernel_tensor_type}, {acc_tensor_type}) -> {acc_tensor_type}"
+        import_declaration = f"func.func private @module.{func_name}(%input: !hal.buffer_view, %kernel: !hal.buffer_view, %acc: !hal.buffer_view) -> !hal.buffer_view"
+        func_definition = func_definition + (
+            f"func.func @{func_name}(%lhs: {input_tensor_type}, %rhs: {kernel_tensor_type}, %acc: {acc_tensor_type}) -> {acc_tensor_type} {{\n"
+        )
+    else:
+        signature = f"({input_tensor_type}, {kernel_tensor_type}) -> {acc_tensor_type}"
+        import_declaration = f"func.func private @module.{func_name}(%input: !hal.buffer_view, %kernel: !hal.buffer_view) -> !hal.buffer_view"
+        literal_zero = "0.0" if "f" in acc_type.value else "0"
+        func_definition = func_definition + (
+            f"func.func @{func_name}(%lhs: {input_tensor_type}, %rhs: {kernel_tensor_type}) -> {acc_tensor_type} {{\n"
+            f"  %zero = arith.constant {literal_zero} : {acc_type.value}\n"
+            f"  %init_acc = tensor.empty() : {acc_tensor_type}\n"
+            f"  %acc = linalg.fill ins(%zero : {acc_type.value}) outs(%init_acc : {acc_tensor_type}) -> {acc_tensor_type}\n"
+        )
     func_definition = func_definition + (
-        f"func.func @{func_name}(%lhs: {input_tensor_type}, %rhs: {kernel_tensor_type}, %acc: {acc_tensor_type}) -> {acc_tensor_type} {{\n"
         f"  %result = {op_name} {conv_attr} ins(%lhs, %rhs: {input_tensor_type}, {kernel_tensor_type}) outs(%acc: {acc_tensor_type}) -> {acc_tensor_type}\n"
         f"  return %result: {acc_tensor_type}\n"
         f"}}\n"
@@ -407,7 +441,7 @@ def contents_generator_tag(generator: TensorGenerator):
 def generate_random_4d_tensor(
     name: str,
     tensor_shape: list,
-    element_type: typing.Union[InputElemTypeId, KernelElemTypeId],
+    element_type: typing.Union[InputElemTypeId, KernelElemTypeId, AccElemTypeId],
 ):
     global pseudorandom_generator_seed
     pseudorandom_generator_seed = pseudorandom_generator_seed + 1
@@ -432,7 +466,7 @@ def generate_call(
     kernel_type: KernelElemTypeId,
     kernel_layout: KernelLayout,
     conv2d_attr: ConvAttrs,
-    acc_type: InputElemTypeId,
+    acc_type: AccElemTypeId,
     shape: TestShape,
 ):
     global call_id
@@ -504,7 +538,7 @@ def generate(
     kernel_elem_type: KernelElemTypeId,
     kernel_layout: KernelLayout,
     conv2d_attr: ConvAttrs,
-    acc_type: InputElemTypeId,
+    acc_type: AccElemTypeId,
     shapes_id: ShapesId,
 ):
     functions = {}
@@ -562,7 +596,7 @@ def parse_arguments():
     parser.add_argument(
         "--input_type",
         type=str,
-        choices=["f32", "f16"],
+        choices=["f32", "f16", "i8"],
         help="Numeric type of input tensors",
         required=True,
     )
@@ -577,7 +611,7 @@ def parse_arguments():
     parser.add_argument(
         "--kernel_type",
         type=str,
-        choices=["f32", "f16"],
+        choices=["f32", "f16", "i8"],
         help="Numeric type of input tensors",
         required=True,
     )
@@ -592,8 +626,8 @@ def parse_arguments():
     parser.add_argument(
         "--acc_type",
         type=str,
-        choices=["f32", "f16"],
-        help="Numeric type of input tensors",
+        choices=["f32", "f16", "i32"],
+        help="Numeric type of the accumulator and result tensors. Defaults to the input type.",
         default="",
         required=False,
     )
@@ -675,8 +709,7 @@ def main(args):
     input_layout = InputLayout(args.input_layout)
     kernel_type = KernelElemTypeId(args.kernel_type)
     kernel_layout = KernelLayout(args.kernel_layout)
-    # TODO: The output type is same as the input type for now.
-    acc_type = input_type
+    acc_type = AccElemTypeId(args.acc_type or args.input_type)
     shapes_id = ShapesId(args.shapes)
     conv2d_attr = ConvAttrs(
         tuple(map(int, args.stride.split(","))),

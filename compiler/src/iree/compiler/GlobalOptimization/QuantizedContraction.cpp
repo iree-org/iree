@@ -8,7 +8,9 @@
 
 #include "iree/compiler/GlobalOptimization/QuantizationUtils.h"
 #include "llvm/ADT/SmallBitVector.h"
+#include "llvm/Support/MathExtras.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/IR/Matchers.h"
 
 namespace mlir::iree_compiler::GlobalOptimization::detail {
@@ -74,6 +76,44 @@ static QuantizedOperand getQuantizedOperand(DequantizeAffineOp dequantize,
               : dequantize.getZeroPointMap().compose(toDequantizeIteration)};
 }
 
+/// Returns the IntegerOutput that is the only use of `result`, if any.
+static std::optional<IntegerOutput> getIntegerOutput(Value result) {
+  IntegerOutput match;
+  while (result.hasOneUse()) {
+    Operation *user = *result.getUsers().begin();
+    if (!isa<tensor::CollapseShapeOp, tensor::ExpandShapeOp>(user)) {
+      break;
+    }
+    match.reshapes.push_back(user);
+    result = user->getResult(0);
+  }
+  if (!result.hasOneUse()) {
+    return std::nullopt;
+  }
+  auto conversion = dyn_cast<linalg::GenericOp>(*result.getUsers().begin());
+  if (!conversion || conversion.getNumDpsInputs() != 1 ||
+      conversion.getNumDpsInits() != 1 ||
+      !llvm::all_of(conversion.getIndexingMapsArray(),
+                    [](AffineMap map) { return map.isIdentity(); })) {
+    return std::nullopt;
+  }
+  Block *body = conversion.getBody();
+  auto fpToSI = dyn_cast<arith::FPToSIOp>(&body->front());
+  if (!fpToSI || body->getOperations().size() != 2 ||
+      !fpToSI.getType().isInteger(kAccumulatorWidth) ||
+      fpToSI.getIn() != body->getArgument(0) ||
+      body->getTerminator()->getOperand(0) != fpToSI.getResult()) {
+    return std::nullopt;
+  }
+  // The integer result replaces the conversion, so it needs the same type.
+  if (conversion.getResult(0).getType() !=
+      cast<RankedTensorType>(result.getType()).clone(fpToSI.getType())) {
+    return std::nullopt;
+  }
+  match.conversion = conversion;
+  return match;
+}
+
 FailureOr<QuantizedContraction> getQuantizedContraction(linalg::LinalgOp op) {
   if (op.getNumDpsInputs() != 2 || op.getNumDpsInits() != 1 ||
       !op.hasPureTensorSemantics() || !hasPlainFloatMulAddBody(op)) {
@@ -108,9 +148,6 @@ FailureOr<QuantizedContraction> getQuantizedContraction(linalg::LinalgOp op) {
     return failure();
   }
   int64_t maxReductionExtent = getMaxReductionExtent(*lhsRanges, *rhsRanges);
-  if (maxReductionExtent == 0) {
-    return failure();
-  }
 
   SmallVector<utils::IteratorType> iteratorTypes = op.getIteratorTypesArray();
   SmallVector<int64_t> loopRanges = op.getStaticLoopRanges();
@@ -149,12 +186,30 @@ FailureOr<QuantizedContraction> getQuantizedContraction(linalg::LinalgOp op) {
     detail.integerReductionDims.push_back(dim);
     integerReductionExtents.push_back(loopRanges[dim]);
   }
-  auto reductionExtent =
-      getBoundedReductionExtent(integerReductionExtents, maxReductionExtent);
+  std::optional<int64_t> reductionExtent = getBoundedReductionExtent(
+      integerReductionExtents, llvm::maxIntN(kAccumulatorWidth));
   if (!reductionExtent) {
     return failure();
   }
   detail.reductionExtent = *reductionExtent;
+
+  // With unit scales and no floating-point reduction, the contraction equals
+  // D - correction, so an i32 conversion of it can be replaced by that integer
+  // result, skipping the rounding to the floating-point type (e.g. f32 above
+  // 2^24).
+  if (detail.floatingReductionDims.empty() &&
+      matchPattern(lhs.getScale(), m_OneFloat()) &&
+      matchPattern(rhs.getScale(), m_OneFloat())) {
+    detail.integerOutput = getIntegerOutput(op->getResult(0));
+  }
+
+  // Beyond the bound, the i32 intermediates may wrap. The integer result is
+  // still exact modulo 2^32, so it is the exact result whenever that fits in
+  // the i32 output. A floating-point epilogue would scale the wrapped value, so
+  // it needs the bound.
+  if (*reductionExtent > maxReductionExtent && !detail.integerOutput) {
+    return failure();
+  }
   return detail;
 }
 

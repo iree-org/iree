@@ -467,7 +467,7 @@ static bool iree_hal_profile_statistics_round_mul_div_u64(
   if (denominator == 0) return false;
   if (value == 0 || numerator == 0) return true;
 
-#if defined(__SIZEOF_INT128__)
+#if defined(__SIZEOF_INT128__) && !defined(_MSC_VER)
   __uint128_t product = (__uint128_t)value * (__uint128_t)numerator;
   product += denominator / 2;
   __uint128_t quotient = product / denominator;

@@ -58,6 +58,11 @@ ARM_64=(
 )
 compile_and_extract_library "elementwise_mul_arm_64.so" ${ARM_64[@]}
 
+PPC_64LE=(
+  --iree-llvmcpu-target-triple=powerpc64le-pc-linux-elf
+)
+compile_and_extract_library "elementwise_mul_ppc_64le.so" ${PPC_64LE[@]}
+
 RISCV_32=(
   --iree-llvmcpu-target-triple=riscv32-pc-linux-elf
   --iree-llvmcpu-target-cpu=generic-rv32

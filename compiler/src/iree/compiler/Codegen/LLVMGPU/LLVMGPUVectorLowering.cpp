@@ -495,7 +495,8 @@ struct LLVMGPUVectorLoweringPass final
       contractLoweringPatterns.add<ContractToChainFMA>(funcOp->getContext(),
                                                        PatternBenefit(2));
       vector::populateVectorGatherLoweringPatterns(contractLoweringPatterns);
-      vector::populateVectorMaskOpLoweringPatterns(contractLoweringPatterns);
+      vector::populateVectorCreateMaskAndConstantMaskOpLoweringPatterns(
+          contractLoweringPatterns);
       vector::populateVectorScanLoweringPatterns(contractLoweringPatterns);
       vector::populateVectorShapeCastLoweringPatterns(contractLoweringPatterns);
       vector::populateVectorMultiReductionReorderPatterns(

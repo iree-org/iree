@@ -136,6 +136,7 @@ iree_bitcode_library(
     "pack_arm_64_internal.h"
     "unpack_arm_64_internal.h"
   SRCS
+    "conv_nchwc_arm_64_dotprod.c"
     "mmt4d_arm_64_dotprod.c"
   COPTS
     "-march=armv8.2-a+dotprod"
@@ -277,6 +278,7 @@ iree_cc_library(
   NAME
     arm_64_dotprod
   SRCS
+    "conv_nchwc_arm_64_dotprod.c"
     "mmt4d_arm_64_dotprod.c"
   COPTS
     "${IREE_UK_COPTS_ARM_64_DOTPROD}"

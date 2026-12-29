@@ -100,6 +100,7 @@ fi
 
 # Packages that every release is expected to contain, as named in wheel files.
 EXPECTED_PACKAGES=(
+  iree_base_core
   iree_base_compiler
   iree_base_runtime
   iree_tools_tf
@@ -107,7 +108,9 @@ EXPECTED_PACKAGES=(
 )
 
 SCRIPT_DIR="$(dirname -- "$( readlink -f -- "$0"; )")";
-REQUIREMENTS_FILE="${SCRIPT_DIR}/pypi_deploy_requirements.txt"
+# The tools that this script needs. pypi_deploy_requirements.txt pins them and
+# their dependencies by hash.
+REQUIREMENTS_FILE="${SCRIPT_DIR}/pypi_deploy_requirements.in"
 if [[ -n "${WHEEL_DIR}" ]]; then
   TMPDIR="$(readlink -f -- "${WHEEL_DIR}")"
 else

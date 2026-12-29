@@ -1,7 +1,7 @@
 // Passing no inputs is okay.
 
-// RUN: (iree-compile %s | \
-// RUN:  iree-run-module --module=- --function=no_input) | \
+// RUN: iree-compile %s | \
+// RUN: iree-run-module --module=- --function=no_input | \
 // RUN: FileCheck --check-prefix=NO-INPUT %s
 // NO-INPUT-LABEL: EXEC @no_input
 func.func @no_input() {
@@ -13,13 +13,13 @@ func.func @no_input() {
 // Scalars use the form `--input=value`. Type (float/int) should be omitted.
 //   * The VM does not use i1/i8 types, so i32 VM types are returned instead.
 
-// RUN: (iree-compile %s | \
-// RUN:  iree-run-module --module=- \
-// RUN:                  --function=scalars \
-// RUN:                  --input=1 \
-// RUN:                  --input=5 \
-// RUN:                  --input=1234 \
-// RUN:                  --input=-3.14) | \
+// RUN: iree-compile %s | \
+// RUN: iree-run-module --module=- \
+// RUN:                 --function=scalars \
+// RUN:                 --input=1 \
+// RUN:                 --input=5 \
+// RUN:                 --input=1234 \
+// RUN:                 --input=-3.14 | \
 // RUN: FileCheck --check-prefix=INPUT-SCALARS %s
 // INPUT-SCALARS-LABEL: EXEC @scalars
 func.func @scalars(%arg0: i1, %arg1: i64, %arg2: i32, %arg3: f32) -> (i1, i64, i32, f32) {
@@ -37,14 +37,14 @@ func.func @scalars(%arg0: i1, %arg1: i64, %arg2: i32, %arg3: f32) -> (i1, i64, i
 //   * Quotes should be used around values with spaces.
 //   * Brackets may also be used to separate element values.
 
-// RUN: (iree-compile --iree-hal-target-device=local \
-// RUN:               --iree-hal-local-target-device-backends=vmvx %s | \
-// RUN:  iree-run-module --device=local-sync \
-// RUN:                  --module=- \
-// RUN:                  --function=buffers \
-// RUN:                  --input=i32=5 \
-// RUN:                  --input=2xi32 \
-// RUN:                  --input="2x3xi32=1 2 3 4 5 6") | \
+// RUN: iree-compile --iree-hal-target-device=local \
+// RUN:              --iree-hal-local-target-device-backends=vmvx %s | \
+// RUN: iree-run-module --device=local-sync \
+// RUN:                 --module=- \
+// RUN:                 --function=buffers \
+// RUN:                 --input=i32=5 \
+// RUN:                 --input=2xi32 \
+// RUN:                 --input="2x3xi32=1 2 3 4 5 6" | \
 // RUN: FileCheck --check-prefix=INPUT-BUFFERS %s
 // INPUT-BUFFERS-LABEL: EXEC @buffers
 func.func @buffers(%arg0: tensor<i32>, %arg1: tensor<2xi32>, %arg2: tensor<2x3xi32>) -> (tensor<i32>, tensor<2xi32>, tensor<2x3xi32>) {
@@ -64,20 +64,20 @@ func.func @buffers(%arg0: tensor<i32>, %arg1: tensor<2xi32>, %arg2: tensor<2x3xi
 //     provide 1+ values.
 //   * Some data types may be converted (i32 -> si32 here) - bug?
 
-// RUN: (iree-compile --iree-hal-target-device=local \
-// RUN:               --iree-hal-local-target-device-backends=vmvx \
-// RUN:               -o=%t.vmfb %s && \
-// RUN:  iree-run-module --device=local-sync \
-// RUN:                  --module=%t.vmfb \
-// RUN:                  --function=npy_round_trip \
-// RUN:                  --input=2xi32=11,12 \
-// RUN:                  --input=3xi32=1,2,3 \
-// RUN:                  --output=@%t.npy \
-// RUN:                  --output=+%t.npy && \
-// RUN:  iree-run-module --device=local-sync \
-// RUN:                  --module=%t.vmfb \
-// RUN:                  --function=npy_round_trip \
-// RUN:                  --input=*%t.npy) | \
+// RUN: iree-compile --iree-hal-target-device=local \
+// RUN:              --iree-hal-local-target-device-backends=vmvx \
+// RUN:              -o=%t.vmfb %s && \
+// RUN: iree-run-module --device=local-sync \
+// RUN:                 --module=%t.vmfb \
+// RUN:                 --function=npy_round_trip \
+// RUN:                 --input=2xi32=11,12 \
+// RUN:                 --input=3xi32=1,2,3 \
+// RUN:                 --output=@%t.npy \
+// RUN:                 --output=+%t.npy && \
+// RUN: iree-run-module --device=local-sync \
+// RUN:                 --module=%t.vmfb \
+// RUN:                 --function=npy_round_trip \
+// RUN:                 --input=*%t.npy | \
 // RUN: FileCheck --check-prefix=INPUT-NUMPY %s
 
 // INPUT-NUMPY-LABEL: EXEC @npy_round_trip
@@ -94,13 +94,13 @@ func.func @npy_round_trip(%arg0: tensor<2xi32>, %arg1: tensor<3xi32>) -> (tensor
 // Verify parsing of signless small integer types passes either signed or
 // unsigned range checks.
 
-// RUN: (iree-compile --iree-hal-target-device=local \
-// RUN:               --iree-hal-local-target-device-backends=vmvx %s | \
-// RUN:  iree-run-module --device=local-sync \
-// RUN:                  --module=- \
-// RUN:                  --function=small_buffers \
-// RUN:                  --input="2xi16=65535 -32767" \
-// RUN:                  --input="3xi8=-6 250 0xFF") | \
+// RUN: iree-compile --iree-hal-target-device=local \
+// RUN:              --iree-hal-local-target-device-backends=vmvx %s | \
+// RUN: iree-run-module --device=local-sync \
+// RUN:                 --module=- \
+// RUN:                 --function=small_buffers \
+// RUN:                 --input="2xi16=65535 -32767" \
+// RUN:                 --input="3xi8=-6 250 0xFF" | \
 // RUN: FileCheck --check-prefix=INPUT-SMALL-INTEGERS %s
 // INPUT-SMALL-INTEGERS-LABEL: EXEC @small_buffers
 func.func @small_buffers(%arg0: tensor<2xi16>, %arg1: tensor<3xi8>) -> (tensor<2xi16>, tensor<3xi8>) {

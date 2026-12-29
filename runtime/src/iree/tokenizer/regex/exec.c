@@ -1610,45 +1610,99 @@ iree_status_t iree_tokenizer_regex_exec_finalize(
     const iree_tokenizer_regex_dfa_t* dfa,
     iree_tokenizer_regex_exec_state_t* state, iree_host_size_t total_length,
     iree_tokenizer_regex_match_callback_fn_t callback, void* user_data) {
-  // Resolve pending lookahead at end of stream.
-  // With no following character, negative lookahead unconditionally passes:
-  //   - a(?!b) at EOS: no 'b' follows, so passes
-  //   - \s+(?!\S) at EOS: no non-whitespace follows, so passes
-  //
-  // Only use pending_match_end if we don't already have a better
-  // accept position from a different pattern branch. This can happen when:
-  //   1. Whitespace pattern defers lookahead at chunk boundary
-  //   2. A different branch (e.g., letter pattern) subsequently matches
-  //   3. The letter match sets last_accept to a longer position
-  //   4. We must not overwrite that better position with pending_match_end
-  if (state->pending_lookahead) {
-    // Only use pending lookahead position if no better accept exists,
-    // or if pending extends beyond current accept (same match, extended).
-    if (!state->has_accept || state->pending_match_end > state->last_accept) {
-      state->last_accept = state->pending_match_end;
+  const bool requires_start =
+      iree_tokenizer_regex_requires_start_anchor(dfa, dfa->header->start_state);
+  while (true) {
+    // Resolve pending lookahead at end of stream.
+    // With no following character, negative lookahead unconditionally passes:
+    //   - a(?!b) at EOS: no 'b' follows, so passes
+    //   - \s+(?!\S) at EOS: no non-whitespace follows, so passes
+    //
+    // Only use pending_match_end if we don't already have a better
+    // accept position from a different pattern branch. This can happen when:
+    //   1. Whitespace pattern defers lookahead at chunk boundary
+    //   2. A different branch (e.g., letter pattern) subsequently matches
+    //   3. The letter match sets last_accept to a longer position
+    //   4. We must not overwrite that better position with pending_match_end
+    if (state->pending_lookahead) {
+      // Only use pending lookahead position if no better accept exists,
+      // or if pending extends beyond current accept (same match, extended).
+      if (!state->has_accept || state->pending_match_end > state->last_accept) {
+        state->last_accept = state->pending_match_end;
+        state->has_accept = true;
+      }
+      state->pending_lookahead = false;
+    }
+
+    // Handle end anchor ($) at end of stream.
+    // If we're in an accepting state with end anchor requirement and at end of
+    // input, the match is now valid.
+    if (state->in_match && !state->has_accept && !state->has_accept_fallback &&
+        iree_tokenizer_regex_dfa_is_accepting(dfa, state->dfa_state) &&
+        iree_tokenizer_regex_requires_end_anchor(dfa, state->dfa_state)) {
+      // End anchor satisfied - we're at end of input.
+      state->last_accept = total_length;
       state->has_accept = true;
     }
-    state->pending_lookahead = false;
-  }
 
-  // Handle end anchor ($) at end of stream.
-  // If we're in an accepting state with end anchor requirement and at end of
-  // input, the match is now valid.
-  if (state->in_match && !state->has_accept && !state->has_accept_fallback &&
-      iree_tokenizer_regex_dfa_is_accepting(dfa, state->dfa_state) &&
-      iree_tokenizer_regex_requires_end_anchor(dfa, state->dfa_state)) {
-    // End anchor satisfied - we're at end of input.
-    state->last_accept = total_length;
-    state->has_accept = true;
-  }
+    // Emit any pending match. Scanning resumes after it, or one character
+    // after the start of a partial match that failed at the end of input.
+    iree_host_size_t resume_position = total_length;
+    if (state->has_accept || state->has_accept_fallback) {
+      IREE_RETURN_IF_ERROR(iree_tokenizer_regex_emit_match(
+          state, dfa, callback, user_data, &resume_position));
+    } else if (state->in_match &&
+               state->match_start >= state->rewind_buffer_start &&
+               state->match_start <
+                   state->rewind_buffer_start + state->rewind_buffer_length) {
+      resume_position = state->match_start +
+                        iree_unicode_utf8_sequence_length(
+                            state->rewind_buffer[state->match_start -
+                                                 state->rewind_buffer_start]);
+    } else if (state->in_match) {
+      return iree_make_status(
+          IREE_STATUS_OUT_OF_RANGE,
+          "streaming regex finalize failed: "
+          "match_start=%" PRIhsz
+          " not in rewind buffer "
+          "[%" PRIhsz ", %" PRIhsz ")",
+          state->match_start, state->rewind_buffer_start,
+          state->rewind_buffer_start + state->rewind_buffer_length);
+    }
+    state->in_match = false;
+    state->has_accept = false;
+    state->has_accept_fallback = false;
+    if (!callback || requires_start || resume_position >= total_length) {
+      return iree_ok_status();
+    }
 
-  // Emit any pending match.
-  if (state->has_accept || state->has_accept_fallback) {
-    IREE_RETURN_IF_ERROR(iree_tokenizer_regex_emit_match(
-        state, dfa, callback, user_data, /*out_match_end=*/NULL));
+    // Scan the bytes after |resume_position| again; they are the end of the
+    // rewind buffer.
+    iree_host_size_t buffer_end =
+        state->rewind_buffer_start + state->rewind_buffer_length;
+    if (resume_position < state->rewind_buffer_start ||
+        buffer_end != total_length) {
+      return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                              "streaming regex finalize failed: "
+                              "resume_position=%" PRIhsz
+                              " not in rewind buffer "
+                              "[%" PRIhsz ", %" PRIhsz ")",
+                              resume_position, state->rewind_buffer_start,
+                              buffer_end);
+    }
+    uint8_t rescan[IREE_TOKENIZER_UTIL_REGEX_REWIND_BUFFER_SIZE];
+    iree_host_size_t rescan_length = total_length - resume_position;
+    memcpy(
+        rescan,
+        state->rewind_buffer + (resume_position - state->rewind_buffer_start),
+        rescan_length);
+    iree_tokenizer_regex_reset_to_start(state, dfa, resume_position);
+    state->rewind_buffer_start = resume_position;
+    state->rewind_buffer_length = 0;
+    IREE_RETURN_IF_ERROR(iree_tokenizer_regex_exec_feed(
+        dfa, state, iree_make_string_view((const char*)rescan, rescan_length),
+        resume_position, /*stride=*/NULL, callback, user_data));
   }
-
-  return iree_ok_status();
 }
 
 //===----------------------------------------------------------------------===//

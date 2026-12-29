@@ -12,6 +12,7 @@
 #include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/DebugLog.h"
+#include "llvm/Support/MathExtras.h"
 #include "mlir/Analysis/SliceAnalysis.h"
 #include "mlir/Dialect/Affine/IR/AffineOps.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -1651,9 +1652,17 @@ static bool isAllZeroBytes(ArrayRef<char> data) {
   return llvm::all_of(data, [](char byte) { return byte == 0; });
 }
 
+Value getReshapeSource(Value value) {
+  while (isa_and_present<tensor::CollapseShapeOp, tensor::ExpandShapeOp>(
+      value.getDefiningOp())) {
+    value = value.getDefiningOp()->getOperand(0);
+  }
+  return value;
+}
+
 bool isKnownZero(Value value) {
   Attribute constant;
-  if (!matchPattern(value, m_Constant(&constant))) {
+  if (!matchPattern(getReshapeSource(value), m_Constant(&constant))) {
     return false;
   }
   if (auto intAttr = dyn_cast<IntegerAttr>(constant)) {
@@ -1700,6 +1709,19 @@ Value computeSubAndExp(OpBuilder &builder, Location loc, AffineMap inputMap,
         linalg::YieldOp::create(b, loc, weight);
       });
   return genericOp.getResult(0);
+}
+
+bool isRepresentableQuantizationRange(Type storageType, int64_t quantMin,
+                                      int64_t quantMax, bool isUnsigned) {
+  auto integerType = dyn_cast<IntegerType>(storageType);
+  if (!integerType || integerType.getWidth() >= 64) {
+    return true;
+  }
+  unsigned width = integerType.getWidth();
+  int64_t typeMin = isUnsigned ? 0 : llvm::minIntN(width);
+  int64_t typeMax = isUnsigned ? static_cast<int64_t>(llvm::maxUIntN(width))
+                               : llvm::maxIntN(width);
+  return quantMin >= typeMin && quantMax <= typeMax;
 }
 
 } // namespace mlir::iree_compiler::IREE::LinalgExt

@@ -91,6 +91,10 @@ IREE_API_EXPORT iree_status_t iree_numpy_npy_load_ndarray(
 // Saves |buffer_view| to a .npy |stream|.
 // The ndarray will be appended to the stream to produce a concatenated file.
 //
+// Element types without a numpy dtype (bfloat16 and the float8 variants) are
+// saved as float32, which represents all of their values exactly. Loading such
+// a file therefore produces a float32 buffer view.
+//
 // See `numpy.save`:
 // https://numpy.org/doc/stable/reference/generated/numpy.save.html
 IREE_API_EXPORT iree_status_t iree_numpy_npy_save_ndarray(

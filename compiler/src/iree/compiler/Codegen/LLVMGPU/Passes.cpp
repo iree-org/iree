@@ -19,6 +19,7 @@
 #include "iree/compiler/Codegen/LLVMGPU/LLVMGPUConstraintGenerator.h"
 #include "iree/compiler/Codegen/LLVMGPU/Passes.h"
 #include "iree/compiler/Codegen/LLVMGPU/ROCDLPasses.h"
+#include "iree/compiler/Codegen/Utils/CodegenOptions.h"
 #include "iree/compiler/Codegen/Utils/GPUUtils.h"
 #include "iree/compiler/Codegen/Utils/MarkerUtils.h"
 #include "iree/compiler/Codegen/Utils/Utils.h"
@@ -1150,11 +1151,16 @@ void buildLLVMGPUCodegenCommonConfigurationPassPipeline(
 }
 
 static void buildLLVMGPUCodegenConfigurationPassPipelineImpl(
-    OpPassManager &modulePassManager) {
+    OpPassManager &modulePassManager, const GPUCodegenOptions &codegenOptions) {
   buildLLVMGPUCodegenCommonConfigurationPassPipelineImpl(modulePassManager);
-  modulePassManager.addPass(createMaterializeTuningSpecsPass());
+  {
+    MaterializeTuningSpecsPassOptions passOptions;
+    passOptions.tuningSpecPath = codegenOptions.tuningSpecPath;
+    modulePassManager.addPass(createMaterializeTuningSpecsPass(passOptions));
+  }
   modulePassManager.addPass(createMaterializeUserConfigsPass());
-  modulePassManager.addPass(createLLVMGPUSelectLoweringStrategyPass());
+  modulePassManager.addPass(createLLVMGPUSelectLoweringStrategyPass(
+      LLVMGPUSelectLoweringStrategyPassOptions{codegenOptions}));
   if (shouldEmitPipelineConstraints()) {
     FunctionLikeNest funcPassManager(modulePassManager);
     funcPassManager.addPass(createInsertSMTConstraintsPass);
@@ -1165,8 +1171,9 @@ static void buildLLVMGPUCodegenConfigurationPassPipelineImpl(
 }
 
 void buildLLVMGPUCodegenConfigurationPassPipeline(
-    OpPassManager &modulePassManager) {
-  buildLLVMGPUCodegenConfigurationPassPipelineImpl(modulePassManager);
+    OpPassManager &modulePassManager, const GPUCodegenOptions &codegenOptions) {
+  buildLLVMGPUCodegenConfigurationPassPipelineImpl(modulePassManager,
+                                                   codegenOptions);
 }
 
 void buildLLVMGPUCodegenPassPipeline(OpPassManager &modulePassManager,
@@ -1303,7 +1310,8 @@ void registerCodegenLLVMGPUPasses() {
       "Runs the translation strategy configuration pipeline on Linalg for GPU "
       "on all functions in a module",
       [](OpPassManager &modulePassManager) {
-        buildLLVMGPUCodegenConfigurationPassPipelineImpl(modulePassManager);
+        buildLLVMGPUCodegenConfigurationPassPipelineImpl(modulePassManager,
+                                                         GPUCodegenOptions());
       });
 
   static PassPipelineRegistration<LLVMGPULoweringPipelineOptions>

@@ -72,7 +72,8 @@ void buildLLVMGPUCodegenCommonConfigurationPassPipeline(
 
 /// Populates passes needed to preprocess and select the translation strategy.
 void buildLLVMGPUCodegenConfigurationPassPipeline(
-    OpPassManager &modulePassManager);
+    OpPassManager &modulePassManager,
+    const GPUCodegenOptions &codegenOptions = GPUCodegenOptions());
 
 /// Populates passes needed to lower a XLA HLO op to NVVM/ROCDL dialect via
 /// the structured ops path. The `modulePassManager` should operate on the

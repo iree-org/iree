@@ -1544,9 +1544,7 @@ void ireeCompilerSetupGlobalCL(int argc, const char **argv, const char *banner,
   llvm::cl::parseCommandLineOptions(*mlir::iree_compiler::commandLineOptions,
                                     llvm::ArrayRef<const char *>(argv, argc),
                                     banner);
-  llvm::LLVMContext llvmContext;
-  llvmContext.getLibraryOptions().assign(
-      *mlir::iree_compiler::commandLineOptions);
+  llvm::LLVMContext llvmContext(&*mlir::iree_compiler::commandLineOptions);
   llvm::PassBuilder passBuilder(llvmContext);
   globalInit->printPipelinePasses =
       passBuilder.getPrintPipelinePasses().has_value();

@@ -191,6 +191,7 @@ iree_runtime_cc_library(
     hdrs = ["numpy_io.h"],
     deps = [
         "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal",
         "//runtime/src/iree/hal",
         "//runtime/src/iree/io:stream",
     ],

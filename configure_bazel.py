@@ -258,6 +258,7 @@ def get_plugin_defaults():
         "input_torch": (False, "IREE_INPUT_TORCH", torch_mlir_available),
         # Target plugins
         "hal_target_cuda": (False, "IREE_TARGET_BACKEND_CUDA", cuda_available),
+        "hal_target_hexagon": (False, "IREE_TARGET_BACKEND_HEXAGON", True),
         "hal_target_llvm_cpu": (True, "IREE_TARGET_BACKEND_LLVM_CPU", True),
         "hal_target_local": (True, "IREE_TARGET_BACKEND_LOCAL", True),
         "hal_target_metal_spirv": (True, "IREE_TARGET_BACKEND_METAL_SPIRV", True),

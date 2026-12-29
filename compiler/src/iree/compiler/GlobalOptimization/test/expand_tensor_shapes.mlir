@@ -238,6 +238,32 @@ util.func private @scf_while(%arg0 : tensor<?xf32>, %arg1 : i32) {
 
 // -----
 
+// CHECK-LABEL: @scf_for
+// CHECK-SAME: %[[ARG0:.+]]: tensor<?xf32>, %[[ARG1:.+]]: index, %[[ARG2:.+]]: index
+util.func private @scf_for(%arg0 : tensor<?xf32>, %arg1 : index) {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %zero = arith.constant 0 : i32
+  // CHECK:  %[[ZERO:.+]] = arith.constant 0 : i32
+  // CHECK:  %[[FOR:.+]]:3 = scf.for unsigned %{{.+}} = %{{.+}} to %[[ARG2]] step %{{.+}} iter_args(%[[ARG3:.+]] = %[[ARG0]], %[[ARG4:.+]] = %[[ARG1]], %[[ARG5:.+]] = %[[ZERO]]) -> (tensor<?xf32>, index, i32)
+  %0:2 = scf.for unsigned %iv = %c0 to %arg1 step %c1 iter_args(%arg2 = %arg0, %arg3 = %zero) -> (tensor<?xf32>, i32) {
+    // CHECK:    %[[TIE:.+]] = flow.tensor.tie_shape %[[ARG3]] : tensor<?xf32>{%[[ARG4]]}
+    // CHECK:    %[[ADD:.+]] = arith.addf %[[TIE]], %[[TIE]]
+    // CHECK:    %[[C0:.+]] = arith.constant 0 : index
+    // CHECK:    %[[DIM:.+]] = tensor.dim %[[ADD]], %[[C0]]
+    // CHECK:    scf.yield %[[ADD]], %[[DIM]], %[[ARG5]] : tensor<?xf32>, index, i32
+    %1 = arith.addf %arg2, %arg2 : tensor<?xf32>
+    scf.yield %1, %arg3 : tensor<?xf32>, i32
+  }
+
+  // CHECK:  %[[TIE:.+]] = flow.tensor.tie_shape %[[FOR]]#0 : tensor<?xf32>{%[[FOR]]#1}
+  // CHECK:  %[[BARRIER:.+]] = util.optimization_barrier %[[TIE]]
+  util.optimization_barrier %0#0 : tensor<?xf32>
+  util.return
+}
+
+// -----
+
 // CHECK-LABEL: @scf_if
 // CHECK-SAME: %[[ARG0:.+]]: tensor<?xf32>, %[[ARG1:.+]]: index, %[[ARG2:.+]]: i1
 util.func private @scf_if(%arg0 : tensor<?xf32>, %arg1 : i1) {

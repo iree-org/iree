@@ -293,6 +293,10 @@ ResourceConfigAttr::getDefaultHostConstraints(MLIRContext *context) {
       clResourceAliasMutableBindings, clResourceMemoryModel);
 }
 
+// NOTE: lookupPackResourceConfig in ScheduleAllocation.cpp reproduces these
+// rules to compute the config of a stream.resource.pack op before it is
+// created in the IR. Complicated to factor. Update it when changing the rules
+// here.
 // static
 ResourceConfigAttr ResourceConfigAttr::lookup(Operation *op) {
   auto *context = op->getContext();

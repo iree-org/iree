@@ -7,6 +7,7 @@
 #include <memory>
 #include <utility>
 
+#include "iree/compiler/Dialect/HAL/IR/HALOps.h"
 #include "iree/compiler/Dialect/Util/IR/UtilOps.h"
 #include "iree/compiler/Dialect/Util/IR/UtilTypes.h"
 #include "iree/compiler/InputConversion/Common/Passes.h"
@@ -233,6 +234,55 @@ struct ConvertTypeSensitiveArithCastOp : OpConversionPattern<OpTy> {
   }
 };
 
+// Returns the encoding for a hal.tensor.import/export whose tensor type is
+// converted from `originalType` to `convertedType`. An encoding equal to
+// `originalType` is converted with it; other encodings are kept as explicit
+// bitcasts.
+static Type getConvertedEncoding(Type encoding, Type originalType,
+                                 Type convertedType) {
+  return encoding == originalType ? convertedType : encoding;
+}
+
+struct ConvertTensorImportOp final
+    : OpConversionPattern<IREE::HAL::TensorImportOp> {
+  using Base::Base;
+  LogicalResult
+  matchAndRewrite(IREE::HAL::TensorImportOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    Type originalType = op.getTarget().getType();
+    Type newType = getTypeConverter()->convertType(originalType);
+    if (!newType) {
+      return rewriter.notifyMatchFailure(op, "failed to convert result type");
+    }
+    auto newOp = cast<IREE::HAL::TensorImportOp>(op->clone(
+        Operation::CloneOptions().withResultTypes(SmallVector<Type>{newType})));
+    newOp->setOperands(adaptor.getOperands());
+    newOp.setTargetEncoding(
+        getConvertedEncoding(op.getTargetEncoding(), originalType, newType));
+    rewriter.insert(newOp);
+    rewriter.replaceOp(op, newOp->getResults());
+    return success();
+  }
+};
+
+struct ConvertTensorExportOp final
+    : OpConversionPattern<IREE::HAL::TensorExportOp> {
+  using Base::Base;
+  LogicalResult
+  matchAndRewrite(IREE::HAL::TensorExportOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    Type originalType = op.getSource().getType();
+    Type newType = adaptor.getSource().getType();
+    Type newEncoding =
+        getConvertedEncoding(op.getSourceEncoding(), originalType, newType);
+    rewriter.modifyOpInPlace(op, [&]() {
+      op->setOperands(adaptor.getOperands());
+      op.setSourceEncoding(newEncoding);
+    });
+    return success();
+  }
+};
+
 template <typename Base, typename Converter>
 struct ConvertTypesPass : Base {
   using Base::Base;
@@ -267,6 +317,8 @@ struct ConvertTypesPass : Base {
     RewritePatternSet patterns(context);
     patterns.insert<GenericTypeConversionPattern>(context, typeConverter);
     patterns.insert<GlobalOpConversionPattern>(context, typeConverter);
+    patterns.insert<ConvertTensorImportOp, ConvertTensorExportOp>(typeConverter,
+                                                                  context);
     patterns.insert<ConvertTypeSensitiveArithCastOp<arith::TruncFOp, FloatType,
                                                     std::greater<unsigned>>>(
         typeConverter, context);

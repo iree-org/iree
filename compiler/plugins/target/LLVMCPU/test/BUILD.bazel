@@ -35,8 +35,10 @@ iree_lit_test_suite(
             "early_data_tiling_aarch64.mlir",
             "early_data_tiling_convolution_aarch64.mlir",
             "early_data_tiling_dynamic_aarch64.mlir",
+            "resolve_cpu_ppc64le.mlir",
             "roundeven_native_aarch64.mlir",
             "roundeven_native_riscv64.mlir",
+            "smoketest_ppc64le.mlir",
         ],
     ),
     cfg = "//compiler:lit.cfg.py",
@@ -100,6 +102,37 @@ iree_lit_test_suite(
         "//tools:iree-compile",
         "@llvm-project//lld",
         "@llvm-project//llvm:FileCheck",
+    ],
+)
+
+iree_cmake_extra_content(
+    content = """
+endif()
+""",
+    inline = True,
+)
+
+iree_cmake_extra_content(
+    content = """
+iree_compiler_targeting_iree_arch(_IREE_COMPILER_TARGETING_PPC_64LE "ppc_64le")
+if(_IREE_COMPILER_TARGETING_PPC_64LE)
+""",
+    inline = True,
+)
+
+iree_lit_test_suite(
+    name = "lit_ppc64le",
+    srcs = [
+        "resolve_cpu_ppc64le.mlir",
+        "smoketest_ppc64le.mlir",
+    ],
+    cfg = "//compiler:lit.cfg.py",
+    tools = [
+        "//tools:iree-compile",
+        "//tools:iree-opt",
+        "@llvm-project//lld",
+        "@llvm-project//llvm:FileCheck",
+        "@llvm-project//llvm:not",
     ],
 )
 

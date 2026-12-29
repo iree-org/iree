@@ -416,23 +416,9 @@ static iree_status_t iree_tokenizer_normalizer_nfkd_state_process(
     }
 
     // Decode the next codepoint.
-    // For contract verification: check that we have a complete UTF-8 sequence.
-    // The caller is responsible for ensuring input ends on codepoint boundaries
-    // (see normalizer.h), but we verify this in debug builds.
-    iree_host_size_t expected_byte_count;
-    if ((*in_ptr & 0x80) == 0) {
-      expected_byte_count = 1;
-    } else {
-      expected_byte_count = iree_unicode_utf8_sequence_length(*in_ptr);
-    }
-    iree_host_size_t available = (iree_host_size_t)(in_end - in_ptr);
-    IREE_ASSERT(available >= expected_byte_count,
-                "incomplete UTF-8 at end of normalizer input violates "
-                "interface contract");
-
     iree_string_view_t remaining_input = {
         (const char*)in_ptr,
-        available,
+        (iree_host_size_t)(in_end - in_ptr),
     };
     iree_host_size_t decode_position = 0;
     uint32_t codepoint =

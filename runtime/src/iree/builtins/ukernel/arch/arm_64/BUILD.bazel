@@ -88,7 +88,10 @@ iree_bitcode_library(
 
 iree_bitcode_library(
     name = "ukernel_bitcode_arch_arm_64_dotprod",
-    srcs = ["mmt4d_arm_64_dotprod.c"],
+    srcs = [
+        "conv_nchwc_arm_64_dotprod.c",
+        "mmt4d_arm_64_dotprod.c",
+    ],
     arch = "arm_64",
     copts = ["-march=armv8.2-a+dotprod"],
     internal_hdrs = UKERNEL_ARM_64_INTERNAL_HEADERS,

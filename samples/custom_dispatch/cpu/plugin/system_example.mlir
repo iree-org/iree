@@ -12,7 +12,7 @@
 // RUN:     --iree-hal-local-target-device-backends=llvm-cpu | \
 // RUN: iree-run-module \
 // RUN:     --device=local-sync \
-// RUN:     --executable_plugin=$IREE_BINARY_DIR/samples/custom_dispatch/cpu/plugin/system_plugin$IREE_DYLIB_EXT \
+// RUN:     --executable_plugin=%iree_binary_dir/samples/custom_dispatch/cpu/plugin/system_plugin%iree_dylib_ext \
 // RUN:     --module=- \
 // RUN:     --function=mixed_invocation \
 // RUN:     --input=8xf32=2 \

@@ -145,8 +145,8 @@ static bool predicateApprox(StringRef name,
 // Returns true if the given function should be handled by a fast math pattern.
 static bool predicateDeviceLibImpl(StringRef name,
                                    IREE::HAL::ExecutableTargetAttr target) {
-  // Compute hasFastExp from target attribute.
-  bool hasFastExp = isROCMBackend(target);
+  // ROCm and WebGPU both have a fast native exp.
+  bool hasFastExp = isROCMBackend(target) || isWebGPUBackend(target);
 
   // If fast exp is not available, don't use device-lib implementations.
   if (!hasFastExp) {

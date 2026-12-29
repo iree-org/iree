@@ -12,13 +12,16 @@ package(
     licenses = ["notice"],  # Apache 2.0
 )
 
+ATTENTION_SRCS = [
+    "attention.mlir",
+    "attention_i1_mask.mlir",
+    "dynamic_attention.mlir",
+]
+
 ALL_SRCS = enforce_glob(
     # keep sorted
     [
         "arg_compare.mlir",
-        "attention.mlir",
-        "attention_i1_mask.mlir",
-        "dynamic_attention.mlir",
         "gather.mlir",
         "map_load.mlir",
         "map_store.mlir",
@@ -29,7 +32,7 @@ ALL_SRCS = enforce_glob(
         "topk_v2.mlir",
         "winograd_input.mlir",
         "winograd_output.mlir",
-    ],
+    ] + ATTENTION_SRCS,
     include = ["*.mlir"],
     exclude = [
         "grouped_matmul.mlir",
@@ -58,6 +61,19 @@ iree_check_single_backend_test_suite(
         #   error: Yield operand #2 is not equivalent to the corresponding iter bbArg
         "nowasm",
     ],
+    target_backend = "llvm-cpu",
+)
+
+# Decompose before CPU codegen converts attention to online attention.
+iree_check_single_backend_test_suite(
+    name = "check_attention_decomposed_llvm-cpu_local-task",
+    srcs = ATTENTION_SRCS,
+    compiler_flags = [
+        "--iree-llvmcpu-target-cpu=generic",
+        "--iree-preprocessing-pass-pipeline=builtin.module\\(util.func\\(iree-linalg-ext-decompose-aggregated-ops{filter-ops=iree_linalg_ext.attention}\\)\\)",
+    ],
+    driver = "local-task",
+    tags = ["nowasm"],
     target_backend = "llvm-cpu",
 )
 

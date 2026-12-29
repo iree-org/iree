@@ -90,7 +90,8 @@ public:
           patterns, options.vectorTransposeLowering);
       vector::populateVectorGatherToConditionalLoadPatterns(patterns);
       vector::populateVectorGatherLoweringPatterns(patterns);
-      vector::populateVectorMaskOpLoweringPatterns(patterns);
+      vector::populateVectorCreateMaskAndConstantMaskOpLoweringPatterns(
+          patterns);
       vector::CreateMaskOp::getCanonicalizationPatterns(patterns, context);
       vector::populateVectorShapeCastLoweringPatterns(patterns);
       if (failed(applyPatternsGreedily(funcOp, std::move(patterns)))) {

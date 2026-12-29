@@ -8,6 +8,7 @@
 #include "iree/compiler/Codegen/Dialect/PCF/IR/PCFOps.h"
 #include "iree/compiler/Codegen/Dialect/PCF/Transforms/Passes.h"
 #include "iree/compiler/Codegen/Dialect/PCF/Transforms/Transforms.h"
+#include "iree/compiler/Utils/RewriteUtils.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVectorExtras.h"
 #include "mlir/Dialect/Affine/IR/AffineOps.h"
@@ -481,7 +482,7 @@ static PCF::LoopOp addResults(RewriterBase &rewriter, PCF::LoopOp loopOp,
       PCF::LoopOp::create(rewriter, loopOp.getLoc(), newResultTypes,
                           loopOp.getScope(), loopOp.getCount(), newTiedArgs,
                           newDynamicSizes, newIsTied, loopOp.getSyncOnReturn());
-  newLoopOp.getRegion().takeBody(loopOp.getRegion());
+  moveRegionBody(rewriter, loopOp.getRegion(), newLoopOp.getRegion());
 
   // Add the new region arguments with parent sync scope.
   addSrefArguments(rewriter.getContext(), loopOp.getLoc(), newArgIndex,
@@ -517,8 +518,9 @@ addResults(RewriterBase &rewriter, PCF::GenericOp genericOp,
       rewriter, genericOp.getLoc(), newResultTypes, genericOp.getScope(),
       newTiedArgs, newDynamicSizes, newIsTied, genericOp.getNumIterators(),
       genericOp.getSyncOnReturn());
-  newGenericOp.getRegion().takeBody(genericOp.getRegion());
-  newGenericOp.getInitializer().takeBody(genericOp.getInitializer());
+  moveRegionBody(rewriter, genericOp.getRegion(), newGenericOp.getRegion());
+  moveRegionBody(rewriter, genericOp.getInitializer(),
+                 newGenericOp.getInitializer());
   newGenericOp.setNumLeadingArgs(genericOp.getNumLeadingArgs());
 
   // Add the new region arguments with parent sync scope.
@@ -814,14 +816,15 @@ fuseExtractSliceIntoProducerImpl(RewriterBase &rewriter, OpTy producerOp,
         rewriter, producerOp.getLoc(), newResultTypes, producerOp.getScope(),
         producerOp.getCount(), newInits, newDynamicSizes,
         producerOp.getIsTied(), producerOp.getSyncOnReturn());
-    newOp.getRegion().takeBody(producerOp.getRegion());
+    moveRegionBody(rewriter, producerOp.getRegion(), newOp.getRegion());
   } else {
     newOp = PCF::GenericOp::create(
         rewriter, producerOp.getLoc(), newResultTypes, producerOp.getScope(),
         newInits, newDynamicSizes, producerOp.getIsTied(),
         producerOp.getNumIterators(), producerOp.getSyncOnReturn());
-    newOp.getRegion().takeBody(producerOp.getRegion());
-    newOp.getInitializer().takeBody(producerOp.getInitializer());
+    moveRegionBody(rewriter, producerOp.getRegion(), newOp.getRegion());
+    moveRegionBody(rewriter, producerOp.getInitializer(),
+                   newOp.getInitializer());
     newOp.setNumLeadingArgs(producerOp.getNumLeadingArgs());
   }
 
@@ -1180,14 +1183,15 @@ fuseCollapseShapeIntoProducerImpl(RewriterBase &rewriter, OpTy producerOp,
         rewriter, producerLoc, newResultTypes, producerOp.getScope(),
         producerOp.getCount(), newInits, newDynamicSizes,
         producerOp.getIsTied(), producerOp.getSyncOnReturn());
-    newOp.getRegion().takeBody(producerOp.getRegion());
+    moveRegionBody(rewriter, producerOp.getRegion(), newOp.getRegion());
   } else {
     newOp = PCF::GenericOp::create(
         rewriter, producerLoc, newResultTypes, producerOp.getScope(), newInits,
         newDynamicSizes, producerOp.getIsTied(), producerOp.getNumIterators(),
         producerOp.getSyncOnReturn());
-    newOp.getRegion().takeBody(producerOp.getRegion());
-    newOp.getInitializer().takeBody(producerOp.getInitializer());
+    moveRegionBody(rewriter, producerOp.getRegion(), newOp.getRegion());
+    moveRegionBody(rewriter, producerOp.getInitializer(),
+                   newOp.getInitializer());
     newOp.setNumLeadingArgs(producerOp.getNumLeadingArgs());
   }
 

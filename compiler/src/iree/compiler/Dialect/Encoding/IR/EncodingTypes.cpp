@@ -37,9 +37,9 @@ bool SerializableAttr::areCompatible(Attribute lhs, Attribute rhs) {
 
 /// Given a LinalgOp and one of its OpOperands, return the element type,
 /// inferring unsignedness from the body of the LinalgOp.
-static Type getContractionInputTypeWithSignedness(OpBuilder &builder,
-                                                  linalg::LinalgOp linalgOp,
-                                                  OpOperand *operand) {
+static Type getOperandTypeWithSignedness(OpBuilder &builder,
+                                         linalg::LinalgOp linalgOp,
+                                         OpOperand *operand) {
   auto elemType = getElementTypeOrSelf(operand->get().getType());
   // Infer if unsigned from body ops
   Value blockArg = linalgOp.getMatchingBlockArgument(operand);
@@ -98,11 +98,11 @@ SerializableAttr::getEncodingProperties(Operation *op) {
   // Return encoding properties for contraction operations.
   if (linalg::isaContractionOpInterface(linalgOp)) {
     // Get element types with signedness inference.
-    Type lhsElemType = getContractionInputTypeWithSignedness(
+    Type lhsElemType = getOperandTypeWithSignedness(
         builder, linalgOp, linalgOp.getDpsInputOperand(0));
-    Type rhsElemType = getContractionInputTypeWithSignedness(
+    Type rhsElemType = getOperandTypeWithSignedness(
         builder, linalgOp, linalgOp.getDpsInputOperand(1));
-    Type outElemType = getContractionInputTypeWithSignedness(
+    Type outElemType = getOperandTypeWithSignedness(
         builder, linalgOp, linalgOp.getDpsInitOperand(0));
 
     if (!lhsElemType || !rhsElemType || !outElemType) {
@@ -148,12 +148,14 @@ SerializableAttr::getEncodingProperties(Operation *op) {
 
   // Return encoding properties for convolutions operations.
   if (linalg::isaConvolutionOpInterface(linalgOp)) {
-    Type inputElemType =
-        getElementTypeOrSelf(linalgOp.getDpsInputOperand(0)->get().getType());
-    Type filterElemType =
-        getElementTypeOrSelf(linalgOp.getDpsInputOperand(1)->get().getType());
-    Type outputElemType =
-        getElementTypeOrSelf(linalgOp.getDpsInitOperand(0)->get().getType());
+    // Record unsigned-extended operands as unsigned (e.g. ui8), so that
+    // layout resolvers do not treat unsigned convolutions as signed ones.
+    Type inputElemType = getOperandTypeWithSignedness(
+        builder, linalgOp, linalgOp.getDpsInputOperand(0));
+    Type filterElemType = getOperandTypeWithSignedness(
+        builder, linalgOp, linalgOp.getDpsInputOperand(1));
+    Type outputElemType = getOperandTypeWithSignedness(
+        builder, linalgOp, linalgOp.getDpsInitOperand(0));
     elemTypes = {inputElemType, filterElemType, outputElemType};
     opType = EncodingOpType::conv;
     props.operands.push_back(addEncoding(CONV_IN));

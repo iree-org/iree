@@ -1,0 +1,79 @@
+# Copyright 2026 The IREE Authors
+#
+# Licensed under the Apache License v2.0 with LLVM Exceptions.
+# See https://llvm.org/LICENSE.txt for license information.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+load("//build_tools/bazel:build_defs.oss.bzl", "iree_compiler_cc_library", "iree_gentbl_cc_library", "iree_td_library")
+
+package(
+    default_visibility = ["//visibility:public"],
+    features = ["layering_check"],
+    licenses = ["notice"],
+)
+
+iree_td_library(
+    name = "td_files",
+    srcs = [
+        "HexagonAttrs.td",
+        "HexagonDialect.td",
+    ],
+    deps = ["@llvm-project//mlir:OpBaseTdFiles"],
+)
+
+iree_gentbl_cc_library(
+    name = "HexagonAttrsGen",
+    tbl_outs = [
+        (
+            ["--gen-attrdef-decls"],
+            "HexagonAttrs.h.inc",
+        ),
+        (
+            ["--gen-attrdef-defs"],
+            "HexagonAttrs.cpp.inc",
+        ),
+    ],
+    tblgen = "@llvm-project//mlir:mlir-tblgen",
+    td_file = "HexagonAttrs.td",
+    deps = [":td_files"],
+)
+
+iree_gentbl_cc_library(
+    name = "HexagonDialectGen",
+    tbl_outs = [
+        (
+            ["--gen-dialect-decls"],
+            "HexagonDialect.h.inc",
+        ),
+        (
+            ["--gen-dialect-defs"],
+            "HexagonDialect.cpp.inc",
+        ),
+    ],
+    tblgen = "@llvm-project//mlir:mlir-tblgen",
+    td_file = "HexagonDialect.td",
+    deps = [":td_files"],
+)
+
+iree_compiler_cc_library(
+    name = "HexagonIR",
+    srcs = [
+        "HexagonAttrs.cpp",
+        "HexagonDialect.cpp",
+    ],
+    hdrs = [
+        "HexagonAttrs.h",
+        "HexagonDialect.h",
+    ],
+    target_compatible_with = select({
+        "//compiler/plugins:hal_target_hexagon_enabled": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [
+        ":HexagonAttrsGen",
+        ":HexagonDialectGen",
+        "@llvm-project//llvm:Support",
+        "@llvm-project//mlir:IR",
+        "@llvm-project//mlir:Support",
+    ],
+)

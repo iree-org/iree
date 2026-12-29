@@ -2588,9 +2588,9 @@ static iree_status_t iree_hal_amdgpu_logical_device_queue_alloca(
   iree_hal_amdgpu_virtual_queue_t* queue = NULL;
   IREE_RETURN_IF_ERROR(iree_hal_amdgpu_logical_device_select_host_queue(
       logical_device, queue_affinity, &queue));
-  return queue->vtable->alloca(queue, wait_semaphore_list,
-                               signal_semaphore_list, pool, params,
-                               allocation_size, flags, out_buffer);
+  return queue->vtable->allocate(queue, wait_semaphore_list,
+                                 signal_semaphore_list, pool, params,
+                                 allocation_size, flags, out_buffer);
 }
 
 static iree_status_t iree_hal_amdgpu_logical_device_queue_dealloca(

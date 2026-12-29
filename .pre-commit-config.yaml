@@ -116,6 +116,12 @@ repos:
         language: python
         entry: ./build_tools/bazel_to_cmake/bazel_to_cmake.py
         files: "^(compiler|core|runtime|samples|tests|tools)/(.*/)?(CMakeLists.txt)$"
+      # Adding a test file leaves BUILD.bazel unchanged, so the hooks above miss it.
+      - id: check_enforce_glob
+        name: Check enforce_glob lists against added test files
+        language: python
+        entry: ./build_tools/bazel_to_cmake/bazel_to_cmake.py
+        files: '^(compiler|core|runtime|samples|tests|tools)/(.*/)?[^/]+\.(mlir|td)$'
 
       - id: amdgpu_target_map
         name: Check AMDGPU target map generated files

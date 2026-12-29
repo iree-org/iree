@@ -88,7 +88,7 @@ function(flatbuffer_c_library)
   # When cross-compiling execute the binary from the host build.
   set(IREE_FLATCC_TOOL_BINARY iree-flatcc-cli)
   if (IREE_HOST_BIN_DIR)
-    set(IREE_FLATCC_TOOL_BINARY "${IREE_HOST_BIN_DIR}/iree-flatcc-cli")
+    set(IREE_FLATCC_TOOL_BINARY "${IREE_HOST_BIN_DIR}/iree-flatcc-cli${IREE_HOST_EXECUTABLE_SUFFIX}")
   endif()
 
   add_custom_command(

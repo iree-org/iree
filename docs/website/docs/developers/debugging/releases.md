@@ -138,11 +138,8 @@ build takes only ~2 minutes and the
 build takes ~5, while the others can take several hours.
 
 From your development branch, you can manually run the
-[Schedule Snapshot Release](https://github.com/iree-org/iree/actions/workflows/schedule_snapshot_release.yml)
+[Schedule candidate release](https://github.com/iree-org/iree/actions/workflows/schedule_candidate_release.yml)
 action, which invokes the
-[Build Release Packages](https://github.com/iree-org/iree/actions/workflows/build_package.yml)
-action, which finally invokes the
-[Validate and Publish Release](https://github.com/iree-org/iree/actions/workflows/validate_and_publish_release.yml)
-action.  If you already have a draft release and know the release id, package
-version, and run ID from a previous Build Release Packages run, you can
-also manually run just the Validate and Publish Release action.
+[Candidate Release](https://github.com/iree-org/iree/actions/workflows/candidate_release.yml)
+action at the new tag. It builds, tests and publishes the release in one run,
+so you can re-run its failed jobs.

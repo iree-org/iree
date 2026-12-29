@@ -2,25 +2,25 @@
 // under the benchmark it belongs to (and only if it is passed). The lifecycle
 // checks are in runtime/bindings/python/tests/benchmark_lifecycle_test.py.
 
-// RUN: (iree-compile --iree-hal-target-device=local \
-// RUN:               --iree-hal-local-target-device-backends=llvm-cpu %s | \
-// RUN:  iree-benchmark-module --device=local-task --module=- \
-// RUN:                        --function=main \
-// RUN:                        --input=64x64xf32=1 --input=64x64xf32=1 \
-// RUN:                        --input=64x32xf32=1 \
-// RUN:                        --benchmark_min_time=4x) | \
+// RUN: iree-compile --iree-hal-target-device=local \
+// RUN:              --iree-hal-local-target-device-backends=llvm-cpu %s | \
+// RUN: iree-benchmark-module --device=local-task --module=- \
+// RUN:                       --function=main \
+// RUN:                       --input=64x64xf32=1 --input=64x64xf32=1 \
+// RUN:                       --input=64x32xf32=1 \
+// RUN:                       --benchmark_min_time=4x | \
 // RUN: FileCheck --check-prefix=DISABLED %s
 // DISABLED: BM_main/process_time/real_time
 // DISABLED-NOT: main_dispatch_
 
-// RUN: (iree-compile --iree-hal-target-device=local \
-// RUN:               --iree-hal-local-target-device-backends=llvm-cpu %s | \
-// RUN:  iree-benchmark-module --device=local-task --module=- \
-// RUN:                        --function=main \
-// RUN:                        --input=64x64xf32=1 --input=64x64xf32=1 \
-// RUN:                        --input=64x32xf32=1 \
-// RUN:                        --benchmark_min_time=4x \
-// RUN:                        --dispatch_statistics) > %t
+// RUN: iree-compile --iree-hal-target-device=local \
+// RUN:              --iree-hal-local-target-device-backends=llvm-cpu %s | \
+// RUN: iree-benchmark-module --device=local-task --module=- \
+// RUN:                       --function=main \
+// RUN:                       --input=64x64xf32=1 --input=64x64xf32=1 \
+// RUN:                       --input=64x32xf32=1 \
+// RUN:                       --benchmark_min_time=4x \
+// RUN:                       --dispatch_statistics > %t
 // RUN: FileCheck --check-prefix=ROWS %s < %t
 // RUN: FileCheck --check-prefix=CALLS %s < %t
 

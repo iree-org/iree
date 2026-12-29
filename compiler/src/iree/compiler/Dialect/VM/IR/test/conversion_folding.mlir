@@ -48,6 +48,24 @@ vm.module @trunc_folds_i64 {
     %0 = vm.trunc.i64.i32 %c : i64 -> i32
     vm.return %0 : i32
   }
+
+  // CHECK-LABEL: @trunc_f64_f32_const
+  vm.func @trunc_f64_f32_const() -> f32 {
+    // CHECK: vm.const.f32 1.500000e+00
+    // CHECK-NOT: vm.trunc.f64.f32
+    %c = vm.const.f64 1.5
+    %0 = vm.trunc.f64.f32 %c : f64 -> f32
+    vm.return %0 : f32
+  }
+
+  // CHECK-LABEL: @trunc_f64_f32_const_rounds
+  vm.func @trunc_f64_f32_const_rounds() -> f32 {
+    // CHECK: vm.const.f32 1.000000e-01
+    // CHECK-NOT: vm.trunc.f64.f32
+    %c = vm.const.f64 0.1
+    %0 = vm.trunc.f64.f32 %c : f64 -> f32
+    vm.return %0 : f32
+  }
 }
 
 // -----

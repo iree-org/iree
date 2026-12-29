@@ -6,6 +6,11 @@
 
 #include "iree/tooling/numpy_io.h"
 
+#include <cmath>
+#include <cstring>
+#include <string>
+#include <vector>
+
 #include "iree/async/util/proactor_pool.h"
 #include "iree/base/threading/numa.h"
 #include "iree/io/memory_stream.h"
@@ -409,6 +414,214 @@ TEST_F(NumpyIOTest, RoundTripArrayTypes) {
   RoundTripArrays(source_stream.get(), target_stream.get(), device_,
                   device_allocator_);
   CompareStreams(source_stream.get(), target_stream.get());
+}
+
+// Saves a rank-1 array of |element_type| holding |source_bytes| and returns
+// the bytes of the resulting .npy file.
+static std::vector<uint8_t> SaveRank1Array(
+    iree_hal_device_t* device, iree_hal_allocator_t* device_allocator,
+    iree_hal_element_type_t element_type,
+    const std::vector<uint8_t>& source_bytes) {
+  const iree_hal_dim_t shape[1] = {
+      (iree_hal_dim_t)(source_bytes.size() /
+                       iree_hal_element_dense_byte_count(element_type))};
+  iree_hal_buffer_params_t buffer_params = {};
+  buffer_params.usage = IREE_HAL_BUFFER_USAGE_TRANSFER;
+  buffer_params.access = IREE_HAL_MEMORY_ACCESS_ALL;
+  buffer_params.type = IREE_HAL_MEMORY_TYPE_HOST_LOCAL;
+  iree_hal_buffer_view_t* buffer_view = NULL;
+  IREE_CHECK_OK(iree_hal_buffer_view_allocate_buffer_copy(
+      device, device_allocator, IREE_ARRAYSIZE(shape), shape, element_type,
+      IREE_HAL_ENCODING_TYPE_DENSE_ROW_MAJOR, buffer_params,
+      iree_make_const_byte_span(source_bytes.data(), source_bytes.size()),
+      &buffer_view));
+  iree_io_stream_t* stream = NULL;
+  IREE_CHECK_OK(iree_io_vec_stream_create(
+      IREE_IO_STREAM_MODE_READABLE | IREE_IO_STREAM_MODE_WRITABLE |
+          IREE_IO_STREAM_MODE_SEEKABLE,
+      /*block_size=*/64, iree_allocator_system(), &stream));
+  IREE_CHECK_OK(iree_numpy_npy_save_ndarray(
+      stream, IREE_NUMPY_NPY_SAVE_OPTION_DEFAULT, buffer_view,
+      iree_hal_allocator_host_allocator(device_allocator)));
+  iree_hal_buffer_view_release(buffer_view);
+  // Read back the whole file.
+  std::vector<uint8_t> file_bytes(iree_io_stream_length(stream));
+  IREE_CHECK_OK(iree_io_stream_seek(stream, IREE_IO_STREAM_SEEK_SET, 0));
+  IREE_CHECK_OK(
+      iree_io_stream_read(stream, file_bytes.size(), file_bytes.data(), NULL));
+  iree_io_stream_release(stream);
+  return file_bytes;
+}
+
+// Loads the .npy |file_bytes| and returns its contents as float32 bit
+// patterns after checking that it is a rank-1 float32 array.
+static std::vector<uint32_t> LoadRank1Float32Bits(
+    const std::vector<uint8_t>& file_bytes, iree_hal_device_t* device,
+    iree_hal_allocator_t* device_allocator) {
+  iree_io_stream_t* stream = NULL;
+  IREE_CHECK_OK(iree_io_memory_stream_wrap(
+      IREE_IO_STREAM_MODE_READABLE | IREE_IO_STREAM_MODE_SEEKABLE,
+      iree_make_byte_span((void*)file_bytes.data(), file_bytes.size()),
+      iree_io_stream_release_callback_null(), iree_allocator_system(),
+      &stream));
+  iree_hal_buffer_params_t buffer_params = {};
+  buffer_params.usage = IREE_HAL_BUFFER_USAGE_TRANSFER;
+  buffer_params.access = IREE_HAL_MEMORY_ACCESS_READ;
+  buffer_params.type = IREE_HAL_MEMORY_TYPE_HOST_LOCAL;
+  iree_hal_buffer_view_t* buffer_view = NULL;
+  IREE_CHECK_OK(iree_numpy_npy_load_ndarray(
+      stream, IREE_NUMPY_NPY_LOAD_OPTION_DEFAULT, buffer_params, device,
+      device_allocator, &buffer_view));
+  iree_io_stream_release(stream);
+  EXPECT_EQ(iree_hal_buffer_view_element_type(buffer_view),
+            IREE_HAL_ELEMENT_TYPE_FLOAT_32);
+  EXPECT_EQ(iree_hal_buffer_view_shape_rank(buffer_view), 1);
+  std::vector<uint32_t> bits(iree_hal_buffer_view_element_count(buffer_view));
+  IREE_CHECK_OK(
+      iree_hal_buffer_map_read(iree_hal_buffer_view_buffer(buffer_view), 0,
+                               bits.data(), bits.size() * sizeof(uint32_t)));
+  iree_hal_buffer_view_release(buffer_view);
+  return bits;
+}
+
+struct UpcastCase {
+  const char* name;
+  iree_hal_element_type_t element_type;
+  // Little-endian source element bytes.
+  std::vector<uint8_t> source_bytes;
+  std::vector<uint32_t> expected_f32_bits;
+};
+
+class NumpyIOUpcastTest : public NumpyIOTest,
+                          public ::testing::WithParamInterface<UpcastCase> {};
+
+// Tests that types without a numpy dtype are saved as exact float32 values.
+TEST_P(NumpyIOUpcastTest, SavesExactFloat32Values) {
+  const UpcastCase& test_case = GetParam();
+  std::vector<uint8_t> file_bytes =
+      SaveRank1Array(device_, device_allocator_, test_case.element_type,
+                     test_case.source_bytes);
+  EXPECT_THAT(LoadRank1Float32Bits(file_bytes, device_, device_allocator_),
+              ElementsAreArray(test_case.expected_f32_bits));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    UpcastTypes, NumpyIOUpcastTest,
+    ::testing::Values(
+        // 1.0, -2.0, +inf, -0.0, smallest subnormal (2^-133).
+        UpcastCase{
+            "bf16",
+            IREE_HAL_ELEMENT_TYPE_BFLOAT_16,
+            {0x80, 0x3F, 0x00, 0xC0, 0x80, 0x7F, 0x00, 0x80, 0x01, 0x00},
+            {0x3F800000, 0xC0000000, 0x7F800000, 0x80000000, 0x00010000}},
+        // 1.0, -2.0, +inf, smallest subnormal (2^-16).
+        UpcastCase{"f8e5m2",
+                   IREE_HAL_ELEMENT_TYPE_FLOAT_8_E5M2,
+                   {0x3C, 0xC0, 0x7C, 0x01},
+                   {0x3F800000, 0xC0000000, 0x7F800000, 0x37800000}},
+        // 1.0, -2.0, max finite (448.0), smallest subnormal (2^-9).
+        UpcastCase{"f8e4m3fn",
+                   IREE_HAL_ELEMENT_TYPE_FLOAT_8_E4M3_FN,
+                   {0x38, 0xC0, 0x7E, 0x01},
+                   {0x3F800000, 0xC0000000, 0x43E00000, 0x3B000000}},
+        // 1.0, +0.0 (bias 16).
+        UpcastCase{"f8e5m2fnuz",
+                   IREE_HAL_ELEMENT_TYPE_FLOAT_8_E5M2_FNUZ,
+                   {0x40, 0x00},
+                   {0x3F800000, 0x00000000}},
+        // 1.0, +0.0 (bias 8).
+        UpcastCase{"f8e4m3fnuz",
+                   IREE_HAL_ELEMENT_TYPE_FLOAT_8_E4M3_FNUZ,
+                   {0x40, 0x00},
+                   {0x3F800000, 0x00000000}},
+        // 1.0, 2.0, 2^-127.
+        UpcastCase{"f8e8m0fnu",
+                   IREE_HAL_ELEMENT_TYPE_FLOAT_8_E8M0_FNU,
+                   {0x7F, 0x80, 0x00},
+                   {0x3F800000, 0x40000000, 0x00400000}}),
+    [](const ::testing::TestParamInfo<UpcastCase>& info) {
+      return std::string(info.param.name);
+    });
+
+struct UpcastNanCase {
+  const char* name;
+  iree_hal_element_type_t element_type;
+  // Little-endian bytes of a single NaN source element.
+  std::vector<uint8_t> source_bytes;
+};
+
+class NumpyIOUpcastNanTest
+    : public NumpyIOTest,
+      public ::testing::WithParamInterface<UpcastNanCase> {};
+
+// Tests that NaN is preserved when upcasting. Payload bits are unspecified.
+TEST_P(NumpyIOUpcastNanTest, SavesNanAsFloat32Nan) {
+  const UpcastNanCase& test_case = GetParam();
+  std::vector<uint8_t> file_bytes =
+      SaveRank1Array(device_, device_allocator_, test_case.element_type,
+                     test_case.source_bytes);
+  std::vector<uint32_t> bits =
+      LoadRank1Float32Bits(file_bytes, device_, device_allocator_);
+  ASSERT_EQ(bits.size(), 1);
+  float value = 0.0f;
+  memcpy(&value, bits.data(), sizeof(value));
+  EXPECT_TRUE(std::isnan(value)) << "bits: 0x" << std::hex << bits[0];
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    UpcastTypes, NumpyIOUpcastNanTest,
+    ::testing::Values(
+        UpcastNanCase{"bf16", IREE_HAL_ELEMENT_TYPE_BFLOAT_16, {0xC0, 0x7F}},
+        UpcastNanCase{"f8e5m2", IREE_HAL_ELEMENT_TYPE_FLOAT_8_E5M2, {0x7E}},
+        UpcastNanCase{
+            "f8e4m3fn", IREE_HAL_ELEMENT_TYPE_FLOAT_8_E4M3_FN, {0x7F}},
+        UpcastNanCase{
+            "f8e5m2fnuz", IREE_HAL_ELEMENT_TYPE_FLOAT_8_E5M2_FNUZ, {0x80}},
+        UpcastNanCase{
+            "f8e4m3fnuz", IREE_HAL_ELEMENT_TYPE_FLOAT_8_E4M3_FNUZ, {0x80}},
+        UpcastNanCase{
+            "f8e8m0fnu", IREE_HAL_ELEMENT_TYPE_FLOAT_8_E8M0_FNU, {0xFF}}),
+    [](const ::testing::TestParamInfo<UpcastNanCase>& info) {
+      return std::string(info.param.name);
+    });
+
+// Tests that an upcast array is declared as little-endian float32 in the
+// header so numpy reads it without extra dtype libraries.
+TEST_F(NumpyIOTest, UpcastHeaderDeclaresFloat32) {
+  std::vector<uint8_t> file_bytes =
+      SaveRank1Array(device_, device_allocator_,
+                     IREE_HAL_ELEMENT_TYPE_BFLOAT_16, {0x80, 0x3F});
+  std::string contents(file_bytes.begin(), file_bytes.end());
+  EXPECT_THAT(contents, ::testing::HasSubstr("'descr': '<f4'"));
+  EXPECT_THAT(contents, ::testing::HasSubstr("'shape': (1,)"));
+}
+
+// Tests upcasting an array larger than one conversion chunk (1024 elements),
+// with distinct values at the chunk boundary and at the end.
+TEST_F(NumpyIOTest, UpcastSpansMultipleChunks) {
+  // bf16 1.0 everywhere except 2.0 at [1023], 3.0 at [1024], -2.0 at [2499].
+  std::vector<uint8_t> source_bytes;
+  for (int i = 0; i < 2500; ++i) {
+    source_bytes.push_back(0x80);
+    source_bytes.push_back(0x3F);
+  }
+  source_bytes[1023 * 2 + 1] = 0x40;
+  source_bytes[1023 * 2 + 0] = 0x00;
+  source_bytes[1024 * 2 + 1] = 0x40;
+  source_bytes[1024 * 2 + 0] = 0x40;
+  source_bytes[2499 * 2 + 1] = 0xC0;
+  source_bytes[2499 * 2 + 0] = 0x00;
+
+  std::vector<uint32_t> expected_f32_bits(2500, 0x3F800000);
+  expected_f32_bits[1023] = 0x40000000;
+  expected_f32_bits[1024] = 0x40400000;
+  expected_f32_bits[2499] = 0xC0000000;
+
+  std::vector<uint8_t> file_bytes =
+      SaveRank1Array(device_, device_allocator_,
+                     IREE_HAL_ELEMENT_TYPE_BFLOAT_16, source_bytes);
+  EXPECT_THAT(LoadRank1Float32Bits(file_bytes, device_, device_allocator_),
+              ElementsAreArray(expected_f32_bits));
 }
 
 }  // namespace

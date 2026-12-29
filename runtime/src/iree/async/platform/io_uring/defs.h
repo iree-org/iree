@@ -35,9 +35,10 @@ extern "C" {
 // generic syscall table; x86 happens to use the same values in both its 32-bit
 // and 64-bit tables. Other architectures (MIPS, s390x) have different numbering
 // schemes — add them explicitly after verifying.
-#if defined(IREE_ARCH_X86_32) || defined(IREE_ARCH_X86_64) || \
-    defined(IREE_ARCH_ARM_32) || defined(IREE_ARCH_ARM_64) || \
-    defined(IREE_ARCH_RISCV_32) || defined(IREE_ARCH_RISCV_64)
+#if defined(IREE_ARCH_X86_32) || defined(IREE_ARCH_X86_64) ||     \
+    defined(IREE_ARCH_ARM_32) || defined(IREE_ARCH_ARM_64) ||     \
+    defined(IREE_ARCH_RISCV_32) || defined(IREE_ARCH_RISCV_64) || \
+    defined(IREE_ARCH_PPC_64LE)
 #define IREE_IO_URING_SYSCALL_SETUP 425
 #define IREE_IO_URING_SYSCALL_ENTER 426
 #define IREE_IO_URING_SYSCALL_REGISTER 427
@@ -83,6 +84,7 @@ extern "C" {
 #define IREE_IORING_FEAT_RSRC_TAGS (1u << 10)
 #define IREE_IORING_FEAT_CQE_SKIP (1u << 11)
 #define IREE_IORING_FEAT_LINKED_FILE (1u << 12)
+#define IREE_IORING_FEAT_NO_IOWAIT (1u << 17)  // ENTER_NO_IOWAIT (6.15+)
 
 //===----------------------------------------------------------------------===//
 // Opcodes and operation flags
@@ -190,6 +192,7 @@ extern "C" {
 #define IREE_IORING_ENTER_SQ_WAIT (1u << 2)
 #define IREE_IORING_ENTER_EXT_ARG (1u << 3)
 #define IREE_IORING_ENTER_REGISTERED_RING (1u << 4)
+#define IREE_IORING_ENTER_NO_IOWAIT (1u << 7)  // Don't count waits as iowait.
 
 // SQ ring flags (read from mapped sq_ring->flags).
 

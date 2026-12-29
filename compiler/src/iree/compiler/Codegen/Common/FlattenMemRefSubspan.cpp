@@ -43,6 +43,8 @@
 #include "mlir/Dialect/GPU/IR/GPUDialect.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/MemRef/Transforms/Transforms.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
+#include "mlir/Dialect/SCF/Transforms/Patterns.h"
 #include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "mlir/Dialect/Vector/IR/VectorOps.h"
 #include "mlir/IR/AffineExpr.h"
@@ -738,6 +740,14 @@ struct RemoveDynamicCastOp final : OpRewritePattern<memref::CastOp> {
                                 PatternRewriter &rewriter) const override {
     auto srcType = cast<MemRefType>(castOp.getSource().getType());
     auto dstType = cast<MemRefType>(castOp.getType());
+    // Values forwarded through control flow must keep the type of the region
+    // argument, result or callee operand they map to.
+    if (llvm::any_of(castOp->getUsers(), [](Operation *user) {
+          return isa<RegionBranchOpInterface, RegionBranchTerminatorOpInterface,
+                     BranchOpInterface, CallOpInterface>(user);
+        })) {
+      return failure();
+    }
     // Restrict to the cases we generate in this pass--1-D static shape to 1-D
     // dynamic shape.
     if (srcType.getRank() == 1 && srcType.hasStaticShape() &&
@@ -757,7 +767,7 @@ struct FlattenMemRefSubspanPass final
     : impl::FlattenMemRefSubspanPassBase<FlattenMemRefSubspanPass> {
   void getDependentDialects(DialectRegistry &registry) const override {
     registry.insert<affine::AffineDialect, memref::MemRefDialect,
-                    IREE::Util::UtilDialect>();
+                    scf::SCFDialect, IREE::Util::UtilDialect>();
   }
 
   void runOnOperation() override {
@@ -879,6 +889,9 @@ struct FlattenMemRefSubspanPass final
     target.addDynamicallyLegalOp<memref::DeallocOp>([](memref::DeallocOp op) {
       return isRankZeroOrOneMemRef(op.getMemref().getType());
     });
+
+    scf::populateSCFStructuralTypeConversionsAndLegality(
+        internalTypeConverter, flattenPatterns, target);
 
     // Use partial conversion here so that we can ignore allocations created
     // by promotion and their load/store ops.

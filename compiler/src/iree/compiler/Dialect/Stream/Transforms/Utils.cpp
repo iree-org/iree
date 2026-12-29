@@ -11,6 +11,7 @@
 #include "iree/compiler/Dialect/Stream/IR/StreamOps.h"
 #include "iree/compiler/Dialect/Util/IR/UtilTypes.h"
 #include "llvm/Support/Debug.h"
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/IR/IRMapping.h"
 #include "mlir/IR/PatternMatch.h"
 
@@ -225,6 +226,94 @@ duplicateExecutablesPerLayoutVariant(ModuleOp moduleOp,
     });
   }
   return success();
+}
+
+//===----------------------------------------------------------------------===//
+// Slice Packing Utilities
+//===----------------------------------------------------------------------===//
+
+std::optional<int64_t> getStaticSliceSize(Value sizeValue) {
+  if (auto constantOp = dyn_cast_if_present<arith::ConstantIndexOp>(
+          sizeValue.getDefiningOp())) {
+    return constantOp.value();
+  }
+  return std::nullopt;
+}
+
+int64_t getMaxAllocationSizeOrUnlimited(
+    IREE::Stream::ResourceConfigAttr resourceConfig) {
+  int64_t maxAllocationSize = resourceConfig.getMaxAllocationSize();
+  return maxAllocationSize > 0 ? maxAllocationSize : INT64_MAX;
+}
+
+int64_t StaticSlicePacker::findOffset(int64_t lifetimeStart,
+                                      int64_t lifetimeEnd, int64_t size) const {
+  static constexpr int64_t UNASSIGNED = INT64_MAX;
+  int64_t alignedSize = IREE::Util::align(size, rangeAlignment);
+  int64_t bestOffset = UNASSIGNED;
+  int64_t bestOffsetFit = UNASSIGNED;
+
+  // Iterate through reservations (sorted by ascending offset) and identify
+  // gaps in which the slice will fit. To reduce wastage we want to find the
+  // smallest gap.
+  int64_t currentOffset = 0;
+  for (const auto &reservation : reservations) {
+    bool intersects = reservation.lifetimeEnd >= lifetimeStart &&
+                      lifetimeEnd >= reservation.lifetimeStart;
+    if (!intersects) {
+      // Non-overlapping - we can reuse the currentOffset (assuming we find
+      // no better place).
+      continue;
+    }
+
+    // If we found a gap >= the required size and smaller than
+    // previous best fit take it.
+    int64_t alignedOffset = IREE::Util::align(currentOffset, offsetAlignment);
+    if (alignedOffset + alignedSize <= reservation.offset &&
+        reservation.offset - alignedOffset < bestOffsetFit) {
+      bestOffset = alignedOffset;
+      bestOffsetFit = reservation.offset - currentOffset;
+    }
+    currentOffset =
+        std::max(currentOffset, reservation.offset + reservation.alignedSize);
+  }
+  if (bestOffset == UNASSIGNED) {
+    bestOffset = IREE::Util::align(currentOffset, offsetAlignment);
+  }
+  return bestOffset;
+}
+
+int64_t StaticSlicePacker::getTotalSizeWith(int64_t lifetimeStart,
+                                            int64_t lifetimeEnd,
+                                            int64_t size) const {
+  int64_t offset = findOffset(lifetimeStart, lifetimeEnd, size);
+  int64_t end = offset + IREE::Util::align(size, rangeAlignment);
+  return IREE::Util::align(std::max(highwaterMark, end), rangeAlignment);
+}
+
+int64_t StaticSlicePacker::add(int64_t lifetimeStart, int64_t lifetimeEnd,
+                               int64_t size) {
+  Reservation reservation;
+  reservation.lifetimeStart = lifetimeStart;
+  reservation.lifetimeEnd = lifetimeEnd;
+  reservation.offset = findOffset(lifetimeStart, lifetimeEnd, size);
+  reservation.alignedSize = IREE::Util::align(size, rangeAlignment);
+
+  // Insert before the first reservation at the same or a higher offset.
+  auto insertionIt = llvm::find_if(reservations, [&](const Reservation &r) {
+    return r.offset >= reservation.offset;
+  });
+  reservations.insert(insertionIt, reservation);
+
+  // Update highwater mark indicating how much memory needs to be allocated
+  // for the entire slab.
+  highwaterMark =
+      std::max(highwaterMark, reservation.offset + reservation.alignedSize);
+  return reservation.offset;
+}
+
+int64_t StaticSlicePacker::getTotalSize() const {
+  return IREE::Util::align(highwaterMark, rangeAlignment);
 }
 
 } // namespace mlir::iree_compiler::IREE::Stream
