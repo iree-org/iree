@@ -105,3 +105,49 @@ llvm.func @unsupported_llvm_func() -> f32 {
   %0 = llvm.mlir.constant(3.000000e+00 : f32) : f32
   llvm.return %0 : f32
 }
+
+// -----
+
+// Encodings equal to the tensor type are converted with it.
+
+// CHECK-LABEL: util.func public @halTensorImportExport
+//       CHECK:   %[[IMPORT:.+]] = hal.tensor.import wait(%{{.+}}) => %{{.+}} "input0" : !hal.buffer_view -> tensor<4xf32>{{$}}
+//       CHECK:   %[[ABS:.+]] = math.absf %[[IMPORT]] : tensor<4xf32>
+//       CHECK:   %[[BARRIER:.+]] = hal.tensor.barrier join(%[[ABS]] : tensor<4xf32>)
+//       CHECK:   hal.tensor.export %[[BARRIER]] "output0" : tensor<4xf32> -> !hal.buffer_view
+util.func public @halTensorImportExport(%arg0: !hal.buffer_view, %arg1: !hal.fence, %arg2: !hal.fence) -> !hal.buffer_view {
+  %0 = hal.tensor.import wait(%arg1) => %arg0 "input0" : !hal.buffer_view -> tensor<4xf64>
+  %1 = math.absf %0 : tensor<4xf64>
+  %2 = hal.tensor.barrier join(%1 : tensor<4xf64>) => %arg2 : !hal.fence
+  %3 = hal.tensor.export %2 "output0" : tensor<4xf64> -> !hal.buffer_view
+  util.return %3 : !hal.buffer_view
+}
+
+// -----
+
+// CHECK-LABEL: util.func public @halTensorImportExportDynamic
+//  CHECK-SAME:   (%[[ARG0:.+]]: !hal.buffer_view, %[[DIM:.+]]: index)
+//       CHECK:   %[[IMPORT:.+]] = hal.tensor.import %[[ARG0]] : !hal.buffer_view -> tensor<?x4xf32>{%[[DIM]]}
+//       CHECK:   %[[NEG:.+]] = arith.negf %[[IMPORT]] : tensor<?x4xf32>
+//       CHECK:   hal.tensor.export %[[NEG]] : tensor<?x4xf32>{%[[DIM]]} -> !hal.buffer_view
+util.func public @halTensorImportExportDynamic(%arg0: !hal.buffer_view, %dim: index) -> !hal.buffer_view {
+  %0 = hal.tensor.import %arg0 : !hal.buffer_view -> tensor<?x4xf64>{%dim}
+  %1 = arith.negf %0 : tensor<?x4xf64>
+  %2 = hal.tensor.export %1 : tensor<?x4xf64>{%dim} -> !hal.buffer_view
+  util.return %2 : !hal.buffer_view
+}
+
+// -----
+
+// Encodings that differ from the tensor type are kept as explicit bitcasts.
+
+// CHECK-LABEL: util.func public @halTensorExplicitEncoding
+//       CHECK:   %[[IMPORT:.+]] = hal.tensor.import %{{.+}} : !hal.buffer_view -> tensor<4xf64> as tensor<4xi64>
+//       CHECK:   %[[ADD:.+]] = arith.addi %[[IMPORT]], %[[IMPORT]] : tensor<4xi64>
+//       CHECK:   hal.tensor.export %[[ADD]] : tensor<4xf64> as tensor<4xi64> -> !hal.buffer_view
+util.func public @halTensorExplicitEncoding(%arg0: !hal.buffer_view) -> !hal.buffer_view {
+  %0 = hal.tensor.import %arg0 : !hal.buffer_view -> tensor<4xf64> as tensor<4xi64>
+  %1 = arith.addi %0, %0 : tensor<4xi64>
+  %2 = hal.tensor.export %1 : tensor<4xf64> as tensor<4xi64> -> !hal.buffer_view
+  util.return %2 : !hal.buffer_view
+}
