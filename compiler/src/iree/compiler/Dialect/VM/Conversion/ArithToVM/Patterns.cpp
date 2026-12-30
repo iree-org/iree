@@ -97,6 +97,38 @@ struct ConstantOpConversion : OpConversionPattern<arith::ConstantOp> {
   }
 };
 
+// Producers may leave different high bits in a promoted i32. Compare only the
+// original bits, extended according to the signedness of the operation.
+static Value normalizeNarrowInteger(OpBuilder &builder, Location loc,
+                                    Type sourceType, Value value,
+                                    bool isSigned) {
+  auto intType = dyn_cast<IntegerType>(sourceType);
+  if (!intType || intType.getWidth() >= 32) {
+    return value;
+  }
+  unsigned width = intType.getWidth();
+  auto i32 = builder.getI32Type();
+  if (width == 8) {
+    return isSigned
+               ? builder.createOrFold<IREE::VM::ExtI8I32SOp>(loc, i32, value)
+               : builder.createOrFold<IREE::VM::ExtI8I32UOp>(loc, i32, value);
+  }
+  if (width == 16) {
+    return isSigned
+               ? builder.createOrFold<IREE::VM::ExtI16I32SOp>(loc, i32, value)
+               : builder.createOrFold<IREE::VM::ExtI16I32UOp>(loc, i32, value);
+  }
+  if (!isSigned) {
+    auto mask =
+        builder.createOrFold<IREE::VM::ConstI32Op>(loc, (1u << width) - 1);
+    return builder.createOrFold<IREE::VM::AndI32Op>(loc, i32, value, mask);
+  }
+  auto shift = builder.createOrFold<IREE::VM::ConstI32Op>(loc, 32 - width);
+  auto shifted =
+      builder.createOrFold<IREE::VM::ShlI32Op>(loc, i32, value, shift);
+  return builder.createOrFold<IREE::VM::ShrI32SOp>(loc, i32, shifted, shift);
+}
+
 struct CmpI32OpConversion : OpConversionPattern<arith::CmpIOp> {
   using Base::Base;
   LogicalResult
@@ -106,46 +138,57 @@ struct CmpI32OpConversion : OpConversionPattern<arith::CmpIOp> {
       return failure();
     }
     auto returnType = rewriter.getIntegerType(32);
-    switch (srcOp.getPredicate()) {
+    auto predicate = srcOp.getPredicate();
+    bool isSigned = predicate == arith::CmpIPredicate::slt ||
+                    predicate == arith::CmpIPredicate::sle ||
+                    predicate == arith::CmpIPredicate::sgt ||
+                    predicate == arith::CmpIPredicate::sge;
+    auto sourceType = srcOp.getLhs().getType();
+    auto loc = srcOp.getLoc();
+    Value lhs = normalizeNarrowInteger(rewriter, loc, sourceType,
+                                       adaptor.getLhs(), isSigned);
+    Value rhs = normalizeNarrowInteger(rewriter, loc, sourceType,
+                                       adaptor.getRhs(), isSigned);
+    switch (predicate) {
     case arith::CmpIPredicate::eq:
-      rewriter.replaceOpWithNewOp<IREE::VM::CmpEQI32Op>(
-          srcOp, returnType, adaptor.getLhs(), adaptor.getRhs());
+      rewriter.replaceOpWithNewOp<IREE::VM::CmpEQI32Op>(srcOp, returnType, lhs,
+                                                        rhs);
       return success();
     case arith::CmpIPredicate::ne:
-      rewriter.replaceOpWithNewOp<IREE::VM::CmpNEI32Op>(
-          srcOp, returnType, adaptor.getLhs(), adaptor.getRhs());
+      rewriter.replaceOpWithNewOp<IREE::VM::CmpNEI32Op>(srcOp, returnType, lhs,
+                                                        rhs);
       return success();
     case arith::CmpIPredicate::slt:
-      rewriter.replaceOpWithNewOp<IREE::VM::CmpLTI32SOp>(
-          srcOp, returnType, adaptor.getLhs(), adaptor.getRhs());
+      rewriter.replaceOpWithNewOp<IREE::VM::CmpLTI32SOp>(srcOp, returnType, lhs,
+                                                         rhs);
       return success();
     case arith::CmpIPredicate::sle:
-      rewriter.replaceOpWithNewOp<IREE::VM::CmpLTEI32SOp>(
-          srcOp, returnType, adaptor.getLhs(), adaptor.getRhs());
+      rewriter.replaceOpWithNewOp<IREE::VM::CmpLTEI32SOp>(srcOp, returnType,
+                                                          lhs, rhs);
       return success();
     case arith::CmpIPredicate::sgt:
-      rewriter.replaceOpWithNewOp<IREE::VM::CmpGTI32SOp>(
-          srcOp, returnType, adaptor.getLhs(), adaptor.getRhs());
+      rewriter.replaceOpWithNewOp<IREE::VM::CmpGTI32SOp>(srcOp, returnType, lhs,
+                                                         rhs);
       return success();
     case arith::CmpIPredicate::sge:
-      rewriter.replaceOpWithNewOp<IREE::VM::CmpGTEI32SOp>(
-          srcOp, returnType, adaptor.getLhs(), adaptor.getRhs());
+      rewriter.replaceOpWithNewOp<IREE::VM::CmpGTEI32SOp>(srcOp, returnType,
+                                                          lhs, rhs);
       return success();
     case arith::CmpIPredicate::ult:
-      rewriter.replaceOpWithNewOp<IREE::VM::CmpLTI32UOp>(
-          srcOp, returnType, adaptor.getLhs(), adaptor.getRhs());
+      rewriter.replaceOpWithNewOp<IREE::VM::CmpLTI32UOp>(srcOp, returnType, lhs,
+                                                         rhs);
       return success();
     case arith::CmpIPredicate::ule:
-      rewriter.replaceOpWithNewOp<IREE::VM::CmpLTEI32UOp>(
-          srcOp, returnType, adaptor.getLhs(), adaptor.getRhs());
+      rewriter.replaceOpWithNewOp<IREE::VM::CmpLTEI32UOp>(srcOp, returnType,
+                                                          lhs, rhs);
       return success();
     case arith::CmpIPredicate::ugt:
-      rewriter.replaceOpWithNewOp<IREE::VM::CmpGTI32UOp>(
-          srcOp, returnType, adaptor.getLhs(), adaptor.getRhs());
+      rewriter.replaceOpWithNewOp<IREE::VM::CmpGTI32UOp>(srcOp, returnType, lhs,
+                                                         rhs);
       return success();
     case arith::CmpIPredicate::uge:
-      rewriter.replaceOpWithNewOp<IREE::VM::CmpGTEI32UOp>(
-          srcOp, returnType, adaptor.getLhs(), adaptor.getRhs());
+      rewriter.replaceOpWithNewOp<IREE::VM::CmpGTEI32UOp>(srcOp, returnType,
+                                                          lhs, rhs);
       return success();
     default:
       return failure();
@@ -412,38 +455,6 @@ struct UnaryArithmeticOpConversion : OpConversionPattern<SrcOpTy> {
     return success();
   }
 };
-
-// Producers may leave different high bits in a promoted i32. Only the original
-// bits determine the signed or unsigned ordering of the operands.
-static Value normalizeNarrowInteger(OpBuilder &builder, Location loc,
-                                    Type sourceType, Value value,
-                                    bool isSigned) {
-  auto intType = dyn_cast<IntegerType>(sourceType);
-  if (!intType || intType.getWidth() >= 32) {
-    return value;
-  }
-  unsigned width = intType.getWidth();
-  auto i32 = builder.getI32Type();
-  if (width == 8) {
-    return isSigned
-               ? builder.createOrFold<IREE::VM::ExtI8I32SOp>(loc, i32, value)
-               : builder.createOrFold<IREE::VM::ExtI8I32UOp>(loc, i32, value);
-  }
-  if (width == 16) {
-    return isSigned
-               ? builder.createOrFold<IREE::VM::ExtI16I32SOp>(loc, i32, value)
-               : builder.createOrFold<IREE::VM::ExtI16I32UOp>(loc, i32, value);
-  }
-  if (!isSigned) {
-    auto mask =
-        builder.createOrFold<IREE::VM::ConstI32Op>(loc, (1u << width) - 1);
-    return builder.createOrFold<IREE::VM::AndI32Op>(loc, i32, value, mask);
-  }
-  auto shift = builder.createOrFold<IREE::VM::ConstI32Op>(loc, 32 - width);
-  auto shifted =
-      builder.createOrFold<IREE::VM::ShlI32Op>(loc, i32, value, shift);
-  return builder.createOrFold<IREE::VM::ShrI32SOp>(loc, i32, shifted, shift);
-}
 
 template <typename SrcOpTy, typename Dst32OpTy, typename Dst64OpTy>
 struct BinaryArithmeticOpConversion : OpConversionPattern<SrcOpTy> {
