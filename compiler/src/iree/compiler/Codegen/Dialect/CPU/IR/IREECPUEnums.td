@@ -221,6 +221,14 @@ def MMA_RISCV_V_VFWMACCBF16_1x8VLsx1_F32_BF16
 def MMA_RISCV_V_VFWMACCBF16_8VLsx1x1_F32_BF16
     : I32EnumAttrCase<"MMA_RISCV_V_VFWMACCBF16_8VLsx1x1_F32_BF16", 0x3131>;
 
+// RISC-V V signed i8×i8→i32 via i16 `vwmacc.vx`. Lane count is vlen/8.
+// Sign-extend the scalar and vector operands to i16 (LMUL=2 for the vector);
+// the widening MAC accumulates into i32 (LMUL=4). Requires +v.
+def MMA_RISCV_V_VWMACC_1x8VLsx1_I32_I8_CASTI16
+    : I32EnumAttrCase<"MMA_RISCV_V_VWMACC_1x8VLsx1_I32_I8_CASTI16", 0x31C0>;
+def MMA_RISCV_V_VWMACC_8VLsx1x1_I32_I8_CASTI16
+    : I32EnumAttrCase<"MMA_RISCV_V_VWMACC_8VLsx1x1_I32_I8_CASTI16", 0x31C1>;
+
 // Architecture-agnostic, type-polymorphic generic-scalar fallback. Tile
 // shape is 1×1×1, lowering is a single `vector.contract` over the
 // unrolled (`intrinsics_m`, `intrinsics_n`, `intrinsics_k`) tile. Unlike
@@ -282,6 +290,8 @@ def IREECPU_MMAIntrinsic
            MMA_RISCV_V_VFMACC_8VLsx1x1_F16_F16_WIDENF32,
            MMA_RISCV_V_VFWMACCBF16_1x8VLsx1_F32_BF16,
            MMA_RISCV_V_VFWMACCBF16_8VLsx1x1_F32_BF16,
+           MMA_RISCV_V_VWMACC_1x8VLsx1_I32_I8_CASTI16,
+           MMA_RISCV_V_VWMACC_8VLsx1x1_I32_I8_CASTI16,
 
            // Architecture-agnostic generic-scalar fallback (type-polymorphic).
            MMA_GENERIC_SCALAR_1x1x1_REG8, MMA_GENERIC_SCALAR_1x1x1_REG16]>;
