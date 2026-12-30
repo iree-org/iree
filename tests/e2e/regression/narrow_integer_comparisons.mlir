@@ -11,7 +11,7 @@
 // RUN: iree-run-mlir --Xcompiler,iree-hal-target-device=local --Xcompiler,iree-hal-local-target-device-backends=vmvx --function=i16_overflow %s | FileCheck %s --check-prefix=I16-OVERFLOW
 // RUN: iree-run-mlir --Xcompiler,iree-hal-target-device=local --Xcompiler,iree-hal-local-target-device-backends=llvm-cpu --function=i16_overflow %s | FileCheck %s --check-prefix=I16-OVERFLOW
 
-// Regression for https://github.com/iree-org/iree/issues/25151.
+// Regression tests for https://github.com/iree-org/iree/issues/25151.
 // Unfoldable tensors keep tensor.extract as host loads instead of folding the
 // comparisons. Narrow values widened to VM i32 may have different high bits:
 // loads are zero-extended, while negative constants are sign-extended.
@@ -53,7 +53,7 @@ func.func @i16_equality() -> (i1, i1, i1, i1) {
 }
 
 // Signed ordering must interpret both loaded values at their original width.
-// Unsigned ordering must interpret the negative constant as 252, not 2^32 - 4.
+// Unsigned ordering must interpret the negative constant as (UINT8_MAX + 1) - 4.
 // I8-ORDERING-LABEL: EXEC @i8_ordering
 // I8-ORDERING-NEXT: result[0]: i32=1
 // I8-ORDERING-NEXT: result[1]: i32=1
@@ -94,8 +94,8 @@ func.func @i16_ordering() -> (i1, i1, i1, i1, i1) {
   return %slt, %sle, %sgt, %sge, %ugt : i1, i1, i1, i1, i1
 }
 
-// Adding loaded -1 and 1 wraps to zero, but a widened VM add can leave bit 8/16
-// set. Comparisons must discard those high bits too, not just normalize loads.
+// Signed and unsigned comparisons must treat -1 + 1 as zero at the original
+// integer width, even when the VM widens the addition to i32.
 // I8-OVERFLOW-LABEL: EXEC @i8_overflow
 // I8-OVERFLOW-NEXT: result[0]: i32=1
 // I8-OVERFLOW-NEXT: result[1]: i32=0
