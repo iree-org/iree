@@ -939,11 +939,12 @@ static iree_status_t iree_hal_task_queue_enqueue_waits(
       return iree_hal_task_queue_make_shutdown_status();
     }
 
-    // All waits already satisfied — push directly.
+    // All waits already satisfied — push directly. The queue process may run
+    // and free the operation as soon as it is pushed.
+    iree_hal_task_queue_t* queue = operation->queue;
     iree_hal_task_queue_profile_record_ready(operation);
-    iree_hal_task_queue_op_slist_push(&operation->queue->ready_list, operation);
-    iree_task_executor_schedule_process(operation->queue->executor,
-                                        &operation->queue->process);
+    iree_hal_task_queue_op_slist_push(&queue->ready_list, operation);
+    iree_task_executor_schedule_process(queue->executor, &queue->process);
     return iree_ok_status();
   }
 
@@ -1111,9 +1112,10 @@ static void iree_hal_task_queue_alloca_memory_wait_resolved(
       wait->kind == IREE_HAL_TASK_QUEUE_ALLOCA_MEMORY_WAIT_POOL_NOTIFICATION) {
     wait->kind = IREE_HAL_TASK_QUEUE_ALLOCA_MEMORY_WAIT_NONE;
   }
-  iree_hal_task_queue_op_slist_push(&operation->queue->ready_list, operation);
-  iree_task_executor_schedule_process(operation->queue->executor,
-                                      &operation->queue->process);
+  // The queue process may run and free the operation as soon as it is pushed.
+  iree_hal_task_queue_t* queue = operation->queue;
+  iree_hal_task_queue_op_slist_push(&queue->ready_list, operation);
+  iree_task_executor_schedule_process(queue->executor, &queue->process);
 }
 
 static void iree_hal_task_queue_alloca_frontier_wait_resolved(

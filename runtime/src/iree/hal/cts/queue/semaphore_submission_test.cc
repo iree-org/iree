@@ -957,6 +957,40 @@ TEST_P(SemaphoreSubmissionTest, PropagateFailSignal) {
   iree_hal_command_buffer_release(command_buffer);
 }
 
+// Submits from many threads without waits so the queue can complete and free an
+// operation before the submitting thread has returned from queue_barrier. Any
+// access to the operation after it is published is a use-after-free that
+// sanitizer builds report.
+TEST_P(SemaphoreSubmissionTest, ConcurrentSubmitWithoutWaits) {
+  constexpr int kThreadCount = 64;
+  constexpr int kSubmissionsPerThread = 5000;
+
+  std::vector<std::thread> threads;
+  for (int i = 0; i < kThreadCount; ++i) {
+    threads.emplace_back([&]() {
+      iree_hal_semaphore_t* signal_semaphore = CreateSemaphore();
+      for (uint64_t value = 1; value <= kSubmissionsPerThread; ++value) {
+        iree_hal_semaphore_list_t signal_semaphores = {
+            1,
+            &signal_semaphore,
+            &value,
+        };
+        IREE_EXPECT_OK(iree_hal_device_queue_barrier(
+            device_, IREE_HAL_QUEUE_AFFINITY_ANY,
+            iree_hal_semaphore_list_empty(), signal_semaphores,
+            IREE_HAL_EXECUTE_FLAG_NONE));
+        // Waiting keeps the signals ordered and the queue nearly idle, so the
+        // next submission is picked up as soon as it is published.
+        IREE_EXPECT_OK(iree_hal_semaphore_wait(signal_semaphore, value,
+                                               iree_infinite_timeout(),
+                                               IREE_ASYNC_WAIT_FLAG_NONE));
+      }
+      iree_hal_semaphore_release(signal_semaphore);
+    });
+  }
+  for (auto& thread : threads) thread.join();
+}
+
 // Requires "async_queue" because most tests submit work that waits on
 // semaphores signaled after queue_execute returns. Synchronous drivers
 // (local_sync) would deadlock on the inline wait.
