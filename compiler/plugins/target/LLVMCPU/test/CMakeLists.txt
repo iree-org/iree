@@ -44,6 +44,7 @@ iree_lit_test_suite(
     "early_data_tiling_convolution_aarch64.mlir"
     "early_data_tiling_dynamic_aarch64.mlir"
     "roundeven_native_aarch64.mlir"
+    "vscale_range_aarch64.mlir"
   TOOLS
     ${IREE_LLD_TARGET}
     FileCheck

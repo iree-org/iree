@@ -39,6 +39,7 @@ iree_lit_test_suite(
             "roundeven_native_aarch64.mlir",
             "roundeven_native_riscv64.mlir",
             "smoketest_ppc64le.mlir",
+            "vscale_range_aarch64.mlir",
         ],
     ),
     cfg = "//compiler:lit.cfg.py",
@@ -70,6 +71,7 @@ iree_lit_test_suite(
         "early_data_tiling_convolution_aarch64.mlir",
         "early_data_tiling_dynamic_aarch64.mlir",
         "roundeven_native_aarch64.mlir",
+        "vscale_range_aarch64.mlir",
     ],
     cfg = "//compiler:lit.cfg.py",
     tools = [
