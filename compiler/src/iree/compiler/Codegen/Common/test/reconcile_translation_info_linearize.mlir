@@ -355,3 +355,33 @@ hal.executable private @bounded_scf_forall_4D {
 //      DISTRIBUTEZ:       scf.for %[[IV2:.+]] = %[[IDX]] to %[[UB3]] step %[[COUNTX]]
 //      DISTRIBUTEZ:         %[[DELINEARIZE:.+]]:2 = affine.delinearize_index %[[IV0]] into (%[[UB0]], %[[UB1]])
 //      DISTRIBUTEZ:         "use"(%[[DELINEARIZE]]#0, %[[DELINEARIZE]]#1, %[[IV1]], %[[IV2]])
+
+// -----
+
+// Collapsing a workgroup loop with a zero trip count must not build a
+// delinearization basis containing zero.
+#layout = #hal.pipeline.layout<constants = 0, bindings = []>
+hal.executable private @empty_workgroup_loop {
+  hal.executable.variant public @empty_workgroup_loop target(#hal.executable.target<"", "", {}>) {
+    hal.executable.export public @empty_workgroup_loop layout(#layout) count(%device: !hal.device) -> (index, index, index) {
+      %x, %y, %z = iree_tensor_ext.dispatch.workgroup_count_from_slice()
+      hal.return %x, %y, %z : index, index, index
+    }
+    builtin.module {
+      func.func @empty_workgroup_loop() {
+        scf.forall (%x, %y) in (2, 0) {
+          "use"(%x, %y) : (index, index) -> ()
+          scf.forall.in_parallel {}
+        } {mapping = [#iree_codegen.workgroup_mapping<x>, #iree_codegen.workgroup_mapping<y>]}
+        return
+      }
+    }
+  }
+}
+
+// CHECK-ALL-LABEL: hal.executable.export public @empty_workgroup_loop
+// DISTRIBUTEX: %[[ZERO:.+]] = arith.constant 0 : index
+// DISTRIBUTEX: hal.return %[[ZERO]],
+// CHECK-ALL-LABEL: func.func @empty_workgroup_loop
+// CHECK-ALL-NOT: scf.forall
+// CHECK-ALL: return

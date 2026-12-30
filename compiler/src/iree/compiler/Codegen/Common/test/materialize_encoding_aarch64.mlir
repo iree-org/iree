@@ -725,3 +725,38 @@ func.func @generic_with_permuted_output_maps(
 // CHECK-SAME:      outs(%[[EMPTY]], %[[EMPTY]] : tensor<1x4x4x8xf32>, tensor<1x4x4x8xf32>)
 // CHECK:           linalg.yield
 // CHECK:         return %[[GENERIC]]#0, %[[GENERIC]]#1
+
+// -----
+
+#layout = #hal.pipeline.layout<constants = 3, bindings = [#hal.pipeline.binding<storage_buffer>]>
+#rhs = #iree_encoding.encoding<operand_index = 1, op_type = matmul, element_types = [f32, f32, f32], user_indexing_maps = [affine_map<(m, n, k) -> (m, k)>, affine_map<(m, n, k) -> (k, n)>, affine_map<(m, n, k) -> (m, n)>], iteration_sizes = [?, ?, ?]>
+
+// The SVE RHS packs two groups of 4 * vscale lanes along N. The binding
+// and store must agree on the trailing lane extent after the swizzle.
+func.func @store_inner_tiled_sve_rhs(%input: tensor<?x?xf32>) attributes {
+  hal.executable.target = #hal.executable.target<"llvm-cpu", "xyz", {target_triple = "aarch64-xyz-xyz", cpu_features = "+sve", enable_inner_tiled = true, iree.encoding.resolver = #iree_cpu.cpu_encoding_resolver<>}>
+} {
+  %c0 = arith.constant 0 : index
+  %m = hal.interface.constant.load layout(#layout) ordinal(0) : index
+  %n = hal.interface.constant.load layout(#layout) ordinal(1) : index
+  %k = hal.interface.constant.load layout(#layout) ordinal(2) : index
+  %target = hal.interface.binding.subspan layout(#layout) binding(0) alignment(64) offset(%c0)
+      : !iree_tensor_ext.dispatch.tensor<writeonly:tensor<?x?xf32, #rhs>>{%k, %n}
+  %encoded = iree_encoding.set_encoding %input encoding_dims{%m, %n, %k} : tensor<?x?xf32> -> tensor<?x?xf32, #rhs>
+  iree_tensor_ext.dispatch.tensor.store %encoded, %target, offsets = [0, 0], sizes = [%k, %n], strides = [1, 1]
+      : tensor<?x?xf32, #rhs> -> !iree_tensor_ext.dispatch.tensor<writeonly:tensor<?x?xf32, #rhs>>{%k, %n}
+  return
+}
+
+//   CHECK-LABEL: func.func @store_inner_tiled_sve_rhs(
+//    NO-SVE-NOT:   vector.vscale
+//      WITH-SVE:   vector.vscale
+//         CHECK:   %[[RHS_BINDING:.+]] = hal.interface.binding.subspan
+//   NO-SVE-SAME:     tensor<?x?x3x1xf32>
+// WITH-SVE-SAME:     tensor<?x?x2x1x?xf32>
+//         CHECK:   linalg.pack
+//   NO-SVE-SAME:     inner_tiles = [3, 1]
+// WITH-SVE-SAME:     inner_tiles = [%{{.+}}, 1]
+//         CHECK:   iree_tensor_ext.dispatch.tensor.store %{{.+}}, %[[RHS_BINDING]],
+//   NO-SVE-SAME:     : tensor<?x?x3x1xf32> ->
+// WITH-SVE-SAME:     : tensor<?x?x2x1x?xf32> ->

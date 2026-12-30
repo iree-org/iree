@@ -596,21 +596,17 @@ getNonRowMajorIntrinsicSwizzle(IREE::CPU::MMAIntrinsic intrinsic,
   using TileSwizzle = Codegen::TileSwizzle;
   using Dim = TileSwizzle::Dim;
 
-  // SVE has scalable dims that the row-major path can't express. The natural
-  // orientation is 1×4VL×1: 4VL lives on
-  // RHS dim 0 (N) and ACC dim 0 (the convention is `(N, M)` here). The
-  // transposed orientation 4VL×1×1 mirrors that: 4VL on LHS dim 0 (M) and
-  // ACC dim 0 (now `(M, N)`).
+  // The SVE lane dimension is N for the natural orientation and M for
+  // the swapped orientation. LHS is (M, K), RHS is (N, K), and ACC is (M, N).
   if (intrinsic == MMAIntrinsic::MMA_ARM_SVE_FMLA_1x4VLx1_F32_F32 ||
       intrinsic == MMAIntrinsic::MMA_ARM_SVE_FMLA_4VLx1x1_F32_F32) {
-    bool transposed =
-        intrinsic == MMAIntrinsic::MMA_ARM_SVE_FMLA_4VLx1x1_F32_F32;
+    bool swapped = intrinsic == MMAIntrinsic::MMA_ARM_SVE_FMLA_4VLx1x1_F32_F32;
     TileSwizzle swizzle;
     swizzle.expandShape().resize(2);
-    int operandWith4VL = transposed ? 0 : 1;
-    if (operandIdx == operandWith4VL || operandIdx == 2) {
+    if (operandIdx == (swapped ? 0 : 1) || operandIdx == 2) {
+      int scalableDim = operandIdx == 2 && !swapped ? 1 : 0;
       Codegen::expand(
-          swizzle, /*srcDim=*/0,
+          swizzle, scalableDim,
           Dim::internal(4, Dim::SymbolicMultiplier::ArmSveVLIn128bitUnits));
     }
     return fixupSwizzle(std::move(swizzle));
@@ -726,6 +722,22 @@ Codegen::TileSwizzle getSwizzle(IREE::CPU::DataTiledMMAAttr mma,
     }
     if (intrinsicsM.size() > 1) {
       Codegen::expand(swizzle, M, intrinsicsM);
+    }
+  }
+  // LLVM supports scalable vectors only in the trailing dimension. Preserve
+  // the logical grouping above and move the scalable extent in the permutation.
+  using Dim = TileSwizzle::Dim;
+  int64_t expandedDim = 0;
+  for (const auto &group : swizzle.expandShape()) {
+    for (Dim dim : group) {
+      if (dim.kind() == Dim::Kind::Internal &&
+          dim.symbolicMultiplier() != Dim::SymbolicMultiplier::One) {
+        auto &permutation = swizzle.permutation();
+        auto scalable = llvm::find(permutation, expandedDim);
+        std::rotate(scalable, std::next(scalable), permutation.end());
+        return swizzle;
+      }
+      ++expandedDim;
     }
   }
   return swizzle;
@@ -1069,12 +1081,61 @@ static Value lowerRiscvVFmaccLike(OpBuilder &b, Location loc,
                                            /*pos=*/0);
 }
 
+// Lowers one AArch64 SVE FMLA f32 inner_tiled intrinsic to a scalable-vector
+// FMA call.  Handles both orientations:
+//   * `MMA_ARM_SVE_FMLA_1x4VLx1_F32_F32` (natural):  scalar LHS × vector RHS
+//   * `MMA_ARM_SVE_FMLA_4VLx1x1_F32_F32` (swapped):  vector LHS × scalar RHS
+//
+// Operands (already distributed by the swizzle machinery):
+//   One operand is a scalar f32 (the "by-element" operand of SVE FMLA);
+//   the other and the accumulator are both scalable vector<[4]xf32>
+//   (4VL = 4 scalable 128-bit VL units).
+//
+// Per call: identify the scalar operand based on orientation, broadcast it
+// to the accumulator's scalable vector type, then emit
+// `llvm.fma.nxv4f32(vector, broadcast(scalar), acc)`.  The LLVM AArch64
+// backend selects the SVE `FMLA` instruction (vector or indexed form)
+// from the FMA intrinsic.
+static Value lowerAarch64SveFmla(OpBuilder &builder, Location loc,
+                                 MMAIntrinsic intrinsic, Value lhs, Value rhs,
+                                 Value acc) {
+
+  bool swapped = (intrinsic == MMAIntrinsic::MMA_ARM_SVE_FMLA_4VLx1x1_F32_F32);
+  auto accType = cast<VectorType>(acc.getType());
+
+  // Identify scalar and vector operands based on orientation.
+  Value scalar = swapped ? rhs : lhs;
+  Value vector = swapped ? lhs : rhs;
+
+  // Broadcast scalar to vector type so both operands have the same shape.
+  Value scalarVec = vector::BroadcastOp::create(builder, loc, accType, scalar);
+
+  // Emit llvm.fma.nxv4f32(vector, scalarVec, acc) for FMA: a*b+c.
+  return LLVM::CallIntrinsicOp::create(
+             builder, loc, accType, builder.getStringAttr("llvm.fma.nxv4f32"),
+             ValueRange{vector, scalarVec, acc})
+      .getResult(0);
+}
+
 // Lowers a MMAIntrinsic to a llvm.call_intrinsic op, plus any necessary
 // additional ops (potentially broadcasting or widening LHS/RHS or creating an
 // add op if the intrinsic isn't already adding the accumulator).
 static Value createCpuMmaIntrinsicCall(OpBuilder &builder, Location loc,
                                        MMAIntrinsic intrinsic, Value lhs,
                                        Value rhs, Value acc, int64_t vlen) {
+  // AArch64 SVE FMLA intrinsics: handle before x86 logic to preserve scalable
+  // vector types. The SVE intrinsic shape is 1×4VL×1 (natural) or 4VL×1×1
+  // (swapped), where 4VL = 4 × scalable vector length in 128-bit units.
+  // Natural: lhs is scalar f32, rhs is vector<[4]xf32>, acc is vector<[4]xf32>
+  // Swapped: lhs is vector<[4]xf32>, rhs is scalar f32, acc is vector<[4]xf32>
+  // We broadcast the scalar operand to match the vector shape, then emit
+  // llvm.fma.nxv4f32 (LLVM backend selects AArch64 FMLA instruction).
+  if (intrinsic == MMAIntrinsic::MMA_ARM_SVE_FMLA_1x4VLx1_F32_F32 ||
+      intrinsic == MMAIntrinsic::MMA_ARM_SVE_FMLA_4VLx1x1_F32_F32) {
+
+    return lowerAarch64SveFmla(builder, loc, intrinsic, lhs, rhs, acc);
+  }
+
   // The 16x16x2 i8 intrinsic processes whole panels and has its own widen /
   // shuffle scheme; it bypasses the per-row widen + broadcast path below.
   if (intrinsic == MMAIntrinsic::MMA_X86_AVX512VNNI_16x16x2_I32_I8_CASTI16) {

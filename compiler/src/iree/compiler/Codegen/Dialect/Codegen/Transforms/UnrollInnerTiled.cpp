@@ -185,19 +185,12 @@ struct UnrollInnerTiledPattern final
 
       SmallVector<int64_t> accOffsets =
           applyPermutationMap(accPermutationMap, ArrayRef<int64_t>(offsets));
-      slicesOperands[accIndex] = accCache[accOffsets];
-
-      SmallVector<int64_t> dstShape = applyPermutationMap(
-          accPermutationMap, ArrayRef<int64_t>(*targetShape));
-      dstShape.append(innerAccShape.begin(), innerAccShape.end());
-      auto targetType = VectorType::get(dstShape, dstVecType.getElementType());
+      Value accSlice = accCache[accOffsets];
+      slicesOperands[accIndex] = accSlice;
 
       IREE::Codegen::InnerTiledOp newOp =
-          mlir::clone(rewriter, tiledOp, targetType, slicesOperands);
-
-      SmallVector<int64_t> dstOffsets =
-          applyPermutationMap(accPermutationMap, ArrayRef<int64_t>(offsets));
-      accCache[dstOffsets] = newOp.getResults().front();
+          mlir::clone(rewriter, tiledOp, accSlice.getType(), slicesOperands);
+      accCache[accOffsets] = newOp.getResults().front();
     }
 
     SmallVector<Value> accResults;

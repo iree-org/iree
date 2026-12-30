@@ -440,6 +440,11 @@ getMmaIntrinsicRequiredFeatures(IREE::CPU::MMAIntrinsic intr) {
   case MMAIntrinsic::MMA_RISCV_V_VFWMACCBF16_1x8VLsx1_F32_BF16:
   case MMAIntrinsic::MMA_RISCV_V_VFWMACCBF16_8VLsx1x1_F32_BF16:
     return {"+v", "+zvfbfwma"};
+  case MMAIntrinsic::MMA_ARM_SVE_FMLA_1x4VLx1_F32_F32:
+  case MMAIntrinsic::MMA_ARM_SVE_FMLA_4VLx1x1_F32_F32:
+    // On AArch64, +sve2 implies +sve; the feature-check helper treats the
+    // presence of either as satisfying this +sve requirement.
+    return {"+sve"};
   default:
     return {};
   }
@@ -575,6 +580,10 @@ checkIntrinsicRequiredFeatures(DictionaryAttr config,
           if (hasFeature(config, f)) {
             return true;
           }
+          // On AArch64, SVE2 includes SVE.
+          if (f == "+sve") {
+            return hasFeature(config, "+sve2");
+          }
           // Zvfh includes Zvfhmin; IREE matches feature strings exactly.
           return f == "+zvfhmin" && hasFeature(config, "+zvfh");
         })) {
@@ -641,6 +650,18 @@ getMmaIntrinsicsForTargetConfig(DictionaryAttr config) {
         MMAIntrinsic::MMA_RISCV_V_VFWMACCBF16_8VLsx1x1_F32_BF16,
     };
     checkIntrinsicRequiredFeatures(config, kAllRiscvV, out);
+  }
+  // AArch64 SVE/SVE2 intrinsics: gated on scalable vectorization being
+  // enabled. The SVE FMLA intrinsics use scalable vector types
+  // (vector<[4]xf32>) that map to AArch64's scalable vector registers.
+  // Feature requirements (+sve, with +sve2 implying +sve) are registered in
+  // `getMmaIntrinsicRequiredFeatures` and checked by the table-driven helper.
+  if (isAArch64(config) && isScalableVectorizationEnabled()) {
+    static const MMAIntrinsic kAllArmSve[] = {
+        MMAIntrinsic::MMA_ARM_SVE_FMLA_1x4VLx1_F32_F32,
+        MMAIntrinsic::MMA_ARM_SVE_FMLA_4VLx1x1_F32_F32,
+    };
+    checkIntrinsicRequiredFeatures(config, kAllArmSve, out);
   }
   out.push_back(pickGenericScalarMMAForTarget(config));
   assert(isMmaIntrinsicArrayValid(config, out) &&
@@ -1274,7 +1295,8 @@ enumerateMatmulTileRiscv32(DictionaryAttr config) {
 //   - f16 (16 bits): 64/16 = 4 elements per vscale
 static SmallVector<TileMxNxK>
 enumerateMatmulTileRiscv64(TypeRange elementTypes, DictionaryAttr config) {
-  // Data-tiling is only implemented for the V extension.
+
+  // Data-Tiling is only implemented for the V extension
   if (!hasFeature(config, "+v")) {
     return {};
   }
@@ -1740,8 +1762,7 @@ struct CPUEncodingPackedLayoutMaterializerAttr
 
     DictionaryAttr config = layoutAttr.getConfiguration();
     if (isInnerTiledEnabled(config)) {
-      return getInnerTiledEncodingInfo(type.getContext(), encoding, *cDims,
-                                       config);
+      return getInnerTiledEncodingInfo(type.getContext(), encoding, config);
     }
     return getMmt4dEncodingInfo(encoding, *cDims, config);
   }
@@ -1808,9 +1829,10 @@ private:
   /// packed-layout tile shape from it. No narrow-N transpose: unlike the
   /// legacy mmt4d path, the inner_tiled lowering handles narrow dims natively
   /// via `intrinsics_m` / `intrinsics_n`.
-  static MaterializeEncodingInfo getInnerTiledEncodingInfo(
-      MLIRContext *ctx, IREE::Encoding::EncodingAttr encoding,
-      const linalg::ContractionDimensions &cDims, DictionaryAttr config) {
+  static MaterializeEncodingInfo
+  getInnerTiledEncodingInfo(MLIRContext *ctx,
+                            IREE::Encoding::EncodingAttr encoding,
+                            DictionaryAttr config) {
     MaterializeEncodingInfo info;
     IREE::CPU::DataTiledMMAAttr mma =
         chooseCpuInnerTiledMmaForEncoding(ctx, encoding, config);
@@ -1823,21 +1845,27 @@ private:
       return info;
     }
     info = std::move(maybeEncodingInfo.value());
-    // TODO(egebeysel): this does not work. The tile shape comes from an
-    // intrinsic and is static, so marking a dim scalable makes the packed
-    // extent dynamic while the inner tile type keeps its literal size, and the
-    // `expand_shape` onto the inner tile is then rejected.
-    FailureOr<IREE::Codegen::ScalableTileFlags> scalableFlags =
-        getScalableTileFlags(cDims, encoding, config);
-    if (succeeded(scalableFlags)) {
-      info.scalableTiles = std::move(scalableFlags);
-    }
     // Attach the per-operand swizzle so the pack pipeline's
     // `getSwizzledShape` applies the `expand_shape` + `transpose` to the
     // inner tile, matching the permutation-aware tile type that
     // `DataTiledMMAAttr::getUndistributedTileTypes` returns. Mirrors GPU.
     info.swizzle =
         IREE::CPU::getSwizzle(mma, encoding.getOperandIndex().getInt());
+    // The packed tile and its expansion must agree on which dimensions are
+    // scalable. The chosen intrinsic determines this per operand, including
+    // the orientation and the scalar fallback.
+    Codegen::ScalableTileFlags scalableTiles;
+    using Dim = Codegen::TileSwizzle::Dim;
+    for (const auto &group : info.swizzle->expandShape()) {
+      scalableTiles.push_back(llvm::any_of(group, [](Dim dim) {
+        return dim.kind() == Dim::Kind::Internal &&
+               dim.symbolicMultiplier() != Dim::SymbolicMultiplier::One;
+      }));
+    }
+    if (llvm::is_contained(scalableTiles, true)) {
+      assert(scalableTiles.size() == info.innerTileSizes.size());
+      info.scalableTiles = std::move(scalableTiles);
+    }
     return info;
   }
 };
