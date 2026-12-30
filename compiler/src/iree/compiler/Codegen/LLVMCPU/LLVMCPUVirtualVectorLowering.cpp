@@ -7,6 +7,7 @@
 #include "iree/compiler/Codegen/Dialect/Codegen/Transforms/Transforms.h"
 #include "iree/compiler/Codegen/Dialect/VectorExt/IR/VectorExtOps.h"
 #include "iree/compiler/Codegen/Dialect/VectorExt/Transforms/Transforms.h"
+#include "iree/compiler/Codegen/LLVMCPU/LowerContractToSVEMMLA.h"
 #include "iree/compiler/Codegen/LLVMCPU/Passes.h"
 #include "iree/compiler/Codegen/LLVMCPU/Utils.h"
 #include "iree/compiler/Codegen/Utils/CPUUtils.h"
@@ -16,6 +17,9 @@
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/ArmNeon/ArmNeonDialect.h"
 #include "mlir/Dialect/ArmNeon/Transforms.h"
+#include "mlir/Dialect/ArmSVE/IR/ArmSVEDialect.h"
+#include "mlir/Dialect/ArmSVE/Transforms/Passes.h"
+#include "mlir/Dialect/ArmSVE/Transforms/Transforms.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
@@ -144,17 +148,109 @@ struct ContiguousMemrefGather1DToConditionalLoads
   }
 };
 
+// Rewrites a scalable vecmat (M = 1) into a 2-row matmul so that the SVE MMLA
+// contraction patterns, which need an even M, can lower it: the LHS row and the
+// accumulator are broadcast to 2 rows, the contraction is computed on 2 rows,
+// and row 0 is kept. This mirrors how the NEON i8mm lowering pads M = 1
+// internally. Only the operand types that the enabled MMLA patterns accept are
+// rewritten: i8 x i8 -> i32 with K = 8 (`smmla` and friends) and
+// bf16 x bf16 -> f32 with K = 4 (`bfmmla`), with an even N of at least 2.
+// TODO: Move this into the upstream ArmSVE contraction patterns.
+struct PadScalableVecmatForSVEMMLA final
+    : OpRewritePattern<vector::ContractionOp> {
+  PadScalableVecmatForSVEMMLA(MLIRContext *ctx, bool enableI8, bool enableBf16,
+                              PatternBenefit benefit)
+      : OpRewritePattern(ctx, benefit), enableI8(enableI8),
+        enableBf16(enableBf16) {}
+
+  LogicalResult matchAndRewrite(vector::ContractionOp op,
+                                PatternRewriter &rewriter) const override {
+    // The rewrite creates several ops, which a vector.mask region cannot hold.
+    if (op.isMasked()) {
+      return rewriter.notifyMatchFailure(op, "masked contraction");
+    }
+    if (op.getKind() != vector::CombiningKind::ADD) {
+      return rewriter.notifyMatchFailure(op, "combining kind is not add");
+    }
+    // The verifier guarantees equal LHS and RHS element types and matching
+    // contracted dims.
+    VectorType lhsType = op.getLhsType();
+    VectorType rhsType = op.getRhsType();
+    auto accType = dyn_cast<VectorType>(op.getAccType());
+    if (!accType || lhsType.getRank() != 1 || rhsType.getRank() != 2 ||
+        accType.getRank() != 1) {
+      return rewriter.notifyMatchFailure(op, "not a vecmat");
+    }
+    if (lhsType.isScalable() || !rhsType.getScalableDims()[0] ||
+        rhsType.getScalableDims()[1] || !accType.getScalableDims()[0]) {
+      return rewriter.notifyMatchFailure(op, "not a scalable [N]xK RHS");
+    }
+    MLIRContext *ctx = op.getContext();
+    AffineExpr d0, d1;
+    bindDims(ctx, d0, d1);
+    SmallVector<AffineMap> vecmatMaps = {AffineMap::get(2, 0, {d1}, ctx),
+                                         AffineMap::get(2, 0, {d0, d1}, ctx),
+                                         AffineMap::get(2, 0, {d0}, ctx)};
+    if (op.getIndexingMapsArray() != ArrayRef<AffineMap>(vecmatMaps)) {
+      return rewriter.notifyMatchFailure(op, "non-matching indexing maps");
+    }
+    // The MMLA patterns need an even N of at least 2.
+    int64_t n = rhsType.getDimSize(0);
+    if (n < 2 || n % 2 != 0) {
+      return rewriter.notifyMatchFailure(op, "N is not even");
+    }
+    Type lhsElt = lhsType.getElementType();
+    Type accElt = accType.getElementType();
+    int64_t k = lhsType.getDimSize(0);
+    bool isI8 = enableI8 && lhsElt.isSignlessInteger(8) &&
+                accElt.isSignlessInteger(32) && k == 8;
+    bool isBf16 = enableBf16 && lhsElt.isBF16() && accElt.isF32() && k == 4;
+    if (!isI8 && !isBf16) {
+      return rewriter.notifyMatchFailure(op, "not an MMLA element type or K");
+    }
+
+    Location loc = op.getLoc();
+    auto lhs2Type = VectorType::get({2, k}, lhsElt);
+    auto acc2Type =
+        VectorType::get({2, accType.getDimSize(0)}, accElt, {false, true});
+    Value lhs2 =
+        vector::BroadcastOp::create(rewriter, loc, lhs2Type, op.getLhs());
+    Value acc2 =
+        vector::BroadcastOp::create(rewriter, loc, acc2Type, op.getAcc());
+    AffineExpr m, nd, kd;
+    bindDims(ctx, m, nd, kd);
+    SmallVector<AffineMap> maps = {AffineMap::get(3, 0, {m, kd}, ctx),
+                                   AffineMap::get(3, 0, {nd, kd}, ctx),
+                                   AffineMap::get(3, 0, {m, nd}, ctx)};
+    auto parallel =
+        vector::IteratorTypeAttr::get(ctx, vector::IteratorType::parallel);
+    auto reduction =
+        vector::IteratorTypeAttr::get(ctx, vector::IteratorType::reduction);
+    auto contract = vector::ContractionOp::create(
+        rewriter, loc, lhs2, op.getRhs(), acc2,
+        rewriter.getAffineMapArrayAttr(maps),
+        rewriter.getArrayAttr({parallel, parallel, reduction}), op.getKind());
+    rewriter.replaceOpWithNewOp<vector::ExtractOp>(op, contract.getResult(),
+                                                   ArrayRef<int64_t>{0});
+    return success();
+  }
+
+private:
+  bool enableI8;
+  bool enableBf16;
+};
+
 class LLVMCPUVirtualVectorLoweringPass
     : public impl::LLVMCPUVirtualVectorLoweringPassBase<
           LLVMCPUVirtualVectorLoweringPass> {
 public:
   using Base::Base;
   void getDependentDialects(DialectRegistry &registry) const override {
-    registry.insert<affine::AffineDialect, arith::ArithDialect,
-                    linalg::LinalgDialect, memref::MemRefDialect,
-                    scf::SCFDialect, tensor::TensorDialect,
-                    vector::VectorDialect, arm_neon::ArmNeonDialect,
-                    LLVM::LLVMDialect, IREE::Util::UtilDialect>();
+    registry.insert<
+        affine::AffineDialect, arith::ArithDialect, linalg::LinalgDialect,
+        memref::MemRefDialect, scf::SCFDialect, tensor::TensorDialect,
+        vector::VectorDialect, arm_neon::ArmNeonDialect, arm_sve::ArmSVEDialect,
+        LLVM::LLVMDialect, IREE::Util::UtilDialect>();
   }
   void runOnOperation() override;
 };
@@ -187,7 +283,19 @@ void LLVMCPUVirtualVectorLoweringPass::runOnOperation() {
 
   // Target-dependenet patterns.
   if (enableArmI8mm || enableArmBf16) {
+    // Classic SVE instructions such as smmla and bfmmla are illegal in
+    // streaming mode unless the target has FEAT_SME_FA64. With
+    // --iree-llvmcpu-force-arm-streaming, every function with scalable
+    // vectors runs in streaming mode, so the SVE patterns are not used.
+    bool enableSVE = !(targetConfig && isAArch64(targetConfig) &&
+                       hasSMEFeature(targetConfig) && isArmStreamingForced() &&
+                       !hasFeature(targetConfig, "+sme-fa64"));
+    bool enableSVEI8mm = enableArmI8mm && enableSVE;
+    bool enableSVEBf16 = enableArmBf16 && enableSVE;
+
     RewritePatternSet patterns(ctx);
+    // The NEON patterns reject scalable vectors and the SVE patterns require
+    // them, so both sets can be applied together.
     if (enableArmI8mm) {
       arm_neon::populateLowerContractionToNeonI8MMPatterns(patterns);
     }
@@ -197,7 +305,51 @@ void LLVMCPUVirtualVectorLoweringPass::runOnOperation() {
       // f32 accumulation. The default bf16 mmt4d ukernel also uses bfmmla.
       arm_neon::populateLowerContractionToNeonBFMMLAPatterns(patterns);
     }
-    (void)applyPatternsGreedily(funcOp, std::move(patterns));
+    if (enableSVEI8mm) {
+      arm_sve::populateLowerContractionToSVEI8MMPatterns(patterns);
+    }
+    if (enableSVEBf16) {
+      // bfmmla numerics: see the NEON bfmmla note above.
+      arm_sve::populateLowerContractionToSVEBFMMLAPatterns(patterns);
+    }
+    if (enableSVEI8mm || enableSVEBf16) {
+      patterns.add<PadScalableVecmatForSVEMMLA>(ctx, enableSVEI8mm,
+                                                enableSVEBf16,
+                                                /*benefit=*/3);
+      // Preferred over the upstream SVE patterns and the vecmat padding above:
+      // the same SVE MMLA lowering, but with the accumulator layout conversion
+      // in hoistable conversions that are lifted out of the reduction loop
+      // below. It takes every contraction that the upstream SVE patterns or
+      // the padding pattern accept (vecmats directly), so those only remain
+      // as a fallback. The NEON patterns handle fixed-width contractions.
+      populateLowerContractToSVEMMLAPatterns(patterns, enableSVEI8mm,
+                                             enableSVEBf16, /*benefit=*/4);
+    }
+    // The MMLA patterns replace a contraction with several ops, which a
+    // vector.mask region cannot hold. Only rewrite unmasked contractions (and
+    // the ops the patterns create); masked ones keep the generic, mask-aware
+    // lowering below.
+    SmallVector<Operation *> contracts;
+    funcOp.walk([&](vector::ContractionOp op) {
+      if (!op.isMasked()) {
+        contracts.push_back(op);
+      }
+    });
+    (void)applyOpPatternsGreedily(
+        contracts, std::move(patterns),
+        GreedyRewriteConfig().setStrictness(
+            GreedyRewriteStrictness::ExistingAndNewOps));
+
+    if (enableSVEI8mm || enableSVEBf16) {
+      // The SVE MMLA lowering reads the RHS as e.g. vector<[8]x8xi8>, whose
+      // scalable dim is not trailing and has no LLVM type. Collapse such reads
+      // into a 1-D scalable vector (vector<[64]xi8>) followed by a shape_cast,
+      // and fold the shape_casts that the MMLA lowering inserts.
+      RewritePatternSet storagePatterns(ctx);
+      arm_sve::populateLegalizeVectorStoragePatterns(storagePatterns);
+      vector::ShapeCastOp::getCanonicalizationPatterns(storagePatterns, ctx);
+      (void)applyPatternsGreedily(funcOp, std::move(storagePatterns));
+    }
   }
 
   // Target-independent patterns.
@@ -266,11 +418,13 @@ void LLVMCPUVirtualVectorLoweringPass::runOnOperation() {
     (void)applyPatternsGreedily(funcOp, std::move(patterns));
   }
 
-  // The `inner_tiled` lowering patterns above wrap their per-intrinsic ACC
-  // distribute/reassemble in `IREE::Util::HoistableConversionOp` pairs so
-  // those conversions can sink/hoist out of any reduction loop wrapping the
-  // intrinsic. Cancel the surviving inverse pairs in this function — anything
-  // that didn't get hoisted out is a trivial round-trip and folds away here.
+  // The `inner_tiled` lowering patterns and the SVE MMLA lowering above wrap
+  // their per-intrinsic ACC distribute/reassemble in
+  // `IREE::Util::HoistableConversionOp` pairs so those conversions can
+  // sink/hoist out of any reduction loop wrapping the intrinsic. Hoist them,
+  // cancel inverse pairs that meet (e.g. between chained contractions), and
+  // inline the conversions that remain, e.g. those of a contraction outside
+  // any loop.
   if (failed(IREE::Util::eliminateHoistableConversions(funcOp))) {
     return signalPassFailure();
   }
