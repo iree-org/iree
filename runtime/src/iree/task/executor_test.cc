@@ -1026,4 +1026,148 @@ TEST(ExecutorProcessTest, ComputeSlotConcurrentScheduleWhileDraining) {
   iree_task_executor_release(executor);
 }
 
+// Context for a process that needs several keep_active drains before it can
+// process each published unit.
+struct KeepActiveUnitsContext {
+  bool publish_keep_active = false;
+  std::atomic<int32_t> published{0};
+  std::atomic<int32_t> processed{0};
+  // keep_active drains since the last processed unit.
+  std::atomic<int32_t> retries{0};
+  std::atomic<bool> shutdown{false};
+  std::atomic<bool> completed{false};
+};
+
+static iree_status_t keep_active_units_drain(
+    iree_task_process_t* process,
+    const iree_task_worker_context_t* worker_context,
+    iree_task_process_drain_result_t* result) {
+  (void)worker_context;
+  auto* context = reinterpret_cast<KeepActiveUnitsContext*>(process->user_data);
+  int32_t processed = context->processed.load(std::memory_order_acquire);
+  if (processed < context->published.load(std::memory_order_acquire)) {
+    if (context->retries.fetch_add(1, std::memory_order_acq_rel) < 3) {
+      result->keep_active = true;
+      result->publish_keep_active = context->publish_keep_active;
+    } else if (context->processed.compare_exchange_strong(
+                   processed, processed + 1, std::memory_order_acq_rel)) {
+      context->retries.store(0, std::memory_order_release);
+      result->did_work = true;
+    }
+  }
+  result->completed = context->shutdown.load(std::memory_order_acquire);
+  return iree_ok_status();
+}
+
+static void keep_active_units_completion(iree_task_process_t* process,
+                                         iree_status_t status) {
+  auto* context = reinterpret_cast<KeepActiveUnitsContext*>(process->user_data);
+  iree_status_free(status);
+  context->completed.store(true, std::memory_order_release);
+}
+
+// Schedules each unit once, as soon as the previous one is processed, so that
+// keep_active drains race with other workers deciding to release the slot.
+static void RunKeepActiveDuringRelease(bool publish_keep_active) {
+  iree_task_executor_t* executor = CreateExecutor(8);
+
+  KeepActiveUnitsContext context;
+  context.publish_keep_active = publish_keep_active;
+  iree_task_process_t process;
+  iree_task_process_initialize(keep_active_units_drain, /*suspend_count=*/0,
+                               /*wake_budget=*/8, &process);
+  process.completion_fn = keep_active_units_completion;
+  process.user_data = &context;
+
+  static constexpr int32_t kUnits = 200000;
+  for (int32_t i = 1; i <= kUnits; ++i) {
+    context.published.store(i, std::memory_order_release);
+    iree_task_executor_schedule_process(executor, &process);
+    bool did_process = SpinUntil(
+        [&] { return context.processed.load(std::memory_order_acquire) == i; });
+    EXPECT_TRUE(did_process) << "unit " << i << " was stranded";
+    if (!did_process) break;
+  }
+
+  context.shutdown.store(true, std::memory_order_release);
+  iree_task_executor_schedule_process(executor, &process);
+  ASSERT_TRUE(SpinUntil([&] {
+    return context.completed.load(std::memory_order_acquire);
+  })) << "process did not complete after shutdown";
+
+  iree_task_executor_release(executor);
+}
+
+TEST(ExecutorProcessTest, ComputeSlotSharedKeepActiveDuringRelease) {
+  RunKeepActiveDuringRelease(/*publish_keep_active=*/true);
+}
+
+TEST(ExecutorProcessTest, ComputeSlotLocalKeepActiveDuringRelease) {
+  RunKeepActiveDuringRelease(/*publish_keep_active=*/false);
+}
+
+// Context for a process whose work is published one unit at a time by another
+// thread while workers are still leaving the compute slot.
+struct ScheduledUnitsContext {
+  std::atomic<int32_t> published{0};
+  std::atomic<int32_t> processed{0};
+  std::atomic<bool> shutdown{false};
+  std::atomic<bool> completed{false};
+};
+
+static iree_status_t scheduled_units_drain(
+    iree_task_process_t* process,
+    const iree_task_worker_context_t* worker_context,
+    iree_task_process_drain_result_t* result) {
+  (void)worker_context;
+  auto* context = reinterpret_cast<ScheduledUnitsContext*>(process->user_data);
+  int32_t processed = context->processed.load(std::memory_order_acquire);
+  if (processed < context->published.load(std::memory_order_acquire)) {
+    result->did_work = context->processed.compare_exchange_strong(
+        processed, processed + 1, std::memory_order_acq_rel);
+  }
+  result->completed = context->shutdown.load(std::memory_order_acquire);
+  return iree_ok_status();
+}
+
+static void scheduled_units_completion(iree_task_process_t* process,
+                                       iree_status_t status) {
+  auto* context = reinterpret_cast<ScheduledUnitsContext*>(process->user_data);
+  iree_status_free(status);
+  context->completed.store(true, std::memory_order_release);
+}
+
+TEST(ExecutorProcessTest, ComputeSlotScheduleDuringRelease) {
+  // Publishes the next unit as soon as the previous one is processed, without
+  // waiting for the process to go idle, so that schedule_process races with the
+  // workers deciding to release the slot. Every scheduled unit must be
+  // processed without another schedule_process call.
+  iree_task_executor_t* executor = CreateExecutor(4);
+
+  ScheduledUnitsContext context;
+  iree_task_process_t process;
+  iree_task_process_initialize(scheduled_units_drain, /*suspend_count=*/0,
+                               /*wake_budget=*/4, &process);
+  process.completion_fn = scheduled_units_completion;
+  process.user_data = &context;
+
+  static constexpr int32_t kUnits = 200000;
+  for (int32_t i = 1; i <= kUnits; ++i) {
+    context.published.store(i, std::memory_order_release);
+    iree_task_executor_schedule_process(executor, &process);
+    bool did_process = SpinUntil(
+        [&] { return context.processed.load(std::memory_order_acquire) == i; });
+    EXPECT_TRUE(did_process) << "unit " << i << " was stranded";
+    if (!did_process) break;
+  }
+
+  context.shutdown.store(true, std::memory_order_release);
+  iree_task_executor_schedule_process(executor, &process);
+  ASSERT_TRUE(SpinUntil([&] {
+    return context.completed.load(std::memory_order_acquire);
+  })) << "process did not complete after shutdown";
+
+  iree_task_executor_release(executor);
+}
+
 }  // namespace

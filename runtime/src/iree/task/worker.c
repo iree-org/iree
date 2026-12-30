@@ -312,14 +312,14 @@ static void iree_task_worker_eager_complete_compute_process(
 }
 
 // Releases a compute slot's current process ownership. Clears the slot, resets
-// the slot generation for reuse, optionally reclaims a non-terminal process if
+// the slot epoch for reuse, optionally reclaims a non-terminal process if
 // new work arrived during the sleep transition, and frees drain-accessed
 // resources only for terminal processes. Called by the worker that
-// successfully CAS'd active_drainers from gen|0 to gen|SENTINEL.
+// successfully CAS'd active_drainers from epoch|0 to epoch|SENTINEL.
 //
-// |tagged_sentinel| is the full 64-bit value (gen|SENTINEL) currently in
-// active_drainers. The generation bits are preserved and incremented when
-// the slot is reset, preventing ABA races on subsequent slot lifetimes.
+// |tagged_sentinel| is the full 64-bit value (epoch|SENTINEL) currently in
+// active_drainers. The epoch bits are preserved and incremented when the slot
+// is reset, preventing ABA races on subsequent slot lifetimes.
 //
 // Ordering: clear process pointer, reset active_drainers, promote from
 // overflow, re-wake, then either put the process to sleep or run its terminal
@@ -340,7 +340,7 @@ static void iree_task_worker_release_compute_process(
   // Invalidate the slot placement before publishing an empty process pointer
   // and resetting active_drainers. A worker may have observed the old process
   // pointer in the quick check; the placement epoch lets it reject that stale
-  // observation after registering in the next empty slot generation.
+  // observation after registering in the next empty slot epoch.
   iree_atomic_store(&slot->placement_epoch, 0, iree_memory_order_release);
 
   // Clear the process pointer. After this store (release), no new worker will
@@ -349,26 +349,26 @@ static void iree_task_worker_release_compute_process(
   iree_atomic_store(&slot->process, 0, iree_memory_order_release);
 
   // Reset completion_claimed and atomically CAS active_drainers from
-  // gen|SENTINEL to (gen+1)|0.
+  // epoch|SENTINEL to (epoch+1)|0.
   //
   // Workers that passed the quick check with a stale non-zero read before the
   // process pointer was cleared may still be trying to enter the slot. They
   // cannot observe a non-sentinel count until this CAS completes.
   //
   // The CAS only succeeds when active_drainers is exactly our sentinel
-  // value (no in-flight bailers have perturbed the count bits). The
-  // generation increment on reset means any stale CAS from a worker that
-  // observed a prior generation's count=0 will fail — the generation bits
-  // won't match.
+  // value (no in-flight bailers have perturbed it). The epoch increment on
+  // reset means any stale CAS from a worker that observed a prior epoch's
+  // count=0 will fail — the epoch bits won't match.
   //
   // completion_claimed is reset before the CAS so that a new process placed
   // during the release window does not inherit a stale claimed flag.
   iree_atomic_store(&slot->completion_claimed, 0, iree_memory_order_relaxed);
-  int64_t next_generation =
-      (tagged_sentinel & ~(int64_t)UINT32_MAX) + IREE_TASK_SLOT_GEN_INCREMENT;
+  int64_t next_epoch =
+      (int64_t)((uint64_t)(tagged_sentinel & ~(int64_t)UINT32_MAX) +
+                (uint64_t)IREE_TASK_SLOT_EPOCH_INCREMENT);
   int64_t expected_sentinel = tagged_sentinel;
   while (!iree_atomic_compare_exchange_weak(
-      &slot->active_drainers, &expected_sentinel, next_generation,
+      &slot->active_drainers, &expected_sentinel, next_epoch,
       iree_memory_order_acq_rel, iree_memory_order_acquire)) {
     iree_processor_yield();
     expected_sentinel = tagged_sentinel;
@@ -377,7 +377,7 @@ static void iree_task_worker_release_compute_process(
   // Promote from the compute overflow list into this slot. If wake_budget > 1
   // processes were scheduled while all slots were occupied, they are waiting
   // in compute_overflow. Now that this slot is clean (process=0,
-  // active_drainers=(gen+1)|0), try to promote one. The CAS handles the race
+  // active_drainers=(epoch+1)|0), try to promote one. The CAS handles the race
   // with a concurrent schedule_process that may have already filled the slot
   // during the release window.
   iree_task_process_t* overflow_process =
@@ -470,9 +470,10 @@ static void iree_task_worker_release_compute_process(
 }
 
 // Attempts to claim and release the caller's observed compute-slot lifetime.
-// The active-drainer value must still be the exact empty generation produced by
-// the caller's drain exit; a later generation belongs to a newer slot lifetime
-// and must not be cleared by this release attempt.
+// The active-drainer value must still be the exact empty value the caller
+// observed; a later epoch belongs to a newer slot lifetime or to a drainer that
+// entered since. Neither may be cleared by this release attempt: the later
+// drainer makes its own decision.
 static bool iree_task_worker_try_release_compute_process(
     iree_task_worker_t* worker, iree_task_compute_slot_t* slot,
     iree_task_process_t* process, int64_t expected_empty_drainers,
@@ -706,10 +707,11 @@ static bool iree_task_worker_drain_compute_slots(iree_task_worker_t* worker) {
     // scanning the compute slots. The low 32 bits of active_drainers carry the
     // active count; if the sentinel bit is set the slot is being released, so
     // undo our claim and skip this slot.
-    int64_t previous_drainers = iree_atomic_fetch_add(
-        &slot->active_drainers, 1, iree_memory_order_acq_rel);
+    int64_t previous_drainers =
+        iree_atomic_fetch_add(&slot->active_drainers, IREE_TASK_SLOT_ENTER,
+                              iree_memory_order_acq_rel);
     if (IREE_UNLIKELY((int32_t)previous_drainers < 0)) {
-      iree_atomic_fetch_sub(&slot->active_drainers, 1,
+      iree_atomic_fetch_sub(&slot->active_drainers, IREE_TASK_SLOT_ENTER,
                             iree_memory_order_release);
       continue;
     }
@@ -720,7 +722,7 @@ static bool iree_task_worker_drain_compute_slots(iree_task_worker_t* worker) {
     iree_task_process_t* process = (iree_task_process_t*)iree_atomic_load(
         &slot->process, iree_memory_order_acquire);
     if (!process || (intptr_t)process == IREE_TASK_COMPUTE_SLOT_RESERVED) {
-      iree_atomic_fetch_sub(&slot->active_drainers, 1,
+      iree_atomic_fetch_sub(&slot->active_drainers, IREE_TASK_SLOT_ENTER,
                             iree_memory_order_release);
       continue;
     }
@@ -729,7 +731,7 @@ static bool iree_task_worker_drain_compute_slots(iree_task_worker_t* worker) {
     if (IREE_UNLIKELY(slot_placement_epoch == 0 ||
                       slot_placement_epoch !=
                           iree_task_process_placement_epoch(process))) {
-      iree_atomic_fetch_sub(&slot->active_drainers, 1,
+      iree_atomic_fetch_sub(&slot->active_drainers, IREE_TASK_SLOT_ENTER,
                             iree_memory_order_release);
       continue;
     }
@@ -755,6 +757,15 @@ static bool iree_task_worker_drain_compute_slots(iree_task_worker_t* worker) {
       };
       iree_task_process_drain_result_t result;
       memset(&result, 0, sizeof(result));
+      // Consume the wake signal before looking for work, never after leaving
+      // the slot: a drainer that consumes it late can steal the signal meant
+      // for a drainer that entered since and found nothing yet.
+      bool consumed_needs_drain = false;
+      if (iree_atomic_load(&process->needs_drain, iree_memory_order_relaxed)) {
+        consumed_needs_drain =
+            iree_atomic_exchange(&process->needs_drain, 0,
+                                 iree_memory_order_acq_rel) != 0;
+      }
       iree_status_t status = process->drain(process, &worker_context, &result);
       if (!iree_status_is_ok(status)) {
         iree_task_process_report_error(process, status);
@@ -787,7 +798,12 @@ static bool iree_task_worker_drain_compute_slots(iree_task_worker_t* worker) {
       } else if (drained_process_keep_active) {
         // This worker should stay hot for a bounded cooperative handoff, but
         // no useful work was performed and there is no cross-drainer progress
-        // to publish to needs_drain.
+        // to publish to needs_drain. A signal consumed above is handed back:
+        // peers only see it there, and this worker did not act on it yet.
+        if (consumed_needs_drain && !is_terminal) {
+          iree_atomic_store(&process->needs_drain, 1,
+                            iree_memory_order_release);
+        }
         did_work = true;
       }
       if (IREE_UNLIKELY(drained_process_publish_keep_active && !is_terminal)) {
@@ -825,29 +841,50 @@ static bool iree_task_worker_drain_compute_slots(iree_task_worker_t* worker) {
       did_work = did_work || entered_warm;
     }
 
+    // Consume retain_drain while still registered and only if no other drainer
+    // is in the slot. After leaving it would be too late: this worker could be
+    // delayed and take a signal published since, while a drainer that entered
+    // earlier and found nothing releases the slot.
+    bool left_slot = false;
+    bool consumed_retain_drain = false;
+    int64_t old_drainers =
+        iree_atomic_load(&slot->active_drainers, iree_memory_order_acquire);
+    if (!is_terminal && !drained_process_work && !drained_process_keep_active &&
+        (int32_t)old_drainers == 1 &&
+        iree_atomic_exchange(&process->retain_drain, 0,
+                             iree_memory_order_acq_rel)) {
+      left_slot = iree_atomic_compare_exchange_strong(
+          &slot->active_drainers, &old_drainers, old_drainers - 1,
+          iree_memory_order_acq_rel, iree_memory_order_relaxed);
+      if (left_slot) {
+        consumed_retain_drain = true;
+      } else {
+        // Another drainer entered and may have looked for work before the
+        // signal was published: hand it back before leaving.
+        iree_atomic_store(&process->retain_drain, 1, iree_memory_order_release);
+      }
+    }
+
     // Unregister as active drainer. The fetch_sub(1) returns the previous
     // 64-bit tagged value; extract the count from the low 32 bits to check
     // if we were the last drainer.
     //
     // If we're the last drainer out and either the process is terminal or no
     // one requested another drain pass, try to claim slot release by CAS-ing
-    // active_drainers from gen|0 to gen|SENTINEL. The generation bits (from our
-    // fetch_sub result) must match — if another worker completed an entire
-    // release cycle between our fetch_sub and our CAS, the generation will have
-    // incremented and our CAS fails harmlessly. This eliminates the ABA race
-    // that existed with the 32-bit counter.
-    int64_t old_drainers = iree_atomic_fetch_sub(&slot->active_drainers, 1,
-                                                 iree_memory_order_acq_rel);
-    int64_t release_generation = old_drainers & ~(int64_t)UINT32_MAX;
+    // active_drainers from epoch|0 to epoch|SENTINEL. The epoch bits (from our
+    // exit) must still match: if a drainer entered or the slot was released
+    // since we left, the epoch has advanced and our CAS fails harmlessly.
+    if (!left_slot) {
+      old_drainers = iree_atomic_fetch_sub(&slot->active_drainers, 1,
+                                           iree_memory_order_acq_rel);
+    }
+    int64_t release_epoch = old_drainers & ~(int64_t)UINT32_MAX;
     int32_t remaining = (int32_t)old_drainers - 1;
 
     if (remaining == 0) {
-      // Only the last drainer is allowed to clear needs_drain. A non-last
-      // drainer that returned did_work=false may have observed a stale empty
-      // process-local state while another drainer or a schedule_process call
-      // was concurrently publishing more work; clearing needs_drain in that
-      // non-last path could strand the work against the true last drainer's
-      // release decision.
+      // needs_drain is not cleared here: drainers consume it before draining.
+      // Nothing published for peers may be taken after leaving the slot, as a
+      // later drainer may have looked for work before it was published.
       //
       // The last drainer combines four signals into its sleep decision:
       //   1. drained_process_work — our own local did-useful-work result,
@@ -856,32 +893,27 @@ static bool iree_task_worker_drain_compute_slots(iree_task_worker_t* worker) {
       //   2. drained_process_keep_active — our own local retry-soon hint for
       //      a bounded cooperative handoff. This is intentionally not shared
       //      through needs_drain because it is not useful work.
-      //   3. global retain_drain — the shared publication from peer drainers
-      //      that elected to stay active without useful work.
+      //   3. retain_drain — the shared publication from peer drainers that
+      //      elected to stay active without useful work. Either consumed above
+      //      while this was the only drainer in the slot, or only read here.
       //   4. global needs_drain — the shared publication from peer drainers
       //      (via the sticky store above) and from external
-      //      schedule_process callers. We consume this with an exchange so
-      //      future activations start from a clean slate.
+      //      schedule_process callers. It is only read here.
       //
       // Warm retainers are not part of needs_drain: their slot lifetime claim
       // is carried by process->warm_retainers. As long as any warm worker
       // exists, release is skipped even when no immediate drain pass is
       // requested.
-      //
-      // A did_work=true last drainer skips the exchange and leaves
-      // needs_drain set for the next pass to consume; worst case this is
-      // one extra no-work drain before the process actually releases. A
-      // did_work=false last drainer must consume the global flag to avoid
-      // missing a cross-drainer wake signal.
-      bool needs_drain = drained_process_work || drained_process_keep_active;
+      bool needs_drain = drained_process_work || drained_process_keep_active ||
+                         consumed_retain_drain;
       if (!is_terminal) {
         if (!needs_drain) {
-          needs_drain = iree_atomic_exchange(&process->needs_drain, 0,
-                                             iree_memory_order_acq_rel) != 0;
+          needs_drain = iree_atomic_load(&process->needs_drain,
+                                         iree_memory_order_acquire) != 0;
         }
         if (!needs_drain) {
-          needs_drain = iree_atomic_exchange(&process->retain_drain, 0,
-                                             iree_memory_order_acq_rel) != 0;
+          needs_drain = iree_atomic_load(&process->retain_drain,
+                                         iree_memory_order_acquire) != 0;
         }
         if (needs_drain) {
           // If the final active drainer entered warm retention, any re-drain
@@ -895,11 +927,10 @@ static bool iree_task_worker_drain_compute_slots(iree_task_worker_t* worker) {
 
       if (is_terminal || !needs_drain) {
         // Release the slot if there are no warm retainers. CAS failure means a
-        // new worker incremented active_drainers between our decrement and the
-        // CAS, or another worker already released this slot. Either way,
-        // release is handled.
+        // drainer entered since our decrement and now owns the decision, or
+        // another worker already released this slot.
         iree_task_worker_try_release_compute_process(
-            worker, slot, process, release_generation, slot_placement_epoch,
+            worker, slot, process, release_epoch, slot_placement_epoch,
             is_terminal);
       }
     }
@@ -942,8 +973,15 @@ static bool iree_task_worker_drain_compute_slots(iree_task_worker_t* worker) {
             &process->warm_retainers, 1, iree_memory_order_acq_rel);
         IREE_ASSERT(prior_warm_retainers > 0, "warm retainer count underflow");
         if (!rejoin_process && prior_warm_retainers == 1) {
+          // Other drainers may have entered and left while this worker was
+          // warm, and none of them could release the slot. Use a fresh
+          // snapshot; the placement epoch rejects newer slot lifetimes.
+          const int64_t empty_drainers =
+              iree_atomic_load(&slot->active_drainers,
+                               iree_memory_order_acquire) &
+              ~(int64_t)UINT32_MAX;
           iree_task_worker_try_release_compute_process(
-              worker, slot, process, release_generation, slot_placement_epoch,
+              worker, slot, process, empty_drainers, slot_placement_epoch,
               iree_task_process_is_terminal(process));
         }
       }

@@ -287,8 +287,9 @@ struct iree_task_process_t {
   iree_atomic_int32_t needs_drain;
 
   // Set by drainers that need a keep_active decision to be visible to peer
-  // drainers. The last compute-slot drainer consumes this before deciding to
-  // release a non-terminal process.
+  // drainers. A no-work drainer consumes this only while it is alone in the
+  // compute slot, and then stays active itself. The last drainer does not
+  // release a non-terminal process while this is set.
   iree_atomic_int32_t retain_drain;
 
   // Monotonic process-local epoch used to release warm retainers. Scheduling

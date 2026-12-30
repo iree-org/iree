@@ -1332,18 +1332,18 @@ static bool iree_hal_task_queue_try_store_compute_current_if_empty(
 }
 
 // Promotes one pending recording into compute_current if no recording is
-// currently active. Returns true if compute_current is non-NULL after the
-// locked check/promotion and false only if both compute_current and
-// compute_pending were empty while the publication lock was held, or if another
-// writer already owns publication and will either schedule the compute process
-// with new work or leave it empty.
+// currently active. Returns true if the compute process has been rescheduled:
+// compute_current is non-NULL after the locked check/promotion or an item
+// arrived in compute_pending while the publication lock was held. Returns false
+// if there was nothing to do or if another writer already owns publication;
+// that writer is then responsible for rescheduling any work it leaves behind.
 //
 // This helper must be used by the compute process's no-current path instead of
 // a lock-free "load current, then pop pending" sequence. Otherwise one drainer
 // can observe a stale empty snapshot and return did_work=false while another
-// thread publishes a new current item under the revision lock, allowing the
-// last process drainer to clear needs_drain and put the process to sleep with
-// live compute work still published.
+// thread publishes a new current item under the revision lock, leaving the
+// last process drainer free to put the process to sleep with live compute work
+// still published.
 static bool iree_hal_task_queue_promote_pending_to_compute_current(
     iree_hal_task_queue_t* queue) {
   int64_t prior_revision = 0;
@@ -1366,6 +1366,21 @@ static bool iree_hal_task_queue_promote_pending_to_compute_current(
   }
 
   iree_hal_task_queue_end_compute_current_update(queue, prior_revision);
+  if (!has_current) {
+    // A submitter that found the publication lock held buffers its item in
+    // compute_pending, possibly after our pop above, and a drainer that
+    // consumed its wake signal while we held the lock will not look again.
+    // Recheck now that the lock is released. The pop takes the list mutex,
+    // which orders our release before any push it does not observe.
+    iree_hal_task_queue_compute_item_t* late =
+        iree_hal_task_queue_compute_item_slist_pop(&queue->compute_pending);
+    if (late) {
+      iree_hal_task_queue_compute_item_slist_push(&queue->compute_pending,
+                                                  late);
+      // Not current yet: the rescheduled drain promotes it.
+      has_current = true;
+    }
+  }
   if (has_current) {
     iree_task_executor_schedule_process(queue->executor,
                                         &queue->compute_process);
