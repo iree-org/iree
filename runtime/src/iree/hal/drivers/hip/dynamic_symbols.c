@@ -20,6 +20,8 @@
 
 static const char* iree_hal_hip_dylib_names[] = {
 #if defined(IREE_PLATFORM_WINDOWS)
+    "amdhip64_7.dll",
+    "amdhip64_6.dll",
     "amdhip64.dll",
 #else
     "libamdhip64.so",
@@ -118,6 +120,7 @@ iree_status_t iree_hal_hip_dynamic_symbols_initialize(
         for (iree_host_size_t j = 0;
              j < IREE_ARRAYSIZE(iree_hal_hip_dylib_names) && !loaded_one; ++j) {
           // Join the directory with a system specific library name.
+          iree_string_builder_reset(&path_builder);
           iree_string_view_t sep = iree_string_view_literal("/");
           status = iree_string_builder_append_string(&path_builder, path_entry);
           if (!iree_status_is_ok(status)) break;
