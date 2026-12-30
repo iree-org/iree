@@ -383,12 +383,13 @@ static Value linearizeIndices(Value sourceValue, ValueRange indices,
   }
 
   // Then try to see if the source op carries the dynamic dimensions itself.
-  // If so we can still get the strides for dimensions to linearize.
+  // If so we can still get the strides for dimensions to linearize. Block
+  // arguments have no defining op and need a static shape.
   Operation *sourceOp = sourceValue.getDefiningOp();
   SmallVector<Value> dims;
   dims.reserve(rank);
   if (auto shapeAwareOp =
-          dyn_cast<IREE::Util::ShapeAwareOpInterface>(sourceOp)) {
+          dyn_cast_if_present<IREE::Util::ShapeAwareOpInterface>(sourceOp)) {
     dims = shapeAwareOp.buildResultValueShape(sourceValue, builder);
   } else {
     auto getDimValues = [&](MemRefType type, ValueRange dynamicDims) {
@@ -404,11 +405,13 @@ static Value linearizeIndices(Value sourceValue, ValueRange indices,
       }
     };
 
-    if (auto allocOp = dyn_cast<memref::AllocOp>(sourceOp)) {
+    if (auto allocOp = dyn_cast_if_present<memref::AllocOp>(sourceOp)) {
       getDimValues(sourceType, allocOp.getDynamicSizes());
-    } else if (auto allocaOp = dyn_cast<memref::AllocaOp>(sourceOp)) {
+    } else if (auto allocaOp =
+                   dyn_cast_if_present<memref::AllocaOp>(sourceOp)) {
       getDimValues(sourceType, allocaOp.getDynamicSizes());
-    } else if (auto assumeOp = dyn_cast<memref::AssumeAlignmentOp>(sourceOp)) {
+    } else if (auto assumeOp =
+                   dyn_cast_if_present<memref::AssumeAlignmentOp>(sourceOp)) {
       return linearizeIndices(assumeOp.getMemref(), indices, loc, builder);
     } else {
       if (sourceType.hasStaticShape()) {
