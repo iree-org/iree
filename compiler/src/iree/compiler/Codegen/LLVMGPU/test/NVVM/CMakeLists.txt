@@ -14,6 +14,7 @@ iree_lit_test_suite(
   NAME
     lit
   SRCS
+    "config_batch_reduce_matmul_dynamic.mlir"
     "config_tile_and_fuse_sm120.mlir"
     "config_tile_and_fuse_sm80.mlir"
     "config_tile_and_fuse_sm89.mlir"
