@@ -1103,6 +1103,8 @@ struct LinalgStructuredOpVectorizationModel
         getBoolOption(options, "flatten1DDepthwiseConv");
     bool createNamedContraction =
         getBoolOption(options, "createNamedContraction");
+    bool assumeDynamicDimsMatchVecSizes =
+        getBoolOption(options, kAssumeDynamicDimsMatchVecSizes);
 
     // Handle gather-like generic vectorization via TransferGather.
     if (auto genericOp = dyn_cast<linalg::GenericOp>(op)) {
@@ -1127,7 +1129,7 @@ struct LinalgStructuredOpVectorizationModel
 
     FailureOr<linalg::VectorizationResult> result = linalg::vectorize(
         rewriter, op, vectorSizes, scalableDims, vectorizeNDExtract,
-        flatten1DDepthwiseConv, /*assumeDynamicDimsMatchVecSizes=*/false,
+        flatten1DDepthwiseConv, assumeDynamicDimsMatchVecSizes,
         createNamedContraction);
 
     if (failed(result)) {
