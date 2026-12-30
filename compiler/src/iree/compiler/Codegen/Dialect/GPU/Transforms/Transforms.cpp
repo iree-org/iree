@@ -1262,6 +1262,50 @@ convertScaledContractionToInnerTiledMma(
   return newMmaOp;
 }
 
+// Packing can turn a named matmul into a generic op. Recognize the
+// zero-extended i8 multiply and i32 accumulation in its body.
+static bool hasUnsignedI8MatmulBody(linalg::LinalgOp op) {
+  auto generic = dyn_cast<linalg::GenericOp>(op.getOperation());
+  if (!generic || generic->getNumOperands() != 3) {
+    return false;
+  }
+  Block &body = generic.getRegion().front();
+  if (body.getNumArguments() != 3 ||
+      !body.getArgument(0).getType().isInteger(8) ||
+      !body.getArgument(1).getType().isInteger(8) ||
+      !body.getArgument(2).getType().isInteger(32)) {
+    return false;
+  }
+  auto yield = dyn_cast<linalg::YieldOp>(body.getTerminator());
+  if (!yield || yield->getNumOperands() != 1) {
+    return false;
+  }
+  auto add = yield->getOperand(0).getDefiningOp<arith::AddIOp>();
+  if (!add) {
+    return false;
+  }
+  Value product;
+  if (add->getOperand(0) == body.getArgument(2)) {
+    product = add->getOperand(1);
+  } else if (add->getOperand(1) == body.getArgument(2)) {
+    product = add->getOperand(0);
+  } else {
+    return false;
+  }
+  auto mul = product.getDefiningOp<arith::MulIOp>();
+  if (!mul) {
+    return false;
+  }
+  auto lhs = mul->getOperand(0).getDefiningOp<arith::ExtUIOp>();
+  auto rhs = mul->getOperand(1).getDefiningOp<arith::ExtUIOp>();
+  if (!lhs || !rhs) {
+    return false;
+  }
+  Value a = lhs->getOperand(0), b = rhs->getOperand(0);
+  return (a == body.getArgument(0) && b == body.getArgument(1)) ||
+         (a == body.getArgument(1) && b == body.getArgument(0));
+}
+
 // Helper to convert a contraction-like linalg op to an iree_codegen.inner_tiled
 // op with a MMA-like intrinsic descriptor.
 FailureOr<IREE::Codegen::InnerTiledOp> convertContractionToInnerTiledMma(
@@ -1277,16 +1321,17 @@ FailureOr<IREE::Codegen::InnerTiledOp> convertContractionToInnerTiledMma(
     return convertScaledContractionToInnerTiledMma(rewriter, linalgOp, kind);
   }
 
-  if (auto matmulOp = dyn_cast<linalg::MatmulOp>(linalgOp.getOperation());
-      matmulOp && matmulOp.getCast() == linalg::TypeFn::cast_unsigned) {
+  auto matmulOp = dyn_cast<linalg::MatmulOp>(linalgOp.getOperation());
+  if ((matmulOp && matmulOp.getCast() == linalg::TypeFn::cast_unsigned) ||
+      hasUnsignedI8MatmulBody(linalgOp)) {
     auto mma = dyn_cast<IREE::GPU::MMAAttr>(kind);
     if (!mma) {
-      matmulOp.emitOpError()
+      linalgOp->emitOpError()
           << "unsigned i8 matmul requires an AMDGPU WMMA intrinsic";
       return failure();
     }
     if (!mma.supportsUnsignedI8()) {
-      matmulOp.emitOpError()
+      linalgOp->emitOpError()
           << "unsigned i8 matmul does not support MMA kind " << mma;
       return failure();
     }
