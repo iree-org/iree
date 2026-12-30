@@ -56,9 +56,20 @@ static llvm::cl::opt<int> clVscaleFromUser(
         "backend."),
     llvm::cl::Hidden, llvm::cl::init(-1));
 
+/// Returns true for a gather whose result reaches a consumer through a
+/// tensor.extract_slice. Workgroup tiling does not fuse a consumer through the
+/// slice, so the consumer has to be the root and take the gather as a producer.
+static bool isGatherFeedingSlice(Operation *op) {
+  return isa<IREE::LinalgExt::GatherOp>(op) &&
+         llvm::any_of(op->getUsers(), llvm::IsaPred<tensor::ExtractSliceOp>);
+}
+
 FailureOr<Operation *> getRootOperation(ArrayRef<Operation *> computeOps) {
   Operation *rootOperation = nullptr;
   for (auto op : llvm::reverse(computeOps)) {
+    if (isGatherFeedingSlice(op)) {
+      continue;
+    }
     if (auto linalgOp = dyn_cast<linalg::LinalgOp>(op)) {
       // Do not treat linalg ops that are all parallel as root operations in
       // this sweep.
@@ -84,6 +95,16 @@ FailureOr<Operation *> getRootOperation(ArrayRef<Operation *> computeOps) {
     // Check for elementwise operations.
     for (auto op : llvm::reverse(computeOps)) {
       if (isa<linalg::LinalgOp>(op)) {
+        rootOperation = op;
+        break;
+      }
+    }
+  }
+
+  if (!rootOperation) {
+    // Without another compute op, a gather feeding a slice is still the root.
+    for (auto op : llvm::reverse(computeOps)) {
+      if (isGatherFeedingSlice(op)) {
         rootOperation = op;
         break;
       }
