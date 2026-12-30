@@ -262,6 +262,7 @@ nav:
           - "developers/design-docs/design-roadmap.md"
           - "developers/design-docs/function-abi.md"
           - "developers/design-docs/invocation-execution-model.md"
+          - "developers/design-docs/resource-transfers.md"
           - "developers/design-docs/cuda-hal-driver.md"
           - "developers/design-docs/hip-hal-driver.md"
           - "developers/design-docs/metal-hal-driver.md"
