@@ -617,6 +617,14 @@ public:
     explorer.setOpAction<IREE::Stream::ExecutableOp>(TraversalAction::IGNORE);
     explorer.initialize();
 
+    rootOp->walk([&](IREE::Stream::AsyncTransferOp transferOp) {
+      if (transferOp.getEffectiveStorage() == TransferStorage::Reuse) {
+        hasExplicitReuseTransfer = true;
+        return WalkResult::interrupt();
+      }
+      return WalkResult::advance();
+    });
+
     assert(rootOp->getNumRegions() == 1 && "expected module-like root op");
     topLevelOps = llvm::to_vector(
         rootOp->getRegions().front().getOps<mlir::CallableOpInterface>());
@@ -721,6 +729,67 @@ public:
   bool containsBorrowedStorage(Value value) {
     llvm::SmallPtrSet<Value, 8> visited;
     return containsBorrowedStorage(value, visited);
+  }
+
+  // A transfer may retain a distinct SSA result while reusing its source
+  // storage. Follow forwarding values so a clone cannot lose that isolation.
+  bool mayAliasThroughTransfer(Value value) {
+    bool foundTransfer = false;
+    auto traversalResult =
+        explorer.walkDefiningOps(value, [&](OpResult result) {
+          if (isa<IREE::Stream::TensorImportOp>(result.getOwner())) {
+            return WalkResult::skip();
+          }
+          if (isa<IREE::Stream::AsyncTransferOp>(result.getOwner())) {
+            foundTransfer = true;
+            return WalkResult::interrupt();
+          }
+          return WalkResult::advance();
+        });
+    return foundTransfer || traversalResult == TraversalResult::INCOMPLETE;
+  }
+
+  // A reusable transfer can alias a clone source through a sibling use. Walk
+  // the queried value's uses first (including block arguments), then those of
+  // its possible tied or forwarded definitions. A clone is needed if either
+  // its result or the reusable transfer result may be written.
+  bool mayAliasThroughReuseUser(Value value, bool cloneMayMutate) {
+    // Without an explicit reuse request, an incomplete walk cannot hide this
+    // particular alias and must not pessimize default-copy programs.
+    if (!hasExplicitReuseTransfer) {
+      return false;
+    }
+
+    bool foundHazard = false;
+    bool incomplete = false;
+    auto walkUses = [&](Value source) {
+      if (foundHazard) {
+        return;
+      }
+      auto result = explorer.walkTransitiveUses(source, [&](OpOperand &use) {
+        if (auto transferOp =
+                dyn_cast<IREE::Stream::AsyncTransferOp>(use.getOwner())) {
+          if (use.get() == transferOp.getSource() &&
+              transferOp.getEffectiveStorage() == TransferStorage::Reuse &&
+              (cloneMayMutate || !isNeverMutated(transferOp.getResult()))) {
+            foundHazard = true;
+            return WalkResult::interrupt();
+          }
+        }
+        return WalkResult::advance();
+      });
+      incomplete |= result == TraversalResult::INCOMPLETE;
+    };
+
+    walkUses(value);
+    if (!foundHazard) {
+      auto result = explorer.walkDefiningOps(value, [&](OpResult definition) {
+        walkUses(definition);
+        return foundHazard ? WalkResult::interrupt() : WalkResult::advance();
+      });
+      incomplete |= result == TraversalResult::INCOMPLETE;
+    }
+    return foundHazard || incomplete;
   }
 
   // Attempts to infer the affinity of |value| by walking up its defining ops
@@ -832,6 +901,7 @@ private:
   llvm::BumpPtrAllocator allocator;
   DFX::Solver solver;
   SmallVector<mlir::CallableOpInterface> topLevelOps;
+  bool hasExplicitReuseTransfer = false;
 };
 
 //===----------------------------------------------------------------------===//
@@ -878,6 +948,13 @@ static bool isSafeToElideCloneOp(IREE::Stream::AsyncCloneOp cloneOp,
     LLVM_DEBUG(llvm::dbgs()
                << "  - clone is a resource type cast (" << sourceType << " to "
                << targetType << "); cannot elide in this pass\n");
+    return false;
+  }
+
+  if (analysis.mayAliasThroughTransfer(cloneOp.getSource())) {
+    LLVM_DEBUG(
+        llvm::dbgs()
+        << "  - clone source may alias through a transfer; cannot elide\n");
     return false;
   }
 
@@ -929,6 +1006,12 @@ static bool isSafeToElideCloneOp(IREE::Stream::AsyncCloneOp cloneOp,
   // the imported SSA value has no remaining local uses: without the clone, the
   // mutation would be performed in-place on the caller's buffer.
   bool resultSafe = analysis.isNeverMutated(cloneOp.getResult());
+  if (analysis.mayAliasThroughReuseUser(cloneOp.getSource(), !resultSafe)) {
+    LLVM_DEBUG(llvm::dbgs()
+               << "  - clone source may alias a reusable transfer result; "
+                  "cannot elide\n");
+    return false;
+  }
   if (analysis.containsBorrowedStorage(cloneOp.getSource()) && !resultSafe) {
     LLVM_DEBUG(llvm::dbgs()
                << "  - clone protects borrowed storage from mutation; cannot "
@@ -978,23 +1061,26 @@ static void elideCloneOp(IREE::Stream::AsyncCloneOp cloneOp) {
 // IREE::Stream::AsyncTransferOp elision
 //===----------------------------------------------------------------------===//
 
-// Returns true if |transferOp| performs no work or is safe to elide as a copy.
+enum class TransferElisionAction { Preserve, Elide };
+
+// Returns how |transferOp| can be simplified when sharing its source is safe.
 //
 // This handles several common cases:
 // 1. No-op transfers (same affinity + same type)
-// 2. Lifetime-changing copies (same affinity, different type)
+// 2. Same-lifetime copies with compatible types
 // 3. Transfer chain collapsing (A->B->C becomes A->C)
 // 4. Topology-based elision (unified memory between devices)
 //
-// The analysis must ensure we don't elide protective copies needed for:
+// The analysis must ensure we don't share storage for protective copies needed
+// for:
 // - Tied operations (in-place mutations)
 // - Values with multiple users (fork semantics)
 // - Block arguments passed by-reference
-static bool isSafeToElideTransferOp(
+static TransferElisionAction getTransferElisionAction(
     IREE::Stream::AsyncTransferOp transferOp, ElisionAnalysis &analysis,
     IREE::Stream::AffinityTopologyAttrInterface topologyAttr) {
   LLVM_DEBUG({
-    llvm::dbgs() << "isSafeToElideTransferOp:\n";
+    llvm::dbgs() << "getTransferElisionAction:\n";
     llvm::dbgs() << "  ";
     transferOp.print(llvm::dbgs(), analysis.getAsmState());
     llvm::dbgs() << "\n";
@@ -1005,11 +1091,16 @@ static bool isSafeToElideTransferOp(
   auto sourceType = cast<IREE::Stream::ResourceType>(source.getType());
   auto resultType = cast<IREE::Stream::ResourceType>(result.getType());
 
+  // Reusable storage must keep the transfer that carries its affinity.
+  if (transferOp.getEffectiveStorage() == TransferStorage::Reuse) {
+    return TransferElisionAction::Preserve;
+  }
+
   // Don't elide transfers that change lifetime (usage casts).
   // These encode important semantic information about how the resource is used.
   if (sourceType.getLifetime() != resultType.getLifetime()) {
     LLVM_DEBUG(llvm::dbgs() << "  - transfer changes lifetime; cannot elide\n");
-    return false;
+    return TransferElisionAction::Preserve;
   }
 
   // Infer source affinity if not explicitly specified.
@@ -1023,15 +1114,13 @@ static bool isSafeToElideTransferOp(
   }
   auto resultAffinityAttr = transferOp.getResultAffinityAttr();
 
-  // Track whether topology analysis allows elision.
+  // Track whether topology analysis allows the transfer to be elided.
   bool topologyAllowsElision = false;
 
-  // Check if topology allows elision (unified memory, etc).
-  // This check happens first as it's the primary gate for whether to remove
-  // transfers that the hardware topology doesn't require.
-  if (sourceAffinityAttr && resultAffinityAttr && topologyAttr) {
-    // Check if we can elide based on topology (unified memory, transparent
-    // access, etc).
+  // Check if topology allows reuse across distinct devices.
+  if (sourceAffinityAttr && resultAffinityAttr &&
+      sourceAffinityAttr != resultAffinityAttr && topologyAttr) {
+    // Check if the devices share storage (unified memory, transparent access).
     // Note that even with unified memory we may need the transfer for other
     // reasons (protective copy, etc) and continue checking below.
     if (topologyAttr.hasUnifiedMemory(sourceAffinityAttr, resultAffinityAttr) ||
@@ -1044,45 +1133,48 @@ static bool isSafeToElideTransferOp(
       // Topology requires an actual transfer - cannot elide.
       LLVM_DEBUG(llvm::dbgs()
                  << "  - topology requires transfer; cannot elide\n");
-      return false;
+      return TransferElisionAction::Preserve;
     }
   }
 
   // Different affinity without topology info = real transfer operation.
   // These must be preserved as they represent data movement and we don't have
-  // topology information to determine if they're needed.
-  if (!topologyAllowsElision && transferOp.getSourceAffinityAttr() !=
-                                    transferOp.getResultAffinityAttr()) {
+  // topology information to determine if they're needed. An omitted target
+  // affinity still follows the prior default-copy behavior when the source
+  // affinity was only inferred.
+  if (!topologyAllowsElision &&
+      (transferOp.getSourceAffinityAttr() || resultAffinityAttr) &&
+      sourceAffinityAttr != resultAffinityAttr) {
     LLVM_DEBUG(llvm::dbgs()
                << "  - transfer changes affinity and no topology info; cannot "
                   "elide\n");
-    return false;
+    return TransferElisionAction::Preserve;
   }
 
-  // Same affinity = either no-op (same type) or lifetime change.
-  // Only elide if this is truly a no-op or if we can prove it's safe.
+  // Same affinity can be a no-op; shared cross-device storage follows the
+  // same elision safety checks.
   const bool isSameType =
       (sourceType.getLifetime() == resultType.getLifetime());
 
   // If the immediate source is a block argument we have to look into the
   // analysis cache to see if it's been classified as a last use/by-value move.
-  // However, same-type transfers are always safe to elide regardless of move
-  // semantics, since they're true no-ops.
+  // However, same-type transfers can share storage regardless of move
+  // semantics.
   if (auto arg = llvm::dyn_cast<BlockArgument>(transferOp.getSource())) {
     if (!analysis.isArgMoved(arg) && !isSameType) {
       LLVM_DEBUG(llvm::dbgs() << "  - transfer source is a by-ref arg and "
                                  "changes type; cannot elide\n");
-      return false;
+      return TransferElisionAction::Preserve;
     }
-    LLVM_DEBUG(
-        llvm::dbgs()
-        << "  ? transfer source is a by-value arg or same-type; may elide\n");
+    LLVM_DEBUG(llvm::dbgs() << "  ? transfer source is a by-value arg or "
+                               "same-type; may simplify\n");
   }
 
   // If there's only one user of the source we know it's this transfer and can
   // bypass all the more expensive liveness analysis. Single-use transfers can
-  // usually be elided (they compose with downstream transfers) but we need to
-  // check if the result type is constrained by the user (e.g., return type).
+  // usually be simplified (they compose with downstream transfers), but we
+  // need to check if the result type is constrained by the user (e.g., return
+  // type).
   if (transferOp.getSource().hasOneUse()) {
     // Check if this transfer is the only thing preventing a type mismatch.
     // This happens when the source and result have different types and the
@@ -1097,7 +1189,7 @@ static bool isSafeToElideTransferOp(
       // - The user explicitly accepts * (unknown) resources
       for (auto &use : transferOp.getResult().getUses()) {
         Operation *user = use.getOwner();
-        // Allow elision if the user is another transfer (chain collapsing).
+        // Allow simplification if the user is another transfer.
         if (isa<IREE::Stream::AsyncTransferOp>(user)) {
           continue;
         }
@@ -1105,31 +1197,29 @@ static bool isSafeToElideTransferOp(
         LLVM_DEBUG(llvm::dbgs()
                    << "  - type-changing transfer with non-transfer "
                       "user; cannot elide\n");
-        return false;
+        return TransferElisionAction::Preserve;
       }
     }
     LLVM_DEBUG(llvm::dbgs()
-               << "  + transfer source SSA value has one use; can elide\n");
-    return true;
+               << "  + transfer source SSA value has one use; can simplify\n");
+    return TransferElisionAction::Elide;
   }
 
-  // If this is the last user of the source SSA value then we can elide the
-  // transfer knowing that any mutations won't impact the source but only
-  // for same-type transfers since type changes may encode required semantics.
+  // If this is the last user of the source SSA value then we can share its
+  // storage knowing that any mutations won't impact the source, but only for
+  // same-type transfers since type changes may encode required semantics.
   if (isSameType && analysis.isLastUser(transferOp.getSource(), transferOp)) {
     LLVM_DEBUG(
         llvm::dbgs()
-        << "  + transfer source use is the last and same type; can elide\n");
-    return true;
+        << "  + transfer source use is the last and same type; can simplify\n");
+    return TransferElisionAction::Elide;
   }
 
-  // Special case: same-type transfers are always safe to elide regardless of
-  // multiple users since they're true no-ops. The transfer result can be
-  // replaced with the source without any semantic changes.
+  // Special case: same-type transfers can share storage regardless of multiple
+  // users.
   if (isSameType) {
-    LLVM_DEBUG(llvm::dbgs()
-               << "  + same-type transfer (true no-op); can always elide\n");
-    return true;
+    LLVM_DEBUG(llvm::dbgs() << "  + same-type transfer can share storage\n");
+    return TransferElisionAction::Elide;
   }
 
   // Now we have multiple users, are not the last user, or have a type-changing
@@ -1138,7 +1228,7 @@ static bool isSafeToElideTransferOp(
   // elided as the type change encodes semantic information needed by those
   // users.
   LLVM_DEBUG(llvm::dbgs() << "  - transfer source cannot be elided\n");
-  return false;
+  return TransferElisionAction::Preserve;
 }
 
 // Elides a stream.async.transfer op by replacing all uses with the source.
@@ -1601,7 +1691,7 @@ struct ElisionResults {
 };
 
 // Tries to elide copies nested within |region| when safe.
-// Returns true if any ops were elided.
+// Returns the number of ops elided or updated.
 static ElisionResults tryElideAsyncCopiesInRegion(
     Region &region, ElisionAnalysis &analysis,
     IREE::Stream::AffinityTopologyAttrInterface topologyAttr) {
@@ -1617,9 +1707,14 @@ static ElisionResults tryElideAsyncCopiesInRegion(
             return WalkResult::advance();
           })
           .Case([&](IREE::Stream::AsyncTransferOp transferOp) {
-            if (isSafeToElideTransferOp(transferOp, analysis, topologyAttr)) {
+            switch (
+                getTransferElisionAction(transferOp, analysis, topologyAttr)) {
+            case TransferElisionAction::Elide:
               elideTransferOp(transferOp);
               ++results.transfersElided;
+              break;
+            case TransferElisionAction::Preserve:
+              break;
             }
             return WalkResult::advance();
           })
@@ -1656,8 +1751,7 @@ static ElisionResults tryElideAsyncCopiesInRegion(
 // a resource) and the last users of all cloned values. Once analyzed all copies
 // in the program are checked to see if they can be safely removed and if so are
 // rerouted to the cloned source value. This process repeats until no more
-// copies are elided: we are guaranteed to reach a fixed point as we are only
-// removing copies in this pass and not introducing any new ops.
+// copies are elided. No new ops are introduced, so this reaches a fixed point.
 struct ElideAsyncCopiesPass
     : IREE::Stream::impl::ElideAsyncCopiesPassBase<ElideAsyncCopiesPass> {
   void runOnOperation() override {
