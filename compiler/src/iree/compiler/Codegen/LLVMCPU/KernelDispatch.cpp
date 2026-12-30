@@ -2895,8 +2895,18 @@ setGenericRootConfig(mlir::FunctionOpInterface entryPointFn,
 }
 
 static bool is2DConvOp(linalg::LinalgOp op) {
-  return linalg::isaConvolutionOpOfType<linalg::Conv2DNhwcHwcfOp>(op) ||
-         linalg::isaConvolutionOpOfType<linalg::Conv2DNchwFchwOp>(op);
+  if (linalg::isaConvolutionOpOfType<linalg::Conv2DNhwcHwcfOp>(op) ||
+      linalg::isaConvolutionOpOfType<linalg::Conv2DNchwFchwOp>(op)) {
+    return true;
+  }
+  if (!op.hasPureTensorSemantics() ||
+      !linalg::isaConvolutionOpOfType<linalg::Conv2DNhwcFhwcOp>(op)) {
+    return false;
+  }
+  // Dynamic loops get unit vector tiles. Avoid a scalar filter transpose
+  // when none of OW, F and C can be vectorized.
+  SmallVector<int64_t> sizes = op.getStaticLoopRanges();
+  return sizes[2] > 1 || sizes[3] > 1 || sizes[6] > 1;
 }
 
 static bool is2DDepthConvOp(linalg::LinalgOp op) {
@@ -2928,6 +2938,7 @@ static Conv2DDimOrder getConv2DDimOrder(linalg::LinalgOp op) {
     return Conv2DDimOrder::Nchw;
   }
   if (linalg::isaConvolutionOpOfType<linalg::Conv2DNhwcHwcfOp>(op) ||
+      linalg::isaConvolutionOpOfType<linalg::Conv2DNhwcFhwcOp>(op) ||
       linalg::isaConvolutionOpOfType<linalg::PoolingNhwcSumOp>(op) ||
       linalg::isaConvolutionOpOfType<linalg::PoolingNhwcMaxOp>(op) ||
       linalg::isaConvolutionOpOfType<linalg::PoolingNhwcMaxUnsignedOp>(op) ||
@@ -3008,7 +3019,7 @@ setConvRootConfig(mlir::FunctionOpInterface entryPointFn,
 }
 
 /// Main utility to compute the vectorization/unrolling tile sizes.
-/// Note that this only works for NHWC input and HWCF kernel/filter
+/// Note that this only works for NHWC input and HWCF or FHWC kernel/filter
 /// convolutions, where the shape is [N, OH, OW, OC, KH, KW, (IC)].
 static SmallVector<int64_t>
 getNhwcConvVectorSizes(mlir::FunctionOpInterface entryPointFn,
@@ -3016,6 +3027,12 @@ getNhwcConvVectorSizes(mlir::FunctionOpInterface entryPointFn,
   bool isSupported = is2DConvOp(op) || is2DDepthConvOp(op) || is2DPoolingOp(op);
   (void)isSupported;
   assert(isSupported && "conv op is not supported");
+
+  // Keep F at one vector and bound OW and C so the contraction does not
+  // grow cubically with the native vector width.
+  if (linalg::isaConvolutionOpOfType<linalg::Conv2DNhwcFhwcOp>(op)) {
+    return {1, 1, 8, vectorSize, 1, 1, std::min<int64_t>(8, vectorSize)};
+  }
 
   SmallVector<int64_t> tileSizes;
   auto targetAttr = IREE::HAL::ExecutableTargetAttr::lookup(entryPointFn);

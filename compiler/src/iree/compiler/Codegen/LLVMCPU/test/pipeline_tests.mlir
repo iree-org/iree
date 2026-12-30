@@ -762,3 +762,21 @@ func.func @batchless_conv_vectorized() attributes {hal.executable.target = #exec
 }
 // CHECK-LABEL: func.func @batchless_conv_vectorized
 //       CHECK:   vector.fma
+
+// -----
+
+#target = #hal.executable.target<"llvm-cpu", "embedded-elf-arm_64", {native_vector_size = 16 : index, target_triple = "aarch64-none-elf"}>
+func.func @conv_fhwc(%image: tensor<1x3x3x4xf32>, %filter: tensor<4x2x2x4xf32>) -> tensor<1x2x2x4xf32> attributes {hal.executable.target = #target} {
+  %zero = arith.constant 0.0 : f32
+  %empty = tensor.empty() : tensor<1x2x2x4xf32>
+  %init = linalg.fill ins(%zero : f32) outs(%empty : tensor<1x2x2x4xf32>) -> tensor<1x2x2x4xf32>
+  %result = linalg.conv_2d_nhwc_fhwc
+      {strides = dense<1> : tensor<2xi64>, dilations = dense<1> : tensor<2xi64>}
+      ins(%image, %filter : tensor<1x3x3x4xf32>, tensor<4x2x2x4xf32>)
+      outs(%init : tensor<1x2x2x4xf32>) -> tensor<1x2x2x4xf32>
+  return %result : tensor<1x2x2x4xf32>
+}
+// CHECK-LABEL: func.func @conv_fhwc
+//   CHECK-NOT: linalg.generic
+//       CHECK: vector.fma
+//   CHECK-NOT: linalg.generic
