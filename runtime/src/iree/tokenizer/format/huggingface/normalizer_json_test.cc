@@ -6,9 +6,12 @@
 
 #include "iree/tokenizer/format/huggingface/normalizer_json.h"
 
+#include <string>
+
 #include "iree/base/api.h"
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
+#include "iree/tokenizer/normalizer/sequence.h"
 
 namespace {
 
@@ -206,6 +209,24 @@ TEST_F(NormalizerJsonTest, SequenceNormalizerSingleChild) {
       allocator_, &normalizer));
   EXPECT_NE(normalizer, nullptr);
   iree_tokenizer_normalizer_free(normalizer);
+}
+
+TEST_F(NormalizerJsonTest, SequenceNormalizerRejectedAfterCompaction) {
+  // The empty Sequence compacts out, then the flattened sequence exceeds the
+  // maximum depth by one child.
+  std::string json = R"({"type":"Sequence","normalizers":[)"
+                     R"({"type":"Sequence","normalizers":[]},)"
+                     R"({"type":"Sequence","normalizers":[)";
+  for (int i = 0; i < IREE_TOKENIZER_NORMALIZER_SEQUENCE_MAX_DEPTH; ++i) {
+    json += i == 0 ? R"({"type":"Lowercase"})" : R"(,{"type":"Lowercase"})";
+  }
+  json += R"(]},{"type":"Lowercase"}]})";
+  iree_tokenizer_normalizer_t* normalizer = nullptr;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        iree_tokenizer_huggingface_parse_normalizer(
+                            iree_make_string_view(json.data(), json.size()),
+                            allocator_, &normalizer));
+  EXPECT_EQ(normalizer, nullptr);
 }
 
 //===----------------------------------------------------------------------===//

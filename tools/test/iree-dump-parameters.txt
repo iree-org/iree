@@ -1,6 +1,6 @@
-// RUN: (iree-dump-parameters \
-// RUN:   --parameters=a=%p/parameters_a.safetensors \
-// RUN:   --parameters=b=%p/parameters_b.safetensors) | \
+// RUN: iree-dump-parameters \
+// RUN:  --parameters=a=%p/parameters_a.safetensors \
+// RUN:  --parameters=b=%p/parameters_b.safetensors | \
 // RUN:  FileCheck %s
 
 // CHECK: Parameter scope `a`

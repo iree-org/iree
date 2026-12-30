@@ -39,6 +39,7 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 endif()
 
 include(CMakeDependentOption)
+include(GNUInstallDirs)
 
 #-------------------------------------------------------------------------------
 # Project component configuration
@@ -70,12 +71,8 @@ set(IREE_ENABLE_CPUINFO_DEFAULT OFF)
 option(IREE_ENABLE_CPUINFO "Enables runtime use of cpuinfo for processor topology detection." ${IREE_ENABLE_CPUINFO_DEFAULT})
 
 # Enable libbacktrace for Linux stack traces by default on Linux.
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-  set(IREE_ENABLE_LIBBACKTRACE_DEFAULT ON)
-else()
-  set(IREE_ENABLE_LIBBACKTRACE_DEFAULT OFF)
-endif()
-option(IREE_ENABLE_LIBBACKTRACE "Enables libbacktrace for Linux stack traces." ${IREE_ENABLE_LIBBACKTRACE_DEFAULT})
+cmake_dependent_option(IREE_ENABLE_LIBBACKTRACE "Enables libbacktrace for Linux stack traces." ON
+    "CMAKE_SYSTEM_NAME STREQUAL \"Linux\"" OFF)
 
 option(IREE_BUILD_COMPILER "Builds the IREE compiler." ON)
 option(IREE_BUILD_TESTS "Builds IREE unit tests." ON)
@@ -339,7 +336,7 @@ option(IREE_HAL_DRIVER_AMDGPU "Enables the `amdgpu` runtime HAL driver" ${IREE_H
 option(IREE_HAL_DRIVER_CUDA "Enables the 'cuda' runtime HAL driver" ${IREE_HAL_DRIVER_CUDA_DEFAULT})
 option(IREE_HAL_DRIVER_HIP "Enables the 'hip' runtime HAL driver" ${IREE_HAL_DRIVER_HIP_DEFAULT})
 option(IREE_HAL_DRIVER_LOCAL_SYNC "Enables the 'local-sync' runtime HAL driver" ${IREE_HAL_DRIVER_DEFAULTS})
-option(IREE_HAL_DRIVER_LOCAL_TASK "Enables the 'local-task' runtime HAL driver" ${IREE_HAL_DRIVER_DEFAULTS})
+cmake_dependent_option(IREE_HAL_DRIVER_LOCAL_TASK "Enables the 'local-task' runtime HAL driver" ${IREE_HAL_DRIVER_DEFAULTS} "IREE_ENABLE_THREADING" OFF)
 option(IREE_HAL_DRIVER_METAL "Enables the 'metal' runtime HAL driver" ${IREE_HAL_DRIVER_METAL_DEFAULT})
 option(IREE_HAL_DRIVER_NULL "Enables the 'null' runtime HAL driver" ${IREE_HAL_DRIVER_NULL_DEFAULT})
 option(IREE_HAL_DRIVER_VULKAN "Enables the 'vulkan' runtime HAL driver" ${IREE_HAL_DRIVER_VULKAN_DEFAULT})
@@ -493,6 +490,9 @@ option(IREE_TARGET_BACKEND_DEFAULTS "Sets the default value for all compiler tar
 
 # The VMVX backend is always enabled.
 cmake_dependent_option(IREE_TARGET_BACKEND_VMVX "Enables the 'vmvx' compiler target backend" ON ${IREE_BUILD_COMPILER} OFF)
+
+# Experimental host compiler target for the Hexagon DSP.
+cmake_dependent_option(IREE_TARGET_BACKEND_HEXAGON "Enables the experimental Hexagon compiler target" OFF "IREE_BUILD_COMPILER" OFF)
 
 # Supported default target backends.
 cmake_dependent_option(IREE_TARGET_BACKEND_LLVM_CPU "Enables the 'llvm-cpu' compiler target backend" ${IREE_TARGET_BACKEND_DEFAULTS} ${IREE_BUILD_COMPILER} OFF)
@@ -699,6 +699,8 @@ include(iree_tablegen_doc)
 include(iree_c_embed_data)
 include(iree_amdgpu_binary)
 include(iree_bitcode_library)
+include(iree_hexagon_dsp_library)
+include(iree_hexagon_interface)
 include(iree_bytecode_module)
 include(iree_vmasm_module)
 include(iree_hal_executable)
@@ -721,6 +723,25 @@ include(iree_wasm_library)
 # to derive it relative to this directory and prefixed with iree/.
 set(IREE_PACKAGE_ROOT_DIR "${CMAKE_CURRENT_LIST_DIR}")
 set(IREE_PACKAGE_ROOT_PREFIX "iree")
+
+#-------------------------------------------------------------------------------
+# Experimental Qualcomm Hexagon DSP HAL driver (Android arm64 only).
+# Enable with: -DIREE_EXTERNAL_HAL_DRIVERS=hexagon -DHEXAGON_SDK_ROOT=<path>
+# See experimental/runtime/src/iree/hal/drivers/hexagon/README.md.
+#-------------------------------------------------------------------------------
+
+iree_register_external_hal_driver(
+  NAME
+    hexagon
+  SOURCE_DIR
+    "${CMAKE_CURRENT_SOURCE_DIR}/experimental/runtime/src"
+  BINARY_DIR
+    "${CMAKE_CURRENT_BINARY_DIR}/experimental/runtime/src"
+  DRIVER_TARGET
+    iree::hal::drivers::hexagon::registration
+  REGISTER_FN
+    iree_hal_hexagon_driver_module_register
+)
 
 #-------------------------------------------------------------------------------
 # IREE compilation flags
@@ -786,12 +807,16 @@ if(IREE_BUILD_PYTHON_BINDINGS)
      AND Python3_VERSION VERSION_GREATER_EQUAL "3.12"
      AND Python3_INTERPRETER_ID STREQUAL "Python"
      AND TARGET Python::SABIModule
-     AND NOT Python3_SOABI MATCHES "^cpython-[0-9]+t")
+     AND NOT Python3_SOABI MATCHES "^(cpython-|cp)[0-9]+t")
     set(IREE_ENABLE_PYTHON_STABLE_ABI ON CACHE BOOL
       "Build Python bindings with Stable ABI (abi3) for Python 3.12+")
   endif()
+  # Normalized for setup.py, as CMake accepts many spellings of a boolean.
   if(IREE_ENABLE_PYTHON_STABLE_ABI)
+    set(IREE_PYTHON_USE_ABI3 ON)
     message(STATUS "IREE Python Stable ABI (abi3) enabled")
+  else()
+    set(IREE_PYTHON_USE_ABI3 OFF)
   endif()
 elseif(IREE_BUILD_COMPILER OR IREE_BUILD_TESTS)
   find_package(Python3 COMPONENTS Interpreter REQUIRED)
@@ -1082,6 +1107,10 @@ if(IREE_ENABLE_CPUINFO)
   endif()
 endif()
 
+# Build libbacktrace from source for Linux stack traces.
+# Creates an empty target if disabled or not on Linux.
+add_subdirectory(build_tools/third_party/libbacktrace SYSTEM)
+
 # Freestanding WebAssembly support: libc and JS companion bundler.
 if(IREE_ARCH STREQUAL "wasm_32")
   if(IREE_WASM_BUILD_IREE_LIBC)
@@ -1203,6 +1232,8 @@ add_subdirectory(build_tools/embed_data/)
 add_subdirectory(tools)
 add_subdirectory(compiler)
 add_subdirectory(runtime)
+# Pure Python: this only registers tests.
+add_subdirectory(core)
 
 # Note: Test deps are not built as part of all (use the iree-test-deps target).
 add_subdirectory(tests EXCLUDE_FROM_ALL)
@@ -1227,19 +1258,15 @@ if(IREE_BUILD_PYTHON_BINDINGS)
   # Write out a .env file to make IDEs and developers happy.
   # Yes, we are writing this to the source dir. It is only for IDEs and if
   # it gets clobbered, it is fine (it is also ignored in .gitignore).
-  set(_PYTHONPATH_ENV "PYTHONPATH=$<SHELL_PATH:${CMAKE_CURRENT_BINARY_DIR}/compiler/bindings/python;${CMAKE_CURRENT_BINARY_DIR}/runtime/bindings/python>\n")
+  set(_PYTHONPATH_ENV "PYTHONPATH=$<SHELL_PATH:${CMAKE_CURRENT_BINARY_DIR}/compiler/bindings/python;${CMAKE_CURRENT_BINARY_DIR}/runtime/bindings/python;${CMAKE_CURRENT_SOURCE_DIR}/core/python;${CMAKE_CURRENT_SOURCE_DIR}/integrations/torch/python>\n")
   file(GENERATE OUTPUT "${CMAKE_CURRENT_SOURCE_DIR}/.env" CONTENT "${_PYTHONPATH_ENV}")
   file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/.env" CONTENT "${_PYTHONPATH_ENV}")
   # Similarly, write out .env.bat and .env.ps1 for Windows.
-  set(_PYTHONPATH_ENV_BAT "set PYTHONPATH=$<SHELL_PATH:${CMAKE_CURRENT_BINARY_DIR}/compiler/bindings/python;${CMAKE_CURRENT_BINARY_DIR}/runtime/bindings/python>\n")
+  set(_PYTHONPATH_ENV_BAT "set PYTHONPATH=$<SHELL_PATH:${CMAKE_CURRENT_BINARY_DIR}/compiler/bindings/python;${CMAKE_CURRENT_BINARY_DIR}/runtime/bindings/python;${CMAKE_CURRENT_SOURCE_DIR}/core/python;${CMAKE_CURRENT_SOURCE_DIR}/integrations/torch/python>\n")
   file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/.env.bat" CONTENT "${_PYTHONPATH_ENV_BAT}")
-  set(_PYTHONPATH_ENV_PS1 "$env:PYTHONPATH = '$<SHELL_PATH:${CMAKE_CURRENT_BINARY_DIR}/compiler/bindings/python;${CMAKE_CURRENT_BINARY_DIR}/runtime/bindings/python>'\n")
+  set(_PYTHONPATH_ENV_PS1 "$env:PYTHONPATH = '$<SHELL_PATH:${CMAKE_CURRENT_BINARY_DIR}/compiler/bindings/python;${CMAKE_CURRENT_BINARY_DIR}/runtime/bindings/python;${CMAKE_CURRENT_SOURCE_DIR}/core/python;${CMAKE_CURRENT_SOURCE_DIR}/integrations/torch/python>'\n")
   file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/.env.ps1" CONTENT "${_PYTHONPATH_ENV_PS1}")
 endif()
-
-# Build libbacktrace from source for Linux stack traces.
-# Creates an empty target if disabled or not on Linux.
-add_subdirectory(build_tools/third_party/libbacktrace EXCLUDE_FROM_ALL)
 
 if(IREE_BUILD_BINDINGS_TFLITE)
   add_subdirectory(runtime/bindings/tflite)

@@ -166,7 +166,8 @@ iree_status_t iree_async_proactor_create_io_uring(
           ? IREE_IO_URING_RING_THREADING_CROSS_THREAD
           : IREE_IO_URING_RING_THREADING_SAME_THREAD;
   if (options.max_concurrent_operations > 0) {
-    ring_options.sq_entries = (uint32_t)options.max_concurrent_operations;
+    ring_options.sq_entries = (uint32_t)iree_min(
+        options.max_concurrent_operations, IREE_IORING_MAX_ENTRIES);
   }
 
   // Initialize the io_uring ring.

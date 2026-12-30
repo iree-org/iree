@@ -104,6 +104,43 @@ func.func @conv_static(%3: tensor<1x51x41x512xf32>, %4: tensor<3x3x512x512xf32>)
 
 // -----
 
+#target = #hal.executable.target<"llvm-cpu", "embedded-elf-arm_64", {native_vector_size = 16 : index, target_triple = "aarch64-none-elf"}>
+func.func @conv_fhwc(%image: tensor<1x3x3x4xf32>, %filter: tensor<4x2x2x4xf32>, %init: tensor<1x2x2x4xf32>) -> tensor<1x2x2x4xf32> attributes {hal.executable.target = #target} {
+  %result = linalg.conv_2d_nhwc_fhwc
+      {strides = dense<1> : tensor<2xi64>, dilations = dense<1> : tensor<2xi64>}
+      ins(%image, %filter : tensor<1x3x3x4xf32>, tensor<4x2x2x4xf32>)
+      outs(%init : tensor<1x2x2x4xf32>) -> tensor<1x2x2x4xf32>
+  return %result : tensor<1x2x2x4xf32>
+}
+//       CHECK: #[[TRANSLATION:.+]] = #iree_codegen.translation_info<pipeline = #iree_cpu.pipeline<ConvTileAndDecomposeExpert>
+//       CHECK: func.func @conv_fhwc(
+//  CHECK-SAME:   translation_info = #[[TRANSLATION]]
+//     GENERIC: #[[TRANSLATION:.+]] = #iree_codegen.translation_info<pipeline = #iree_cpu.pipeline<ConvTileAndDecomposeExpert>
+//     GENERIC: func.func @conv_fhwc(
+// GENERIC-SAME:  translation_info = #[[TRANSLATION]]
+
+// -----
+
+#target = #hal.executable.target<"llvm-cpu", "embedded-elf-arm_64", {native_vector_size = 16 : index, target_triple = "aarch64-none-elf"}>
+func.func @conv_2d(%image: tensor<18x69xf32>, %filter: tensor<3x3xf32>, %init: tensor<16x67xf32>) -> tensor<16x67xf32> attributes {hal.executable.target = #target} {
+  %result = linalg.conv_2d ins(%image, %filter : tensor<18x69xf32>, tensor<3x3xf32>) outs(%init : tensor<16x67xf32>) -> tensor<16x67xf32>
+  return %result : tensor<16x67xf32>
+}
+//  CHECK-DAG: #[[CONFIG:.+]] = #iree_cpu.lowering_config<distribution = [2, 64, 0, 0], vector_common_parallel = [1, 4, 0, 0], vector_reduction = [0, 0, 1, 3]>
+//  CHECK-DAG: #[[TRANSLATION:.+]] = #iree_codegen.translation_info<pipeline = #iree_cpu.pipeline<ConvTileAndDecomposeExpert>, {enable_loop_peeling}>
+//      CHECK: func.func @conv_2d(
+// CHECK-SAME:     translation_info = #[[TRANSLATION]]
+//      CHECK:     linalg.conv_2d
+// CHECK-SAME:     lowering_config = #[[CONFIG]]
+//  GENERIC-DAG: #[[CONFIG:.+]] = #iree_cpu.lowering_config<distribution = [2, 64, 0, 0], vector_common_parallel = [1, 4, 0, 0], vector_reduction = [0, 0, 1, 3]>
+//  GENERIC-DAG: #[[TRANSLATION:.+]] = #iree_codegen.translation_info<pipeline = #iree_cpu.pipeline<ConvTileAndDecomposeExpert>, {enable_loop_peeling}>
+//      GENERIC: func.func @conv_2d(
+// GENERIC-SAME:     translation_info = #[[TRANSLATION]]
+//      GENERIC:     linalg.generic
+//      GENERIC:     lowering_config = #[[CONFIG]]
+
+// -----
+
 #executable_target_embedded_elf_arm_64_ = #hal.executable.target<"llvm-cpu", "embedded-elf-arm_64", {data_layout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-f80:128-n8:16:32:64-S128", native_vector_size = 16 : index, target_triple = "aarch64-none-elf"}>
 #map = affine_map<(d0, d1, d2, d3, d4, d5, d6, d7, d8) -> (d0, d4, d2 + d5, d3 + d6, d8)>
 #map1 = affine_map<(d0, d1, d2, d3, d4, d5, d6, d7, d8) -> (d1, d4, d5, d6, d8, d7)>
@@ -123,6 +160,86 @@ func.func @conv_2d_nchwc_data_tiled(%arg0: tensor<1x1x16x16x16xf32>, %arg1: tens
 // CHECK-SAME:     translation_info = #[[TRANSLATION]]
 //      CHECK:     linalg.generic
 // CHECK-SAME:       lowering_config = #[[CONFIG]]
+
+// -----
+
+// i8 x i8 -> i32 data-tiled conv: the filter inner block is [k0, c0], and OW is
+// tiled to 6 to match the NEON dotprod ukernel tile.
+
+#executable_target_embedded_elf_arm_64_ = #hal.executable.target<"llvm-cpu", "embedded-elf-arm_64", {cpu_features = "+neon,+dotprod", data_layout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-f80:128-n8:16:32:64-S128", native_vector_size = 16 : index, target_triple = "aarch64-none-elf"}>
+#map = affine_map<(d0, d1, d2, d3, d4, d5, d6, d7, d8) -> (d0, d4, d2 + d5, d3 + d6, d8)>
+#map1 = affine_map<(d0, d1, d2, d3, d4, d5, d6, d7, d8) -> (d1, d4, d5, d6, d7, d8)>
+#map2 = affine_map<(d0, d1, d2, d3, d4, d5, d6, d7, d8) -> (d0, d1, d2, d3, d7)>
+func.func @conv_2d_nchwc_data_tiled_i8(%arg0: tensor<1x1x16x16x4xi8>, %arg1: tensor<1x1x3x3x16x4xi8>, %arg2: tensor<1x1x14x14x16xi32>) -> tensor<1x1x14x14x16xi32> attributes {hal.executable.target = #executable_target_embedded_elf_arm_64_} {
+  %0 = linalg.generic {indexing_maps = [#map, #map1, #map2], iterator_types = ["parallel", "parallel", "parallel", "parallel", "reduction", "reduction", "reduction", "parallel", "reduction"]} ins(%arg0, %arg1 : tensor<1x1x16x16x4xi8>, tensor<1x1x3x3x16x4xi8>) outs(%arg2 : tensor<1x1x14x14x16xi32>) {
+  ^bb0(%in: i8, %in_0: i8, %out: i32):
+    %1 = arith.extsi %in : i8 to i32
+    %2 = arith.extsi %in_0 : i8 to i32
+    %3 = arith.muli %1, %2 : i32
+    %4 = arith.addi %3, %out : i32
+    linalg.yield %4 : i32
+  } -> tensor<1x1x14x14x16xi32>
+  return %0 : tensor<1x1x14x14x16xi32>
+}
+//  CHECK-DAG: #[[CONFIG:.+]] = #iree_cpu.lowering_config<distribution = [0, 0, 1, 0, 0, 0, 0, 0, 0], vector_common_parallel = [1, 1, 1, 6, 0, 0, 0, 16, 0], vector_reduction = [0, 0, 0, 0, 1, 1, 1, 0, 4]>
+//  CHECK-DAG: #[[TRANSLATION:.+]] = #iree_codegen.translation_info<pipeline = #iree_cpu.pipeline<DoubleTilingExpert>, {enable_loop_peeling}>
+//      CHECK: func.func @conv_2d_nchwc_data_tiled_i8(
+// CHECK-SAME:     translation_info = #[[TRANSLATION]]
+//      CHECK:     linalg.generic
+// CHECK-SAME:       lowering_config = #[[CONFIG]]
+
+// -----
+
+// With the conv_nchwc ukernel, the i8 data-tiled conv uses Mmt4dTilingExpert,
+// and each ukernel call computes the OW = 6 vector tile.
+
+#executable_target_embedded_elf_arm_64_ = #hal.executable.target<"llvm-cpu", "embedded-elf-arm_64", {cpu_features = "+neon,+dotprod", data_layout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-f80:128-n8:16:32:64-S128", native_vector_size = 16 : index, target_triple = "aarch64-none-elf", ukernels = "conv_nchwc"}>
+#map = affine_map<(d0, d1, d2, d3, d4, d5, d6, d7, d8) -> (d0, d4, d2 + d5, d3 + d6, d8)>
+#map1 = affine_map<(d0, d1, d2, d3, d4, d5, d6, d7, d8) -> (d1, d4, d5, d6, d7, d8)>
+#map2 = affine_map<(d0, d1, d2, d3, d4, d5, d6, d7, d8) -> (d0, d1, d2, d3, d7)>
+func.func @conv_2d_nchwc_data_tiled_i8_ukernel(%arg0: tensor<1x1x16x16x4xi8>, %arg1: tensor<1x1x3x3x16x4xi8>, %arg2: tensor<1x1x14x14x16xi32>) -> tensor<1x1x14x14x16xi32> attributes {hal.executable.target = #executable_target_embedded_elf_arm_64_} {
+  %0 = linalg.generic {indexing_maps = [#map, #map1, #map2], iterator_types = ["parallel", "parallel", "parallel", "parallel", "reduction", "reduction", "reduction", "parallel", "reduction"]} ins(%arg0, %arg1 : tensor<1x1x16x16x4xi8>, tensor<1x1x3x3x16x4xi8>) outs(%arg2 : tensor<1x1x14x14x16xi32>) {
+  ^bb0(%in: i8, %in_0: i8, %out: i32):
+    %1 = arith.extsi %in : i8 to i32
+    %2 = arith.extsi %in_0 : i8 to i32
+    %3 = arith.muli %1, %2 : i32
+    %4 = arith.addi %3, %out : i32
+    linalg.yield %4 : i32
+  } -> tensor<1x1x14x14x16xi32>
+  return %0 : tensor<1x1x14x14x16xi32>
+}
+//  CHECK-DAG: #[[CONFIG:.+]] = #iree_cpu.lowering_config<distribution = [0, 0, 1, 0, 0, 0, 0, 0, 0], vector_common_parallel = [1, 1, 1, 6, 0, 0, 0, 16, 0], vector_reduction = [0, 0, 0, 0, 1, 1, 1, 0, 4]>
+//  CHECK-DAG: #[[TRANSLATION:.+]] = #iree_codegen.translation_info<pipeline = #iree_cpu.pipeline<Mmt4dTilingExpert>, {enable_loop_peeling}>
+//      CHECK: func.func @conv_2d_nchwc_data_tiled_i8_ukernel(
+// CHECK-SAME:     translation_info = #[[TRANSLATION]]
+//      CHECK:     linalg.generic
+// CHECK-SAME:       lowering_config = #[[CONFIG]]
+
+// -----
+
+// A data-tiled conv with an unpack producer is not peeled. It stays on
+// Mmt4dTilingExpert, so that it is still lowered to the ukernel.
+
+#executable_target_embedded_elf_arm_64_ = #hal.executable.target<"llvm-cpu", "embedded-elf-arm_64", {cpu_features = "+neon,+dotprod", data_layout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-f80:128-n8:16:32:64-S128", native_vector_size = 16 : index, target_triple = "aarch64-none-elf", ukernels = "conv_nchwc"}>
+#map = affine_map<(d0, d1, d2, d3, d4, d5, d6, d7, d8) -> (d0, d4, d2 + d5, d3 + d6, d8)>
+#map1 = affine_map<(d0, d1, d2, d3, d4, d5, d6, d7, d8) -> (d1, d4, d5, d6, d7, d8)>
+#map2 = affine_map<(d0, d1, d2, d3, d4, d5, d6, d7, d8) -> (d0, d1, d2, d3, d7)>
+func.func @conv_2d_nchwc_data_tiled_i8_ukernel_unpack_filter(%arg0: tensor<1x1x16x16x4xi8>, %arg1: tensor<1x1x3x3x4x4x4xi8>, %arg2: tensor<1x1x14x14x16xi32>) -> tensor<1x1x14x14x16xi32> attributes {hal.executable.target = #executable_target_embedded_elf_arm_64_} {
+  %empty = tensor.empty() : tensor<1x1x3x3x16x4xi8>
+  %filter = linalg.unpack %arg1 inner_dims_pos = [4] inner_tiles = [4] into %empty : tensor<1x1x3x3x4x4x4xi8> -> tensor<1x1x3x3x16x4xi8>
+  %0 = linalg.generic {indexing_maps = [#map, #map1, #map2], iterator_types = ["parallel", "parallel", "parallel", "parallel", "reduction", "reduction", "reduction", "parallel", "reduction"]} ins(%arg0, %filter : tensor<1x1x16x16x4xi8>, tensor<1x1x3x3x16x4xi8>) outs(%arg2 : tensor<1x1x14x14x16xi32>) {
+  ^bb0(%in: i8, %in_0: i8, %out: i32):
+    %1 = arith.extsi %in : i8 to i32
+    %2 = arith.extsi %in_0 : i8 to i32
+    %3 = arith.muli %1, %2 : i32
+    %4 = arith.addi %3, %out : i32
+    linalg.yield %4 : i32
+  } -> tensor<1x1x14x14x16xi32>
+  return %0 : tensor<1x1x14x14x16xi32>
+}
+//  CHECK-DAG: #[[TRANSLATION:.+]] = #iree_codegen.translation_info<pipeline = #iree_cpu.pipeline<Mmt4dTilingExpert>>
+//      CHECK: func.func @conv_2d_nchwc_data_tiled_i8_ukernel_unpack_filter(
+// CHECK-SAME:     translation_info = #[[TRANSLATION]]
 
 // -----
 

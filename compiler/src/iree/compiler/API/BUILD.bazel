@@ -57,6 +57,9 @@ iree_compiler_cc_library(
 iree_compiler_cc_library(
     name = "SharedImpl",
     srcs = ["//lib:IREECompiler"],
+    # Also as data: `bazel coverage` doesn't look through srcs for the
+    # library's instrumented sources.
+    data = ["//lib:IREECompiler"],
     tags = ["skip-bazel_to_cmake"],
 )
 

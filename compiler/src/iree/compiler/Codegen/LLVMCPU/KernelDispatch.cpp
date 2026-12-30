@@ -122,6 +122,12 @@ static llvm::cl::opt<float> clMatmulTileUndercountWholeMatrix(
         "allowed fitting all matrix operands in one tile each."),
     llvm::cl::init(0.5f));
 
+// When a matmul's M1/N1/K1 (or `inner_tiled` iteration) bound is dynamic, the
+// distribution cost model prices it as this many elements. Mirrors the shape
+// the bufferization/vectorization code generally assumes for unknown dims, so
+// the picked workgroup tile stays reasonable when the real extent is unknown.
+static constexpr int64_t kTypicalDynamicSize = 1024;
+
 static llvm::cl::opt<bool> clDisableVectorPeeling(
     "iree-llvmcpu-disable-vector-peeling",
     llvm::cl::desc("Disable peeling as a pre-processing step for "
@@ -1795,27 +1801,161 @@ static bool adjustVectorSizesForScalableVectorization(
   return false;
 }
 
-// Given a positive integer `n`, returns a list of all pairs of positive
-// integers `(a, b)` such that `a * b = n`, sorted by increasing `a`.
+// Given a positive integer `n`, returns the positive divisors of `n`, sorted
+// by increasing value.
 //
-// The current single user (getMmt4dLoweringConfig) does not strongly rely on
-// the sorting. The sorting only affects tie-breaks in its selection of a tile
-// candidate, as the first tile considered takes precedence in case of a tie.
-// The purpose of sorting is thus only to prevent implementation changes in this
-// function from resulting in observable differences. It's also cheap anyway.
-static SmallVector<std::pair<int64_t, int64_t>> getDivisors(int64_t n) {
-  SmallVector<std::pair<int64_t, int64_t>> divisors;
+// The current single user (selectMatmulWorkgroupTile) does not strongly rely
+// on the sorting. The sorting only affects tie-breaks in its selection of a
+// tile candidate, as the first tile considered takes precedence in case of a
+// tie. The purpose of sorting is thus only to prevent implementation changes
+// in this function from resulting in observable differences. It's also cheap
+// anyway.
+static SmallVector<int64_t> getDivisors(int64_t n) {
+  SmallVector<int64_t> divisors;
   for (int64_t i = 1; i * i <= n; ++i) {
-    int64_t j = n / i;
-    if (i * j == n) {
-      divisors.push_back({i, j});
-      if (j != i) {
-        divisors.push_back({j, i});
+    if (n % i != 0) {
+      continue;
+    }
+    divisors.push_back(i);
+    if (i != n / i) {
+      divisors.push_back(n / i);
+    }
+  }
+  llvm::sort(divisors);
+  return divisors;
+}
+
+/// A matmul in the form the workgroup tile cost model below consumes: a grid
+/// of `numTilesM x numTilesN` inner tiles of `m0 x n0` elements, reduced over
+/// a K extent that no workgroup tile splits.
+///
+/// Both users of the model already speak these units.
+/// `getMmt4dLoweringConfig` has them directly: its inner tiles are the
+/// M0/N0/K0 vector tiles and its iteration bounds are M1 and N1.
+/// `selectInnerTiledDistribution` reads its inner-tile extents off the op's
+/// `data_tiled_mma_layout` kind and gets its bounds from the iter domain.
+struct MatmulTileModel {
+  /// Iteration bounds, in inner tiles.
+  int64_t numTilesM;
+  int64_t numTilesN;
+  /// Inner-tile extents, in elements.
+  int64_t m0;
+  int64_t n0;
+  /// Reduction extent, in elements (mmt4d's `k1 * k0`). K is never
+  /// distributed, so every workgroup tile spans it in both operands. That is
+  /// what bounds the tile for large-K matmuls, not the accumulator footprint.
+  int64_t kElements;
+  /// Element sizes, in bits.
+  int lhsTypeBits;
+  int rhsTypeBits;
+  int accTypeBits;
+  /// Batches covered by one workgroup tile. The footprint counts the LHS, RHS
+  /// and accumulator tiles of each of them.
+  int64_t batchTileSize = 1;
+};
+
+/// Cost of a workgroup covering `tilesM x tilesN` inner tiles of `model`: the
+/// bytes of LHS and RHS it traverses, weighted by how badly the resulting
+/// workgroup count underfills the requested thread count. Each matrix is
+/// traversed once per workgroup tile of the opposite matrix.
+static int64_t evalMatmulTileCost(const MatmulTileModel &model, int64_t tilesM,
+                                  int64_t tilesN) {
+  int64_t numWorkgroupsM = llvm::divideCeil(model.numTilesM, tilesM);
+  int64_t numWorkgroupsN = llvm::divideCeil(model.numTilesN, tilesN);
+  int64_t M = model.m0 * model.numTilesM;
+  int64_t N = model.n0 * model.numTilesN;
+  int64_t traversalCost = numWorkgroupsN * M * model.lhsTypeBits +
+                          numWorkgroupsM * N * model.rhsTypeBits;
+  // Penalize failing to use the requested number of threads due to few tiles.
+  int64_t underutilizationCost = std::max<int64_t>(
+      1, clNumberOfRuntimeThreads / (numWorkgroupsM * numWorkgroupsN));
+  return traversalCost * underutilizationCost;
+}
+
+/// Whether a workgroup covering `tilesM x tilesN` inner tiles in each of its
+/// `model.batchTileSize` batches keeps its LHS, RHS and accumulator footprint
+/// within the
+/// `--iree-llvmcpu-matmul-tile-bytes` budget. Fitting a whole matrix in a
+/// single workgroup tile is worth going a little over budget, since it removes
+/// re-traversals entirely.
+static bool matmulTileFitsBudget(const MatmulTileModel &model, int64_t tilesM,
+                                 int64_t tilesN) {
+  int64_t numWorkgroupsM = llvm::divideCeil(model.numTilesM, tilesM);
+  int64_t numWorkgroupsN = llvm::divideCeil(model.numTilesN, tilesN);
+  int64_t lhsBytes =
+      tilesM * model.m0 * model.kElements * model.lhsTypeBits / 8;
+  int64_t rhsBytes =
+      tilesN * model.n0 * model.kElements * model.rhsTypeBits / 8;
+  int64_t accBytes =
+      tilesM * model.m0 * tilesN * model.n0 * model.accTypeBits / 8;
+  if (numWorkgroupsM == 1) {
+    lhsBytes *= clMatmulTileUndercountWholeMatrix;
+  }
+  if (numWorkgroupsN == 1) {
+    rhsBytes *= clMatmulTileUndercountWholeMatrix;
+  }
+  if (numWorkgroupsM == 1 && numWorkgroupsN == 1) {
+    accBytes *= clMatmulTileUndercountWholeMatrix;
+  }
+  return model.batchTileSize * (lhsBytes + rhsBytes + accBytes) <=
+         clMatmulTileBytes;
+}
+
+/// Picks how many inner tiles one workgroup should cover along M and N.
+///
+/// Candidates are the divisors of the two iteration bounds: a tile that does
+/// not divide its extent needs peeling or masking, and a remainder tile of
+/// fewer than a full row of inner tiles is not the single-tile shape the
+/// vector lowering expects. Choosing in tile *counts*, never in element
+/// counts, also makes inner-tile alignment free: a workgroup tile can never
+/// split an inner tile.
+///
+/// Among the candidates that fit `matmulTileFitsBudget`, the one minimizing
+/// `evalMatmulTileCost` wins. The baseline is one inner tile per workgroup, so
+/// a search that finds nothing better leaves exactly that behavior.
+///
+/// A non-positive M or N iteration bound has no work to distribute, and would
+/// divide the thread count by a zero workgroup count in the underutilization
+/// term, so it takes the baseline without searching.
+static std::pair<int64_t, int64_t>
+selectMatmulWorkgroupTile(const MatmulTileModel &model) {
+  int64_t selectedTilesM = 1;
+  int64_t selectedTilesN = 1;
+  if (model.numTilesM <= 0 || model.numTilesN <= 0) {
+    return {selectedTilesM, selectedTilesN};
+  }
+  int64_t selectedCost =
+      evalMatmulTileCost(model, selectedTilesM, selectedTilesN);
+  const SmallVector<int64_t> divisorsOfM = getDivisors(model.numTilesM);
+  const SmallVector<int64_t> divisorsOfN = getDivisors(model.numTilesN);
+  for (int64_t tilesM : divisorsOfM) {
+    for (int64_t tilesN : divisorsOfN) {
+      if (!matmulTileFitsBudget(model, tilesM, tilesN)) {
+        continue;
+      }
+      int64_t candidateCost = evalMatmulTileCost(model, tilesM, tilesN);
+      if (candidateCost < selectedCost) {
+        selectedCost = candidateCost;
+        selectedTilesM = tilesM;
+        selectedTilesN = tilesN;
       }
     }
   }
-  llvm::sort(divisors, llvm::less_first{});
-  return divisors;
+  return {selectedTilesM, selectedTilesN};
+}
+
+/// Whether a `linalg.unpack` user of `op` moves the batch dim, source dim 0, to
+/// the innermost dim of its destination.
+static bool isBatchUnpackedInnermost(Operation *op) {
+  return llvm::any_of(op->getUsers(), [op](Operation *user) {
+    auto unpackOp = dyn_cast<linalg::UnPackOp>(user);
+    if (!unpackOp || unpackOp.getSource().getDefiningOp() != op) {
+      return false;
+    }
+    ArrayRef<int64_t> outerDimsPerm = unpackOp.getOuterDimsPerm();
+    return !outerDimsPerm.empty() &&
+           outerDimsPerm.front() == unpackOp.getDestRank() - 1;
+  });
 }
 
 static IREE::Codegen::LoweringConfigAttrInterface
@@ -1832,8 +1972,15 @@ getMmt4dLoweringConfig(Operation *op, Value lhs, Value rhs, Value acc,
 
   auto tilingOp = cast<TilingInterface>(op);
   SmallVector<int64_t> distTileSizes(tilingOp.getLoopIteratorTypes().size(), 0);
+  // If the batch dim is unpacked innermost, do not split it across workgroups.
+  // We don't want multiple workgroups writing a strided part of cache lines.
+  int64_t batchTileSize = 1;
   if (mmt4dDimBase == 1) {
-    distTileSizes[0] = 1;
+    int64_t batchSize = lhsType.getDimSize(0);
+    if (ShapedType::isStatic(batchSize) && isBatchUnpackedInnermost(op)) {
+      batchTileSize = batchSize;
+    }
+    distTileSizes[0] = batchTileSize;
   }
   //
   // Part 1: set the vectorization tile sizes, vecTileSizes.
@@ -1881,11 +2028,10 @@ getMmt4dLoweringConfig(Operation *op, Value lhs, Value rhs, Value acc,
   // Part 2: set the distribution tile sizes, distTileSizes.
   // These are tilings along the M1, N1, K1 dimensions. We do not currently tile
   // the K (reduction) dimension on CPU, so this is effectively only the tilings
-  // of the M1 and N1 dimensions. To avoid incurring padding or requiring
-  // mixed tiles, we select the tile sizes among the divisors of M1, N1.
+  // of the M1 and N1 dimensions, picked by the shared cost model in
+  // `selectMatmulWorkgroupTile`.
   //
 
-  const int64_t kTypicalDynamicSize = 1024;
   if (ShapedType::isDynamic(m1)) {
     m1 = kTypicalDynamicSize / m0;
   }
@@ -1899,58 +2045,18 @@ getMmt4dLoweringConfig(Operation *op, Value lhs, Value rhs, Value acc,
   assert(!ShapedType::isDynamic(m1) && !ShapedType::isDynamic(n1) &&
          !ShapedType::isDynamic(k1));
 
-  const int64_t M = m0 * m1;
-  const int64_t N = n0 * n1;
+  MatmulTileModel model;
+  model.numTilesM = m1;
+  model.numTilesN = n1;
+  model.m0 = m0;
+  model.n0 = n0;
+  model.kElements = k1 * k0;
+  model.lhsTypeBits = lhsTypeBits;
+  model.rhsTypeBits = rhsTypeBits;
+  model.accTypeBits = accTypeBits;
+  model.batchTileSize = batchTileSize;
+  auto [selectedTileM, selectedTileN] = selectMatmulWorkgroupTile(model);
 
-  const SmallVector<std::pair<int64_t, int64_t>> divisorsOfM1 = getDivisors(m1);
-  const SmallVector<std::pair<int64_t, int64_t>> divisorsOfN1 = getDivisors(n1);
-
-  // Cost model.
-  auto evalCost = [=](int64_t numTilesM, int64_t numTilesN) -> int64_t {
-    // Note that each matrix (LHS, RHS) is traversed a number of times equal to
-    // the number of tiles of the opposite (RHS, LHS) matrix.
-    int64_t traversalCost =
-        numTilesN * M * lhsTypeBits + numTilesM * N * rhsTypeBits;
-    // Penalize failing to use the requested number of threads due to few tiles.
-    int64_t underutilizationCost = std::max<int64_t>(
-        1, clNumberOfRuntimeThreads / (numTilesM * numTilesN));
-    return traversalCost * underutilizationCost;
-  };
-
-  int64_t selectedTileM = 1;
-  int64_t selectedTileN = 1;
-  int64_t selectedCost = evalCost(m1, n1);
-
-  // Iterate over all candidate tile shapes, which are the divisors of (M1, N1).
-  for (auto [tileM, numTilesM] : divisorsOfM1) {
-    for (auto [tileN, numTilesN] : divisorsOfN1) {
-      // Compute candidate tile size in bytes.
-      int64_t lhsBytes = tileM * m0 * k1 * k0 * lhsTypeBits / 8;
-      int64_t rhsBytes = tileN * n0 * k1 * k0 * rhsTypeBits / 8;
-      int64_t accBytes = tileM * n0 * tileN * m0 * accTypeBits / 8;
-      // Adjust the tile size to favor fitting whole matrices in one tile.
-      if (numTilesM == 1) {
-        lhsBytes *= clMatmulTileUndercountWholeMatrix;
-      }
-      if (numTilesN == 1) {
-        rhsBytes *= clMatmulTileUndercountWholeMatrix;
-      }
-      if (numTilesM == 1 && numTilesN == 1) {
-        accBytes *= clMatmulTileUndercountWholeMatrix;
-      }
-      // Filter out too-large tiles.
-      if (lhsBytes + rhsBytes + accBytes > clMatmulTileBytes) {
-        continue;
-      }
-      // Evaluate the cost model and retain the better candidate.
-      int64_t candidateCost = evalCost(numTilesM, numTilesN);
-      if (candidateCost < selectedCost) {
-        selectedCost = candidateCost;
-        selectedTileM = tileM;
-        selectedTileN = tileN;
-      }
-    }
-  }
   // Finally store the preferred tile shape.
   distTileSizes[mmt4dDimBase + 0] = selectedTileM;
   distTileSizes[mmt4dDimBase + 1] = selectedTileN;
@@ -2789,8 +2895,18 @@ setGenericRootConfig(mlir::FunctionOpInterface entryPointFn,
 }
 
 static bool is2DConvOp(linalg::LinalgOp op) {
-  return linalg::isaConvolutionOpOfType<linalg::Conv2DNhwcHwcfOp>(op) ||
-         linalg::isaConvolutionOpOfType<linalg::Conv2DNchwFchwOp>(op);
+  if (linalg::isaConvolutionOpOfType<linalg::Conv2DNhwcHwcfOp>(op) ||
+      linalg::isaConvolutionOpOfType<linalg::Conv2DNchwFchwOp>(op)) {
+    return true;
+  }
+  if (!op.hasPureTensorSemantics() ||
+      !linalg::isaConvolutionOpOfType<linalg::Conv2DNhwcFhwcOp>(op)) {
+    return false;
+  }
+  // Dynamic loops get unit vector tiles. Avoid a scalar filter transpose
+  // when none of OW, F and C can be vectorized.
+  SmallVector<int64_t> sizes = op.getStaticLoopRanges();
+  return sizes[2] > 1 || sizes[3] > 1 || sizes[6] > 1;
 }
 
 static bool is2DDepthConvOp(linalg::LinalgOp op) {
@@ -2822,6 +2938,7 @@ static Conv2DDimOrder getConv2DDimOrder(linalg::LinalgOp op) {
     return Conv2DDimOrder::Nchw;
   }
   if (linalg::isaConvolutionOpOfType<linalg::Conv2DNhwcHwcfOp>(op) ||
+      linalg::isaConvolutionOpOfType<linalg::Conv2DNhwcFhwcOp>(op) ||
       linalg::isaConvolutionOpOfType<linalg::PoolingNhwcSumOp>(op) ||
       linalg::isaConvolutionOpOfType<linalg::PoolingNhwcMaxOp>(op) ||
       linalg::isaConvolutionOpOfType<linalg::PoolingNhwcMaxUnsignedOp>(op) ||
@@ -2833,39 +2950,42 @@ static Conv2DDimOrder getConv2DDimOrder(linalg::LinalgOp op) {
   llvm::llvm_unreachable_internal("unsupported conv op");
 }
 
-/// Sets lowering configuration for conv ops. See below for supported conv ops.
-static LogicalResult
-setConvRootConfig(mlir::FunctionOpInterface entryPointFn,
-                  linalg::LinalgOp convOp, ArrayRef<int64_t> targetTileSizes,
-                  int64_t vectorSize,
-                  VectorPreProcStrategy vecPreProcStrategy) {
-  if (!is2DConvOp(convOp) && !is2DDepthConvOp(convOp) &&
-      !is2DPoolingOp(convOp)) {
-    return failure();
-  }
+/// Sets the lowering configuration for 2D convolutions and pooling.
+static LogicalResult setConvRootConfig(mlir::FunctionOpInterface entryPointFn,
+                                       linalg::LinalgOp convOp,
+                                       ArrayRef<int64_t> targetTileSizes,
+                                       int64_t vectorSize, bool isUnchanneled) {
   assert(!getLoweringConfig(convOp) && "expected lowering_config is not set");
 
   unsigned numLoops = convOp.getNumLoops();
+  assert(targetTileSizes.size() == numLoops);
+  auto vecPreProcStrategy = getVectorPreProcStrategy(convOp);
   DistributionHeuristicConfig distConfig;
 
-  // Give the vector size hint on OC.
+  // An unchanneled convolution has [OH, OW, KH, KW] loops and vectorizes
+  // across OW. The channeled layouts use the existing channel hint.
   distConfig.vectorSizeHints.append(numLoops, 1);
-  distConfig.vectorSizeHints[3] = vectorSize;
+  distConfig.vectorSizeHints[isUnchanneled ? 1 : 3] = vectorSize;
+  if (isUnchanneled && vecPreProcStrategy == VectorPreProcStrategy::Peeling) {
+    distConfig.allowIncompleteTile = true;
+    distConfig.minTileSizes = distConfig.vectorSizeHints;
+  }
 
   SmallVector<int64_t> distTileSizes =
       getDefaultDistributedLevelTileSizes(convOp, distConfig);
 
-  // Shapes of N, OH, OW, OC, KH, KW, (IC)
   SmallVector<int64_t> shapes = convOp.getStaticLoopRanges();
   SmallVector<int64_t> vecTileSizes(targetTileSizes.begin(),
                                     targetTileSizes.end());
   for (auto i : llvm::seq<unsigned>(0, vecTileSizes.size())) {
     auto tileSize = distTileSizes[i] ? distTileSizes[i] : shapes[i];
-    // If the tile size is intended to be 1, do not adjust it to `vectorSize`.
-    // The ops will be decomposed to lower-rank named ops.
+    // Preserve size-one tiles for decomposition to a lower-rank convolution.
     if (vecTileSizes[i] != 1) {
+      // The 1D vectorizer unrolls KW. Choose a divisor of the filter width
+      // independently of the SIMD width to avoid a dynamic reduction tail.
+      int64_t alignment = isUnchanneled && i == 3 ? 1 : vectorSize;
       vecTileSizes[i] =
-          getMaxVectorTileSize(tileSize, vecTileSizes[i], vectorSize);
+          getMaxVectorTileSize(tileSize, vecTileSizes[i], alignment);
     }
   }
   limitVectorTileSizes(convOp, vecTileSizes);
@@ -2902,7 +3022,7 @@ setConvRootConfig(mlir::FunctionOpInterface entryPointFn,
 }
 
 /// Main utility to compute the vectorization/unrolling tile sizes.
-/// Note that this only works for NHWC input and HWCF kernel/filter
+/// Note that this only works for NHWC input and HWCF or FHWC kernel/filter
 /// convolutions, where the shape is [N, OH, OW, OC, KH, KW, (IC)].
 static SmallVector<int64_t>
 getNhwcConvVectorSizes(mlir::FunctionOpInterface entryPointFn,
@@ -2910,6 +3030,12 @@ getNhwcConvVectorSizes(mlir::FunctionOpInterface entryPointFn,
   bool isSupported = is2DConvOp(op) || is2DDepthConvOp(op) || is2DPoolingOp(op);
   (void)isSupported;
   assert(isSupported && "conv op is not supported");
+
+  // Keep F at one vector and bound OW and C so the contraction does not
+  // grow cubically with the native vector width.
+  if (linalg::isaConvolutionOpOfType<linalg::Conv2DNhwcFhwcOp>(op)) {
+    return {1, 1, 8, vectorSize, 1, 1, std::min<int64_t>(8, vectorSize)};
+  }
 
   SmallVector<int64_t> tileSizes;
   auto targetAttr = IREE::HAL::ExecutableTargetAttr::lookup(entryPointFn);
@@ -2999,11 +3125,8 @@ setConvInterfaceRootConfig(mlir::FunctionOpInterface entryPointFn,
     break;
   }
 
-  auto vecPreProcStrategy =
-      getVectorPreProcStrategy(cast<linalg::LinalgOp>(convOp.getOperation()));
-  return setConvRootConfig(entryPointFn,
-                           cast<linalg::LinalgOp>(convOp.getOperation()),
-                           targetTileSizes, vectorSize, vecPreProcStrategy);
+  return setConvRootConfig(entryPointFn, convOp, targetTileSizes, vectorSize,
+                           /*isUnchanneled=*/false);
 }
 
 static LogicalResult setRootConfig(mlir::FunctionOpInterface entryPointFn,
@@ -3089,6 +3212,181 @@ static LogicalResult setRootConfig(mlir::FunctionOpInterface entryPointFn,
       getCPUTranslationInfo(op.getContext(), CPUPipeline::Default));
 }
 
+/// Inner-tile extents in elements — the `inner_tiled` equivalent of mmt4d's
+/// fixed {M0, N0, K0}. For mmt4d these are baked into the microkernel and read
+/// back off the packed operand shapes; for `inner_tiled` they are a property of
+/// the `kind` attribute: the intrinsic's base shape, scaled by how many copies
+/// of it the tile packs (`intrinsics_{m,n,k}`, chosen at encoding
+/// materialization by `chooseUnrolling` in `CPUEncodingExternalModels.cpp`).
+///
+/// Returns nullopt when the shape does not resolve to positive static element
+/// counts. Scalable vectorization is one such case: `getVlenBitsForConfig`
+/// returns vlen = 0 there, which resolves an RVV intrinsic to a zero-sized
+/// tile. Note that this only catches the RVV spelling of scalable: an SVE
+/// intrinsic resolves to its *base-VL* shape at any vlen (see
+/// `getIntrinsicMNKShape`), which is positive and therefore not rejected
+/// here — `selectInnerTiledDistribution` screens those kinds out by checking
+/// the operand layout, because bytes computed from base-VL extents would
+/// understate the real tile.
+static std::optional<std::tuple<int64_t, int64_t, int64_t>>
+getInnerTiledTileSizes(IREE::Codegen::InnerTiledOp op) {
+  auto mma = dyn_cast_or_null<IREE::CPU::DataTiledMMAAttr>(op.getKind());
+  if (!mma) {
+    return std::nullopt;
+  }
+  auto mnk = IREE::CPU::getIntrinsicMNKShape(mma.getIntrinsic(), mma.getVlen());
+  if (!mnk) {
+    return std::nullopt;
+  }
+  auto [baseM, baseN, baseK] = *mnk;
+  int64_t m0 = baseM * mma.getIntrinsicsM();
+  int64_t n0 = baseN * mma.getIntrinsicsN();
+  int64_t k0 = baseK * mma.getIntrinsicsK();
+  if (m0 <= 0 || n0 <= 0 || k0 <= 0) {
+    return std::nullopt;
+  }
+  return std::make_tuple(m0, n0, k0);
+}
+
+/// The M and N iteration dims of an `inner_tiled` matmul and the number of
+/// inner tiles one workgroup should cover along each.
+struct InnerTiledDistribution {
+  unsigned mDim;
+  unsigned nDim;
+  int64_t tilesM;
+  int64_t tilesN;
+};
+
+/// Picks how many inner tiles each workgroup covers along the M and N
+/// iteration dims of a data-tiled `inner_tiled` matmul.
+///
+/// This describes the op as a `MatmulTileModel` and hands it to
+/// `selectMatmulWorkgroupTile`, the cost model shared with
+/// `getMmt4dLoweringConfig`. The two loop nests differ in shape but not in
+/// meaning: mmt4d's is (M1, N1, K1, M0, N0, K0) and it tiles M1/N1, while an
+/// `inner_tiled` iter domain consists of the outer iteration dims only, one
+/// iteration per inner tile.
+///
+/// Returns nullopt to mean "keep exactly one inner tile per workgroup", which
+/// is the behavior this heuristic replaces. That fallback is taken whenever
+/// something the model needs is not statically known: no data-tiled MMA
+/// `kind`, a multi-input/output op, or a scalable inner tile. An empty M or N
+/// extent needs no special case here; the shared model answers with its
+/// one-tile baseline. Dynamic M/N/K *outer* bounds are not a fallback: they are
+/// priced as `kTypicalDynamicSize` elements, the same substitution mmt4d makes
+/// for dynamic M1/N1/K1.
+static std::optional<InnerTiledDistribution>
+selectInnerTiledDistribution(IREE::Codegen::InnerTiledOp op,
+                             ArrayRef<utils::IteratorType> iteratorTypes,
+                             ArrayRef<int64_t> bounds) {
+  unsigned numInputs = op.getNumInputs();
+  if (numInputs != 2 || op.getNumOutputs() != 1) {
+    return std::nullopt;
+  }
+  auto tileSizes = getInnerTiledTileSizes(op);
+  if (!tileSizes) {
+    return std::nullopt;
+  }
+  auto [m0, n0, k0] = *tileSizes;
+
+  // Recover the contraction structure from the indexing maps. An
+  // `inner_tiled` matmul has LHS (M, K), RHS (N, K) and ACC (M, N) outer dims,
+  // so M, N and K are the pairwise intersections of the three maps' dims and
+  // anything appearing in all three is a batch dim. The maps are projected
+  // permutations of dims by the op verifier, so reading dim positions is safe.
+  SmallVector<AffineMap> maps = op.getIndexingMapsArray();
+  auto getOuterDims = [](AffineMap map) {
+    SmallVector<unsigned> dims;
+    for (AffineExpr expr : map.getResults()) {
+      auto dim = dyn_cast<AffineDimExpr>(expr);
+      if (!dim) {
+        return SmallVector<unsigned>();
+      }
+      dims.push_back(dim.getPosition());
+    }
+    return dims;
+  };
+  auto intersect = [](ArrayRef<unsigned> lhs, ArrayRef<unsigned> rhs) {
+    SmallVector<unsigned> result;
+    for (unsigned dim : lhs) {
+      if (llvm::is_contained(rhs, dim)) {
+        result.push_back(dim);
+      }
+    }
+    return result;
+  };
+  SmallVector<unsigned> lhsDims = getOuterDims(maps[0]);
+  SmallVector<unsigned> rhsDims = getOuterDims(maps[1]);
+  SmallVector<unsigned> accDims = getOuterDims(maps[numInputs]);
+  if (lhsDims.empty() || rhsDims.empty() || accDims.empty()) {
+    return std::nullopt;
+  }
+  SmallVector<unsigned> batchDims =
+      intersect(intersect(lhsDims, rhsDims), accDims);
+  auto withoutBatch = [&](SmallVector<unsigned> dims) {
+    llvm::erase_if(
+        dims, [&](unsigned dim) { return llvm::is_contained(batchDims, dim); });
+    return dims;
+  };
+  SmallVector<unsigned> mDims = withoutBatch(intersect(accDims, lhsDims));
+  SmallVector<unsigned> nDims = withoutBatch(intersect(accDims, rhsDims));
+  SmallVector<unsigned> kDims = withoutBatch(intersect(lhsDims, rhsDims));
+  if (mDims.size() != 1 || nDims.size() != 1 || kDims.size() != 1) {
+    return std::nullopt;
+  }
+  unsigned mDim = mDims[0], nDim = nDims[0], kDim = kDims[0];
+  if (iteratorTypes[mDim] != utils::IteratorType::parallel ||
+      iteratorTypes[nDim] != utils::IteratorType::parallel ||
+      iteratorTypes[kDim] != utils::IteratorType::reduction) {
+    return std::nullopt;
+  }
+
+  // A scalable inner tile has no statically resolvable element extents: the
+  // tensor form of a scalable MMA tile keeps its VL-dependent extents dynamic
+  // (`vector<[4]x1xf32>` materializes as `1x?` — see the SVE cases in
+  // `Codegen/Dialect/CPU/IR/test/iree_cpu_inner_tiled_ops.mlir`), while
+  // `getInnerTiledTileSizes` can only report the intrinsic's base-VL shape for
+  // it. Budgeting bytes from base-VL extents understates the footprint by up to
+  // vscale and lets the model hand a whole matrix to one workgroup, so fall
+  // back rather than guess at the scalable extent.
+  auto hasDynamicInnerTile = [](Value operand, AffineMap map) {
+    ArrayRef<int64_t> shape = cast<ShapedType>(operand.getType()).getShape();
+    return llvm::any_of(shape.drop_front(map.getNumResults()),
+                        ShapedType::isDynamic);
+  };
+  if (hasDynamicInnerTile(op.getInputs()[0], maps[0]) ||
+      hasDynamicInnerTile(op.getInputs()[1], maps[1]) ||
+      hasDynamicInnerTile(op.getOutputs()[0], maps[numInputs])) {
+    return std::nullopt;
+  }
+
+  auto typeBits = [](Value operand) -> int {
+    Type elementType = cast<ShapedType>(operand.getType()).getElementType();
+    return elementType.getIntOrFloatBitWidth();
+  };
+  // Dynamic outer iteration bounds are priced like mmt4d prices dynamic
+  // M1/N1/K1: substitute a typical 1024 elements. The model wants tile counts
+  // along M and N, so divide that by the inner-tile extent; K is an element
+  // count, so use the substituted bound directly.
+  auto substituteBound = [&](int64_t bound, int64_t innerExtent) {
+    return ShapedType::isDynamic(bound) ? kTypicalDynamicSize / innerExtent
+                                        : bound;
+  };
+  MatmulTileModel model;
+  model.numTilesM = substituteBound(bounds[mDim], m0);
+  model.numTilesN = substituteBound(bounds[nDim], n0);
+  model.m0 = m0;
+  model.n0 = n0;
+  // K is never distributed, so a workgroup sees the whole reduction extent of
+  // both operands.
+  model.kElements = substituteBound(bounds[kDim], k0) * k0;
+  model.lhsTypeBits = typeBits(op.getInputs()[0]);
+  model.rhsTypeBits = typeBits(op.getInputs()[1]);
+  model.accTypeBits = typeBits(op.getOutputs()[0]);
+  auto [tilesM, tilesN] = selectMatmulWorkgroupTile(model);
+  return InnerTiledDistribution{mDim, nDim, tilesM, tilesN};
+}
+
 /// Sets the lowering configuration for a dispatch region rooted at an
 /// `iree_codegen.inner_tiled` op. The op already has the inner-tile shape
 /// baked into the operand layout (one inner tile per iteration of its
@@ -3100,7 +3398,9 @@ static LogicalResult setRootConfig(mlir::FunctionOpInterface entryPointFn,
 /// With all iter bounds collapsed to 1, the unit-iter-dim drop and per-
 /// intrinsic lower patterns in `LLVMCPUVirtualVectorLoweringPass` fire on
 /// a single-tile op rather than getting fully unrolled over K. Distribution
-/// is parallel-only (M, N).
+/// is parallel-only (M, N), and works at the level above: it groups whole
+/// inner tiles into a workgroup, so it never changes the bounds these patterns
+/// see.
 ///
 /// We route through `Mmt4dTilingExpert` rather than `DataTiling` because
 /// the former has the modern lowerings (tile-and-fuse, vectorization via
@@ -3130,18 +3430,27 @@ static LogicalResult setRootConfig(mlir::FunctionOpInterface entryPointFn,
   }
   assert(iteratorTypes.size() == numLoops);
 
-  // Distribution: one inner tile per workgroup along each parallel iter
-  // dim; reduction dims are not distributed. The same constant 1 works for
-  // static and dynamic outer extents — for static, it caps the workgroup
-  // tile at one inner tile (smaller than the matmul); for dynamic, it lets
-  // the workgroup count scale with the runtime extent. Larger workgroup
-  // tiles are a perf optimization; the mmt4d cost model is the template
-  // for porting that to inner_tiled in a follow-up.
+  // Distribution starts at one inner tile per workgroup along each parallel
+  // iter dim (reduction dims are not distributed at all). That constant 1
+  // works for static and dynamic outer extents alike — for dynamic it lets the
+  // workgroup count scale with the runtime extent — and it stays for any
+  // parallel dim that is neither M nor N, such as a batch dim. M and N then
+  // take as many inner tiles per workgroup as the cost model will pay for, so
+  // a large matmul does not become thousands of workgroups each covering one
+  // 6x32 f32 tile over the whole of K. See `selectInnerTiledDistribution` for
+  // the cases that fall back to 1, notably dynamic iteration bounds.
   SmallVector<int64_t> distTileSizes(numLoops, 0);
   for (auto [i, kind] : llvm::enumerate(iteratorTypes)) {
     if (kind == utils::IteratorType::parallel) {
       distTileSizes[i] = 1;
     }
+  }
+  if (std::optional<InnerTiledDistribution> distribution =
+          selectInnerTiledDistribution(op, iteratorTypes, bounds)) {
+    distTileSizes[distribution->mDim] = distribution->tilesM;
+    distTileSizes[distribution->nDim] = distribution->tilesN;
+    LDBG() << "inner_tiled workgroup tile: " << distribution->tilesM << " x "
+           << distribution->tilesN << " inner tiles along (M, N)";
   }
 
   // Vector tiling: every parallel iter dim down to a single inner tile.
@@ -3171,6 +3480,30 @@ static LogicalResult setRootConfig(mlir::FunctionOpInterface entryPointFn,
       getCPUTranslationInfo(op.getContext(), CPUPipeline::Mmt4dTilingExpert));
 }
 
+/// Returns the OW vector tile size of a data-tiled convolution generic with
+/// inner OC tile size `k0`: the number of output columns that the kernel
+/// computes at a time.
+/// TODO(phemashekar): Derive this directly from the target register budget
+/// instead.
+static int64_t getDataTiledConvOWVectorSize(linalg::GenericOp convOp,
+                                            int64_t k0) {
+  auto targetAttr = IREE::HAL::ExecutableTargetAttr::lookup(convOp);
+  if (targetAttr && isAArch64(targetAttr.getConfiguration())) {
+    Type inputElem = getElementTypeOrSelf(convOp.getDpsInputOperand(0)->get());
+    Type filterElem = getElementTypeOrSelf(convOp.getDpsInputOperand(1)->get());
+    Type outputElem = getElementTypeOrSelf(convOp.getDpsInitOperand(0)->get());
+    if (k0 == 16 && inputElem.isSignlessInteger(8) &&
+        filterElem.isSignlessInteger(8) && outputElem.isSignlessInteger(32)) {
+      // The s8s8s32 dotprod kernel computes [OW = 6, k0 = 16] tiles, with
+      // four 4 x i32 accumulators per output column, 24 in total.
+      return 6;
+    }
+  }
+  // Otherwise use k0 output columns: 16 columns of one 16 x f32 accumulator
+  // each on AVX-512, and 8 columns of two 4 x f32 accumulators each on NEON.
+  return k0;
+}
+
 /// Assigns lowering config to the data-tiled convolution generic.
 static LogicalResult
 setConvDataTiledGenericRootConfig(mlir::FunctionOpInterface entryPointFn,
@@ -3189,16 +3522,13 @@ setConvDataTiledGenericRootConfig(mlir::FunctionOpInterface entryPointFn,
   int64_t c0 = loopRanges[8];
 
   // Vectorization strategy:
-  // - Vectorize across OW, the register-blocking dimension: the kernel
-  //   carries one accumulator vector per OW element to hide FMA latency.
-  //   Use k0 as the OW tile size for now; it matches the desired
-  //   accumulator count on current targets (16 for AVX-512, 8 for NEON).
-  //   TODO(phemashekar): Derive this directly from the target register budget
-  //   instead.
+  // - Vectorize across OW, the register-blocking dimension: the kernel keeps
+  //   the accumulators of several output columns in registers to hide the
+  //   multiply-accumulate latency.
   // - Vectorize across the data-tiling inner dims oc_inner (k0) and
   //   ic_inner (c0).
   SmallVector<int64_t> vecTileSizes(9, 1);
-  vecTileSizes[3] = k0;
+  vecTileSizes[3] = getDataTiledConvOWVectorSize(convOp, k0);
   vecTileSizes[7] = k0;
   vecTileSizes[8] = c0;
   setAlwaysVectorizeSizes(convOp, vecTileSizes);
@@ -3232,21 +3562,22 @@ setConvDataTiledGenericRootConfig(mlir::FunctionOpInterface entryPointFn,
   // alongside tile-and-fuse and the generic vectorization passes.
   // TODO: factor out a data-tiled pipeline that can be shared
   // between mmt4d/inner_tiled/conv.
-  if (useUkernel) {
-    return setOpConfigAndEntryPointFnTranslation(
-        entryPointFn, convOp, loweringConfig,
-        getCPUTranslationInfo(convOp.getContext(),
-                              CPUPipeline::Mmt4dTilingExpert));
-  }
-
-  // Enable loop peeling so the OW tile yields a static-shaped main loop that
-  // vectorizes cleanly, leaving the remainder to a scalar epilogue.
-  DictionaryAttr pipelineConfig =
-      getPipelineConfWithPeelingAttr(convOp.getContext());
+  CPUPipeline pipeline = useUkernel ? CPUPipeline::Mmt4dTilingExpert
+                                    : CPUPipeline::DoubleTilingExpert;
+  // Peel the OW vector tiles, so that the full tiles get a static OW, and so
+  // does the tail if OW is static. Skip peeling with an unpack producer,
+  // because adjustTileSizesForRootUnPackOp would otherwise switch to
+  // DoubleTilingExpert and lose the ukernel.
+  bool hasUnPackProducer = llvm::any_of(convOp.getDpsInputs(), [](Value input) {
+    return isa_and_present<linalg::UnPackOp>(input.getDefiningOp());
+  });
+  MLIRContext *ctx = convOp.getContext();
+  DictionaryAttr pipelineConfig = hasUnPackProducer
+                                      ? DictionaryAttr()
+                                      : getPipelineConfWithPeelingAttr(ctx);
   return setOpConfigAndEntryPointFnTranslation(
       entryPointFn, convOp, loweringConfig,
-      getCPUTranslationInfo(convOp.getContext(),
-                            CPUPipeline::DoubleTilingExpert, pipelineConfig));
+      getCPUTranslationInfo(ctx, pipeline, pipelineConfig));
 }
 
 /// Redirects to methods that set the configuration based on operation type.
@@ -3275,10 +3606,19 @@ setRootConfigImpl(mlir::FunctionOpInterface entryPointFn, Operation *op,
     return result;
   }
 
-  // Check for linalg.generic ops that match convolution patterns using
-  // isaConvolutionOpOfType. This allows generalized conv ops to use the
-  // specialized CPUConvTileAndDecomposeExpert pipeline.
+  // Match both named and generalized convolutions.
   if (auto linalgOp = dyn_cast<linalg::LinalgOp>(op)) {
+    auto conv = linalg::matchConvolutionOpOfType<linalg::Conv2DOp>(linalgOp);
+    // The unchanneled 1D vectorizer requires contiguous windows.
+    if (conv && linalgOp.hasPureTensorSemantics() && conv->strides[1] == 1 &&
+        conv->dilations[1] == 1) {
+      int64_t vectorSize = getVectorSize(
+          entryPointFn, cast<ShapedType>(linalgOp->getResultTypes()[0]));
+      // Tile OH and KH to one for decomposition and bound KW unrolling.
+      return setConvRootConfig(entryPointFn, linalgOp,
+                               {1, vectorSize, 1, 4 * vectorSize}, vectorSize,
+                               /*isUnchanneled=*/true);
+    }
     if (is2DConvOp(linalgOp) || is2DDepthConvOp(linalgOp) ||
         is2DPoolingOp(linalgOp)) {
       return setConvInterfaceRootConfig(entryPointFn, linalgOp);

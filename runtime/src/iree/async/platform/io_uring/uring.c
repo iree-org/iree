@@ -31,6 +31,21 @@ static inline int iree_io_uring_enter(int ring_fd, uint32_t to_submit,
                       min_complete, flags, arg, argsz);
 }
 
+// Adds IORING_ENTER_NO_IOWAIT to |flags| when the kernel supports it.
+//
+// By default the kernel accounts io_uring_enter waits as iowait whenever the
+// ring has requests in flight. The proactor always keeps long-lived requests
+// armed (wake notifications, futex waits, socket polls), so an idle poll
+// thread shows up as near-100% iowait and IO pressure (PSI) even when no I/O
+// is happening, which is misleading for monitoring.
+static inline uint32_t iree_io_uring_ring_enter_flags(
+    const iree_io_uring_ring_t* ring, uint32_t flags) {
+  if (iree_any_bit_set(ring->features, IREE_IORING_FEAT_NO_IOWAIT)) {
+    flags |= IREE_IORING_ENTER_NO_IOWAIT;
+  }
+  return flags;
+}
+
 //===----------------------------------------------------------------------===//
 // Ring initialization
 //===----------------------------------------------------------------------===//
@@ -412,8 +427,9 @@ iree_status_t iree_io_uring_ring_submit(iree_io_uring_ring_t* ring,
   // to retry. This keeps EINTR handling out of all callers.
   int ret = 0;
   do {
-    ret = iree_io_uring_enter(ring->ring_fd, to_submit, min_complete, flags,
-                              NULL, 0);
+    ret = iree_io_uring_enter(ring->ring_fd, to_submit, min_complete,
+                              iree_io_uring_ring_enter_flags(ring, flags), NULL,
+                              0);
   } while (ret < 0 && errno == EINTR);
 
   if (ret < 0) {
@@ -462,7 +478,8 @@ iree_status_t iree_io_uring_ring_wait_cqe(iree_io_uring_ring_t* ring,
 
   for (;;) {
     // Build flags and args for io_uring_enter.
-    uint32_t flags = IREE_IORING_ENTER_GETEVENTS;
+    uint32_t flags =
+        iree_io_uring_ring_enter_flags(ring, IREE_IORING_ENTER_GETEVENTS);
 
     iree_kernel_timespec_t ts;
     iree_io_uring_getevents_arg_t arg;

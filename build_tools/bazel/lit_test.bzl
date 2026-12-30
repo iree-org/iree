@@ -41,6 +41,11 @@ def _tools_on_path_impl(ctx):
         DefaultInfo(runfiles = ctx.runfiles(
             symlinks = runfiles_symlinks,
         ).merge(runfiles)),
+        # Passes on the tools' instrumented files for `bazel coverage`.
+        coverage_common.instrumented_files_info(
+            ctx,
+            dependency_attributes = ["srcs"],
+        ),
     ]
 
 _tools_on_path = rule(

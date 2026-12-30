@@ -21,6 +21,9 @@ class TargetConverter:
                 f"{iree_core_repo}//build_tools:pthreads": [],
                 f"{iree_core_repo}//build_tools:dl": ["${CMAKE_DL_LIBS}"],
                 f"{iree_core_repo}//build_tools:rt": [],
+                f"{iree_core_repo}//build_tools/third_party/libbacktrace": [
+                    "libbacktrace::libbacktrace"
+                ],
                 # CMake test macros set LSAN_OPTIONS from driver labels.
                 f"{iree_core_repo}//build_tools/sanitizer:lsan_suppressions_rocm.txt": [],
                 f"{iree_core_repo}//build_tools/sanitizer:lsan_suppressions_vulkan.txt": [],
@@ -33,6 +36,8 @@ class TargetConverter:
                 "@llvm-project//llvm:AArch64CodeGen": ["IREELLVMCPUTargetDeps"],
                 "@llvm-project//llvm:ARMAsmParser": ["IREELLVMCPUTargetDeps"],
                 "@llvm-project//llvm:ARMCodeGen": ["IREELLVMCPUTargetDeps"],
+                "@llvm-project//llvm:PowerPCAsmParser": ["IREELLVMCPUTargetDeps"],
+                "@llvm-project//llvm:PowerPCCodeGen": ["IREELLVMCPUTargetDeps"],
                 "@llvm-project//llvm:RISCVAsmParser": ["IREELLVMCPUTargetDeps"],
                 "@llvm-project//llvm:RISCVCodeGen": ["IREELLVMCPUTargetDeps"],
                 "@llvm-project//llvm:WebAssemblyAsmParser": ["IREELLVMCPUTargetDeps"],
@@ -51,6 +56,7 @@ class TargetConverter:
                 # LLVM
                 "@llvm-project//llvm:config": [],
                 "@llvm-project//llvm:IPO": ["LLVMipo"],
+                "@llvm-project//llvm:llvm-readobj": ["llvm-readobj"],
                 "@llvm-project//llvm:FileCheck": ["FileCheck"],
                 "@llvm-project//llvm:not": ["not"],
                 "@llvm-project//llvm:llvm-link": ["${IREE_LLVM_LINK_TARGET}"],
@@ -182,7 +188,11 @@ class TargetConverter:
                 "@com_google_googletest//:gtest": ["gmock", "gtest"],
                 "@spirv_cross//:spirv_cross_lib": ["spirv-cross-msl"],
                 "@hsa_runtime_headers": ["hsa_runtime::headers"],
-                "@libbacktrace": ["libbacktrace::libbacktrace"],
+                # Hexagon SDK (see build_tools/cmake/iree_hexagon_sdk.cmake).
+                "@hexagon_sdk//:cdsprpc_android_aarch64": [
+                    "hexagon_sdk::cdsprpc_android_aarch64"
+                ],
+                "@hexagon_sdk//:fastrpc_headers": ["hexagon_sdk::fastrpc_headers"],
                 "@webgpu_headers": [],
                 # py_binary targets have no CMake equivalent.
                 # This is the only target bazel needs to execute the lit tests.
@@ -298,6 +308,13 @@ class TargetConverter:
 
         # Map //runtime/src/iree/(.*) -> iree::\1
         m = re.match(f"^{iree_core_repo}//runtime/src/iree/(.+)", target)
+        if m:
+            return ["iree::" + self._convert_to_cmake_path(m.group(1))]
+
+        # Map //experimental/runtime/src/iree/(.*) -> iree::\1
+        # experimental/runtime/src/ is a separate package root that mirrors
+        # runtime/src/ (see experimental/runtime/src/CMakeLists.txt).
+        m = re.match(f"^{iree_core_repo}//experimental/runtime/src/iree/(.+)", target)
         if m:
             return ["iree::" + self._convert_to_cmake_path(m.group(1))]
 

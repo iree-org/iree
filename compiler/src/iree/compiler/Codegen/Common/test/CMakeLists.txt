@@ -48,6 +48,7 @@ iree_lit_test_suite(
     "erase_hal_descriptor_type.mlir"
     "fission_transfer_ops_control_flow.mlir"
     "flatten_memref_subspan.mlir"
+    "flatten_memref_subspan_errors.mlir"
     "fold_affine_min_in_distributed_loops.mlir"
     "fold_affine_min_of_block_id.mlir"
     "fold_bitcast_into_interface_tensor.mlir"

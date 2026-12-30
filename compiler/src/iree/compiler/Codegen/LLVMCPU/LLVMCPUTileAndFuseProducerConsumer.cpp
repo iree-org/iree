@@ -22,6 +22,8 @@
 #include "mlir/Dialect/SCF/Transforms/Patterns.h"
 #include "mlir/Dialect/SCF/Transforms/TileUsingInterface.h"
 #include "mlir/Dialect/SCF/Transforms/Transforms.h"
+#include "mlir/Dialect/Tensor/IR/Tensor.h"
+#include "mlir/Dialect/Utils/IndexingUtils.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Pass/Pass.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
@@ -337,6 +339,41 @@ static FailureOr<Operation *> tileRootAndFuseProducerConsumer(
 }
 
 namespace {
+// Decomposing FHWC directly gives FWC, but the NWC vectorizer expects WCF.
+// Transpose just the filter tile to HWCF before dropping H.
+static void transposeFhwcFilter(IRRewriter &rewriter, linalg::LinalgOp op) {
+  if (!op.hasPureTensorSemantics() ||
+      !linalg::isaConvolutionOpOfType<linalg::Conv2DNhwcFhwcOp>(op)) {
+    return;
+  }
+  if (!isa<linalg::GenericOp>(op)) {
+    rewriter.setInsertionPoint(op);
+    auto generalized = linalg::generalizeNamedOp(rewriter, op);
+    if (failed(generalized)) {
+      return;
+    }
+    op = *generalized;
+  }
+  auto generic = cast<linalg::GenericOp>(op.getOperation());
+  rewriter.setInsertionPoint(generic);
+  Location loc = generic.getLoc();
+  Value filter = generic.getDpsInputs()[1];
+  constexpr int64_t perm[] = {1, 2, 3, 0};
+  auto sizes =
+      applyPermutation(tensor::getMixedSizes(rewriter, loc, filter), perm);
+  Value empty = tensor::EmptyOp::create(rewriter, loc, sizes,
+                                        getElementTypeOrSelf(filter));
+  auto transpose =
+      linalg::TransposeOp::create(rewriter, loc, filter, empty, perm);
+  auto maps = generic.getIndexingMapsArray();
+  maps[1] =
+      AffineMap::getPermutationMap(perm, op.getContext()).compose(maps[1]);
+  rewriter.modifyOpInPlace(generic, [&] {
+    generic.setOperand(1, transpose.getResult()[0]);
+    generic.setIndexingMapsAttr(rewriter.getAffineMapArrayAttr(maps));
+  });
+}
+
 /// This pass starts with the first TilingInterface operation that has
 /// lowering_config attribute, tiles the op and fuses its  consumers and
 /// producers recursively. If the `onlyFuseProducerInputOperands` is set, it
@@ -403,13 +440,26 @@ void LLVMCPUTileAndFuseProducerConsumer::runOnOperation() {
 
   for (auto &[anchorOp, unfusable] : anchors) {
     LDBG() << "anchorOp: " << *anchorOp;
-    if (failed(tileRootAndFuseProducerConsumer(
-            rewriter, cast<TilingInterface>(anchorOp), tilingLevel,
-            onlyFuseProducerInputOperands, unfusable))) {
+    auto tiledOp = tileRootAndFuseProducerConsumer(
+        rewriter, cast<TilingInterface>(anchorOp), tilingLevel,
+        onlyFuseProducerInputOperands, unfusable);
+    if (failed(tiledOp)) {
       funcOp.emitError() << "tiling of level "
                          << IREE::CPU::getTilingLevelName(tilingLevel)
                          << " failed\n";
       return signalPassFailure();
+    }
+    if (tilingLevel != IREE::CPU::TilingLevel::VectorReductionTiles) {
+      continue;
+    }
+    auto info = getTranslationInfo(funcOp);
+    auto convPipeline = IREE::CPU::PipelineAttr::get(
+        context, IREE::CPU::LoweringPipeline::ConvTileAndDecomposeExpert);
+    if (!info || info.getPassPipeline() != convPipeline) {
+      continue;
+    }
+    if (auto conv = dyn_cast<linalg::LinalgOp>(*tiledOp)) {
+      transposeFhwcFilter(rewriter, conv);
     }
   }
 

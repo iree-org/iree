@@ -1068,23 +1068,24 @@ const WgpDetails *getAdaWgpDetails() {
   return &adaWgp;
 }
 
-// Reports Ampere-class NVIDIA tensor core capabilities for GPU target
-// selection.
+// Ampere-class NVIDIA tensor core intrinsics shared across sm_80/sm_86/sm_87.
+constexpr MMAIntrinsic kAmpereMMAOps[] = {
+    MMAIntrinsic::NV_MMA_SYNC_F32_16x8x16_F16,
+    MMAIntrinsic::NV_MMA_SYNC_F16_16x8x16_F16,
+    MMAIntrinsic::NV_MMA_SYNC_F32_16x8x16_BF16,
+    MMAIntrinsic::NV_WMMA_F32_16x16x16_F16,
+    MMAIntrinsic::NV_WMMA_F16_16x16x16_F16,
+};
+
+// Reports Ampere sm_80/sm_87 NVIDIA capabilities (163 KB max shared memory per
+// block).
 const WgpDetails *getAmpereWgpDetails() {
-  // Expose BF16 mma.sync where Ampere-class hardware supports the instruction.
-  static const MMAIntrinsic mmaOps[] = {
-      MMAIntrinsic::NV_MMA_SYNC_F32_16x8x16_F16,
-      MMAIntrinsic::NV_MMA_SYNC_F16_16x8x16_F16,
-      MMAIntrinsic::NV_MMA_SYNC_F32_16x8x16_BF16,
-      MMAIntrinsic::NV_WMMA_F32_16x16x16_F16,
-      MMAIntrinsic::NV_WMMA_F16_16x16x16_F16,
-  };
   static const WgpDetails ampereWgp = {allComputeBits,
                                        allStorageBits,
                                        allSubgroupOps,
                                        allDotProductOps,
-                                       std::size(mmaOps),
-                                       mmaOps,
+                                       std::size(kAmpereMMAOps),
+                                       kAmpereMMAOps,
                                        0,
                                        nullptr,
                                        {32, 32},
@@ -1093,6 +1094,26 @@ const WgpDetails *getAmpereWgpDetails() {
                                        163 * 1024,
                                        {0x7fffffff, 0xffff, 0xffff}};
   return &ampereWgp;
+}
+
+// Reports Ampere sm_86 NVIDIA capabilities (e.g., RTX 30 series).
+const WgpDetails *getSM86WgpDetails() {
+  static const WgpDetails sm86Wgp = {allComputeBits,
+                                     allStorageBits,
+                                     allSubgroupOps,
+                                     allDotProductOps,
+                                     std::size(kAmpereMMAOps),
+                                     kAmpereMMAOps,
+                                     0,
+                                     nullptr,
+                                     {32, 32},
+                                     {1024, 1024, 1024},
+                                     1024,
+                                     // 99 KB max per block (100 KB per SM;
+                                     // 128 KB unified L1+shared).
+                                     99 * 1024,
+                                     {0x7fffffff, 0xffff, 0xffff}};
+  return &sm86Wgp;
 }
 
 const WgpDetails *getSM120WgpDetails() {
@@ -1185,6 +1206,7 @@ std::optional<TargetDetails> getNVIDIAGPUTargetDetails(StringRef target) {
   const WgpDetails *sm121Wgp = getSM121WgpDetails();
   const WgpDetails *adaWgp = getAdaWgpDetails();
   const WgpDetails *ampereWgp = getAmpereWgpDetails();
+  const WgpDetails *sm86Wgp = getSM86WgpDetails();
   const WgpDetails *turingWgp = getTuringWgpDetails();
   const WgpDetails *voltaWgp = getVoltaWgpDetails();
   const WgpDetails *pascalWgp = getPascalWgpDetails();
@@ -1218,25 +1240,25 @@ std::optional<TargetDetails> getNVIDIAGPUTargetDetails(StringRef target) {
       // https://www.techpowerup.com/gpu-specs/geforce-rtx-4060.c4107
       .Case("rtx4060", TargetDetails{adaWgp, &rtx4060Chip})
       // https://www.techpowerup.com/gpu-specs/geforce-rtx-3090-ti.c3829
-      .Case("rtx3090ti", TargetDetails{ampereWgp, &rtx3090tiChip})
+      .Case("rtx3090ti", TargetDetails{sm86Wgp, &rtx3090tiChip})
       // https://www.techpowerup.com/gpu-specs/geforce-rtx-3090.c3622
-      .Case("rtx3090", TargetDetails{ampereWgp, &rtx3090Chip})
+      .Case("rtx3090", TargetDetails{sm86Wgp, &rtx3090Chip})
       // https://www.techpowerup.com/gpu-specs/geforce-rtx-3080-ti.c3735
-      .Case("rtx3080ti", TargetDetails{ampereWgp, &rtx3080tiChip})
+      .Case("rtx3080ti", TargetDetails{sm86Wgp, &rtx3080tiChip})
       // https://www.techpowerup.com/gpu-specs/geforce-rtx-3080.c3621
-      .Case("rtx3080", TargetDetails{ampereWgp, &rtx3080Chip})
+      .Case("rtx3080", TargetDetails{sm86Wgp, &rtx3080Chip})
       // https://www.techpowerup.com/gpu-specs/geforce-rtx-3070-ti.c3675
-      .Case("rtx3070ti", TargetDetails{ampereWgp, &rtx3070tiChip})
+      .Case("rtx3070ti", TargetDetails{sm86Wgp, &rtx3070tiChip})
       // https://www.techpowerup.com/gpu-specs/geforce-rtx-3070.c3674
-      .Case("rtx3070", TargetDetails{ampereWgp, &rtx3070Chip})
+      .Case("rtx3070", TargetDetails{sm86Wgp, &rtx3070Chip})
       // Initial support for sm_121 / GB10. Other Blackwell compute
       // capabilities, including sm_120, are intentionally left for follow-up
       // validation.
       .Case("sm_120", TargetDetails{sm120Wgp, nullptr})
       .Case("sm_121", TargetDetails{sm121Wgp, nullptr})
       .Cases({"ada", "sm_89"}, TargetDetails{adaWgp, nullptr})
-      .Cases({"ampere", "sm_80", "sm_86", "sm_87"},
-             TargetDetails{ampereWgp, nullptr})
+      .Case("sm_86", TargetDetails{sm86Wgp, nullptr})
+      .Cases({"ampere", "sm_80", "sm_87"}, TargetDetails{ampereWgp, nullptr})
       .Cases({"turing", "sm_75"}, TargetDetails{turingWgp, nullptr})
       .Cases({"volta", "sm_70", "sm_72"}, TargetDetails{voltaWgp, nullptr})
       .Cases({"pascal", "sm_60", "sm_61", "sm_62"},

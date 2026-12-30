@@ -181,7 +181,8 @@ bool targetSupportsScalableVectors(DictionaryAttr targetConfig) {
   if (!targetConfig) {
     return false;
   }
-  return (isAArch64(targetConfig) && hasAnySVEFeature(targetConfig)) ||
+  return (isAArch64(targetConfig) && (hasAnySVEFeature(targetConfig) ||
+                                      hasFeature(targetConfig, "+sme"))) ||
          (isRISCV(targetConfig) && hasAnyVFeature(targetConfig));
 }
 
@@ -236,10 +237,10 @@ std::optional<vector::VscaleRange>
 getDefaultVscaleRange(IREE::HAL::ExecutableTargetAttr targetAttr) {
   if (targetAttr) {
     DictionaryAttr targetConfig = targetAttr.getConfiguration();
-    if (isAArch64(targetConfig) && hasAnySVEFeature(targetConfig)) {
-      // For Arm SVE/SVE2 the scalable vector length is between 128-bit and
-      // 2048-bit, corresponding to a vscale range of 1 to 16. See:
-      // https://developer.arm.com/Architectures/Scalable%20Vector%20Extensions
+    if (isAArch64(targetConfig) &&
+        (hasAnySVEFeature(targetConfig) || hasFeature(targetConfig, "+sme"))) {
+      // SVE and SME vector lengths range from 128 to 2048 bits,
+      // corresponding to a vscale range of 1 to 16.
       return vector::VscaleRange{1, 16};
     }
   }

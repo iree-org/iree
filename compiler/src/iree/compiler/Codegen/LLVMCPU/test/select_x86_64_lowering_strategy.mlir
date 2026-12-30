@@ -1,4 +1,10 @@
 // RUN: iree-opt --pass-pipeline='builtin.module(iree-llvmcpu-select-lowering-strategy)' --split-input-file %s | FileCheck %s
+// Same shapes at a quarter of the default --iree-llvmcpu-matmul-tile-bytes
+// budget (64 KiB instead of 256 KiB): the SMALLTILE checks below pin how the
+// `inner_tiled` cost model's divisor search shrinks when the footprint filter
+// bites. The 64^3 pick is budget-insensitive (it fits either way), 256^3 drops
+// from [32, 4] to [8, 1] and 540x516x332 from [54, 1] to [6, 1].
+// RUN: iree-opt --pass-pipeline='builtin.module(iree-llvmcpu-select-lowering-strategy)' --iree-llvmcpu-matmul-tile-bytes=65536 --split-input-file %s | FileCheck %s --check-prefix=SMALLTILE
 // Test the same lowering strategy selection on generic convolution ops by first
 // generalizing the named ops. This ensures convolution pipeline selection works
 // on both named and generic convs.
@@ -493,7 +499,7 @@ func.func @conv_2d_nchwc_data_tiled_ukernel_enable(%arg0: tensor<1x1x16x16x16xf3
   return %0 : tensor<1x1x14x14x16xf32>
 }
 //  CHECK-DAG: #[[CONFIG:.+]] = #iree_cpu.lowering_config<distribution = [0, 0, 1, 0, 0, 0, 0, 0, 0], vector_common_parallel = [1, 1, 1, 16, 0, 0, 0, 16, 0], vector_reduction = [0, 0, 0, 0, 1, 1, 1, 0, 16]>
-//  CHECK-DAG: #[[TRANSLATION:.+]] = #iree_codegen.translation_info<pipeline = #iree_cpu.pipeline<Mmt4dTilingExpert>>
+//  CHECK-DAG: #[[TRANSLATION:.+]] = #iree_codegen.translation_info<pipeline = #iree_cpu.pipeline<Mmt4dTilingExpert>, {enable_loop_peeling}>
 //      CHECK: func.func @conv_2d_nchwc_data_tiled_ukernel_enable(
 // CHECK-SAME:     translation_info = #[[TRANSLATION]]
 //      CHECK:     linalg.generic
@@ -1147,6 +1153,89 @@ func.func @batch_mmt4d(%17: tensor<128x10x32x8x1xf32>, %18: tensor<128x80x32x4x1
 
 //  CHECK-DAG: #[[CONFIG:.+]] = #iree_cpu.lowering_config<distribution = [1, 10, 16, 0, 0, 0, 0], vector_common_parallel = [1, 1, 1, 0, 8, 4, 0], vector_reduction = [0, 0, 0, 1, 0, 0, 1]>
 //      CHECK: func.func @batch_mmt4d(
+//      CHECK:   linalg.batch_mmt4d
+// CHECK-SAME:     lowering_config = #[[CONFIG]]
+
+// -----
+
+// The unpack moves the batch dim innermost, so one workgroup takes all 32
+// batches. The tile bytes count all of them, which limits the N tile to 2.
+// Counting one batch would give 16.
+#executable_target_embedded_elf_x86_64_ = #hal.executable.target<"llvm-cpu", "embedded-elf-x86_64", {cpu = "cascadelake", cpu_features = "", data_layout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-f80:128-n8:16:32:64-S128", native_vector_size = 32 : index, target_triple = "x86_64-unknown-unknown-eabi-elf", ukernels = true}>
+func.func @batch_mmt4d_with_batch_unpacked_innermost(%lhs: tensor<32x8x32x16x2xi8>, %rhs: tensor<32x128x32x16x2xi8>) -> tensor<128x2048x32xi32> attributes {hal.executable.target = #executable_target_embedded_elf_x86_64_} {
+  %c0_i32 = arith.constant 0 : i32
+  %0 = tensor.empty() : tensor<32x8x128x16x16xi32>
+  %1 = linalg.fill ins(%c0_i32 : i32) outs(%0 : tensor<32x8x128x16x16xi32>) -> tensor<32x8x128x16x16xi32>
+  %2 = linalg.batch_mmt4d ins(%lhs, %rhs : tensor<32x8x32x16x2xi8>, tensor<32x128x32x16x2xi8>) outs(%1 : tensor<32x8x128x16x16xi32>) -> tensor<32x8x128x16x16xi32>
+  %3 = tensor.empty() : tensor<128x2048x32xi32>
+  %unpack = linalg.unpack %2 outer_dims_perm = [2, 0, 1] inner_dims_pos = [0, 1] inner_tiles = [16, 16] into %3 : tensor<32x8x128x16x16xi32> -> tensor<128x2048x32xi32>
+  return %unpack : tensor<128x2048x32xi32>
+}
+
+//  CHECK-DAG: #[[CONFIG:.+]] = #iree_cpu.lowering_config<distribution = [32, 8, 2, 0, 0, 0, 0]
+//      CHECK: func.func @batch_mmt4d_with_batch_unpacked_innermost(
+//      CHECK:   linalg.batch_mmt4d
+// CHECK-SAME:     lowering_config = #[[CONFIG]]
+
+// -----
+
+// Without outer_dims_perm, the batch dim stays outermost. One batch per
+// workgroup already writes contiguous runs of the result, so each workgroup
+// takes one batch.
+#executable_target_embedded_elf_x86_64_ = #hal.executable.target<"llvm-cpu", "embedded-elf-x86_64", {cpu = "cascadelake", cpu_features = "", data_layout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-f80:128-n8:16:32:64-S128", native_vector_size = 32 : index, target_triple = "x86_64-unknown-unknown-eabi-elf", ukernels = true}>
+func.func @batch_mmt4d_unpacked_without_outer_dims_perm(%lhs: tensor<32x8x32x16x2xi8>, %rhs: tensor<32x128x32x16x2xi8>) -> tensor<32x128x2048xi32> attributes {hal.executable.target = #executable_target_embedded_elf_x86_64_} {
+  %c0_i32 = arith.constant 0 : i32
+  %0 = tensor.empty() : tensor<32x8x128x16x16xi32>
+  %1 = linalg.fill ins(%c0_i32 : i32) outs(%0 : tensor<32x8x128x16x16xi32>) -> tensor<32x8x128x16x16xi32>
+  %2 = linalg.batch_mmt4d ins(%lhs, %rhs : tensor<32x8x32x16x2xi8>, tensor<32x128x32x16x2xi8>) outs(%1 : tensor<32x8x128x16x16xi32>) -> tensor<32x8x128x16x16xi32>
+  %3 = tensor.empty() : tensor<32x128x2048xi32>
+  %unpack = linalg.unpack %2 inner_dims_pos = [1, 2] inner_tiles = [16, 16] into %3 : tensor<32x8x128x16x16xi32> -> tensor<32x128x2048xi32>
+  return %unpack : tensor<32x128x2048xi32>
+}
+
+//  CHECK-DAG: #[[CONFIG:.+]] = #iree_cpu.lowering_config<distribution = [1,
+//      CHECK: func.func @batch_mmt4d_unpacked_without_outer_dims_perm(
+//      CHECK:   linalg.batch_mmt4d
+// CHECK-SAME:     lowering_config = #[[CONFIG]]
+
+// -----
+
+// The unpack moves the batch dim to the middle, not innermost. One batch per
+// workgroup still writes contiguous runs of the result, so each workgroup takes
+// one batch.
+#executable_target_embedded_elf_x86_64_ = #hal.executable.target<"llvm-cpu", "embedded-elf-x86_64", {cpu = "cascadelake", cpu_features = "", data_layout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-f80:128-n8:16:32:64-S128", native_vector_size = 32 : index, target_triple = "x86_64-unknown-unknown-eabi-elf", ukernels = true}>
+func.func @batch_mmt4d_with_batch_unpacked_to_middle(%lhs: tensor<32x8x32x16x2xi8>, %rhs: tensor<32x128x32x16x2xi8>) -> tensor<128x32x2048xi32> attributes {hal.executable.target = #executable_target_embedded_elf_x86_64_} {
+  %c0_i32 = arith.constant 0 : i32
+  %0 = tensor.empty() : tensor<32x8x128x16x16xi32>
+  %1 = linalg.fill ins(%c0_i32 : i32) outs(%0 : tensor<32x8x128x16x16xi32>) -> tensor<32x8x128x16x16xi32>
+  %2 = linalg.batch_mmt4d ins(%lhs, %rhs : tensor<32x8x32x16x2xi8>, tensor<32x128x32x16x2xi8>) outs(%1 : tensor<32x8x128x16x16xi32>) -> tensor<32x8x128x16x16xi32>
+  %3 = tensor.empty() : tensor<128x32x2048xi32>
+  %unpack = linalg.unpack %2 outer_dims_perm = [1, 0, 2] inner_dims_pos = [0, 2] inner_tiles = [16, 16] into %3 : tensor<32x8x128x16x16xi32> -> tensor<128x32x2048xi32>
+  return %unpack : tensor<128x32x2048xi32>
+}
+
+//  CHECK-DAG: #[[CONFIG:.+]] = #iree_cpu.lowering_config<distribution = [1,
+//      CHECK: func.func @batch_mmt4d_with_batch_unpacked_to_middle(
+//      CHECK:   linalg.batch_mmt4d
+// CHECK-SAME:     lowering_config = #[[CONFIG]]
+
+// -----
+
+// A dynamic batch gives no bound for the tile bytes, so each workgroup takes
+// one batch even though the unpack moves the batch dim innermost.
+#executable_target_embedded_elf_x86_64_ = #hal.executable.target<"llvm-cpu", "embedded-elf-x86_64", {cpu = "cascadelake", cpu_features = "", data_layout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-f80:128-n8:16:32:64-S128", native_vector_size = 32 : index, target_triple = "x86_64-unknown-unknown-eabi-elf", ukernels = true}>
+func.func @batch_mmt4d_with_dynamic_batch_unpacked_innermost(%lhs: tensor<?x8x32x16x2xi8>, %rhs: tensor<?x128x32x16x2xi8>, %d: index) -> tensor<128x2048x?xi32> attributes {hal.executable.target = #executable_target_embedded_elf_x86_64_} {
+  %c0_i32 = arith.constant 0 : i32
+  %0 = tensor.empty(%d) : tensor<?x8x128x16x16xi32>
+  %1 = linalg.fill ins(%c0_i32 : i32) outs(%0 : tensor<?x8x128x16x16xi32>) -> tensor<?x8x128x16x16xi32>
+  %2 = linalg.batch_mmt4d ins(%lhs, %rhs : tensor<?x8x32x16x2xi8>, tensor<?x128x32x16x2xi8>) outs(%1 : tensor<?x8x128x16x16xi32>) -> tensor<?x8x128x16x16xi32>
+  %3 = tensor.empty(%d) : tensor<128x2048x?xi32>
+  %unpack = linalg.unpack %2 outer_dims_perm = [2, 0, 1] inner_dims_pos = [0, 1] inner_tiles = [16, 16] into %3 : tensor<?x8x128x16x16xi32> -> tensor<128x2048x?xi32>
+  return %unpack : tensor<128x2048x?xi32>
+}
+
+//  CHECK-DAG: #[[CONFIG:.+]] = #iree_cpu.lowering_config<distribution = [1,
+//      CHECK: func.func @batch_mmt4d_with_dynamic_batch_unpacked_innermost(
 //      CHECK:   linalg.batch_mmt4d
 // CHECK-SAME:     lowering_config = #[[CONFIG]]
 
@@ -1887,3 +1976,128 @@ func.func @inner_tiled_avx512_1x16x1_f32(%lhs: tensor<2x4x2x1xf32>, %rhs: tensor
 //  CHECK-SAME:     translation_info = #[[INNER_TILED_TRANSLATION]]
 //       CHECK:   iree_codegen.inner_tiled
 //  CHECK-SAME:       lowering_config = #[[INNER_TILED_CONFIG]]
+
+// -----
+
+// The #24932 benchmark shape matrix (64x64x64, 256x256x256, 81x41x19,
+// 540x516x332) under the AVX512 1x16x1 f32 kind, whose 2x32 inner tile
+// (intrinsics_m = 2, intrinsics_n = 2) packs M into ceil(M/2) iterations:
+// the distribution tiles below are the cost model's picks at the default
+// 8 runtime threads. The RVV target's full 8/4/1-thread sweep of the same
+// matrix is pinned in select_riscv_inner_tiled_lowering_strategy.mlir.
+
+// 64x64x64: 32 x 2 iterations over K = 64.
+#executable_target_embedded_elf_x86_64_ = #hal.executable.target<"llvm-cpu", "embedded-elf-x86_64", {cpu_features = "+avx512f", data_layout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-f80:128-n8:16:32:64-S128", native_vector_size = 64 : index, target_triple = "x86_64-unknown-unknown-eabi-elf"}>
+func.func @inner_tiled_avx512_1x16x1_f32_64x64x64(%lhs: tensor<32x64x2x1xf32>, %rhs: tensor<2x64x2x16xf32>, %acc: tensor<32x2x2x2x16xf32>) -> tensor<32x2x2x2x16xf32> attributes {hal.executable.target = #executable_target_embedded_elf_x86_64_} {
+  %0 = iree_codegen.inner_tiled ins(%lhs, %rhs) outs(%acc) <
+    indexing_maps = [
+      affine_map<(d0, d1, d2) -> (d0, d2)>,
+      affine_map<(d0, d1, d2) -> (d1, d2)>,
+      affine_map<(d0, d1, d2) -> (d0, d1)>
+    ],
+    iterator_types = [#linalg.iterator_type<parallel>,
+                      #linalg.iterator_type<parallel>,
+                      #linalg.iterator_type<reduction>],
+    kind = #iree_cpu.data_tiled_mma_layout<intrinsic = MMA_X86_AVX512_1x16x1_F32_F32, intrinsics_m = 2, intrinsics_n = 2>,
+    semantics = #iree_cpu.mma_semantics<>
+  > : tensor<32x64x2x1xf32>, tensor<2x64x2x16xf32> into tensor<32x2x2x2x16xf32>
+  return %0 : tensor<32x2x2x2x16xf32>
+}
+//   CHECK-DAG: #[[CONFIG:.+]] = #iree_cpu.lowering_config<distribution = [8, 1, 0], vector_common_parallel = [1, 1, 0], vector_reduction = [0, 0, 1]>
+//       CHECK: func.func @inner_tiled_avx512_1x16x1_f32_64x64x64(
+//       CHECK:   iree_codegen.inner_tiled
+//  CHECK-SAME:       lowering_config = #[[CONFIG]]
+// SMALLTILE-DAG: #[[CONFIG:.+]] = #iree_cpu.lowering_config<distribution = [8, 1, 0], vector_common_parallel = [1, 1, 0], vector_reduction = [0, 0, 1]>
+//     SMALLTILE: func.func @inner_tiled_avx512_1x16x1_f32_64x64x64(
+//     SMALLTILE:   iree_codegen.inner_tiled
+// SMALLTILE-SAME:       lowering_config = #[[CONFIG]]
+
+// -----
+
+// 256x256x256: 128 x 8 iterations over K = 256.
+#executable_target_embedded_elf_x86_64_ = #hal.executable.target<"llvm-cpu", "embedded-elf-x86_64", {cpu_features = "+avx512f", data_layout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-f80:128-n8:16:32:64-S128", native_vector_size = 64 : index, target_triple = "x86_64-unknown-unknown-eabi-elf"}>
+func.func @inner_tiled_avx512_1x16x1_f32_256x256x256(%lhs: tensor<128x256x2x1xf32>, %rhs: tensor<8x256x2x16xf32>, %acc: tensor<128x8x2x2x16xf32>) -> tensor<128x8x2x2x16xf32> attributes {hal.executable.target = #executable_target_embedded_elf_x86_64_} {
+  %0 = iree_codegen.inner_tiled ins(%lhs, %rhs) outs(%acc) <
+    indexing_maps = [
+      affine_map<(d0, d1, d2) -> (d0, d2)>,
+      affine_map<(d0, d1, d2) -> (d1, d2)>,
+      affine_map<(d0, d1, d2) -> (d0, d1)>
+    ],
+    iterator_types = [#linalg.iterator_type<parallel>,
+                      #linalg.iterator_type<parallel>,
+                      #linalg.iterator_type<reduction>],
+    kind = #iree_cpu.data_tiled_mma_layout<intrinsic = MMA_X86_AVX512_1x16x1_F32_F32, intrinsics_m = 2, intrinsics_n = 2>,
+    semantics = #iree_cpu.mma_semantics<>
+  > : tensor<128x256x2x1xf32>, tensor<8x256x2x16xf32> into tensor<128x8x2x2x16xf32>
+  return %0 : tensor<128x8x2x2x16xf32>
+}
+//   CHECK-DAG: #[[CONFIG:.+]] = #iree_cpu.lowering_config<distribution = [32, 4, 0], vector_common_parallel = [1, 1, 0], vector_reduction = [0, 0, 1]>
+//       CHECK: func.func @inner_tiled_avx512_1x16x1_f32_256x256x256(
+//       CHECK:   iree_codegen.inner_tiled
+//  CHECK-SAME:       lowering_config = #[[CONFIG]]
+// At 64 KiB no candidate can afford two N tiles (the RHS alone is 64 KiB), so
+// the search takes the largest M tile that fits with tilesN = 1: [8, 1].
+// SMALLTILE-DAG: #[[CONFIG:.+]] = #iree_cpu.lowering_config<distribution = [8, 1, 0], vector_common_parallel = [1, 1, 0], vector_reduction = [0, 0, 1]>
+//     SMALLTILE: func.func @inner_tiled_avx512_1x16x1_f32_256x256x256(
+//     SMALLTILE:   iree_codegen.inner_tiled
+// SMALLTILE-SAME:       lowering_config = #[[CONFIG]]
+
+// -----
+
+// 81x41x19 (rect): 41 x 2 iterations over K = 19. The whole M fits one
+// workgroup tile within budget, so N (2 tiles) stays distributed.
+#executable_target_embedded_elf_x86_64_ = #hal.executable.target<"llvm-cpu", "embedded-elf-x86_64", {cpu_features = "+avx512f", data_layout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-f80:128-n8:16:32:64-S128", native_vector_size = 64 : index, target_triple = "x86_64-unknown-unknown-eabi-elf"}>
+func.func @inner_tiled_avx512_1x16x1_f32_81x41x19(%lhs: tensor<41x19x2x1xf32>, %rhs: tensor<2x19x2x16xf32>, %acc: tensor<41x2x2x2x16xf32>) -> tensor<41x2x2x2x16xf32> attributes {hal.executable.target = #executable_target_embedded_elf_x86_64_} {
+  %0 = iree_codegen.inner_tiled ins(%lhs, %rhs) outs(%acc) <
+    indexing_maps = [
+      affine_map<(d0, d1, d2) -> (d0, d2)>,
+      affine_map<(d0, d1, d2) -> (d1, d2)>,
+      affine_map<(d0, d1, d2) -> (d0, d1)>
+    ],
+    iterator_types = [#linalg.iterator_type<parallel>,
+                      #linalg.iterator_type<parallel>,
+                      #linalg.iterator_type<reduction>],
+    kind = #iree_cpu.data_tiled_mma_layout<intrinsic = MMA_X86_AVX512_1x16x1_F32_F32, intrinsics_m = 2, intrinsics_n = 2>,
+    semantics = #iree_cpu.mma_semantics<>
+  > : tensor<41x19x2x1xf32>, tensor<2x19x2x16xf32> into tensor<41x2x2x2x16xf32>
+  return %0 : tensor<41x2x2x2x16xf32>
+}
+//   CHECK-DAG: #[[CONFIG:.+]] = #iree_cpu.lowering_config<distribution = [41, 1, 0], vector_common_parallel = [1, 1, 0], vector_reduction = [0, 0, 1]>
+//       CHECK: func.func @inner_tiled_avx512_1x16x1_f32_81x41x19(
+//       CHECK:   iree_codegen.inner_tiled
+//  CHECK-SAME:       lowering_config = #[[CONFIG]]
+
+// -----
+
+// 540x516x332 (large, the #25028 regression shape): 270 x 17 iterations over
+// K = 332. N has 17 tiles (prime), so tilesN stays 1 and the budget-bound
+// divisor search takes 54 M tiles: 5 x 17 = 85 workgroups instead of the
+// 4590 that one-tile-per-workgroup produced.
+#executable_target_embedded_elf_x86_64_ = #hal.executable.target<"llvm-cpu", "embedded-elf-x86_64", {cpu_features = "+avx512f", data_layout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-f80:128-n8:16:32:64-S128", native_vector_size = 64 : index, target_triple = "x86_64-unknown-unknown-eabi-elf"}>
+func.func @inner_tiled_avx512_1x16x1_f32_540x516x332(%lhs: tensor<270x332x2x1xf32>, %rhs: tensor<17x332x2x16xf32>, %acc: tensor<270x17x2x2x16xf32>) -> tensor<270x17x2x2x16xf32> attributes {hal.executable.target = #executable_target_embedded_elf_x86_64_} {
+  %0 = iree_codegen.inner_tiled ins(%lhs, %rhs) outs(%acc) <
+    indexing_maps = [
+      affine_map<(d0, d1, d2) -> (d0, d2)>,
+      affine_map<(d0, d1, d2) -> (d1, d2)>,
+      affine_map<(d0, d1, d2) -> (d0, d1)>
+    ],
+    iterator_types = [#linalg.iterator_type<parallel>,
+                      #linalg.iterator_type<parallel>,
+                      #linalg.iterator_type<reduction>],
+    kind = #iree_cpu.data_tiled_mma_layout<intrinsic = MMA_X86_AVX512_1x16x1_F32_F32, intrinsics_m = 2, intrinsics_n = 2>,
+    semantics = #iree_cpu.mma_semantics<>
+  > : tensor<270x332x2x1xf32>, tensor<17x332x2x16xf32> into tensor<270x17x2x2x16xf32>
+  return %0 : tensor<270x17x2x2x16xf32>
+}
+//   CHECK-DAG: #[[CONFIG:.+]] = #iree_cpu.lowering_config<distribution = [54, 1, 0], vector_common_parallel = [1, 1, 0], vector_reduction = [0, 0, 1]>
+//   CHECK-DAG: #[[TRANSLATION:.+]] = #iree_codegen.translation_info<pipeline = #iree_cpu.pipeline<Mmt4dTilingExpert>>
+//       CHECK: func.func @inner_tiled_avx512_1x16x1_f32_540x516x332(
+//  CHECK-SAME:     translation_info = #[[TRANSLATION]]
+//       CHECK:   iree_codegen.inner_tiled
+//  CHECK-SAME:       lowering_config = #[[CONFIG]]
+// A quarter of the budget leaves 6 M tiles (15,936 LHS + 42,496 RHS + 1,536
+// acc bytes; 9 tiles would need 68,704): 45 x 17 = 765 workgroups.
+// SMALLTILE-DAG: #[[CONFIG:.+]] = #iree_cpu.lowering_config<distribution = [6, 1, 0], vector_common_parallel = [1, 1, 0], vector_reduction = [0, 0, 1]>
+//     SMALLTILE: func.func @inner_tiled_avx512_1x16x1_f32_540x516x332(
+//     SMALLTILE:   iree_codegen.inner_tiled
+// SMALLTILE-SAME:       lowering_config = #[[CONFIG]]

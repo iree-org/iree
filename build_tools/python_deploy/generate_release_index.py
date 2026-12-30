@@ -24,7 +24,7 @@ WARNING for developers:
   This script only requires read access to public endpoints, but you
   authenticate yourself to take advantage of the higher rate limit.
   Creating a fine-grained personal access token with no extra permissions and
-  storing it in the `GITHUB_TOKEN` environment variable seems to work well
+  storing it in the `GH_TOKEN` environment variable seems to work well
   enough.
 
   See documentation at:
@@ -44,7 +44,7 @@ import requests
 import sys
 import textwrap
 
-GITHUB_TOKEN = os.getenv("GITHUB_TOKEN")
+GH_TOKEN = os.getenv("GH_TOKEN") or os.getenv("GITHUB_TOKEN")
 
 
 def parse_arguments():
@@ -73,8 +73,8 @@ class ReleaseFetcher:
             "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28",
         }
-        if GITHUB_TOKEN:
-            self.headers["Authorization"] = f"Bearer {GITHUB_TOKEN}"
+        if GH_TOKEN:
+            self.headers["Authorization"] = f"Bearer {GH_TOKEN}"
 
     def get_all(self):
         url = f"https://api.github.com/repos/{self._repo}/releases"

@@ -60,6 +60,7 @@ iree_cc_library(
     MLIRIR
     MLIRLinalgDialect
     MLIRSupport
+    MLIRTensorDialect
     iree::compiler::Dialect::LinalgExt::IR
   PUBLIC
 )
@@ -99,6 +100,7 @@ iree_cc_library(
     "RaiseSpecialOps.cpp"
     "RemoveZeroExtentTensors.cpp"
     "SimplifyPackUnpack.cpp"
+    "SplitLargeComputedTensors.cpp"
     "SplitLargeConstants.cpp"
     "TransposePropagationPatterns.cpp"
     "Utils.cpp"

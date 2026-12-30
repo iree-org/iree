@@ -529,6 +529,23 @@ static void expandSelectOp(mlir::arith::SelectOp op, IndexSet &indexSet,
   op.erase();
 }
 
+// Moves dynamic dims across scf.while operands, regions and results.
+//
+// Example:
+//    %1 = flow.tensor.tie_shape %0 : tensor<?xf32>{%d}
+//    %r = scf.while (%t = %1) : (tensor<?xf32>) -> tensor<?xf32> {
+//      scf.condition(%c) %t : tensor<?xf32>
+//    } do {
+//    ^bb0(%u: tensor<?xf32>):
+//  ->
+//    %r:2 = scf.while (%t = %0, %td = %d)
+//        : (tensor<?xf32>, index) -> (tensor<?xf32>, index) {
+//      %2 = flow.tensor.tie_shape %t : tensor<?xf32>{%td}
+//      scf.condition(%c) %t, %td : tensor<?xf32>, index
+//    } do {
+//    ^bb0(%u: tensor<?xf32>, %ud: index):
+//      %3 = flow.tensor.tie_shape %u : tensor<?xf32>{%ud}
+//    %4 = flow.tensor.tie_shape %r#0 : tensor<?xf32>{%r#1}
 static void expandWhileOp(mlir::scf::WhileOp op, SymbolTable &symbolTable,
                           ExpandedGlobalMap &globalMap, IndexSet &indexSet,
                           TensorDimMap &tensorDimMap) {
@@ -547,6 +564,32 @@ static void expandWhileOp(mlir::scf::WhileOp op, SymbolTable &symbolTable,
   expandRegion(newOp.getBefore(), symbolTable, globalMap, indexSet,
                tensorDimMap);
   expandRegion(newOp.getAfter(), symbolTable, globalMap, indexSet,
+               tensorDimMap);
+  retieResults(op, newOp, tensorDimMap);
+  op.erase();
+}
+
+// Moves dynamic dims across scf.for iter_args, yields and results.
+//
+// Example:
+//    %1 = flow.tensor.tie_shape %0 : tensor<?xf32>{%d}
+//    %r = scf.for %i = %lb to %ub step %s iter_args(%t = %1) -> tensor<?xf32>
+//  ->
+//    %r:2 = scf.for %i = %lb to %ub step %s iter_args(%t = %0, %td = %d)
+//        -> (tensor<?xf32>, index) {
+//      %2 = flow.tensor.tie_shape %t : tensor<?xf32>{%td}
+//    %3 = flow.tensor.tie_shape %r#0 : tensor<?xf32>{%r#1}
+static void expandForOp(mlir::scf::ForOp op, SymbolTable &symbolTable,
+                        ExpandedGlobalMap &globalMap, IndexSet &indexSet,
+                        TensorDimMap &tensorDimMap) {
+  OpBuilder builder(op);
+  auto initArgs = expandOperands(op.getLoc(), op.getInitArgs(), tensorDimMap,
+                                 indexSet, builder);
+  auto newOp = scf::ForOp::create(builder, op.getLoc(), op.getLowerBound(),
+                                  op.getUpperBound(), op.getStep(), initArgs);
+  newOp.setUnsignedCmp(op.getUnsignedCmp());
+  newOp.getRegion().takeBody(op.getRegion());
+  expandRegion(newOp.getRegion(), symbolTable, globalMap, indexSet,
                tensorDimMap);
   retieResults(op, newOp, tensorDimMap);
   op.erase();
@@ -616,6 +659,8 @@ static void expandTensorDims(Operation *op, SymbolTable &symbolTable,
     expandCondBranchOp(condBranchOp, indexSet, tensorDimMap);
   } else if (auto selectOp = dyn_cast<mlir::arith::SelectOp>(op)) {
     expandSelectOp(selectOp, indexSet, tensorDimMap);
+  } else if (auto forOp = dyn_cast<mlir::scf::ForOp>(op)) {
+    expandForOp(forOp, symbolTable, globalMap, indexSet, tensorDimMap);
   } else if (auto whileOp = dyn_cast<mlir::scf::WhileOp>(op)) {
     expandWhileOp(whileOp, symbolTable, globalMap, indexSet, tensorDimMap);
   } else if (auto ifOp = dyn_cast<mlir::scf::IfOp>(op)) {

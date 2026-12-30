@@ -984,3 +984,439 @@ util.func public @multiAffinityLotsOfDevices(%wait_timepoint: !stream.timepoint)
 
   util.return
 }
+
+// -----
+
+// Tests that result allocations are split when their packed size would exceed
+// the max allocation size from the resource config. A result that by itself
+// exceeds the limit still gets allocated on its own.
+
+#splitResultsConfig = #stream.resource_config<{
+  max_allocation_size = 100,
+  min_buffer_offset_alignment = 16,
+  max_buffer_range = 1073741824,
+  min_buffer_range_alignment = 16,
+  index_bits = 32
+}>
+
+// CHECK-LABEL: @splitResultsByMaxAllocationSize
+util.func public @splitResultsByMaxAllocationSize()
+    attributes {stream.resources = #splitResultsConfig} {
+  %c64 = arith.constant 64 : index
+  %c128 = arith.constant 128 : index
+  %c254_i32 = arith.constant 254 : i32
+  %c255_i32 = arith.constant 255 : i32
+
+  // 64 + 128 > 100 so each result gets its own allocation; the 128 byte result
+  // exceeds the limit by itself but is still allocated.
+  // CHECK-NOT: stream.resource.pack
+  // CHECK: %[[ALLOCA0:.+]], %[[ALLOCA0_TIMEPOINT:.+]] = stream.resource.alloca uninitialized : !stream.resource<transient>{%c64}
+  // CHECK: %[[ALLOCA1:.+]], %[[ALLOCA1_TIMEPOINT:.+]] = stream.resource.alloca uninitialized : !stream.resource<transient>{%c128}
+  // CHECK-NOT: stream.resource.alloca
+  // CHECK: stream.cmd.execute
+  // CHECK-SAME: with(%[[ALLOCA0]] as %{{.+}}: !stream.resource<transient>{%c64},
+  // CHECK-SAME:      %[[ALLOCA1]] as %{{.+}}: !stream.resource<transient>{%c128})
+  %results:2, %result_timepoint = stream.async.execute with() -> (!stream.resource<transient>{%c64}, !stream.resource<transient>{%c128}) {
+    %0 = stream.async.splat %c254_i32 : i32 -> !stream.resource<transient>{%c64}
+    %1 = stream.async.splat %c255_i32 : i32 -> !stream.resource<transient>{%c128}
+    stream.yield %0, %1 : !stream.resource<transient>{%c64}, !stream.resource<transient>{%c128}
+  } => !stream.timepoint
+
+  util.optimization_barrier %result_timepoint : !stream.timepoint
+  util.optimization_barrier %results#0 : !stream.resource<transient>
+  util.optimization_barrier %results#1 : !stream.resource<transient>
+  util.return
+}
+
+// -----
+
+// Tests that results that fit within the max allocation size together are
+// still packed into a single allocation.
+
+#packResultsConfig = #stream.resource_config<{
+  max_allocation_size = 128,
+  min_buffer_offset_alignment = 16,
+  max_buffer_range = 1073741824,
+  min_buffer_range_alignment = 16,
+  index_bits = 32
+}>
+
+// CHECK-LABEL: @packResultsWithinMaxAllocationSize
+util.func public @packResultsWithinMaxAllocationSize()
+    attributes {stream.resources = #packResultsConfig} {
+  %c64 = arith.constant 64 : index
+  %c254_i32 = arith.constant 254 : i32
+  %c255_i32 = arith.constant 255 : i32
+
+  //      CHECK: %[[PACK:.+]]:3 = stream.resource.pack slices({
+  // CHECK-NEXT:   [0, 0] = %c64,
+  // CHECK-NEXT:   [0, 0] = %c64
+  // CHECK-NEXT: }) : index
+  // CHECK: stream.resource.alloca uninitialized : !stream.resource<transient>{%[[PACK]]#0}
+  // CHECK-NOT: stream.resource.alloca
+  // CHECK: stream.cmd.execute
+  %results:2, %result_timepoint = stream.async.execute with() -> (!stream.resource<transient>{%c64}, !stream.resource<transient>{%c64}) {
+    %0 = stream.async.splat %c254_i32 : i32 -> !stream.resource<transient>{%c64}
+    %1 = stream.async.splat %c255_i32 : i32 -> !stream.resource<transient>{%c64}
+    stream.yield %0, %1 : !stream.resource<transient>{%c64}, !stream.resource<transient>{%c64}
+  } => !stream.timepoint
+
+  util.optimization_barrier %result_timepoint : !stream.timepoint
+  util.optimization_barrier %results#0 : !stream.resource<transient>
+  util.optimization_barrier %results#1 : !stream.resource<transient>
+  util.return
+}
+
+// -----
+
+// Tests that alignment padding is accounted for when limiting the allocation
+// size. Three 40 byte results sum to 120 <= 128 bytes but with a 64 byte offset
+// alignment they are placed at offsets 0, 64 and 128, so only two fit into one
+// allocation (0 + 48 + 16 padding + 48 = 112 bytes).
+
+#alignedResultsConfig = #stream.resource_config<{
+  max_allocation_size = 128,
+  min_buffer_offset_alignment = 64,
+  max_buffer_range = 1073741824,
+  min_buffer_range_alignment = 16,
+  index_bits = 32
+}>
+
+// CHECK-LABEL: @splitResultsWithAlignmentPadding
+util.func public @splitResultsWithAlignmentPadding()
+    attributes {stream.resources = #alignedResultsConfig} {
+  %c40 = arith.constant 40 : index
+  %c253_i32 = arith.constant 253 : i32
+  %c254_i32 = arith.constant 254 : i32
+  %c255_i32 = arith.constant 255 : i32
+
+  //      CHECK: %[[PACK:.+]]:3 = stream.resource.pack slices({
+  // CHECK-NEXT:   [0, 0] = %c40,
+  // CHECK-NEXT:   [0, 0] = %c40
+  // CHECK-NEXT: }) : index
+  // CHECK: stream.resource.alloca uninitialized : !stream.resource<transient>{%[[PACK]]#0}
+  // CHECK-NOT: stream.resource.pack
+  // CHECK: stream.resource.alloca uninitialized : !stream.resource<transient>{%c40}
+  // CHECK-NOT: stream.resource.alloca
+  // CHECK: stream.cmd.execute
+  %results:3, %result_timepoint = stream.async.execute with() -> (!stream.resource<transient>{%c40}, !stream.resource<transient>{%c40}, !stream.resource<transient>{%c40}) {
+    %0 = stream.async.splat %c253_i32 : i32 -> !stream.resource<transient>{%c40}
+    %1 = stream.async.splat %c254_i32 : i32 -> !stream.resource<transient>{%c40}
+    %2 = stream.async.splat %c255_i32 : i32 -> !stream.resource<transient>{%c40}
+    stream.yield %0, %1, %2 : !stream.resource<transient>{%c40}, !stream.resource<transient>{%c40}, !stream.resource<transient>{%c40}
+  } => !stream.timepoint
+
+  util.optimization_barrier %result_timepoint : !stream.timepoint
+  util.optimization_barrier %results#0 : !stream.resource<transient>
+  util.optimization_barrier %results#1 : !stream.resource<transient>
+  util.optimization_barrier %results#2 : !stream.resource<transient>
+  util.return
+}
+
+// -----
+
+// Tests that results are bucketed by lifetime before being split by size, so
+// interleaved lifetimes do not cause extra allocations. Each lifetime fits into
+// one allocation and allocations are emitted in lifetime order (external before
+// transient).
+
+#mixedLifetimesConfig = #stream.resource_config<{
+  max_allocation_size = 128,
+  min_buffer_offset_alignment = 16,
+  max_buffer_range = 1073741824,
+  min_buffer_range_alignment = 16,
+  index_bits = 32
+}>
+
+// CHECK-LABEL: @splitResultsMixedLifetimes
+util.func public @splitResultsMixedLifetimes()
+    attributes {stream.resources = #mixedLifetimesConfig} {
+  %c64 = arith.constant 64 : index
+  %c252_i32 = arith.constant 252 : i32
+  %c253_i32 = arith.constant 253 : i32
+  %c254_i32 = arith.constant 254 : i32
+  %c255_i32 = arith.constant 255 : i32
+
+  //      CHECK: %[[PACK_EXTERNAL:.+]]:3 = stream.resource.pack slices({
+  // CHECK-NEXT:   [0, 0] = %c64,
+  // CHECK-NEXT:   [0, 0] = %c64
+  // CHECK-NEXT: }) : index
+  // CHECK: stream.resource.alloca uninitialized : !stream.resource<external>{%[[PACK_EXTERNAL]]#0}
+  //      CHECK: %[[PACK_TRANSIENT:.+]]:3 = stream.resource.pack slices({
+  // CHECK-NEXT:   [0, 0] = %c64,
+  // CHECK-NEXT:   [0, 0] = %c64
+  // CHECK-NEXT: }) : index
+  // CHECK: stream.resource.alloca uninitialized : !stream.resource<transient>{%[[PACK_TRANSIENT]]#0}
+  // CHECK-NOT: stream.resource.alloca
+  // CHECK: stream.cmd.execute
+  %results:4, %result_timepoint = stream.async.execute with() -> (!stream.resource<transient>{%c64}, !stream.resource<external>{%c64}, !stream.resource<transient>{%c64}, !stream.resource<external>{%c64}) {
+    %0 = stream.async.splat %c252_i32 : i32 -> !stream.resource<transient>{%c64}
+    %1 = stream.async.splat %c253_i32 : i32 -> !stream.resource<external>{%c64}
+    %2 = stream.async.splat %c254_i32 : i32 -> !stream.resource<transient>{%c64}
+    %3 = stream.async.splat %c255_i32 : i32 -> !stream.resource<external>{%c64}
+    stream.yield %0, %1, %2, %3 : !stream.resource<transient>{%c64}, !stream.resource<external>{%c64}, !stream.resource<transient>{%c64}, !stream.resource<external>{%c64}
+  } => !stream.timepoint
+
+  util.optimization_barrier %result_timepoint : !stream.timepoint
+  util.optimization_barrier %results#0 : !stream.resource<transient>
+  util.optimization_barrier %results#1 : !stream.resource<external>
+  util.optimization_barrier %results#2 : !stream.resource<transient>
+  util.optimization_barrier %results#3 : !stream.resource<external>
+  util.return
+}
+
+// -----
+
+// Tests that dynamically-sized results are not split as their size is unknown
+// at compile time.
+
+#dynamicResultsConfig = #stream.resource_config<{
+  max_allocation_size = 16,
+  min_buffer_offset_alignment = 16,
+  max_buffer_range = 1073741824,
+  min_buffer_range_alignment = 16,
+  index_bits = 32
+}>
+
+// CHECK-LABEL: @dynamicResultsNotSplit
+// CHECK-SAME: (%[[SIZE0:.+]]: index, %[[SIZE1:.+]]: index)
+util.func public @dynamicResultsNotSplit(%size0: index, %size1: index)
+    attributes {stream.resources = #dynamicResultsConfig} {
+  %c254_i32 = arith.constant 254 : i32
+  %c255_i32 = arith.constant 255 : i32
+
+  //      CHECK: %[[PACK:.+]]:3 = stream.resource.pack slices({
+  // CHECK-NEXT:   [0, 0] = %[[SIZE0]],
+  // CHECK-NEXT:   [0, 0] = %[[SIZE1]]
+  // CHECK-NEXT: }) : index
+  // CHECK: stream.resource.alloca uninitialized : !stream.resource<transient>{%[[PACK]]#0}
+  // CHECK-NOT: stream.resource.alloca
+  // CHECK: stream.cmd.execute
+  %results:2, %result_timepoint = stream.async.execute with() -> (!stream.resource<transient>{%size0}, !stream.resource<transient>{%size1}) {
+    %0 = stream.async.splat %c254_i32 : i32 -> !stream.resource<transient>{%size0}
+    %1 = stream.async.splat %c255_i32 : i32 -> !stream.resource<transient>{%size1}
+    stream.yield %0, %1 : !stream.resource<transient>{%size0}, !stream.resource<transient>{%size1}
+  } => !stream.timepoint
+
+  util.optimization_barrier %result_timepoint : !stream.timepoint
+  util.optimization_barrier %results#0 : !stream.resource<transient>
+  util.optimization_barrier %results#1 : !stream.resource<transient>
+  util.return
+}
+
+// -----
+
+// Tests that local transients are split into multiple slabs when their packed
+// size would exceed the max allocation size from the resource config. %0 and
+// %1 are live at the same time and 96 + 96 > 128, so %1 goes into a second
+// slab. %2 is live together with %0 but still fits after it into the first slab
+// (96 + 16 <= 128).
+
+#splitTransientsConfig = #stream.resource_config<{
+  max_allocation_size = 128,
+  min_buffer_offset_alignment = 16,
+  max_buffer_range = 1073741824,
+  min_buffer_range_alignment = 16,
+  index_bits = 32
+}>
+
+// CHECK-LABEL: @splitTransientsByMaxAllocationSize
+// CHECK-SAME: (%[[AWAIT_TIMEPOINT:.+]]: !stream.timepoint)
+util.func public @splitTransientsByMaxAllocationSize(%await_timepoint: !stream.timepoint) -> !stream.timepoint
+    attributes {stream.resources = #splitTransientsConfig} {
+  %c0 = arith.constant 0 : index
+  %c16 = arith.constant 16 : index
+  %c96 = arith.constant 96 : index
+  %c254_i32 = arith.constant 254 : i32
+  %c255_i32 = arith.constant 255 : i32
+
+  //      CHECK: %[[SLICES0:.+]]:3 = stream.resource.pack slices({
+  // CHECK-NEXT:   [{{[0-9]+}}, {{[0-9]+}}] = %c96,
+  // CHECK-NEXT:   [{{[0-9]+}}, {{[0-9]+}}] = %c16
+  // CHECK-NEXT: })
+  // CHECK-NEXT: %[[ALLOCA0:.+]], %[[ALLOCA0_TIMEPOINT:.+]] = stream.resource.alloca uninitialized await(%[[AWAIT_TIMEPOINT]]) => !stream.resource<transient>{%[[SLICES0]]#0}
+  //      CHECK: %[[SLICES1:.+]]:2 = stream.resource.pack slices({
+  // CHECK-NEXT:   [{{[0-9]+}}, {{[0-9]+}}] = %c96
+  // CHECK-NEXT: })
+  // CHECK-NEXT: %[[ALLOCA1:.+]], %[[ALLOCA1_TIMEPOINT:.+]] = stream.resource.alloca uninitialized await(%[[AWAIT_TIMEPOINT]]) => !stream.resource<transient>{%[[SLICES1]]#0}
+  // CHECK-NOT: stream.resource.alloca
+  // CHECK: %[[AWAIT_JOIN:.+]] = stream.timepoint.join max(%[[AWAIT_TIMEPOINT]], %[[ALLOCA0_TIMEPOINT]], %[[ALLOCA1_TIMEPOINT]])
+  // CHECK: %[[EXEC_TIMEPOINT:.+]] = stream.cmd.execute await(%[[AWAIT_JOIN]])
+  // CHECK-SAME: with(%[[ALLOCA0]] as %{{.+}}: !stream.resource<transient>{%[[SLICES0]]#0},
+  // CHECK-SAME:      %[[ALLOCA1]] as %{{.+}}: !stream.resource<transient>{%[[SLICES1]]#0})
+  %result_timepoint = stream.async.execute await(%await_timepoint) => with() {
+    %0 = stream.async.splat %c254_i32 : i32 -> !stream.resource<transient>{%c96}
+    %1 = stream.async.splat %c255_i32 : i32 -> !stream.resource<transient>{%c96}
+    %2 = stream.async.dispatch @executable::@dispatch(%0[%c0 to %c96 for %c96], %1[%c0 to %c96 for %c96]) : (!stream.resource<transient>{%c96}, !stream.resource<transient>{%c96}) -> !stream.resource<transient>{%c16}
+    stream.yield
+  } => !stream.timepoint
+  // CHECK: stream.resource.dealloca await(%[[EXEC_TIMEPOINT]]) => %[[ALLOCA0]]
+  // CHECK: stream.resource.dealloca await(%[[EXEC_TIMEPOINT]]) => %[[ALLOCA1]]
+  util.return %result_timepoint : !stream.timepoint
+}
+
+// -----
+
+// Tests that local transients with disjoint lifetimes may alias and are not
+// split: two 96 byte transients sum to 192 > 128 bytes but are never live at
+// the same time, so they share the same memory in a single 96 byte slab.
+
+#aliasedTransientsConfig = #stream.resource_config<{
+  max_allocation_size = 128,
+  min_buffer_offset_alignment = 16,
+  max_buffer_range = 1073741824,
+  min_buffer_range_alignment = 16,
+  index_bits = 32
+}>
+
+// CHECK-LABEL: @aliasedTransientsNotSplit
+util.func public @aliasedTransientsNotSplit(%await_timepoint: !stream.timepoint) -> !stream.timepoint
+    attributes {stream.resources = #aliasedTransientsConfig} {
+  %c96 = arith.constant 96 : index
+  %c254_i32 = arith.constant 254 : i32
+  %c255_i32 = arith.constant 255 : i32
+
+  //      CHECK: %[[SLICES:.+]]:3 = stream.resource.pack slices({
+  // CHECK-NEXT:   [{{[0-9]+}}, {{[0-9]+}}] = %c96,
+  // CHECK-NEXT:   [{{[0-9]+}}, {{[0-9]+}}] = %c96
+  // CHECK-NEXT: })
+  // CHECK-NEXT: stream.resource.alloca uninitialized {{.+}} !stream.resource<transient>{%[[SLICES]]#0}
+  // CHECK-NOT: stream.resource.alloca
+  // CHECK: stream.cmd.execute
+  %result_timepoint = stream.async.execute await(%await_timepoint) => with() {
+    %0 = stream.async.splat %c254_i32 : i32 -> !stream.resource<transient>{%c96}
+    %1 = stream.async.splat %c255_i32 : i32 -> !stream.resource<transient>{%c96}
+    stream.yield
+  } => !stream.timepoint
+  util.return %result_timepoint : !stream.timepoint
+}
+
+// -----
+
+// Tests that a local transient that by itself exceeds the max allocation size
+// gets a slab of its own and that later transients with disjoint lifetimes may
+// still alias within that oversized slab as long as they don't grow it. %1 is
+// live together with %0 (192 + 64 > 192), so it goes into a second slab. %2 is
+// not live together with %0 and fits into its 192 bytes, so it is placed into
+// the first slab instead of growing the second one.
+
+#oversizedTransientConfig = #stream.resource_config<{
+  max_allocation_size = 128,
+  min_buffer_offset_alignment = 16,
+  max_buffer_range = 1073741824,
+  min_buffer_range_alignment = 16,
+  index_bits = 32
+}>
+
+// CHECK-LABEL: @oversizedTransientSlabReused
+util.func public @oversizedTransientSlabReused(%await_timepoint: !stream.timepoint) -> !stream.timepoint
+    attributes {stream.resources = #oversizedTransientConfig} {
+  %c0 = arith.constant 0 : index
+  %c32 = arith.constant 32 : index
+  %c64 = arith.constant 64 : index
+  %c192 = arith.constant 192 : index
+  %c255_i32 = arith.constant 255 : i32
+
+  //      CHECK: %[[SLICES0:.+]]:3 = stream.resource.pack slices({
+  // CHECK-NEXT:   [{{[0-9]+}}, {{[0-9]+}}] = %c192,
+  // CHECK-NEXT:   [{{[0-9]+}}, {{[0-9]+}}] = %c32
+  // CHECK-NEXT: })
+  // CHECK-NEXT: stream.resource.alloca uninitialized {{.+}} !stream.resource<transient>{%[[SLICES0]]#0}
+  //      CHECK: %[[SLICES1:.+]]:2 = stream.resource.pack slices({
+  // CHECK-NEXT:   [{{[0-9]+}}, {{[0-9]+}}] = %c64
+  // CHECK-NEXT: })
+  // CHECK-NEXT: stream.resource.alloca uninitialized {{.+}} !stream.resource<transient>{%[[SLICES1]]#0}
+  // CHECK-NOT: stream.resource.alloca
+  // CHECK: stream.cmd.execute
+  %result_timepoint = stream.async.execute await(%await_timepoint) => with() {
+    %0 = stream.async.splat %c255_i32 : i32 -> !stream.resource<transient>{%c192}
+    %1 = stream.async.dispatch @executable::@dispatch0(%0[%c0 to %c192 for %c192]) : (!stream.resource<transient>{%c192}) -> !stream.resource<transient>{%c64}
+    %2 = stream.async.dispatch @executable::@dispatch1(%1[%c0 to %c64 for %c64]) : (!stream.resource<transient>{%c64}) -> !stream.resource<transient>{%c32}
+    stream.yield
+  } => !stream.timepoint
+  util.return %result_timepoint : !stream.timepoint
+}
+
+// -----
+
+// Tests that dynamically-sized local transients are placed into the first slab
+// and are not accounted for when limiting the slab size. %0 and %1 are live at
+// the same time and 96 + 96 > 128, so %1 goes into a second slab; the dynamic
+// %2 is placed into the first slab.
+
+#dynamicTransientConfig = #stream.resource_config<{
+  max_allocation_size = 128,
+  min_buffer_offset_alignment = 16,
+  max_buffer_range = 1073741824,
+  min_buffer_range_alignment = 16,
+  index_bits = 32
+}>
+
+// CHECK-LABEL: @dynamicTransientInFirstSlab
+// CHECK-SAME: (%{{.+}}: !stream.timepoint, %[[SIZE:.+]]: index)
+util.func public @dynamicTransientInFirstSlab(%await_timepoint: !stream.timepoint, %size: index) -> !stream.timepoint
+    attributes {stream.resources = #dynamicTransientConfig} {
+  %c0 = arith.constant 0 : index
+  %c96 = arith.constant 96 : index
+  %c254_i32 = arith.constant 254 : i32
+  %c255_i32 = arith.constant 255 : i32
+
+  //      CHECK: %[[SLICES0:.+]]:3 = stream.resource.pack slices({
+  // CHECK-NEXT:   [{{[0-9]+}}, {{[0-9]+}}] = %c96,
+  // CHECK-NEXT:   [{{[0-9]+}}, {{[0-9]+}}] = %[[SIZE]]
+  // CHECK-NEXT: })
+  // CHECK-NEXT: stream.resource.alloca uninitialized {{.+}} !stream.resource<transient>{%[[SLICES0]]#0}
+  //      CHECK: %[[SLICES1:.+]]:2 = stream.resource.pack slices({
+  // CHECK-NEXT:   [{{[0-9]+}}, {{[0-9]+}}] = %c96
+  // CHECK-NEXT: })
+  // CHECK-NEXT: stream.resource.alloca uninitialized {{.+}} !stream.resource<transient>{%[[SLICES1]]#0}
+  // CHECK-NOT: stream.resource.alloca
+  // CHECK: stream.cmd.execute
+  %result_timepoint = stream.async.execute await(%await_timepoint) => with() {
+    %0 = stream.async.splat %c254_i32 : i32 -> !stream.resource<transient>{%c96}
+    %1 = stream.async.splat %c255_i32 : i32 -> !stream.resource<transient>{%c96}
+    %2 = stream.async.dispatch @executable::@dispatch(%0[%c0 to %c96 for %c96], %1[%c0 to %c96 for %c96]) : (!stream.resource<transient>{%c96}, !stream.resource<transient>{%c96}) -> !stream.resource<transient>{%size}
+    stream.yield
+  } => !stream.timepoint
+  util.return %result_timepoint : !stream.timepoint
+}
+
+// -----
+
+// Tests that a max allocation size <= 0 (which is also what an omitted
+// max_allocation_size parses to) is treated as unlimited and nothing is split.
+
+#unlimitedConfig = #stream.resource_config<{
+  max_allocation_size = 0,
+  min_buffer_offset_alignment = 16,
+  max_buffer_range = 1073741824,
+  min_buffer_range_alignment = 16,
+  index_bits = 32
+}>
+
+// CHECK-LABEL: @zeroMaxAllocationSizeIsUnlimited
+util.func public @zeroMaxAllocationSizeIsUnlimited()
+    attributes {stream.resources = #unlimitedConfig} {
+  %c64 = arith.constant 64 : index
+  %c128 = arith.constant 128 : index
+  %c254_i32 = arith.constant 254 : i32
+  %c255_i32 = arith.constant 255 : i32
+
+  //      CHECK: %[[PACK:.+]]:3 = stream.resource.pack slices({
+  // CHECK-NEXT:   [0, 0] = %c64,
+  // CHECK-NEXT:   [0, 0] = %c128
+  // CHECK-NEXT: }) : index
+  // CHECK: stream.resource.alloca uninitialized : !stream.resource<transient>{%[[PACK]]#0}
+  // CHECK-NOT: stream.resource.alloca
+  // CHECK: stream.cmd.execute
+  %results:2, %result_timepoint = stream.async.execute with() -> (!stream.resource<transient>{%c64}, !stream.resource<transient>{%c128}) {
+    %0 = stream.async.splat %c254_i32 : i32 -> !stream.resource<transient>{%c64}
+    %1 = stream.async.splat %c255_i32 : i32 -> !stream.resource<transient>{%c128}
+    stream.yield %0, %1 : !stream.resource<transient>{%c64}, !stream.resource<transient>{%c128}
+  } => !stream.timepoint
+
+  util.optimization_barrier %result_timepoint : !stream.timepoint
+  util.optimization_barrier %results#0 : !stream.resource<transient>
+  util.optimization_barrier %results#1 : !stream.resource<transient>
+  util.return
+}

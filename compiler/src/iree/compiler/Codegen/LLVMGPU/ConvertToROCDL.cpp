@@ -328,7 +328,8 @@ struct ConvertToROCDLPass final
       vector::populateVectorInterleaveLoweringPatterns(patterns);
       vector::populateVectorInterleaveToShufflePatterns(patterns);
 
-      vector::populateVectorMaskOpLoweringPatterns(patterns);
+      vector::populateVectorCreateMaskAndConstantMaskOpLoweringPatterns(
+          patterns);
       // Use 64-bit indices for mask materialization to match the index
       // bitwidth.
       vector::populateVectorMaskMaterializationPatterns(

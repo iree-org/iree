@@ -248,3 +248,16 @@ util.func public @run() -> tensor<2x2xi64> {
 util.func private @f(%arg0: tensor<2x2xi64>) -> tensor<2x2xi64> {
   util.return %arg0 : tensor<2x2xi64>
 }
+
+// -----
+
+// CHECK-LABEL: util.func public @halTensorImportExport
+//       CHECK:   %[[IMPORT:.+]] = hal.tensor.import %{{.+}} : !hal.buffer_view -> tensor<4xi32>{{$}}
+//       CHECK:   %[[ADD:.+]] = arith.addi %[[IMPORT]], %[[IMPORT]] : tensor<4xi32>
+//       CHECK:   hal.tensor.export %[[ADD]] : tensor<4xi32> -> !hal.buffer_view
+util.func public @halTensorImportExport(%arg0: !hal.buffer_view) -> !hal.buffer_view {
+  %0 = hal.tensor.import %arg0 : !hal.buffer_view -> tensor<4xi64>
+  %1 = arith.addi %0, %0 : tensor<4xi64>
+  %2 = hal.tensor.export %1 : tensor<4xi64> -> !hal.buffer_view
+  util.return %2 : !hal.buffer_view
+}

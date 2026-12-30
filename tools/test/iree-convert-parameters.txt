@@ -1,8 +1,8 @@
-// RUN: (iree-convert-parameters \
-// RUN:   --parameters=a=%p/parameters_a.safetensors \
-// RUN:   --parameters=b=%p/parameters_b.safetensors \
-// RUN:   --output=%t.irpa && \
-// RUN:  iree-dump-parameters --parameters=%t.irpa) | \
+// RUN: iree-convert-parameters \
+// RUN:  --parameters=a=%p/parameters_a.safetensors \
+// RUN:  --parameters=b=%p/parameters_b.safetensors \
+// RUN:  --output=%t.irpa && \
+// RUN: iree-dump-parameters --parameters=%t.irpa | \
 // RUN:  FileCheck %s
 
 // CHECK: Parameter scope <global> (4 entries, 256 total bytes)

@@ -6,6 +6,7 @@
 
 load("@bazel_skylib//lib:selects.bzl", "selects")
 load("@bazel_skylib//rules:common_settings.bzl", "string_flag")
+load("//build_tools/bazel:iree_py_test.bzl", "iree_py_test")
 
 package(
     default_visibility = ["//visibility:public"],
@@ -13,7 +14,10 @@ package(
     licenses = ["notice"],  # Apache 2.0
 )
 
-exports_files(["assert_empty_query.sh"])
+exports_files([
+    "assert_empty_query.sh",
+    "pytest_main.py",
+])
 
 # Helper tool for the IREE compiler ABI symbol rename (see renamed_link.bzl).
 py_binary(
@@ -21,7 +25,7 @@ py_binary(
     srcs = ["gen_rename_map.py"],
 )
 
-py_test(
+iree_py_test(
     name = "gen_rename_map_test",
     srcs = [
         "gen_rename_map.py",
@@ -48,21 +52,18 @@ config_setting(
     },
 )
 
-# Detect Android from platform OS setting.
 config_setting(
-    name = "iree_is_android_platforms_os",
-    constraint_values = [
-        "@platforms//os:android",
-    ],
+    name = "iree_is_android_platform",
+    constraint_values = ["@platforms//os:android"],
 )
 
-# Matches Android, either via the define or via the platform OS. Use this in
-# select() conditions instead of the two settings above.
+# Android, either via --define=iree_is_android=true with a user-provided
+# toolchain or via an Android platform (e.g. --config=android_arm64).
 selects.config_setting_group(
     name = "iree_is_android",
     match_any = [
         ":iree_is_android_define",
-        ":iree_is_android_platforms_os",
+        ":iree_is_android_platform",
     ],
 )
 

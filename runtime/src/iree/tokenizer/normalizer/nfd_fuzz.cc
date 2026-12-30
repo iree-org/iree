@@ -110,6 +110,8 @@ static void process_with_chunk_size(iree_tokenizer_normalizer_t* normalizer,
     } else {
       stall_count = 0;
     }
+    // A normalizer never consumes more than its input.
+    if (consumed > this_chunk) abort();
     offset += consumed;
   }
 

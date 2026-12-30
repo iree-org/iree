@@ -22,6 +22,7 @@ To compile a program for CPU execution:
     * ARM
     * AArch64
     * RISCV
+    * PowerPC (64-bit little-endian only)
 
     Other targets may work, but in-tree test coverage and performance work is
     focused on that list.
@@ -173,6 +174,10 @@ iree-compile --iree-llvmcpu-list-targets
     arm64      - ARM64 (little endian)
     arm64_32   - ARM64 (little endian ILP32)
     armeb      - ARM (big endian)
+    ppc32      - PowerPC 32
+    ppc32le    - PowerPC 32 LE
+    ppc64      - PowerPC 64
+    ppc64le    - PowerPC 64 LE
     riscv32    - 32-bit RISC-V
     riscv64    - 64-bit RISC-V
     wasm32     - WebAssembly 32-bit

@@ -312,8 +312,12 @@ EXPORTS
   mlirContextDestroy
   mlirContextDetachDiagnosticHandler
   mlirContextEnableMultithreading
+  mlirContextEnableOptimizationRemarks
+  mlirContextEnableOptimizationRemarksToFile
+  mlirContextEnableOptimizationRemarksWithCallback
   mlirContextEndTransientScope
   mlirContextEqual
+  mlirContextFinalizeOptimizationRemarks
   mlirContextGetAllowUnregisteredDialects
   mlirContextGetLoadedDialect
   mlirContextGetNumLoadedDialects
@@ -321,6 +325,7 @@ EXPORTS
   mlirContextGetNumThreads
   mlirContextGetOrLoadDialect
   mlirContextGetThreadPool
+  mlirContextHasRemarkEngine
   mlirContextIsInTransientScope
   mlirContextIsRegisteredOperation
   mlirContextLoadAllAvailableDialects
@@ -461,6 +466,9 @@ EXPORTS
   mlirDynamicAttrGetAttrDef
   mlirDynamicAttrGetNumParams
   mlirDynamicAttrGetParam
+  mlirDynamicOpDefinitionAddTrait
+  mlirDynamicOpDefinitionLookup
+  mlirDynamicOpDefinitionSetGetCanonicalizationPatternsFn
   mlirDynamicOpTraitAttach
   mlirDynamicOpTraitCreate
   mlirDynamicOpTraitDestroy
@@ -483,6 +491,7 @@ EXPORTS
   mlirElementsAttrGetValue
   mlirElementsAttrIsValidIndex
   mlirEmitError
+  mlirEmitOptimizationRemark
   mlirEmitRemark
   mlirEmitWarning
   mlirEnableGlobalDebug
@@ -969,14 +978,18 @@ EXPORTS
   mlirPDLRangeTypeGetName
   mlirPDLRangeTypeGetTypeID
   mlirPDLResultListPushBackAttribute
+  mlirPDLResultListPushBackBlock
   mlirPDLResultListPushBackOperation
+  mlirPDLResultListPushBackRegion
   mlirPDLResultListPushBackType
   mlirPDLResultListPushBackValue
   mlirPDLTypeTypeGet
   mlirPDLTypeTypeGetName
   mlirPDLTypeTypeGetTypeID
   mlirPDLValueAsAttribute
+  mlirPDLValueAsBlock
   mlirPDLValueAsOperation
+  mlirPDLValueAsRegion
   mlirPDLValueAsType
   mlirPDLValueAsValue
   mlirPDLValueTypeGet
@@ -1009,12 +1022,26 @@ EXPORTS
   mlirRegionEqual
   mlirRegionGetFirstBlock
   mlirRegionGetNextInOperation
+  mlirRegionGetParentOperation
   mlirRegionInsertOwnedBlock
   mlirRegionInsertOwnedBlockAfter
   mlirRegionInsertOwnedBlockBefore
   mlirRegionTakeBody
   mlirRegisterGPUPasses
   mlirRegisterLinalgPasses
+  mlirRemarkGetArgKey
+  mlirRemarkGetArgValue
+  mlirRemarkGetCategoryName
+  mlirRemarkGetFullCategoryName
+  mlirRemarkGetFunctionName
+  mlirRemarkGetId
+  mlirRemarkGetKind
+  mlirRemarkGetLocation
+  mlirRemarkGetNumArgs
+  mlirRemarkGetNumRelatedRemarks
+  mlirRemarkGetRelatedRemarkId
+  mlirRemarkGetRemarkName
+  mlirRemarkPrint
   mlirRewritePatternSetAdd
   mlirRewritePatternSetCreate
   mlirRewritePatternSetDestroy

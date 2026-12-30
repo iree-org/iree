@@ -511,20 +511,20 @@ void* iree_tracing_obscure_ptr(void* ptr) { return ptr; }
 struct iree_tracing_context_t {
   inline static std::atomic<uint32_t> next_tracing_thread_id{0x80000000u};
   tracy::moodycamel::ProducerToken token_detail;
-  tracy::ProducerWrapper token;
+  tracy::moodycamel::ConcurrentQueue<tracy::QueueItem>::ExplicitProducer* token;
   uint32_t thread_id = 0;
   iree_tracing_context_t()
       : token_detail(tracy::GetQueue()),
-        token({tracy::GetQueue().get_explicit_producer(token_detail)}),
+        token(tracy::GetQueue().get_explicit_producer(token_detail)),
         thread_id(iree_tracing_context_t::next_tracing_thread_id++) {
-    token.ptr->threadId = thread_id;
+    token->threadId = thread_id;
   }
 };
 
 #define IREE_TRACING_CONTEXT_BEGIN_WRITE(context, queue_type)             \
   tracy::moodycamel::ConcurrentQueueDefaultTraits::index_t __magic;       \
   tracy::moodycamel::ConcurrentQueue<tracy::QueueItem>::ExplicitProducer* \
-      __token = (context)->token.ptr;                                     \
+      __token = (context)->token;                                         \
   auto& __tail = __token->get_tail_index();                               \
   auto item = __token->enqueue_begin(__magic);                            \
   tracy::MemWrite(&item->hdr.type, (queue_type));

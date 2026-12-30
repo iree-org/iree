@@ -4,8 +4,12 @@ on:
   workflow_dispatch:
     inputs:
       build_type:
-        description: The type of build version to produce ("stable", "rc", or "dev")
-        type: string
+        description: The type of build version to produce
+        type: choice
+        options:
+          - rc
+          - dev
+          - stable
         default: "rc"
 
 permissions:
@@ -22,44 +26,23 @@ jobs:
           token: ${{ secrets.WRITE_ACCESS_TOKEN }}
           persist-credentials: false
 
-      # Compute version suffix based on inputs (default to 'rc')
-      - name: Compute stable version suffix
-        if: ${{ inputs.build_type == 'stable' }}
-        run: |
-          version_suffix=""
-          echo "version_suffix=${version_suffix}" >> $GITHUB_ENV
-      - name: Compute rc version suffix
-        if: ${{ inputs.build_type == 'rc' || inputs.build_type == '' }}
-        run: |
-          version_suffix="$(printf 'rc%(%Y%m%d)T')"
-          echo "version_suffix=${version_suffix}" >> $GITHUB_ENV
-      - name: Compute dev version suffix
-        if: ${{ inputs.build_type == 'dev' }}
-        run: |
-          version_suffix=".dev0+${{ github.sha }}"
-          echo "version_suffix=${version_suffix}" >> $GITHUB_ENV
-
+      # candidate_release.yml computes the package versions from the tag.
       - name: Compute version
+        env:
+          # The version scripts take the build type as a flag: -stable, -rc or
+          # -dev.
+          BUILD_TYPE: ${{ inputs.build_type }}
         run: |
           git fetch --depth=1 origin +refs/tags/*:refs/tags/*
 
           # common version + tag
-          package_version="$(python3 build_tools/python_deploy/compute_common_version.py --version-suffix=${version_suffix})"
+          package_version="$(python3 build_tools/python_deploy/compute_common_version.py "-${BUILD_TYPE}")"
           tag_name="iree-${package_version}"
-          echo "package_version=${package_version}" >> $GITHUB_ENV
           echo "tag_name=${tag_name}" >> $GITHUB_ENV
 
           # legacy package version (for iree-tools-{tf,tflite})
           legacy_package_version="$(printf '%(%Y%m%d)T.${{ github.run_number }}')"
           echo "legacy_package_version=${legacy_package_version}" >> $GITHUB_ENV
-
-          # iree-base-compiler version
-          compiler_package_version="$(python3 build_tools/python_deploy/compute_local_version.py compiler --version-suffix=${version_suffix})"
-          echo "compiler_package_version=${compiler_package_version}" >> $GITHUB_ENV
-
-          # iree-base-runtime version
-          runtime_package_version="$(python3 build_tools/python_deploy/compute_local_version.py runtime --version-suffix=${version_suffix})"
-          echo "runtime_package_version=${runtime_package_version}" >> $GITHUB_ENV
 
       - name: Updating candidate tag
         run: |
@@ -72,31 +55,15 @@ jobs:
           branch: ${{ github.ref_name }}
           tags: true
 
-      - name: Create Release
-        id: create_release
-        # zizmor: ignore[superfluous-actions] `gh release create` does not output the release id used below
-        uses: ncipollo/release-action@339a81892b84b4eeb0f6e744e4574d79d0d9b8dd # v1.21.0
-        with:
-          tag: ${{ env.tag_name }}
-          name: iree candidate ${{ env.tag_name }}
-          body: |
-            Automatic candidate release of iree.
-          draft: true
-          prerelease: true
-          token: ${{ secrets.WRITE_ACCESS_TOKEN }}
-
-      - name: "Invoke workflow :: Build Release Packages"
+      # Runs the release at the tag, so that it builds the tagged commit.
+      - name: "Invoke workflow :: Candidate Release"
         uses: benc-uk/workflow-dispatch@d004979be141727c7a17c28f603e2facc40d0855 # v1.3.3
         with:
-          workflow: Build Release Packages
+          workflow: candidate_release.yml
           token: ${{ secrets.WRITE_ACCESS_TOKEN }}
           ref: "${{ env.tag_name }}"
           inputs: |
             {
               "package_suffix": "",
-              "legacy_package_version": "${{ env.legacy_package_version }}",
-              "package_version": "${{ env.package_version }}",
-              "compiler_package_version": "${{ env.compiler_package_version }}",
-              "runtime_package_version": "${{ env.runtime_package_version }}",
-              "release_id": "${{ steps.create_release.outputs.id }}"
+              "legacy_package_version": "${{ env.legacy_package_version }}"
             }

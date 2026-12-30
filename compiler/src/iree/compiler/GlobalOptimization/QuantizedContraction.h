@@ -7,6 +7,8 @@
 #ifndef IREE_COMPILER_GLOBALOPTIMIZATION_QUANTIZEDCONTRACTION_H_
 #define IREE_COMPILER_GLOBALOPTIMIZATION_QUANTIZEDCONTRACTION_H_
 
+#include <optional>
+
 #include "iree/compiler/Dialect/LinalgExt/IR/LinalgExtOps.h"
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
 #include "mlir/IR/AffineMap.h"
@@ -28,6 +30,17 @@ struct QuantizedOperand {
   AffineMap zeroPointMap;
 };
 
+/// The use of a contraction result that only converts it to the accumulator
+/// type: the single-use reshapes the result flows through, in order, and the
+/// elementwise generic that converts each element with `arith.fptosi` and
+/// nothing else. Reshapes appear because, e.g., unit-dim folding collapses the
+/// conversion but keeps named contractions at full rank. They only change the
+/// shape, so they can carry the integer result.
+struct IntegerOutput {
+  SmallVector<Operation *> reshapes;
+  linalg::GenericOp conversion;
+};
+
 /// A matched contraction with a nonempty, statically bounded integer reduction.
 /// Construction succeeds only for a plain multiply-add body and a zero init.
 /// Dimension indices refer to the original contraction's iteration space.
@@ -40,8 +53,14 @@ struct QuantizedContraction {
   SmallVector<unsigned> integerReductionDims;
   /// Reduction dims retained as parallel dims until the scaling epilogue.
   SmallVector<unsigned> floatingReductionDims;
-  /// Product of integer reduction extents, bounded for the i32 accumulator.
+  /// Product of integer reduction extents. It fits in i32, where it multiplies
+  /// the zero-point cross term.
   int64_t reductionExtent = 1;
+  /// Set when both scales are 1, there is no floating-point reduction, and the
+  /// result is only converted to the accumulator type. The integer result
+  /// then replaces that conversion. Otherwise, the quantization ranges prove
+  /// that every integer intermediate fits in i32.
+  std::optional<IntegerOutput> integerOutput;
 
   // Each operand sum is multiplied by the opposite operand's zero point.
   bool needsLhsSum() const {
@@ -55,9 +74,9 @@ struct QuantizedContraction {
   }
 };
 
-/// Analyzes a verified contraction without modifying its IR. Fails when the
-/// contraction cannot be rewritten using a statically bounded integer
-/// reduction.
+/// Analyzes a verified contraction, and the uses of its result for an integer
+/// output, without modifying IR. Fails when the contraction cannot be rewritten
+/// using a statically bounded integer reduction.
 FailureOr<QuantizedContraction> getQuantizedContraction(linalg::LinalgOp op);
 
 /// Returns a map selecting domain dimensions that do not appear as bare results

@@ -8,6 +8,7 @@ A shared version format is used for the packages
 
 * `iree-base-compiler` (formally named `iree-compiler`)
 * `iree-base-runtime` (formally named `iree-runtime`)
+* `iree-base-core`
 * `iree-turbine`
 
 ## Overview
@@ -53,8 +54,6 @@ A release number is in the format of `X.Y.Z` (MAJOR.MAJOR.PATCH)
 * Nightly releases MUST be released with a version number defined as `X.Y.ZrcYYYYMMDD`.
 * The intent is to promote a recent, high quality release candidate to a final
   version.
-
-Binary stamps and tools will continue to report the original release candidate version.
 
 ## Semantics
 

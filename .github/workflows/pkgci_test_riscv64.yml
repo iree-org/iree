@@ -52,13 +52,15 @@ jobs:
         with:
           persist-credentials: false
       - name: "Checking out runtime submodules"
-        run: ./build_tools/scripts/git/update_runtime_submodules.sh
+        run: bash ./build_tools/scripts/git/run_with_github_token.sh ./build_tools/scripts/git/update_runtime_submodules.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           # Must match the subset of versions built in pkgci_build_packages.
           python-version: "3.11"
       - name: ccache
-        uses: hendrikmuhs/ccache-action@f09c25b45002a07be2955cbe52e8cee55643f89d # v1.2.24
+        uses: hendrikmuhs/ccache-action@c8eb9d11a6190c4bad1cf7dbe822b648672895ae # v1.2.27
         with:
           key: ${{ github.job }}
           save: ${{ inputs.write-caches == 1 }}
@@ -112,11 +114,11 @@ jobs:
     env:
       PACKAGE_DOWNLOAD_DIR: ${{ github.workspace }}/.packages
       VENV_DIR: ${{ github.workspace }}/.venv
-      GH_TOKEN: ${{ github.token }}
       RISCV_TOOLCHAIN_ROOT: ${{ github.workspace }}/riscv/xpack-gcc
       # xPack riscv-none-elf gcc: newlib is built -mcmodel=medany and ships
       # semihost.specs, as samples/baremetal_riscv64 requires.
       XPACK_GCC_VERSION: "15.2.0-1"
+      XPACK_GCC_ASSET_ID: "307838096"
       XPACK_GCC_SHA256: "aaaa8060c914851a3e5ee1ba82cc3d6f80972f90638a05c6e823a37557a33758"
     steps:
       # General setup.
@@ -125,13 +127,15 @@ jobs:
         with:
           persist-credentials: false
       - name: "Checking out runtime submodules"
-        run: ./build_tools/scripts/git/update_runtime_submodules.sh
+        run: bash ./build_tools/scripts/git/run_with_github_token.sh ./build_tools/scripts/git/update_runtime_submodules.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           # Must match the subset of versions built in pkgci_build_packages.
           python-version: "3.11"
       - name: ccache
-        uses: hendrikmuhs/ccache-action@f09c25b45002a07be2955cbe52e8cee55643f89d # v1.2.24
+        uses: hendrikmuhs/ccache-action@c8eb9d11a6190c4bad1cf7dbe822b648672895ae # v1.2.27
         with:
           key: ${{ github.job }}
           save: ${{ inputs.write-caches == 1 }}
@@ -158,10 +162,12 @@ jobs:
           key: riscv-baremetal-toolchain-xpack-${{ env.XPACK_GCC_VERSION }}-${{ runner.arch }}
       - name: Bootstrap toolchain
         if: ${{ steps.restore-toolchain.outputs.cache-hit != 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           TARBALL="xpack-riscv-none-elf-gcc-${XPACK_GCC_VERSION}-linux-x64.tar.gz"
-          wget -q "https://github.com/xpack-dev-tools/riscv-none-elf-gcc-xpack/releases/download/v${XPACK_GCC_VERSION}/${TARBALL}"
-          echo "${XPACK_GCC_SHA256}  ${TARBALL}" | sha256sum -c -
+          bash build_tools/scripts/download_github_release.sh xpack-dev-tools/riscv-none-elf-gcc-xpack \
+            "${XPACK_GCC_ASSET_ID}" "${XPACK_GCC_SHA256}" "${TARBALL}"
           mkdir -p "${RISCV_TOOLCHAIN_ROOT}"
           tar -xzf "${TARBALL}" -C "${RISCV_TOOLCHAIN_ROOT}" --no-same-owner --strip-components=1
           rm "${TARBALL}"

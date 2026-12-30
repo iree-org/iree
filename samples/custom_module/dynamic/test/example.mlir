@@ -3,19 +3,19 @@
 // RUN:     --iree-hal-local-target-device-backends=vmvx | \
 // RUN: iree-run-module \
 // RUN:     --device=local-sync \
-// RUN:     --module=$IREE_BINARY_DIR/samples/custom_module/dynamic/module$IREE_DYLIB_EXT@create_custom_module \
+// RUN:     --module=%iree_binary_dir/samples/custom_module/dynamic/module%iree_dylib_ext@create_custom_module \
 // RUN:     --module=- \
 // RUN:     --function=main | \
 // RUN: FileCheck %s
 
-// RUN: ( iree-compile %s \
+// RUN: iree-compile %s \
 // RUN:     --iree-hal-target-device=local \
 // RUN:     --iree-hal-local-target-device-backends=vmvx | \
-// RUN: iree-run-module \
+// RUN: not iree-run-module \
 // RUN:     --device=local-sync \
-// RUN:     --module=$IREE_BINARY_DIR/samples/custom_module/dynamic/module$IREE_DYLIB_EXT@create_custom_module \
+// RUN:     --module=%iree_binary_dir/samples/custom_module/dynamic/module%iree_dylib_ext@create_custom_module \
 // RUN:     --module=- \
-// RUN:     --function=error 2>&1 || [[ $? == 1 ]] ) | \
+// RUN:     --function=error 2>&1 | \
 // RUN: FileCheck %s --check-prefix=CERROR
 
 module @example {

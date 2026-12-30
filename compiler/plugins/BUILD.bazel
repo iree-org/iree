@@ -9,7 +9,7 @@
 # CMake plugin registration uses iree_compiler_register_plugin() in each plugin's
 # CMakeLists.txt instead.
 
-load("@//build_tools/bazel:default_compiler_plugins.bzl", "iree_default_compiler_plugin_ids", "iree_default_compiler_plugins")
+load("@@//build_tools/bazel:default_compiler_plugins.bzl", "iree_default_compiler_plugin_ids", "iree_default_compiler_plugins")
 load(":plugins.bzl", "iree_compiler_plugins")
 
 package(default_visibility = ["//visibility:public"])

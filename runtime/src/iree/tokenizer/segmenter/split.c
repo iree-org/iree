@@ -600,7 +600,6 @@ iree_status_t iree_tokenizer_segmenter_split_allocate(
   if (iree_status_is_ok(status)) {
     *out_segmenter = &segmenter->base;
   } else {
-    iree_allocator_free(allocator, dfa_data);
     iree_allocator_free(allocator, segmenter);
   }
   IREE_TRACE_ZONE_END(z0);

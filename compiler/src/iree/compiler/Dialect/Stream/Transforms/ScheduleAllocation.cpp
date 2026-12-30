@@ -9,6 +9,7 @@
 #include "iree/compiler/Dialect/Stream/IR/StreamOps.h"
 #include "iree/compiler/Dialect/Stream/IR/StreamTypes.h"
 #include "iree/compiler/Dialect/Stream/Transforms/Passes.h"
+#include "iree/compiler/Dialect/Stream/Transforms/Utils.h"
 #include "iree/compiler/Dialect/Util/IR/UtilDialect.h"
 #include "iree/compiler/Dialect/Util/IR/UtilTypes.h"
 #include "llvm/ADT/EquivalenceClasses.h"
@@ -1090,10 +1091,103 @@ struct TransientAllocation {
   BlockArgument capturedArg = nullptr;
 };
 
+// Returns the resource config that --iree-stream-layout-slices will use for a
+// stream.resource.pack op with |affinityAttr| that is inserted right before
+// |executeOp|. This computes the config ResourceConfigAttr::lookup will return
+// for that pack op once it is created, so that slab sizes predicted here are
+// computed with the same constraints the slices are later packed with. A
+// stream.resources override on |executeOp| itself is not visible to the pack
+// op and is therefore intentionally ignored.
+static IREE::Stream::ResourceConfigAttr
+lookupPackResourceConfig(IREE::Stream::AffinityAttr affinityAttr,
+                         IREE::Stream::AsyncExecuteOp executeOp) {
+  if (affinityAttr) {
+    if (auto resourceConfig = affinityAttr.getResourceConfigAttr()) {
+      return resourceConfig;
+    }
+  }
+  return IREE::Stream::ResourceConfigAttr::lookup(executeOp->getParentOp());
+}
+
+// A local transient value that needs a range within a transient slab.
+struct TransientValue {
+  Value value;
+  // Size of the value in bytes; may be static or dynamic.
+  Value allocationSize;
+  // Inclusive lifetime interval of the value within the execution region.
+  int64_t lifetimeStart;
+  int64_t lifetimeEnd;
+};
+
+// A set of local transients packed into a single slab allocation.
+struct TransientSlab {
+  explicit TransientSlab(IREE::Stream::ResourceConfigAttr resourceConfig)
+      : packer(resourceConfig.getMinBufferOffsetAlignment(),
+               resourceConfig.getMinBufferRangeAlignment()) {}
+
+  // Values in the slab in the order they become slices of the pack op.
+  SmallVector<TransientValue> values;
+  // Tracks the layout of the static slices in the order they will be packed
+  // by --iree-stream-layout-slices to compute the slab size.
+  StaticSlicePacker packer;
+};
+
+// Assigns a transient value to a slab such that the packed size of the slab
+// stays within the max allocation size of |resourceConfig|. Statically-sized
+// values are placed into the first slab they fit into (first-fit) and a new
+// slab is created if they don't fit anywhere. A value that by itself exceeds
+// the limit gets a slab of its own; later values may still be placed into such
+// an oversized slab if they don't grow it (e.g. by aliasing with a value of
+// disjoint lifetime). Dynamically-sized values are placed into the first slab
+// as their size is unknown at compile time; they are not accounted for when
+// limiting the slab size.
+//
+// NOTE: a size is considered static only if it is an index constant at this
+// point. A size that is folded to a constant only after this pass (but before
+// --iree-stream-layout-slices) is treated as dynamic here and not counted
+// against the limit, so the resulting slab may exceed it.
+static void
+assignToTransientSlab(const TransientValue &transientValue,
+                      IREE::Stream::ResourceConfigAttr resourceConfig,
+                      SmallVectorImpl<TransientSlab> &slabs) {
+  TransientSlab *slab = nullptr;
+  std::optional<int64_t> staticSize =
+      getStaticSliceSize(transientValue.allocationSize);
+  if (!staticSize) {
+    if (slabs.empty()) {
+      slabs.emplace_back(resourceConfig);
+    }
+    slab = &slabs.front();
+  } else {
+    int64_t maxAllocationSize = getMaxAllocationSizeOrUnlimited(resourceConfig);
+    for (auto &candidateSlab : slabs) {
+      // Slabs already exceeding the limit (due to a single oversized value)
+      // may take more values as long as they don't grow any further.
+      int64_t sizeLimit =
+          std::max(maxAllocationSize, candidateSlab.packer.getTotalSize());
+      if (candidateSlab.packer.empty() ||
+          candidateSlab.packer.getTotalSizeWith(transientValue.lifetimeStart,
+                                                transientValue.lifetimeEnd,
+                                                *staticSize) <= sizeLimit) {
+        slab = &candidateSlab;
+        break;
+      }
+    }
+    if (!slab) {
+      slab = &slabs.emplace_back(resourceConfig);
+    }
+    slab->packer.add(transientValue.lifetimeStart, transientValue.lifetimeEnd,
+                     *staticSize);
+  }
+  slab->values.push_back(transientValue);
+}
+
 // Performs allocation for all local transients in the execution region (those
-// !stream.resource<transient> values that don't escape). A new allocation op
-// will be inserted using |externalBuilder| and mappings added to |scope|.
-static std::optional<TransientAllocation>
+// !stream.resource<transient> values that don't escape). Transients are packed
+// into one or more slabs such that no slab exceeds the max allocation size of
+// the resource config. A new allocation op per slab will be inserted using
+// |externalBuilder| and mappings added to |scope|.
+static SmallVector<TransientAllocation>
 allocateLocalTransients(IREE::Stream::AsyncExecuteOp executeOp,
                         AllocationScope &scope, OpBuilder &externalBuilder) {
   // Track which values we've already reserved. This makes it easier to early-
@@ -1101,10 +1195,7 @@ allocateLocalTransients(IREE::Stream::AsyncExecuteOp executeOp,
   SmallPtrSet<Value, 16> coveredValues;
 
   // Gather all of the transient values we need to allocate buffers for.
-  SmallVector<Location> locs;
-  SmallVector<Value> transientValues;
-  SmallVector<int64_t> lifetimeIntervals;
-  SmallVector<Value> dynamicSliceSizes;
+  SmallVector<TransientValue> transientValues;
   auto livenessIntervals = computeExecutionRegionLivenessIntervals(
       executeOp, scope.getValueAliases());
   for (auto valueInterval : livenessIntervals) {
@@ -1125,64 +1216,88 @@ allocateLocalTransients(IREE::Stream::AsyncExecuteOp executeOp,
       continue;
     }
 
-    locs.push_back(value.getLoc());
-    transientValues.push_back(value);
-    lifetimeIntervals.push_back(valueInterval.start);
-    lifetimeIntervals.push_back(valueInterval.end);
-
     // Compute the allocation size for the value.
     auto allocationSize = IREE::Util::SizeAwareTypeInterface::findSizeValue(
         value, executeOp->getBlock(), Block::iterator(executeOp));
     assert(allocationSize && "must have computable size");
-    dynamicSliceSizes.push_back(allocationSize);
+    transientValues.push_back(
+        {value, allocationSize, valueInterval.start, valueInterval.end});
 
     // Mark as covered so we don't allocate it again.
     scope.forEachResourceAlias(
         value, [&](Value alias) { coveredValues.insert(alias); });
   }
-  if (transientValues.empty()) {
-    // No transients required.
-    return std::nullopt;
+
+  // Assign the transient values to slabs. The values are assigned in the order
+  // the stream.resource.pack canonicalizer sorts slices (stable by lifetime
+  // interval) so that the slab sizes computed during assignment match the
+  // layout --iree-stream-layout-slices produces later on.
+  llvm::stable_sort(transientValues, [](const TransientValue &lhs,
+                                        const TransientValue &rhs) {
+    return std::make_pair(lhs.lifetimeStart, lhs.lifetimeEnd) <
+           std::make_pair(rhs.lifetimeStart, rhs.lifetimeEnd);
+  });
+  auto resourceConfig =
+      lookupPackResourceConfig(executeOp.getAffinityAttr(), executeOp);
+  SmallVector<TransientSlab, 1> slabs;
+  for (auto &transientValue : transientValues) {
+    assignToTransientSlab(transientValue, resourceConfig, slabs);
   }
 
-  // Insert the stream.resource.pack op to compute the slices and total size of
-  // the transient allocation required.
-  auto fusedLoc = externalBuilder.getFusedLoc(locs);
+  SmallVector<TransientAllocation> allocations;
   auto indexType = externalBuilder.getIndexType();
-  llvm::Repeated<Type> packedOffsetTypes(dynamicSliceSizes.size(), indexType);
-  auto packOp = IREE::Stream::ResourcePackOp::create(
-      externalBuilder, fusedLoc, indexType, packedOffsetTypes,
-      /*offset=*/nullptr, externalBuilder.getIndexArrayAttr(lifetimeIntervals),
-      dynamicSliceSizes, executeOp.getAffinityAttr());
-
-  // Allocate the transient storage for the entire packed slab.
   auto transientType = externalBuilder.getType<IREE::Stream::ResourceType>(
       IREE::Stream::Lifetime::Transient);
   auto timepointType = externalBuilder.getType<IREE::Stream::TimepointType>();
-  auto allocaOp = IREE::Stream::ResourceAllocaOp::create(
-      externalBuilder, fusedLoc, transientType, timepointType,
-      packOp.getTotalLength(),
-      /*indeterminate_lifetime=*/UnitAttr{}, executeOp.getAwaitTimepoint(),
-      executeOp.getAffinityAttr());
-  TransientAllocation allocation;
-  allocation.awaitTimepoint = allocaOp.getResultTimepoint();
-  allocation.reservation = allocaOp.getResult();
-  allocation.reservationSize = allocaOp.getStorageSize();
-  allocation.capturedArg = executeOp.getBody().front().addArgument(
-      allocation.reservation.getType(), allocation.reservation.getLoc());
-
-  // Map values to their ranges within the slab.
   auto asmState = getRootAsmState(executeOp->getParentOp());
-  for (size_t i = 0; i < transientValues.size(); ++i) {
-    auto value = transientValues[i];
-    auto offset = packOp.getPackedOffsets()[i];
-    auto length = packOp.getDynamicSliceSizes()[i];
-    auto resourceRange = ResourceRange(
-        allocation.capturedArg, allocation.reservationSize, offset, length);
-    scope.mapResourceRange(value, resourceRange, asmState.get());
-  }
+  for (auto &slab : slabs) {
+    // Insert the stream.resource.pack op to compute the slices and total size
+    // of the transient allocation required. The op takes the slices as
+    // parallel lists with the lifetime intervals flattened to
+    // [start0, end0, start1, end1, ...].
+    SmallVector<Location> locs;
+    SmallVector<int64_t> lifetimeIntervals;
+    SmallVector<Value> dynamicSliceSizes;
+    for (auto &transientValue : slab.values) {
+      locs.push_back(transientValue.value.getLoc());
+      lifetimeIntervals.push_back(transientValue.lifetimeStart);
+      lifetimeIntervals.push_back(transientValue.lifetimeEnd);
+      dynamicSliceSizes.push_back(transientValue.allocationSize);
+    }
+    auto fusedLoc = externalBuilder.getFusedLoc(locs);
+    llvm::Repeated<Type> packedOffsetTypes(dynamicSliceSizes.size(), indexType);
+    auto packOp = IREE::Stream::ResourcePackOp::create(
+        externalBuilder, fusedLoc, indexType, packedOffsetTypes,
+        /*offset=*/nullptr,
+        externalBuilder.getIndexArrayAttr(lifetimeIntervals), dynamicSliceSizes,
+        executeOp.getAffinityAttr());
 
-  return allocation;
+    // Allocate the transient storage for the entire packed slab.
+    auto allocaOp = IREE::Stream::ResourceAllocaOp::create(
+        externalBuilder, fusedLoc, transientType, timepointType,
+        packOp.getTotalLength(),
+        /*indeterminate_lifetime=*/UnitAttr{}, executeOp.getAwaitTimepoint(),
+        executeOp.getAffinityAttr());
+    TransientAllocation allocation;
+    allocation.awaitTimepoint = allocaOp.getResultTimepoint();
+    allocation.reservation = allocaOp.getResult();
+    allocation.reservationSize = allocaOp.getStorageSize();
+    allocation.capturedArg = executeOp.getBody().front().addArgument(
+        allocation.reservation.getType(), allocation.reservation.getLoc());
+
+    // Map values to their ranges within the slab.
+    for (auto [transientValue, offset, length] :
+         llvm::zip_equal(slab.values, packOp.getPackedOffsets(),
+                         packOp.getDynamicSliceSizes())) {
+      auto resourceRange = ResourceRange(
+          allocation.capturedArg, allocation.reservationSize, offset, length);
+      scope.mapResourceRange(transientValue.value, resourceRange,
+                             asmState.get());
+    }
+
+    allocations.push_back(allocation);
+  }
+  return allocations;
 }
 
 //===----------------------------------------------------------------------===//
@@ -1540,35 +1655,71 @@ struct ResultAllocation {
 using ResultAllocationMap =
     llvm::MapVector<IREE::Stream::AffinityAttr, SmallVector<ResultReservation>>;
 
+// Splits |reservations| (all with the same affinity and lifetime) into one or
+// more sets such that the packed size of each set stays within the max
+// allocation size of |resourceConfig|. The packed size is computed with the
+// same algorithm --iree-stream-layout-slices uses for the stream.resource.pack
+// op created for each set; all reservations of a set have overlapping
+// lifetimes. A reservation that by itself exceeds the limit gets a set of its
+// own. Dynamically-sized reservations are not accounted for as their size is
+// unknown at compile time (see the NOTE on assignToTransientSlab about sizes
+// that only become constant later on). Order of the reservations is preserved.
+static void
+appendSizeLimitedSets(MutableArrayRef<ResultReservation> reservations,
+                      IREE::Stream::ResourceConfigAttr resourceConfig,
+                      SmallVectorImpl<ResultReservationSet> &sets) {
+  int64_t maxAllocationSize = getMaxAllocationSizeOrUnlimited(resourceConfig);
+  ResultReservationSet *set = nullptr;
+  std::optional<StaticSlicePacker> packer;
+  for (auto &reservation : reservations) {
+    std::optional<int64_t> staticSize =
+        getStaticSliceSize(reservation.resultSize);
+    if (!set ||
+        (staticSize && !packer->empty() &&
+         packer->getTotalSizeWith(0, 0, *staticSize) > maxAllocationSize)) {
+      set = &sets.emplace_back();
+      packer.emplace(resourceConfig.getMinBufferOffsetAlignment(),
+                     resourceConfig.getMinBufferRangeAlignment());
+    }
+    if (staticSize) {
+      packer->add(0, 0, *staticSize);
+    }
+    set->reservationLocs.push_back(reservation.loc);
+    set->reservationTypes.push_back(reservation.resultType);
+    set->reservationSizes.push_back(reservation.resultSize);
+    set->reservations.push_back(std::move(reservation));
+  }
+}
+
 // Produces parameters for one or more result allocations composed of an ordered
 // set of |reservations| with matching lifetimes. Allocations will be bucketed
 // both by their allocation affinity (where they should be placed) and their
-// lifetime (how long they're expected to live).
+// lifetime (how long they're expected to live). Each bucket is further split
+// so that no allocation exceeds the max allocation size of the resource config
+// of the allocation affinity.
 static std::vector<ResultAllocation>
-reserveResultAllocations(ResultAllocationMap &reservationMap) {
+reserveResultAllocations(ResultAllocationMap &reservationMap,
+                         IREE::Stream::AsyncExecuteOp executeOp) {
   std::vector<ResultAllocation> result;
   for (auto &[affinityAttr, reservations] : reservationMap) {
+    // The allocation (and its stream.resource.pack op) is placed on
+    // |affinityAttr|, which may differ from the affinity of |executeOp|.
+    auto resourceConfig = lookupPackResourceConfig(affinityAttr, executeOp);
+
     // We want deterministic ordering of the allocations for each lifetime type
-    // so we build them all here and then just nuke the ones we don't end up
-    // using.
-    SmallVector<ResultReservationSet> sets(
+    // so we bucket by lifetime here and then only emit non-empty buckets.
+    SmallVector<SmallVector<ResultReservation>> lifetimeBuckets(
         IREE::Stream::getMaxEnumValForLifetime() + 1);
     for (auto &reservation : reservations) {
-      auto &set =
-          sets[static_cast<unsigned>(reservation.resultType.getLifetime())];
-      set.reservationLocs.push_back(reservation.loc);
-      set.reservationTypes.push_back(reservation.resultType);
-      set.reservationSizes.push_back(reservation.resultSize);
-      set.reservations.push_back(std::move(reservation));
+      lifetimeBuckets[static_cast<unsigned>(
+                          reservation.resultType.getLifetime())]
+          .push_back(std::move(reservation));
     }
-
-    // Remove unused sets. This does a bunch of moves and is really bad but eh.
-    for (int i = sets.size() - 1; i >= 0; --i) {
-      if (sets[i].reservations.empty()) {
-        sets.erase(sets.begin() + i);
-      }
+    SmallVector<ResultReservationSet> sets;
+    for (auto &lifetimeBucket : lifetimeBuckets) {
+      appendSizeLimitedSets(lifetimeBucket, resourceConfig, sets);
     }
-    result.push_back(ResultAllocation{affinityAttr, sets});
+    result.push_back(ResultAllocation{affinityAttr, std::move(sets)});
   }
   return result;
 }
@@ -1914,7 +2065,8 @@ allocateExecutionRegion(IREE::Stream::AsyncExecuteOp executeOp,
     });
     resultReservations[allocationAffinity].push_back(resultReservation);
   }
-  for (auto &resultAllocation : reserveResultAllocations(resultReservations)) {
+  for (auto &resultAllocation :
+       reserveResultAllocations(resultReservations, executeOp)) {
     for (auto &reservationSet : resultAllocation.reservationSets) {
       // Allocate and tie an operand to the result.
       auto timepointType =
@@ -1966,14 +2118,15 @@ allocateExecutionRegion(IREE::Stream::AsyncExecuteOp executeOp,
   }
 
   // Allocate local transients that are scoped entirely within the region.
-  // All locals are packed into a single slab and reserved as one.
+  // All locals are packed into slabs (usually a single one, more only if the
+  // max allocation size requires it) and each slab is reserved as one.
   // Note that not all regions need transients.
-  auto transientAllocation =
+  auto transientAllocations =
       allocateLocalTransients(executeOp, scope, externalBuilder);
-  if (transientAllocation.has_value()) {
-    auto awaitTimepoint = transientAllocation->awaitTimepoint;
-    auto reservation = transientAllocation->reservation;
-    auto reservationSize = transientAllocation->reservationSize;
+  for (auto &transientAllocation : transientAllocations) {
+    auto awaitTimepoint = transientAllocation.awaitTimepoint;
+    auto reservation = transientAllocation.reservation;
+    auto reservationSize = transientAllocation.reservationSize;
     newAwaitTimepoints.push_back(awaitTimepoint);
     newOperands.push_back(reservation);
     newOperandSizes.push_back(reservationSize);
@@ -1987,10 +2140,11 @@ allocateExecutionRegion(IREE::Stream::AsyncExecuteOp executeOp,
       llvm::dbgs() << "{";
       reservationSize.printAsOperand(llvm::dbgs(), asmState);
       llvm::dbgs() << "} captured as ";
-      transientAllocation->capturedArg.printAsOperand(llvm::dbgs(), asmState);
+      transientAllocation.capturedArg.printAsOperand(llvm::dbgs(), asmState);
       llvm::dbgs() << "\n";
     });
-  } else {
+  }
+  if (transientAllocations.empty()) {
     LLVM_DEBUG(llvm::dbgs() << "  - no local transients found\n");
   }
 

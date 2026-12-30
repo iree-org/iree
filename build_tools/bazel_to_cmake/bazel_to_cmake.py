@@ -327,6 +327,9 @@ def convert_directory(directory_path, write_files, allow_partial_conversion, ver
             indent=2,
         )
         return Status.FAILED
+    except ValueError as e:
+        log(f"ERROR generating {rel_dir_path}.\nReason: {e}", indent=2)
+        return Status.FAILED
     converted_content = (
         preserved_header + header + converted_build_file + preserved_footer
     )
@@ -367,7 +370,7 @@ def main(args):
 
     if args.paths:
         try:
-            directories = [path_to_directory(path) for path in args.paths]
+            directories = list({path_to_directory(path) for path in args.paths})
         except FileNotFoundError as e:
             log(f"ERROR: {e}")
             sys.exit(1)

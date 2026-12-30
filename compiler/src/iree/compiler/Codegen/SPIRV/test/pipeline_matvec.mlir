@@ -63,16 +63,22 @@ func.func @i4_dequant_unit_matmul_f16() attributes {
   return
 }
 
+//         CHECK: spirv.GlobalVariable @{{.*}} bind(0, 0) : !spirv.ptr<!spirv.struct<(!spirv.rtarray<i32, stride=4> [0])>, StorageBuffer>
 //   CHECK-LABEL: spirv.func @i4_dequant_unit_matmul_f16
 
 //     CHECK-DAG: spirv.Constant dense<0> : vector<4xi32>
 //     CHECK-DAG: %[[CSTVEC2XI32_4:.+]] = spirv.Constant dense<4> : vector<2xi32>
 //     CHECK-DAG: %[[CSTVEC2XI32_15:.+]] = spirv.Constant dense<15> : vector<2xi32>
+//     CHECK-DAG: %[[BYTE_SHIFTS:.+]] = spirv.Constant dense<[0, 8, 16, 24]> : vector<4xi32>
+//     CHECK-DAG: %[[BYTE_MASK:.+]] = spirv.Constant dense<255> : vector<4xi32>
 
 //         CHECK: spirv.mlir.loop
 
 // Load the quantized weight and get 8xi4 out of it.
-//         CHECK:   %[[LOAD:.+]] = spirv.Load "StorageBuffer" %{{.+}} : vector<4xi32>
+//         CHECK:   %[[PACKED:.+]] = spirv.Load "StorageBuffer" %{{.+}} : i32
+//         CHECK:   %[[WORDS:.+]] = spirv.CompositeConstruct %[[PACKED]], %[[PACKED]], %[[PACKED]], %[[PACKED]] : (i32, i32, i32, i32) -> vector<4xi32>
+//         CHECK:   %[[SHIFTED_BYTES:.+]] = spirv.ShiftRightLogical %[[WORDS]], %[[BYTE_SHIFTS]] : vector<4xi32>, vector<4xi32>
+//         CHECK:   %[[LOAD:.+]] = spirv.BitwiseAnd %[[SHIFTED_BYTES]], %[[BYTE_MASK]] : vector<4xi32>
 //         CHECK:   %[[SHUF01:.+]] = spirv.VectorShuffle [0 : i32, 1 : i32] %[[LOAD]], %[[LOAD]] : vector<4xi32>, vector<4xi32> -> vector<2xi32>
 //         CHECK:   %[[MASKED:.+]] = spirv.BitwiseAnd %[[SHUF01]], %[[CSTVEC2XI32_15]] : vector<2xi32>
 //         CHECK:   %[[SHIFTED:.+]] = spirv.ShiftRightLogical %[[SHUF01]], %[[CSTVEC2XI32_4]] : vector<2xi32>, vector<2xi32>

@@ -136,6 +136,17 @@
 #define IREE_UK_UNROLL
 #endif  // defined(IREE_UK_COMPILER_CLANG)
 
+// IREE_UK_UNROLL_DISABLE: request that a loop be kept rolled.
+#if defined(IREE_UK_COMPILER_CLANG)
+#define IREE_UK_UNROLL_DISABLE _Pragma("clang loop unroll(disable)")
+#elif defined(IREE_UK_COMPILER_GCC)
+// GCC spells "don't unroll" as an unroll factor of 1.
+#define IREE_UK_UNROLL_DISABLE _Pragma("GCC unroll 1")
+#else
+// MSVC doesn't have a pragma unroll.
+#define IREE_UK_UNROLL_DISABLE
+#endif  // defined(IREE_UK_COMPILER_CLANG)
+
 //===----------------------------------------------------------------------===//
 // Local replacement for stdbool.h
 //===----------------------------------------------------------------------===//
@@ -237,12 +248,18 @@ static inline bool iree_uk_all_bits_set(const iree_uk_uint64_t val,
 #define IREE_UK_ARCH_X86_64 1
 #endif  // X86
 
+#if (defined(__powerpc64__) || defined(__PPC64__) || defined(_ARCH_PPC64)) && \
+    defined(__LITTLE_ENDIAN__)
+#define IREE_UK_ARCH_PPC_64LE 1
+#endif  // PPC
+
 //===----------------------------------------------------------------------===//
 // Architecture bitness
 //===----------------------------------------------------------------------===//
 
 #if defined(IREE_UK_ARCH_ARM_64) || defined(IREE_UK_ARCH_RISCV_64) || \
-    defined(IREE_UK_ARCH_WASM_64) || defined(IREE_UK_ARCH_X86_64)
+    defined(IREE_UK_ARCH_WASM_64) || defined(IREE_UK_ARCH_X86_64) ||  \
+    defined(IREE_UK_ARCH_PPC_64LE)
 #define IREE_UK_ARCH_IS_64_BIT
 #elif defined(IREE_UK_ARCH_ARM_32) || defined(IREE_UK_ARCH_RISCV_32) || \
     defined(IREE_UK_ARCH_WASM_32) || defined(IREE_UK_ARCH_X86_32)

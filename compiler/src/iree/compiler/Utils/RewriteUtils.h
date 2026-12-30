@@ -36,6 +36,17 @@ void permuteValues(RewriterBase &rewriter, Location loc, ValueRange values,
   rewriter.replaceOp(replacementCast, replacementCast.getOperands());
 }
 
+/// Moves the blocks of `source` into `dest`, replacing any blocks that the
+/// builder of `dest`'s op created. Unlike Region::takeBody(), the replaced
+/// blocks are erased through the rewriter so that listeners see the change.
+inline void moveRegionBody(RewriterBase &rewriter, Region &source,
+                           Region &dest) {
+  while (!dest.empty()) {
+    rewriter.eraseBlock(&dest.front());
+  }
+  rewriter.inlineRegionBefore(source, dest, dest.end());
+}
+
 } // namespace mlir::iree_compiler
 
 #endif // IREE_COMPILER_UTILS_REWRITEUTILS_H_

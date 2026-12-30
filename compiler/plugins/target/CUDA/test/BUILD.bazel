@@ -18,12 +18,17 @@ iree_lit_test_suite(
     srcs = enforce_glob(
         # keep sorted
         [
+            "lowering_strategy_from_tuning_spec.mlir",
             "smoketest.mlir",
             "target_device_features.mlir",
         ],
         include = ["*.mlir"],
+        exclude = ["tuning_spec_mmt_tile_and_fuse.mlir"],
     ),
     cfg = "//compiler:lit.cfg.py",
+    data = [
+        "tuning_spec_mmt_tile_and_fuse.mlir",
+    ],
     tools = [
         "//tools:iree-opt",
         "@llvm-project//llvm:FileCheck",

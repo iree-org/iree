@@ -77,6 +77,22 @@ serialization is not charged to the benchmark timing.
 
 ## Profiling modes
 
+The HIP HAL driver currently returns `UNIMPLEMENTED` for HAL-native device
+profiling. For a HIP module, ROCm's `rocprofv3` can collect kernel dispatches
+while `iree-run-module` checks its output. For example, given a HIP module
+that exports `abs_case` with a `3xf32` input and result:
+
+```sh
+rocprofv3 --kernel-trace -f csv -d ./trace -- \
+  iree-run-module --device=hip --module=fixture.vmfb --function=abs_case \
+  '--input=3xf32=-2 0 3' '--expected_output=3xf32=2 0 3'
+```
+
+This produces ROCm trace CSV files. The `iree-profile` commands below use
+IREE's `.ireeprof` format. See the
+[ROCm deployment guide](../../guides/deployment-configurations/gpu-rocm.md)
+for compiling a HIP module.
+
 `--device_profiling_mode` is a comma-separated list of HAL profiling data
 families. The selected HAL driver decides which families it supports and must
 fail loudly for unsupported requested data.

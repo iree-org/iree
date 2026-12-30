@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "target_device": [
+    "local"
+  ],
+  "flags": [
+    "--iree-input-type=auto",
+    "--iree-global-opt-use-im2col-for-convs",
+    "--iree-opt-data-tiling=true",
+    "--iree-llvmcpu-enable-ukernels=all",
+    "--iree-hal-local-target-device-backends=llvm-cpu",
+    "--iree-hal-local-host-device-backends=llvm-cpu",
+    "--iree-llvmcpu-target-cpu-features=host",
+    "--iree-llvmcpu-matmul-tile-undercount-whole-matrix=1",
+    "--iree-dispatch-creation-block-matmul-producer-fusion=true"
+  ],
+  "dynamic_flags": [
+    "--iree-llvmcpu-target-triple={target_triple}"
+  ],
+  "drivers": [
+    "local-task"
+  ],
+  "device_lead_allocator": 0
+}

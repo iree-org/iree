@@ -302,9 +302,13 @@ void GenericVectorizationPass::runOnOperation() {
   if (foldCastIntoContract) {
     vector::populateFoldArithExtensionPatterns(vectorizationPatterns);
   }
+  // Lower vector.mask on transfer ops even without masked vectorization: the
+  // TransferWriteOp canonicalizations below can create one
+  // (SwapExtractSliceOfTransferWrite masks the write it moves into a smaller
+  // slice), and nothing later in the pipeline lowers it.
+  vector::populateVectorMaskLoweringPatternsForSideEffectingOps(
+      vectorizationPatterns);
   if (enableVectorMasking) {
-    vector::populateVectorMaskLoweringPatternsForSideEffectingOps(
-        vectorizationPatterns);
     vectorizationPatterns.add<linalg::LinalgCopyVTRForwardingPattern,
                               linalg::LinalgCopyVTWForwardingPattern>(
         funcOp.getContext(), /*benefit=*/2);

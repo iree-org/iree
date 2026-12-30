@@ -1,13 +1,13 @@
-// RUN: (iree-compile --iree-hal-target-device=local --iree-hal-local-target-device-backends=vmvx %p/module_a.mlir -o=%t.module_a.vmfb && \
-// RUN:  iree-compile --iree-hal-target-device=local --iree-hal-local-target-device-backends=vmvx %p/module_b.mlir -o=%t.module_b.vmfb && \
-// RUN:  iree-compile --iree-hal-target-device=local --iree-hal-local-target-device-backends=vmvx %s | \
-// RUN:  iree-run-module \
-// RUN:    --device=local-sync \
-// RUN:    --module=%t.module_a.vmfb \
-// RUN:    --module=%t.module_b.vmfb \
-// RUN:    --module=- --function=run \
-// RUN:    --input=4096xf32=-2.0 \
-// RUN:    --expected_output=4096xf32=4.0) | \
+// RUN: iree-compile --iree-hal-target-device=local --iree-hal-local-target-device-backends=vmvx %p/module_a.mlir -o=%t.module_a.vmfb && \
+// RUN: iree-compile --iree-hal-target-device=local --iree-hal-local-target-device-backends=vmvx %p/module_b.mlir -o=%t.module_b.vmfb && \
+// RUN: iree-compile --iree-hal-target-device=local --iree-hal-local-target-device-backends=vmvx %s | \
+// RUN: iree-run-module \
+// RUN:   --device=local-sync \
+// RUN:   --module=%t.module_a.vmfb \
+// RUN:   --module=%t.module_b.vmfb \
+// RUN:   --module=- --function=run \
+// RUN:   --input=4096xf32=-2.0 \
+// RUN:   --expected_output=4096xf32=4.0 | \
 // RUN:  FileCheck %s
 // CHECK: [SUCCESS]
 

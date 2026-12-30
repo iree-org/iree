@@ -148,7 +148,7 @@ endmacro()
 # Hard-code various LLVM CMake options needed for an in-tree bundled build.
 macro(iree_llvm_set_bundled_cmake_options)
   # When enabling an IREE CPU backend, automatically enable these targets.
-  set(IREE_DEFAULT_CPU_LLVM_TARGETS "X86;ARM;AArch64;RISCV"
+  set(IREE_DEFAULT_CPU_LLVM_TARGETS "X86;ARM;AArch64;RISCV;PowerPC"
       CACHE STRING "Initialization value for default LLVM CPU targets.")
 
   # Catch an incorrect usage pattern that has been used in the past.
@@ -220,6 +220,11 @@ macro(iree_llvm_set_bundled_cmake_options)
 
   # Configure LLVM based on enabled IREE target backends.
   message(STATUS "IREE compiler target backends:")
+  if(IREE_TARGET_BACKEND_HEXAGON)
+    message(STATUS "  - hexagon (experimental)")
+    list(APPEND LLVM_TARGETS_TO_BUILD Hexagon)
+    set(IREE_LLD_TARGET lld)
+  endif()
   if(IREE_TARGET_BACKEND_CUDA)
     message(STATUS "  - cuda")
     list(APPEND LLVM_TARGETS_TO_BUILD NVPTX)

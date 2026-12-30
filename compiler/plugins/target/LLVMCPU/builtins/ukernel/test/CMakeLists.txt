@@ -21,6 +21,7 @@ iree_lit_test_suite(
     "select_ukernel.mlir"
     "ukernel_inlining.mlir"
   TOOLS
+    ${IREE_LLD_TARGET}
     FileCheck
     iree-compile
     iree-opt
@@ -35,6 +36,7 @@ iree_lit_test_suite(
   SRCS
     "ukernel_inlining_aarch64.mlir"
   TOOLS
+    ${IREE_LLD_TARGET}
     FileCheck
     iree-compile
 )
@@ -50,6 +52,7 @@ iree_lit_test_suite(
   SRCS
     "ukernel_inlining_riscv64.mlir"
   TOOLS
+    ${IREE_LLD_TARGET}
     FileCheck
     iree-compile
 )

@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <iterator>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <utility>
@@ -25,6 +26,7 @@
 #include "iree/async/util/proactor_pool.h"
 #include "iree/base/api.h"
 #include "iree/base/internal/path.h"
+#include "iree/base/status_cc.h"
 #include "iree/base/threading/numa.h"
 #include "iree/hal/api.h"
 #include "iree/hal/utils/allocators.h"
@@ -97,6 +99,14 @@ Three wait cases are supported:
 Returns whether the wait succeeded (True) or timed out (False). If the fence was
 asynchronously failed, an exception is raised.
 )";
+
+struct AllocatorFreeDeleter {
+  iree_allocator_t allocator;
+
+  void operator()(void* ptr) const noexcept {
+    iree_allocator_free(allocator, ptr);
+  }
+};
 
 // RAII wrapper for a Py_buffer which calls PyBuffer_Release when it goes
 // out of scope.
@@ -183,17 +193,18 @@ py::str HalAllocator::FormattedStatistics() {
   // Perform all allocating string manipulation without early exit.
   iree_string_builder_t builder;
   iree_string_builder_initialize(iree_allocator_system(), &builder);
+  std::unique_ptr<iree_string_builder_t,
+                  decltype(&iree_string_builder_deinitialize)>
+      builder_guard(&builder, &iree_string_builder_deinitialize);
   iree_hal_allocator_statistics_t stats;
   iree_hal_allocator_query_statistics(raw_ptr(), &stats);
-  auto status = iree_hal_allocator_statistics_format(&stats, &builder);
-  iree_string_view_t view = iree_string_builder_view(&builder);
-  // TODO(#25083): Guard the builder and status if Python string construction
-  // throws.
-  py::str result = py::str(view.data, view.size);
-  iree_string_builder_deinitialize(&builder);
+  iree::Status status(
+      iree_hal_allocator_statistics_format(&stats, builder_guard.get()));
+  iree_string_view_t view = iree_string_builder_view(builder_guard.get());
 
-  // Check/raise after all memory alloc/dealloc.
-  CheckApiStatus(status, "unable to format statistics");
+  py::str result = py::str(view.data, view.size);
+  CheckApiStatus(static_cast<iree_status_t>(std::move(status)),
+                 "unable to format statistics");
   return result;
 }
 
@@ -1001,18 +1012,22 @@ HalBufferView HalDevice::FromDLPackCapsule(py::object input_capsule,
 std::vector<std::string> HalDriver::Query() {
   iree_host_size_t driver_info_count = 0;
   iree_hal_driver_info_t* driver_infos = NULL;
+  iree_allocator_t driver_info_host_allocator = iree_allocator_system();
   CheckApiStatus(
       iree_hal_driver_registry_enumerate(iree_hal_driver_registry_default(),
-                                         iree_allocator_system(),
+                                         driver_info_host_allocator,
                                          &driver_info_count, &driver_infos),
       "Error enumerating HAL drivers");
-  // TODO(#25083): Guard driver_infos if constructing the result throws.
+
+  std::unique_ptr<iree_hal_driver_info_t[], AllocatorFreeDeleter>
+      driver_infos_guard(driver_infos,
+                         AllocatorFreeDeleter{driver_info_host_allocator});
+
   std::vector<std::string> driver_names(driver_info_count);
   for (iree_host_size_t i = 0; i < driver_info_count; ++i) {
-    driver_names[i] = std::string(driver_infos[i].driver_name.data,
-                                  driver_infos[i].driver_name.size);
+    driver_names[i] = std::string(driver_infos_guard[i].driver_name.data,
+                                  driver_infos_guard[i].driver_name.size);
   }
-  iree_allocator_free(iree_allocator_system(), driver_infos);
   return driver_names;
 }
 
@@ -1057,22 +1072,26 @@ py::object HalDriver::Create(const std::string& device_uri,
 py::list HalDriver::QueryAvailableDevices() {
   iree_hal_device_info_t* device_infos;
   iree_host_size_t count;
-  CheckApiStatus(iree_hal_driver_query_available_devices(
-                     raw_ptr(), iree_allocator_system(), &count, &device_infos),
-                 "Error querying devices");
-  // TODO(#25083): Guard device_infos if constructing the Python result throws.
+  iree_allocator_t device_info_host_allocator = iree_allocator_system();
+  CheckApiStatus(
+      iree_hal_driver_query_available_devices(
+          raw_ptr(), device_info_host_allocator, &count, &device_infos),
+      "Error querying devices");
+
+  std::unique_ptr<iree_hal_device_info_t[], AllocatorFreeDeleter>
+      device_infos_guard(device_infos,
+                         AllocatorFreeDeleter{device_info_host_allocator});
+
   py::list results;
   for (iree_host_size_t i = 0; i < count; ++i) {
     py::dict device_data;
-    device_data["device_id"] = py::cast(device_infos[i].device_id);
-    device_data["path"] =
-        py::str(device_infos[i].path.data, device_infos[i].path.size);
-    device_data["name"] =
-        py::str(device_infos[i].name.data, device_infos[i].name.size);
+    device_data["device_id"] = py::cast(device_infos_guard[i].device_id);
+    device_data["path"] = py::str(device_infos_guard[i].path.data,
+                                  device_infos_guard[i].path.size);
+    device_data["name"] = py::str(device_infos_guard[i].name.data,
+                                  device_infos_guard[i].name.size);
     results.append(device_data);
   }
-
-  iree_allocator_free(iree_allocator_system(), device_infos);
   return results;
 }
 
@@ -1144,12 +1163,22 @@ static HalDevice StealConfiguredDevice(iree_hal_device_t* device,
                                                   device_group);
 }
 
-HalDevice HalDriver::CreateDefaultDevice(std::optional<py::list> allocators) {
+static iree_status_t CreateProactorPool(
+    iree_host_size_t max_concurrent_operations,
+    iree_async_proactor_pool_t** out_pool) {
+  auto options = iree_async_proactor_pool_options_default();
+  options.proactor_options.max_concurrent_operations =
+      max_concurrent_operations;
+  return iree_async_proactor_pool_create(iree_numa_node_count(),
+                                         /*node_ids=*/nullptr, options,
+                                         iree_allocator_system(), out_pool);
+}
+
+HalDevice HalDriver::CreateDefaultDevice(
+    std::optional<py::list> allocators,
+    iree_host_size_t max_concurrent_operations) {
   iree_async_proactor_pool_t* proactor_pool = nullptr;
-  CheckApiStatus(iree_async_proactor_pool_create(
-                     iree_numa_node_count(), /*node_ids=*/nullptr,
-                     iree_async_proactor_pool_options_default(),
-                     iree_allocator_system(), &proactor_pool),
+  CheckApiStatus(CreateProactorPool(max_concurrent_operations, &proactor_pool),
                  "Creating proactor pool");
   iree_hal_device_t* device;
   iree_hal_device_create_params_t create_params =
@@ -1164,7 +1193,8 @@ HalDevice HalDriver::CreateDefaultDevice(std::optional<py::list> allocators) {
 
 HalDevice HalDriver::CreateDevice(iree_hal_device_id_t device_id,
                                   std::optional<py::dict> params,
-                                  std::optional<py::list> allocators) {
+                                  std::optional<py::list> allocators,
+                                  iree_host_size_t max_concurrent_operations) {
   // Since the device ids are supposed to be opaque, we need to verify
   // them by querying available devices.
   py::list available_devices = QueryAvailableDevices();
@@ -1207,10 +1237,7 @@ HalDevice HalDriver::CreateDevice(iree_hal_device_id_t device_id,
   }
 
   iree_async_proactor_pool_t* proactor_pool = nullptr;
-  CheckApiStatus(iree_async_proactor_pool_create(
-                     iree_numa_node_count(), /*node_ids=*/nullptr,
-                     iree_async_proactor_pool_options_default(),
-                     iree_allocator_system(), &proactor_pool),
+  CheckApiStatus(CreateProactorPool(max_concurrent_operations, &proactor_pool),
                  "Creating proactor pool");
   iree_hal_device_t* device;
   iree_hal_device_create_params_t create_params =
@@ -1225,13 +1252,11 @@ HalDevice HalDriver::CreateDevice(iree_hal_device_id_t device_id,
   return StealConfiguredDevice(device, allocators);
 }
 
-HalDevice HalDriver::CreateDeviceByURI(std::string& device_uri,
-                                       std::optional<py::list> allocators) {
+HalDevice HalDriver::CreateDeviceByURI(
+    std::string& device_uri, std::optional<py::list> allocators,
+    iree_host_size_t max_concurrent_operations) {
   iree_async_proactor_pool_t* proactor_pool = nullptr;
-  CheckApiStatus(iree_async_proactor_pool_create(
-                     iree_numa_node_count(), /*node_ids=*/nullptr,
-                     iree_async_proactor_pool_options_default(),
-                     iree_allocator_system(), &proactor_pool),
+  CheckApiStatus(CreateProactorPool(max_concurrent_operations, &proactor_pool),
                  "Creating proactor pool");
   iree_hal_device_t* device;
   iree_string_view_t device_uri_sv{
@@ -1631,44 +1656,47 @@ void SetupHalBindings(nanobind::module_ m) {
       // All 'create_device' functions take optional kwargs that should be kept
       // in sync.
       .def("create_default_device", &HalDriver::CreateDefaultDevice,
-           py::keep_alive<0, 1>(), py::arg("allocators") = py::none())
+           py::keep_alive<0, 1>(), py::arg("allocators") = py::none(),
+           py::kw_only(), py::arg("max_concurrent_operations") = 0)
       .def("create_device", &HalDriver::CreateDevice, py::keep_alive<0, 1>(),
            py::arg("device_id"), py::arg("params") = py::none(),
-           py::arg("allocators") = py::none())
+           py::arg("allocators") = py::none(), py::kw_only(),
+           py::arg("max_concurrent_operations") = 0)
       .def("create_device_by_uri", &HalDriver::CreateDeviceByURI,
            py::keep_alive<0, 1>(), py::arg("device_uri"),
-           py::arg("allocators") = py::none())
+           py::arg("allocators") = py::none(), py::kw_only(),
+           py::arg("max_concurrent_operations") = 0)
       .def(
           "create_device",
           [](HalDriver& self, py::dict device_info,
-             std::optional<py::dict> params,
-             std::optional<py::list> allocators) -> HalDevice {
+             std::optional<py::dict> params, std::optional<py::list> allocators,
+             iree_host_size_t max_concurrent_operations) -> HalDevice {
             // Alias of create_device that takes a dict as returned from
             // query_available_devices for convenience.
             auto device_id =
                 py::cast<iree_hal_device_id_t>(device_info["device_id"]);
-            return self.CreateDevice(device_id, params, allocators);
+            return self.CreateDevice(device_id, params, allocators,
+                                     max_concurrent_operations);
           },
           py::keep_alive<0, 1>(), py::arg("device_info"),
-          py::arg("params") = py::none(), py::arg("allocators") = py::none())
+          py::arg("params") = py::none(), py::arg("allocators") = py::none(),
+          py::kw_only(), py::arg("max_concurrent_operations") = 0)
       .def("query_available_devices", &HalDriver::QueryAvailableDevices)
-      .def("dump_device_info",
-           [](HalDriver& self, iree_hal_device_id_t device_id) {
-             iree_string_builder_t builder;
-             iree_string_builder_initialize(iree_allocator_system(), &builder);
-             iree_status_t status = iree_hal_driver_dump_device_info(
-                 self.raw_ptr(), device_id, &builder);
-             if (!iree_status_is_ok(status)) {
-               iree_string_builder_deinitialize(&builder);
-               CheckApiStatus(status, "Querying device info");
-             }
-             iree_string_view_t view = iree_string_builder_view(&builder);
-             // TODO(#25083): Guard the builder if Python string construction
-             // throws.
-             py::str result(view.data, view.size);
-             iree_string_builder_deinitialize(&builder);
-             return result;
-           });
+      .def("dump_device_info", [](HalDriver& self,
+                                  iree_hal_device_id_t device_id) {
+        iree_string_builder_t builder;
+        iree_string_builder_initialize(iree_allocator_system(), &builder);
+        std::unique_ptr<iree_string_builder_t,
+                        decltype(&iree_string_builder_deinitialize)>
+            builder_guard(&builder, &iree_string_builder_deinitialize);
+
+        iree_status_t status = iree_hal_driver_dump_device_info(
+            self.raw_ptr(), device_id, builder_guard.get());
+        CheckApiStatus(status, "Querying device info");
+        iree_string_view_t view = iree_string_builder_view(builder_guard.get());
+        py::str result(view.data, view.size);
+        return result;
+      });
 
   m.def(
       "get_cached_hal_driver",

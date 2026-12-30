@@ -14,6 +14,7 @@ guides, and instructions on building from source.
 [![IREE Discord Status](https://discordapp.com/api/guilds/689900678990135345/widget.png?style=shield)]([https://discord.gg/wEWh6Z9nMU](https://discord.gg/wEWh6Z9nMU))
 [![pre-commit](https://img.shields.io/badge/pre--commit-enabled-brightgreen?logo=pre-commit)](https://github.com/pre-commit/pre-commit)
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/8738/badge)](https://www.bestpractices.dev/projects/8738)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/iree-org/iree/badge)](https://scorecard.dev/viewer/?uri=github.com/iree-org/iree)
 
 ## Project news
 
@@ -35,6 +36,7 @@ GitHub release (stable) | [![GitHub Release](https://img.shields.io/github/v/rel
 GitHub release (nightly) | [![GitHub Release](https://img.shields.io/github/v/release/iree-org/iree?include_prereleases)](https://github.com/iree-org/iree/releases)
 `iree-base-compiler` | [![PyPI version](https://badge.fury.io/py/iree-base-compiler.svg)](https://pypi.org/project/iree-base-compiler)
 `iree-base-runtime` | [![PyPI version](https://badge.fury.io/py/iree-base-runtime.svg)](https://pypi.org/project/iree-base-runtime)
+`iree-base-core` | [![PyPI version](https://badge.fury.io/py/iree-base-core.svg)](https://pypi.org/project/iree-base-core)
 
 For more details on the release process, see
 https://iree.dev/developers/general/release-management/.

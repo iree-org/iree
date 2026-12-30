@@ -74,6 +74,51 @@ TEST(SplitSegmenterTest, CreateAndDestroy) {
   ASSERT_NE(segmenter.get(), nullptr);
 }
 
+// Allocator that forwards to the system allocator but fails the allocation
+// with index |fail_at|.
+struct FailingAllocator {
+  int allocations = 0;
+  int fail_at = 0;
+};
+
+iree_status_t FailingAllocatorCtl(void* self, iree_allocator_command_t command,
+                                  const void* params, void** inout_ptr) {
+  auto* failing = static_cast<FailingAllocator*>(self);
+  if (command != IREE_ALLOCATOR_COMMAND_FREE &&
+      failing->allocations++ == failing->fail_at) {
+    return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                            "test allocation failure");
+  }
+  iree_allocator_t system = iree_allocator_system();
+  return system.ctl(system.self, command, params, inout_ptr);
+}
+
+TEST(SplitSegmenterTest, AllocationFailureLeavesDfaToCaller) {
+  iree_tokenizer_regex_dfa_t dfa;
+  uint8_t* dfa_storage = nullptr;
+  iree_tokenizer_regex_compile_error_t error = {0};
+  IREE_ASSERT_OK(iree_tokenizer_regex_compile_and_load(
+      IREE_SV("\\s+"), IREE_TOKENIZER_UTIL_REGEX_COMPILE_FLAG_NONE,
+      iree_allocator_system(), &dfa, &dfa_storage, &error));
+
+  // The segmenter is the first allocation and its stride data the second.
+  FailingAllocator failing;
+  failing.fail_at = 1;
+  iree_allocator_t allocator = {/*self=*/&failing,
+                                /*ctl=*/FailingAllocatorCtl};
+  iree_tokenizer_segmenter_t* segmenter = nullptr;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_RESOURCE_EXHAUSTED,
+      iree_tokenizer_segmenter_split_allocate(
+          dfa, dfa_storage, IREE_TOKENIZER_UTIL_REGEX_SPLIT_ISOLATED,
+          /*invert=*/false, allocator, &segmenter));
+  EXPECT_EQ(segmenter, nullptr);
+  EXPECT_EQ(failing.allocations, 2);
+
+  // The caller still owns the DFA data.
+  iree_allocator_free(iree_allocator_system(), dfa_storage);
+}
+
 TEST(SplitSegmenterTest, StateSizeIsReasonable) {
   ScopedSplitSegmenter segmenter("\\s+",
                                  IREE_TOKENIZER_UTIL_REGEX_SPLIT_ISOLATED);

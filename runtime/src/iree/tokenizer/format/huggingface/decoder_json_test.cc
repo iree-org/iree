@@ -251,6 +251,22 @@ TEST_F(DecoderJsonTest, MistralStyleDecoder) {
   iree_tokenizer_decoder_free(decoder);
 }
 
+TEST_F(DecoderJsonTest, SequenceDecoderRejectedAfterCompaction) {
+  // Fuse compacts out, then the sequence rejects WordPiece because it is not a
+  // shrinking decoder.
+  iree_tokenizer_decoder_t* decoder = nullptr;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      iree_tokenizer_huggingface_parse_decoder(
+          IREE_SV(R"({"type":"Sequence","decoders":[)"
+                  R"({"type":"Fuse"},)"
+                  R"({"type":"WordPiece","prefix":"##","cleanup":true},)"
+                  R"({"type":"ByteFallback"})"
+                  R"(]})"),
+          allocator_, &decoder));
+  EXPECT_EQ(decoder, nullptr);
+}
+
 //===----------------------------------------------------------------------===//
 // CTC Decoder
 //===----------------------------------------------------------------------===//

@@ -618,11 +618,12 @@ func.func @reduction_dim_in_output(%aq: tensor<2x4xi8>, %sa: f32,
 //===----------------------------------------------------------------------===//
 // Accumulator bound
 //
-// Every integer intermediate must fit in i32. Quantization ranges bound the
-// inputs when present; otherwise the quantized storage types do. Zero points
-// are points on those storage grids, regardless of their SSA carrier types.
-// Ranges are propagated through the products and correction stages; the final
-// result is bounded using the centered product (Aq-zA)*(Bq-zB).
+// Every integer intermediate of a result that stays in floating point must fit
+// in i32. Quantization ranges bound the inputs when present; otherwise the
+// quantized storage types do. Zero points are points on those storage grids,
+// regardless of their SSA carrier types. Ranges are propagated through the
+// products and correction stages; the final result is bounded using the
+// centered product (Aq-zA)*(Bq-zB).
 // The admissible counterpart of each pair below is in
 // convert_qdq_to_integer_math_algebra.mlir.
 //===----------------------------------------------------------------------===//

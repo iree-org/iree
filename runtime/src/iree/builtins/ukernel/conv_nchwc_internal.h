@@ -55,12 +55,19 @@ void iree_uk_conv_nchwc_p(const iree_uk_conv_nchwc_params_t* params);
 iree_uk_uint32_t iree_uk_conv_nchwc_info_p(
     const iree_uk_conv_nchwc_params_t* params);
 
-// TODO: extend to match mmt4d's coverage (S8S8S32, S16/U4 variants, F16,
-// BF16) once those paths are exercised by the compiler-side encoding
-// resolver. For now this ukernel is F32-only.
+// The two innermost filter dims are the [c0, k0] block for float types and
+// the [k0, c0] block for s8s8s32, so that integer kernels can reduce over c0
+// with dot-product instructions (e.g. Arm SDOT reduces 4 x i8 per i32 lane)
+// on plain vector loads of the filter. The compiler's encoding
+// materialization uses the same rule.
+//
+// TODO: extend to match mmt4d's coverage (S16/U4 variants, F16, BF16) once
+// those paths are exercised by the compiler-side encoding resolver.
 typedef enum iree_uk_conv_nchwc_type_t {
   iree_uk_conv_nchwc_type_f32f32f32 =
       IREE_UK_TIE_3_TYPES_LITERAL(FLOAT_32, FLOAT_32, FLOAT_32),
+  iree_uk_conv_nchwc_type_s8s8s32 =
+      IREE_UK_TIE_3_TYPES_LITERAL(SINT_8, SINT_8, SINT_32),
 } iree_uk_conv_nchwc_type_t;
 
 static inline iree_uk_conv_nchwc_type_t iree_uk_conv_nchwc_type(
@@ -68,6 +75,8 @@ static inline iree_uk_conv_nchwc_type_t iree_uk_conv_nchwc_type(
   switch (flags & IREE_UK_FLAG_CONV_NCHWC_TYPE_MASK) {
     case IREE_UK_FLAG_CONV_NCHWC_TYPE_F32F32F32:
       return iree_uk_conv_nchwc_type_f32f32f32;
+    case IREE_UK_FLAG_CONV_NCHWC_TYPE_S8S8S32:
+      return iree_uk_conv_nchwc_type_s8s8s32;
     default:
       // Work around a LLVM/riscv32 miscompile. Without the unreachable here,
       // returning (iree_uk_conv_nchwc_type_t)0 causes this whole switch

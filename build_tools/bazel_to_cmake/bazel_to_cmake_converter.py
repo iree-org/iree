@@ -16,6 +16,7 @@ See bazel_to_cmake.py for usage.
 import itertools
 import re
 import os
+import pathlib
 
 import bazel_to_cmake_targets
 
@@ -42,6 +43,7 @@ _PLATFORM_CMAKE_SYSTEM_NAME = {
     "@platforms//os:macos": "Darwin",
     "@platforms//os:windows": "Windows",
     # CPU architecture constraints.
+    "@platforms//cpu:aarch64": "arm_64",
     "@platforms//cpu:wasm32": "wasm_32",
 }
 
@@ -50,6 +52,7 @@ _COMPILER_PLUGIN_CMAKE_OPTIONS = {
     "//compiler/plugins:input_torch_enabled": "IREE_INPUT_TORCH",
     "//compiler/plugins:input_tosa_enabled": "IREE_INPUT_TOSA",
     "//compiler/plugins:hal_target_cuda_enabled": "IREE_TARGET_BACKEND_CUDA",
+    "//compiler/plugins:hal_target_hexagon_enabled": "IREE_TARGET_BACKEND_HEXAGON",
     "//compiler/plugins:hal_target_llvm_cpu_enabled": "IREE_TARGET_BACKEND_LLVM_CPU",
     "//compiler/plugins:hal_target_metal_spirv_enabled": "IREE_TARGET_BACKEND_METAL_SPIRV",
     "//compiler/plugins:hal_target_rocm_enabled": "IREE_TARGET_BACKEND_ROCM",
@@ -630,6 +633,9 @@ class BuildFileFunctions(object):
     def py_test(self, *args, **kwargs):
         pass
 
+    def iree_py_test(self, *args, **kwargs):
+        pass
+
     def filegroup(self, name, srcs, **kwargs):
         if not srcs:
             return
@@ -817,7 +823,28 @@ class BuildFileFunctions(object):
         """Direct handler for iree_wasm_cc_test (loaded from .bzl)."""
         self.wasm_cc_test(**kwargs)
 
-    def enforce_glob(self, files, **kwargs):
+    def enforce_glob(self, files, include, exclude=None, **kwargs):
+        # Mirrors build_tools/bazel/enforce_glob.bzl so a stale list fails here.
+        build_dir = pathlib.Path(self._build_dir)
+        matched = set()
+        for pattern in include:
+            matched.update(
+                p.relative_to(build_dir).as_posix()
+                for p in build_dir.glob(pattern)
+                if p.is_file()
+            )
+        for pattern in exclude or []:
+            matched.difference_update(
+                p.relative_to(build_dir).as_posix() for p in build_dir.glob(pattern)
+            )
+        matched.discard("CMakeLists.txt")
+        missing = sorted(matched - set(files))
+        extra = sorted(set(files) - matched)
+        if missing or extra:
+            raise ValueError(
+                f"enforce_glob list does not match {include}."
+                f" Missing {missing}. Extra {extra}."
+            )
         return files
 
     def glob(self, include, exclude=None, exclude_directories=1):
@@ -1217,6 +1244,37 @@ class BuildFileFunctions(object):
             f"{target_block}"
             f"{arch_block}"
             f"{hdrs_block}"
+            f"{srcs_block}"
+            f"{copts_block}"
+            f"{linkopts_block}"
+            f")\n\n"
+        )
+
+    def iree_hexagon_interface(self, name, idl, **kwargs):
+        name_block = self._convert_string_arg_block("NAME", name, quote=False)
+        idl_block = self._convert_string_arg_block("IDL", idl)
+
+        self._converter.body += (
+            f"iree_hexagon_interface(\n" f"{name_block}" f"{idl_block}" f")\n\n"
+        )
+
+    def iree_hexagon_dsp_library(
+        self, name, srcs, interface, arch="v79", copts=None, linkopts=None, **kwargs
+    ):
+        name_block = self._convert_string_arg_block("NAME", name, quote=False)
+        interface_block = self._convert_target_block("INTERFACE", interface)
+        arch_block = self._convert_string_arg_block("ARCH", arch, quote=False)
+        srcs_block = self._convert_srcs_block(srcs)
+        copts_block = self._convert_string_list_block("COPTS", copts, sort=False)
+        linkopts_block = self._convert_string_list_block(
+            "LINKOPTS", linkopts, sort=False
+        )
+
+        self._converter.body += (
+            f"iree_hexagon_dsp_library(\n"
+            f"{name_block}"
+            f"{interface_block}"
+            f"{arch_block}"
             f"{srcs_block}"
             f"{copts_block}"
             f"{linkopts_block}"

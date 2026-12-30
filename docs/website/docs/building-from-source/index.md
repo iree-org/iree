@@ -14,3 +14,4 @@
 * [Android cross-compilation](./android.md)
 * [iOS cross-compilation](./ios.md)
 * [RISC-V cross-compilation](./riscv.md)
+* [ppc64le cross-compilation](./ppc64le.md)

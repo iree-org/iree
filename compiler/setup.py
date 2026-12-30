@@ -36,21 +36,14 @@ import sys
 import sysconfig
 
 from distutils.command.build import build as _build
+from packaging import version
 from setuptools import find_namespace_packages, setup, Extension
 from setuptools.command.build_ext import build_ext as _build_ext
 from setuptools.command.build_py import build_py as _build_py
 from setuptools.command.egg_info import egg_info
 
-# Detect whether we should build an abi3 (Stable ABI) wheel.
-# This applies to CPython 3.12+ when not in free-threaded mode.
-_is_abi3_build = sys.version_info >= (3, 12) and not sysconfig.get_config_var(
-    "Py_GIL_DISABLED"
-)
-
 
 def check_pip_version():
-    from packaging import version
-
     # Pip versions < 22.0.3 default to out of tree builds, which is quite
     # incompatible with what we do (and has other issues). Pip >= 22.0.4
     # removed this option entirely and are only in-tree builds. Since the
@@ -114,9 +107,22 @@ else:
         file=sys.stderr,
     )
 
+# Detect whether we should build an abi3 (Stable ABI) wheel.
+if IS_CONFIGURED:
+    _is_abi3_build = "@IREE_PYTHON_USE_ABI3@" == "ON"
+else:
+    # This applies to CPython 3.12+ when not in free-threaded mode.
+    _is_abi3_build = sys.version_info >= (3, 12) and not sysconfig.get_config_var(
+        "Py_GIL_DISABLED"
+    )
+
 # Setup and get version information.
 VERSION_FILE = os.path.join(IREE_SOURCE_DIR, "compiler/version.json")
 VERSION_FILE_LOCAL = os.path.join(IREE_SOURCE_DIR, "compiler/version_local.json")
+CORE_VERSION_FILE = os.path.join(IREE_SOURCE_DIR, "core/python/version.json")
+CORE_VERSION_FILE_LOCAL = os.path.join(
+    IREE_SOURCE_DIR, "core/python/version_local.json"
+)
 
 
 def load_version_info(version_file):
@@ -164,6 +170,13 @@ except FileNotFoundError:
     version_info = load_version_info(VERSION_FILE)
     is_dev_build = True
 git_versions = find_git_versions()
+
+try:
+    core_version_info = load_version_info(CORE_VERSION_FILE_LOCAL)
+except FileNotFoundError:
+    core_version_info = load_version_info(CORE_VERSION_FILE)
+# A minimum version specifier cannot include the build's local (+<sha>) label.
+CORE_MIN_VERSION = version.Version(core_version_info["package-version"]).public
 
 PACKAGE_SUFFIX = version_info.get("package-suffix") or ""
 PACKAGE_VERSION = version_info.get("package-version")
@@ -536,15 +549,19 @@ setup(
         "console_scripts": [
             "iree-build = iree.build.__main__:main",
             "iree-compile = iree.compiler.tools.scripts.iree_compile.__main__:main",
+            "iree-encode-parameters = iree.compiler.tools.scripts.iree_encode_params.__main__:main",
             "iree-import-onnx = iree.compiler.tools.import_onnx.__main__:_cli_main",
             "iree-ir-tool = iree.compiler.tools.ir_tool.__main__:_cli_main",
             "iree-link = iree.compiler.tools.scripts.iree_link.__main__:main",
+            "iree-model = iree.compiler.tools.model_tools.__main__:main",
             "iree-opt = iree.compiler.tools.scripts.iree_opt.__main__:main",
         ],
     },
     install_requires=[
+        f"iree-base-core~={CORE_MIN_VERSION}",
         "numpy",
         "sympy",
+        "typer>=0.16.0",
     ],
     extras_require={
         "onnx": [
