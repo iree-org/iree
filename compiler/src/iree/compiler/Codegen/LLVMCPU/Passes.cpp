@@ -284,16 +284,16 @@ void addConvTileAndDecomposeExpertPassPipeline(
 
   funcPassManager.addPass(createLLVMCPUTileRootAndFuseInputOperandsPass(
       IREE::CPU::TilingLevel::VectorReductionTiles));
-  funcPassManager.addPass(createDecomposeConvolutionToLowerDimOpsPass());
-  funcPassManager.addPass(createFuseTensorPadWithConsumerPass());
-  funcPassManager.addPass(createConcretizePadResultShapePass());
-
-  // Convert forall to for before vectorization preparation.
   funcPassManager.addPass(iree_compiler::createForallToForPass());
 
+  // Peel while the convolution still carries the lowering config.
   if (pipelineOpt.enablePeeling) {
     funcPassManager.addPass(createLLVMCPUPeelPass());
   }
+
+  funcPassManager.addPass(createDecomposeConvolutionToLowerDimOpsPass());
+  funcPassManager.addPass(createFuseTensorPadWithConsumerPass());
+  funcPassManager.addPass(createConcretizePadResultShapePass());
 
   {
     funcPassManager.addPass(createTensorToVectorVectorizePadPass());

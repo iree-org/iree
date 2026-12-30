@@ -2966,15 +2966,21 @@ static LogicalResult setConvRootConfig(mlir::FunctionOpInterface entryPointFn,
   // across OW. The channeled layouts use the existing channel hint.
   distConfig.vectorSizeHints.append(numLoops, 1);
   distConfig.vectorSizeHints[isUnchanneled ? 1 : 3] = vectorSize;
-  if (isUnchanneled && vecPreProcStrategy == VectorPreProcStrategy::Peeling) {
+  bool peelOutputWidth =
+      isUnchanneled && vecPreProcStrategy == VectorPreProcStrategy::Peeling;
+  if (peelOutputWidth) {
     distConfig.allowIncompleteTile = true;
     distConfig.minTileSizes = distConfig.vectorSizeHints;
   }
 
   SmallVector<int64_t> distTileSizes =
       getDefaultDistributedLevelTileSizes(convOp, distConfig);
-
   SmallVector<int64_t> shapes = convOp.getStaticLoopRanges();
+  // Keep full vectors in each workgroup and peel only the final remainder.
+  if (peelOutputWidth && shapes[1] >= vectorSize) {
+    distTileSizes[1] = llvm::alignTo(distTileSizes[1], vectorSize);
+  }
+
   SmallVector<int64_t> vecTileSizes(targetTileSizes.begin(),
                                     targetTileSizes.end());
   for (auto i : llvm::seq<unsigned>(0, vecTileSizes.size())) {
