@@ -615,7 +615,7 @@ func.func @matmul_fused_multi_result_unsigned() attributes {hal.executable.targe
 // CHECK-LABEL: func @matmul_fused_multi_result_signed
 // CHECK-DAG:      memref.alloc() : memref<64x72xi8, #gpu.address_space<workgroup>>
 // CHECK-DAG:      memref.alloc() : memref<64x136xi8, #gpu.address_space<workgroup>>
-// CHECK-COUNT-32: amdgpu.wmma {{.*}} : vector<16xi8>, vector<16xi8>, vector<8xi32>
+// CHECK-COUNT-32: amdgpu.wmma {{[0-9]+x[0-9]+x[0-9]+}} {{%[^ ]+}} * {{%[^ ]+}} + {{%[^ ]+}} : vector<16xi8>, vector<16xi8>, vector<8xi32>
 // CHECK:          iree_codegen.dispatch_config @matmul_fused_multi_result_signed workgroup_size = [64, 2, 1] subgroup_size = 32
 // SIGNED-LABEL: func @matmul_fused_multi_result_signed
 // SIGNED-NOT: unsignedA
