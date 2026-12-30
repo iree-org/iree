@@ -339,6 +339,33 @@ TEST(BufferViewUtilTest, CreateAndReshapeValidateShapes) {
   iree_hal_allocator_release(allocator);
 }
 
+TEST(BufferViewUtilTest, AllocateBufferReleasesSeparateDataAllocation) {
+  for (iree_device_size_t size : {1, 64, 257}) {
+    SCOPED_TRACE(size);
+    // A separate data allocator exercises split heap-buffer allocation. The
+    // arena resets only when it receives the original allocation address.
+    uint8_t data[257 + sizeof(uintptr_t) + iree_max_align_t +
+                 IREE_HAL_HEAP_BUFFER_ALIGNMENT] = {};
+    iree_allocator_inline_storage_t storage = {};
+    storage.capacity = sizeof(data);
+    storage.buffer = data;
+    iree_hal_allocator_t* allocator = nullptr;
+    IREE_ASSERT_OK(iree_hal_allocator_create_heap(
+        IREE_SV("test"), iree_allocator_inline_arena(&storage),
+        iree_allocator_system(), &allocator));
+    iree_hal_buffer_params_t params = {0};
+    params.type = IREE_HAL_MEMORY_TYPE_HOST_LOCAL;
+    params.usage = IREE_HAL_BUFFER_USAGE_MAPPING;
+    iree_hal_buffer_t* buffer = nullptr;
+    IREE_ASSERT_OK(
+        iree_hal_allocator_allocate_buffer(allocator, params, size, &buffer));
+    EXPECT_GT(storage.length, 0u);
+    iree_hal_buffer_release(buffer);
+    EXPECT_EQ(storage.length, 0u);
+    iree_hal_allocator_release(allocator);
+  }
+}
+
 TEST(BufferViewUtilTest, GenerateBufferUsesLogicalViewSizeForGenerator) {
   iree_allocator_t host_allocator = iree_allocator_system();
 
