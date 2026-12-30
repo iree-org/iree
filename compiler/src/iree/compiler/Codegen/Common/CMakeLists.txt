@@ -160,7 +160,6 @@ iree_cc_library(
     "ResolveWorkgroupCountHints.cpp"
     "SMTConstraintUtils.cpp"
     "SpecializeExports.cpp"
-    "SplitFullPartialTransfer.cpp"
     "StripCompilationInfo.cpp"
     "TensorDynamicDimAnalysis.cpp"
     "TensorToVectorVectorizePad.cpp"

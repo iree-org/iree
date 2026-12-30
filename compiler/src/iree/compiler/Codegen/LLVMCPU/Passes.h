@@ -28,7 +28,6 @@ namespace mlir::iree_compiler {
 //------------------------------------------------------------------------------
 
 struct LLVMCPUVectorLoweringPassOptions {
-  std::string splitVectorTransfersTo = "";
   bool lowerVectorTransposeToAVX2 = false;
   bool enableArmI8mm = false;
   bool enableArmSME = false;

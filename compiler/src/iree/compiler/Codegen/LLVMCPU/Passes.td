@@ -276,14 +276,6 @@ def LLVMCPUVirtualVectorLoweringPass :
     InterfacePass<"iree-llvmcpu-virtual-vector-lowering", "mlir::FunctionOpInterface"> {
   let summary = "Pass to lower high level vector operations like contract or multidim reduce ops to lower level vector ops.";
   let options = [
-    Option<"splitVectorTransfersTo", "split-transfers", "std::string",
-      /*default=*/"",
-      [{Split vector transfers between slow (masked) and fast "
-        "(unmasked) variants. Possible options are:\n"
-          "\tnone [default]: keep unsplit vector.transfer and pay the price\n"
-          "\tlinalg-copy: use memref.copy for the slow path\n"
-          "\tvector-transfers: use extra small unmasked vector.transfers for"
-          " the slow path\n}]>,
     Option<"enableArmI8mm", "enable-arm-i8mm", "bool",
       /*default=*/ "false",
       "Enables arm i8mm lowering patterns">,

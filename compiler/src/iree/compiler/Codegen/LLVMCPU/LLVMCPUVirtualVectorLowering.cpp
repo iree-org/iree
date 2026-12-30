@@ -166,19 +166,11 @@ void LLVMCPUVirtualVectorLoweringPass::runOnOperation() {
   auto vectorMultiReductionLowering =
       vector::VectorMultiReductionLowering::InnerReduction;
   auto vectorContractLowering = vector::VectorContractLowering::OuterProduct;
-  auto vectorTransferSplit =
-      llvm::StringSwitch<vector::VectorTransferSplit>(
-          splitVectorTransfersTo.getValue())
-          .Case("none", vector::VectorTransferSplit::None)
-          .Case("linalg-copy", vector::VectorTransferSplit::MemRefCopy)
-          .Case("vector-transfers", vector::VectorTransferSplit::VectorTransfer)
-          .Default(vector::VectorTransferSplit::None);
 
   auto vectorTransformOptions =
       vector::VectorTransformsOptions()
           .setVectorTransformsOptions(vectorContractLowering)
-          .setVectorMultiReductionLowering(vectorMultiReductionLowering)
-          .setVectorTransferSplit(vectorTransferSplit);
+          .setVectorMultiReductionLowering(vectorMultiReductionLowering);
 
   DictionaryAttr targetConfig;
   if (auto targetAttr = IREE::HAL::ExecutableTargetAttr::lookup(funcOp)) {
@@ -241,7 +233,6 @@ void LLVMCPUVirtualVectorLoweringPass::runOnOperation() {
         patterns, vectorMultiReductionLowering);
     vector::populateVectorMultiReductionUnrollingPatterns(
         patterns, vectorMultiReductionLowering);
-    populateVectorTransferFullPartialPatterns(patterns, vectorTransformOptions);
 
     // Lower vector-semantics `iree_codegen.inner_tiled` ops (e.g. data-tiled
     // matmul on CPU) the same way we lower other high-level vector ops: unroll
