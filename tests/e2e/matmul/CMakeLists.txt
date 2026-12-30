@@ -543,6 +543,7 @@ iree_generated_e2e_runner_test(
 
   TARGET_CPU_FEATURES_VARIANTS
     "generic"
+    "arm_64:dotprod:+dotprod"
     "x86_64:avx512vnni:+avx,+avx2,+fma,+f16c,+avx512f,+avx512vl,+avx512cd,+avx512bw,+avx512dq,+avx512vnni"
 )
 

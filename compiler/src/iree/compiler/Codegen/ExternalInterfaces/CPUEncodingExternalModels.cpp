@@ -424,6 +424,9 @@ getMmaIntrinsicRequiredFeatures(IREE::CPU::MMAIntrinsic intr) {
   case MMAIntrinsic::MMA_X86_AVX512VNNI_16x1x4_I32_I8_UI8:
   case MMAIntrinsic::MMA_X86_AVX512VNNI_16x16x2_I32_I8_CASTI16:
     return {"+avx512vnni"};
+  case MMAIntrinsic::MMA_ARM_NEON_SDOT_1x4x4_I32_I8:
+  case MMAIntrinsic::MMA_ARM_NEON_SDOT_4x1x4_I32_I8:
+    return {"+dotprod"};
   case MMAIntrinsic::MMA_RISCV_V_VFMACC_1x8VLsx1_F32_F32:
   case MMAIntrinsic::MMA_RISCV_V_VFMACC_8VLsx1x1_F32_F32:
     return {"+v"};
@@ -550,7 +553,7 @@ static bool isMmaIntrinsicArrayValid(DictionaryAttr config,
   return true;
 }
 
-/// Returns the `MMAIntrinsic` cases potentially usable for `config`: the x86
+/// Returns the `MMAIntrinsic` cases potentially usable for `config`: the
 /// architecture-specific intrinsics whose required ISA extensions are all
 /// present (both natural and M↔N-swapped orientations enumerated as separate
 /// values), followed by one of the architecture-agnostic type-polymorphic
@@ -624,6 +627,13 @@ getMmaIntrinsicsForTargetConfig(DictionaryAttr config) {
         MMAIntrinsic::MMA_X86_AVX512VNNI_16x16x2_I32_I8_CASTI16,
     };
     checkIntrinsicRequiredFeatures(config, kAllX86, out);
+  }
+  if (isAArch64(config)) {
+    static const MMAIntrinsic kAllAArch64[] = {
+        MMAIntrinsic::MMA_ARM_NEON_SDOT_1x4x4_I32_I8,
+        MMAIntrinsic::MMA_ARM_NEON_SDOT_4x1x4_I32_I8,
+    };
+    checkIntrinsicRequiredFeatures(config, kAllAArch64, out);
   }
   if (isRISCV64(config)) {
     static const MMAIntrinsic kAllRiscvV[] = {
@@ -1829,7 +1839,11 @@ private:
     // `expand_shape` onto the inner tile is then rejected.
     FailureOr<IREE::Codegen::ScalableTileFlags> scalableFlags =
         getScalableTileFlags(cDims, encoding, config);
-    if (succeeded(scalableFlags)) {
+    // NEON SDOT tiles stay fixed-width even when the target supports SVE.
+    using IREE::CPU::MMAIntrinsic;
+    if (succeeded(scalableFlags) &&
+        mma.getIntrinsic() != MMAIntrinsic::MMA_ARM_NEON_SDOT_1x4x4_I32_I8 &&
+        mma.getIntrinsic() != MMAIntrinsic::MMA_ARM_NEON_SDOT_4x1x4_I32_I8) {
       info.scalableTiles = std::move(scalableFlags);
     }
     // Attach the per-operand swizzle so the pack pipeline's

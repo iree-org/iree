@@ -481,6 +481,10 @@ getIntrinsicMNKShape(MMAIntrinsic intrinsic, int64_t vlen) {
   // ACC tile has a non-row-major layout, hand-rolled in `getIntrinsicSwizzle`.
   case MMAIntrinsic::MMA_X86_AVX512VNNI_16x16x2_I32_I8_CASTI16:
     return Tuple{16, 16, 2};
+  case MMAIntrinsic::MMA_ARM_NEON_SDOT_1x4x4_I32_I8:
+    return Tuple{1, 4, 4};
+  case MMAIntrinsic::MMA_ARM_NEON_SDOT_4x1x4_I32_I8:
+    return Tuple{4, 1, 4};
   // Base sizes, i.e. the shape at the minimum vector length.
   case MMAIntrinsic::MMA_ARM_SVE_FMLA_1x4VLx1_F32_F32:
     return Tuple{1, 4, 1};
@@ -521,6 +525,7 @@ constexpr uint32_t kMMAIntrinsicISAGeneric = 0xF000;
 constexpr uint32_t kMMAIntrinsicGenericBudgetMask = 0x00FF;
 constexpr uint32_t kMMAIntrinsicISAX86Avx2 = 0x1200;
 constexpr uint32_t kMMAIntrinsicISAX86Avx512 = 0x1300;
+constexpr uint32_t kMMAIntrinsicISAArmNeon = 0x2100;
 constexpr uint32_t kMMAIntrinsicISAArmSve = 0x2200;
 constexpr uint32_t kMMAIntrinsicISARiscvV = 0x3100;
 constexpr uint32_t kMMAIntrinsicMNSwappedBit = 0x0001;
@@ -558,7 +563,8 @@ int64_t getRegisterSpaceBytes(MMAIntrinsic intrinsic, int64_t vlen) {
     return 16 * 32;
   case kMMAIntrinsicISAX86Avx512: // 32 ZMM × 64 B.
     return 32 * 64;
-  case kMMAIntrinsicISAArmSve: // 32 Z × (VL treated as 128 bits).
+  case kMMAIntrinsicISAArmNeon: // 32 V × 16 B.
+  case kMMAIntrinsicISAArmSve:  // 32 Z × (VL treated as 128 bits).
     return 32 * 16;
   case kMMAIntrinsicISARiscvV: // 32 v × vlen B.
     return 32 * (vlen / 8);
@@ -783,6 +789,8 @@ std::tuple<Type, Type, Type> getABCElementTypes(MLIRContext *ctx,
   case MMAIntrinsic::MMA_X86_AVX512_16x1x2_I32_I8_CASTI16:
   case MMAIntrinsic::MMA_X86_AVX512VNNI_16x1x2_I32_I8_CASTI16:
   case MMAIntrinsic::MMA_X86_AVX512VNNI_16x16x2_I32_I8_CASTI16:
+  case MMAIntrinsic::MMA_ARM_NEON_SDOT_1x4x4_I32_I8:
+  case MMAIntrinsic::MMA_ARM_NEON_SDOT_4x1x4_I32_I8:
     return {i8, i8, i32};
   // vpdpbusd: returned types preserve signedness for the cost model to
   // match against the encoding's `element_types`; tile types in IR are
@@ -1154,7 +1162,7 @@ static Value createCpuMmaIntrinsicCall(OpBuilder &builder, Location loc,
   // the RHS; in the M↔N-swapped N×1×K orientation it's the RHS (N=1) that
   // gets broadcast. All x86 LLVM intrinsics we target here (AVX-512 FMA,
   // VNNI vpdpwssd, BF16 dpbf16ps, integer pmaddwd) take same-width vector
-  // operands — there is no single-lane-input variant.
+  // operands. The LLVM NEON SDOT intrinsic also takes same-width vectors.
   //
   // We emit the replication as the splat-of-a-single-packed-lane idiom:
   // bitcast the K-element source to a 1-lane vector whose lane covers the
@@ -1291,6 +1299,11 @@ static Value createCpuMmaIntrinsicCall(OpBuilder &builder, Location loc,
     // LHS signed, RHS unsigned — swap to put the unsigned operand first.
     return call("llvm.x86.avx512.vpdpbusd.512", accType,
                 ValueRange{acc, rhs, lhs});
+  case MMAIntrinsic::MMA_ARM_NEON_SDOT_1x4x4_I32_I8:
+  case MMAIntrinsic::MMA_ARM_NEON_SDOT_4x1x4_I32_I8:
+    // LLVM can fold the 4-byte splat in the last operand into lane-form SDOT.
+    return call("llvm.aarch64.neon.sdot.v4i32.v16i8", accType,
+                ValueRange{acc, full, bcst});
   default:
     return {};
   }

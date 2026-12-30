@@ -725,3 +725,68 @@ func.func @generic_with_permuted_output_maps(
 // CHECK-SAME:      outs(%[[EMPTY]], %[[EMPTY]] : tensor<1x4x4x8xf32>, tensor<1x4x4x8xf32>)
 // CHECK:           linalg.yield
 // CHECK:         return %[[GENERIC]]#0, %[[GENERIC]]#1
+
+// -----
+
+#dotprod_sve = #hal.executable.target<"llvm-cpu", "xyz", {target_triple = "aarch64-xyz-xyz", cpu_features = "+dotprod,+sve", enable_inner_tiled = true, iree.encoding.resolver = #iree_cpu.cpu_encoding_resolver<>}>
+#dotprod = #hal.executable.target<"llvm-cpu", "xyz", {target_triple = "aarch64-xyz-xyz", cpu_features = "+dotprod", enable_inner_tiled = true, iree.encoding.resolver = #iree_cpu.cpu_encoding_resolver<>}>
+#no_dotprod = #hal.executable.target<"llvm-cpu", "xyz", {target_triple = "aarch64-xyz-xyz", cpu_features = "-dotprod", enable_inner_tiled = true, iree.encoding.resolver = #iree_cpu.cpu_encoding_resolver<>}>
+#map = affine_map<(d0, d1, d2) -> (d0, d2)>
+#map1 = affine_map<(d0, d1, d2) -> (d2, d1)>
+#map2 = affine_map<(d0, d1, d2) -> (d0, d1)>
+
+#encoding_m_lhs = #iree_encoding.encoding<operand_index = 0, op_type = matmul, element_types = [i8, i8, i32], user_indexing_maps = [#map, #map1, #map2], iteration_sizes = [2, 16, 7]>
+#encoding_m_rhs = #iree_encoding.encoding<operand_index = 1, op_type = matmul, element_types = [i8, i8, i32], user_indexing_maps = [#map, #map1, #map2], iteration_sizes = [2, 16, 7]>
+#encoding_m_acc = #iree_encoding.encoding<operand_index = 2, op_type = matmul, element_types = [i8, i8, i32], user_indexing_maps = [#map, #map1, #map2], iteration_sizes = [2, 16, 7]>
+
+// SVE must not make the packed N dimension of a NEON SDOT tile dynamic.
+// CHECK-LABEL: func @matmul_sdot_narrow_m(
+//  CHECK-SAME:     tensor<1x2x4x4x4xi8>
+//  CHECK-SAME:     tensor<1x1x2x4x1x4xi32>
+//       CHECK:   iree_codegen.inner_tiled
+//  CHECK-SAME:     kind = #iree_cpu.data_tiled_mma_layout<intrinsic = MMA_ARM_NEON_SDOT_1x4x4_I32_I8
+func.func @matmul_sdot_narrow_m(
+    %lhs: tensor<2x7xi8, #encoding_m_lhs>,
+    %rhs: tensor<7x16xi8, #encoding_m_rhs>,
+    %acc: tensor<2x16xi32, #encoding_m_acc>
+) -> tensor<2x16xi32, #encoding_m_acc> attributes {
+  hal.executable.target = #dotprod_sve
+} {
+  %0 = linalg.matmul ins(%lhs, %rhs : tensor<2x7xi8, #encoding_m_lhs>, tensor<7x16xi8, #encoding_m_rhs>)
+      outs(%acc : tensor<2x16xi32, #encoding_m_acc>) -> tensor<2x16xi32, #encoding_m_acc>
+  return %0 : tensor<2x16xi32, #encoding_m_acc>
+}
+
+#encoding_n_lhs = #iree_encoding.encoding<operand_index = 0, op_type = matmul, element_types = [i8, i8, i32], user_indexing_maps = [#map, #map1, #map2], iteration_sizes = [16, 2, 7]>
+#encoding_n_rhs = #iree_encoding.encoding<operand_index = 1, op_type = matmul, element_types = [i8, i8, i32], user_indexing_maps = [#map, #map1, #map2], iteration_sizes = [16, 2, 7]>
+#encoding_n_acc = #iree_encoding.encoding<operand_index = 2, op_type = matmul, element_types = [i8, i8, i32], user_indexing_maps = [#map, #map1, #map2], iteration_sizes = [16, 2, 7]>
+
+// CHECK-LABEL: func @matmul_sdot_narrow_n(
+//       CHECK:   iree_codegen.inner_tiled
+//  CHECK-SAME:     kind = #iree_cpu.data_tiled_mma_layout<intrinsic = MMA_ARM_NEON_SDOT_4x1x4_I32_I8
+func.func @matmul_sdot_narrow_n(
+    %lhs: tensor<16x7xi8, #encoding_n_lhs>,
+    %rhs: tensor<7x2xi8, #encoding_n_rhs>,
+    %acc: tensor<16x2xi32, #encoding_n_acc>
+) -> tensor<16x2xi32, #encoding_n_acc> attributes {
+  hal.executable.target = #dotprod
+} {
+  %0 = linalg.matmul ins(%lhs, %rhs : tensor<16x7xi8, #encoding_n_lhs>, tensor<7x2xi8, #encoding_n_rhs>)
+      outs(%acc : tensor<16x2xi32, #encoding_n_acc>) -> tensor<16x2xi32, #encoding_n_acc>
+  return %0 : tensor<16x2xi32, #encoding_n_acc>
+}
+
+// CHECK-LABEL: func @matmul_without_dotprod(
+//       CHECK:   iree_codegen.inner_tiled
+//  CHECK-SAME:     kind = #iree_cpu.data_tiled_mma_layout<intrinsic = MMA_GENERIC_SCALAR_1x1x1_REG16
+func.func @matmul_without_dotprod(
+    %lhs: tensor<2x7xi8, #encoding_m_lhs>,
+    %rhs: tensor<7x16xi8, #encoding_m_rhs>,
+    %acc: tensor<2x16xi32, #encoding_m_acc>
+) -> tensor<2x16xi32, #encoding_m_acc> attributes {
+  hal.executable.target = #no_dotprod
+} {
+  %0 = linalg.matmul ins(%lhs, %rhs : tensor<2x7xi8, #encoding_m_lhs>, tensor<7x16xi8, #encoding_m_rhs>)
+      outs(%acc : tensor<2x16xi32, #encoding_m_acc>) -> tensor<2x16xi32, #encoding_m_acc>
+  return %0 : tensor<2x16xi32, #encoding_m_acc>
+}

@@ -243,6 +243,7 @@ X86_64_AVX512_BF16 = X86_64_AVX512 + [
     ],
     target_cpu_features_variants = ["generic"] +
                                    ([
+                                       "arm_64:dotprod:+dotprod",
                                        "x86_64:avx512vnni:" + ",".join(X86_64_AVX512_VNNI),
                                    ] if lhs_rhs_type == "i8" and acc_type == "i32" else [
                                        "x86_64:avx2:" + ",".join(X86_64_AVX2),
