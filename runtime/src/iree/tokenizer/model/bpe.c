@@ -296,7 +296,9 @@ iree_status_t iree_tokenizer_bpe_model_set_end_of_word_suffix(
                             " bytes, max %zu)",
                             suffix.size, sizeof(model->end_of_word_suffix));
   }
-  memcpy(model->end_of_word_suffix, suffix.data, suffix.size);
+  if (suffix.size > 0) {
+    memcpy(model->end_of_word_suffix, suffix.data, suffix.size);
+  }
   model->end_of_word_suffix_length = suffix.size;
   return iree_ok_status();
 }

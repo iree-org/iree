@@ -513,14 +513,15 @@ iree_status_t iree_tokenizer_unigram_model_allocate(
   iree_host_size_t best_length_offset = 0;
   iree_host_size_t pending_tokens_offset = 0;
   IREE_RETURN_AND_END_ZONE_IF_ERROR(
-      z0,
-      IREE_STRUCT_LAYOUT(
-          sizeof(iree_tokenizer_unigram_state_t), &state_size,
-          IREE_STRUCT_FIELD(chunk_size + 1, float, &best_score_offset),
-          IREE_STRUCT_FIELD(chunk_size + 1, int32_t, &best_token_id_offset),
-          IREE_STRUCT_FIELD(chunk_size + 1, uint16_t, &best_length_offset),
-          IREE_STRUCT_FIELD(chunk_size, iree_tokenizer_unigram_pending_token_t,
-                            &pending_tokens_offset)));
+      z0, IREE_STRUCT_LAYOUT(
+              sizeof(iree_tokenizer_unigram_state_t), &state_size,
+              IREE_STRUCT_FIELD(chunk_size + 1, float, &best_score_offset),
+              IREE_STRUCT_FIELD(chunk_size + 1, int32_t, &best_token_id_offset),
+              IREE_STRUCT_FIELD(chunk_size + 1, uint16_t, &best_length_offset),
+              IREE_STRUCT_FIELD_ALIGNED(
+                  chunk_size, iree_tokenizer_unigram_pending_token_t,
+                  iree_alignof(iree_tokenizer_unigram_pending_token_t),
+                  &pending_tokens_offset)));
 
   iree_tokenizer_unigram_model_t* model = NULL;
   IREE_RETURN_AND_END_ZONE_IF_ERROR(

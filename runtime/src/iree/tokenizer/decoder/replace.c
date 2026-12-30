@@ -80,7 +80,9 @@ iree_status_t iree_tokenizer_decoder_replace_allocate(
 
   memcpy(decoder->pattern, pattern.data, pattern.size);
   decoder->pattern_length = pattern.size;
-  memcpy(decoder->content, content.data, content.size);
+  if (content.size > 0) {
+    memcpy(decoder->content, content.data, content.size);
+  }
   decoder->content_length = content.size;
 
   *out_decoder = &decoder->base;

@@ -167,7 +167,9 @@ iree_status_t iree_tokenizer_normalizer_replace_allocate(
   // Copy pattern and content to trailing storage.
   uint8_t* trailing_data = (uint8_t*)(normalizer + 1);
   memcpy(trailing_data, pattern.data, pattern.size);
-  memcpy(trailing_data + pattern.size, content.data, content.size);
+  if (content.size > 0) {
+    memcpy(trailing_data + pattern.size, content.data, content.size);
+  }
 
   *out_normalizer = &normalizer->base;
   IREE_TRACE_ZONE_END(z0);

@@ -278,7 +278,8 @@ iree_status_t iree_tokenizer_special_tokens_builder_build(
           IREE_STRUCT_FIELD(builder->entry_count,
                             iree_tokenizer_special_token_flags_t,
                             &flags_offset),
-          IREE_STRUCT_FIELD(builder->entry_count, uint32_t, &offsets_offset),
+          IREE_STRUCT_FIELD_ALIGNED(builder->entry_count, uint32_t,
+                                    iree_alignof(uint32_t), &offsets_offset),
           IREE_STRUCT_FIELD(bstring_data_size, uint8_t, &data_offset)));
 
   // Allocate slab.
