@@ -442,3 +442,25 @@ hal.executable @matvec {
 //       CHECK:       linalg.matvec
 //  CHECK-SAME:         ins(%[[INPUT]], %[[B]] : memref<1x1024xf32, strided<[1024, 1], offset: ?>>, memref<1024xf32>
 //  CHECK-SAME:         outs(%[[OUTPUT]] : memref<1xf32, strided<[1], offset: ?>>)
+
+// -----
+
+#layout = #hal.pipeline.layout<bindings = [#hal.pipeline.binding<storage_buffer>]>
+hal.executable private @unit_column {
+  hal.executable.variant @vulkan target(<"vulkan-spirv", "vulkan-spirv-fb">) {
+    hal.executable.export public @unit_column layout(#layout)
+    builtin.module {
+      func.func @unit_column(%a: memref<32x65xf32>, %b: memref<65x1xf32>, %c: memref<32x1xf32>)
+          attributes {translation_info = #iree_codegen.translation_info<pipeline = #iree_gpu.spirv_pipeline<BaseDistribute> workgroup_size = [1, 32, 1]>} {
+        linalg.matmul {lowering_config = #iree_codegen.lowering_config<tile_sizes = [[32, 1], [1, 1]]>}
+          ins(%a, %b : memref<32x65xf32>, memref<65x1xf32>) outs(%c : memref<32x1xf32>)
+        return
+      }
+    }
+  }
+}
+
+// CHECK-LABEL: func.func @unit_column
+// CHECK-DAG: %[[ROW:.+]] = gpu.thread_id y
+// CHECK-DAG: %[[STRIDE:.+]] = gpu.block_dim y
+// CHECK: scf.for %{{.*}} = %[[ROW]] to %{{.*}} step %[[STRIDE]]
