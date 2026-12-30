@@ -355,3 +355,228 @@ func.func @mmt4d_unmasked_with_masked_elementwise(%lhs: tensor<1x1x8x1xf32>, %rh
 // CHECK:         %[[EW_MASK:.+]] = vector.create_mask %{{.+}} : vector<[8]xi1>
 // CHECK:         vector.transfer_read %[[BIAS]][%{{[^ ,]+}}], %{{[^ ,]+}}, %[[EW_MASK]] {in_bounds = [true]} : tensor<?xf32>, vector<[8]xf32>
 // CHECK:         vector.transfer_write %{{[^ ,]+}}, %[[BIAS]][%{{[^ ,]+}}], %[[EW_MASK]] {in_bounds = [true]} : vector<[8]xf32>, tensor<?xf32>
+
+// -----
+
+// Data-tiled mmt4d whose body widens equal LHS and RHS element types to the
+// accumulator type is vectorized to a vector.contract on the input types,
+// without materializing operand extensions. (The f32 mmt4d cases above have no
+// extensions to drop and keep the default path.)
+
+#config = #iree_cpu.lowering_config<vector_common_parallel = [1, 1, 0, 8, 8, 0], vector_reduction = [0, 0, 1, 0, 0, 1]>
+func.func @mmt4d_bf16_static_inner_tiles(%lhs: tensor<1x1x8x1xbf16>, %rhs: tensor<1x1x8x1xbf16>, %acc: tensor<1x1x8x8xf32>) -> tensor<1x1x8x8xf32> {
+  %0 = linalg.mmt4d {lowering_config = #config} ins(%lhs, %rhs : tensor<1x1x8x1xbf16>, tensor<1x1x8x1xbf16>) outs(%acc : tensor<1x1x8x8xf32>) -> tensor<1x1x8x8xf32>
+  return %0 : tensor<1x1x8x8xf32>
+}
+// CHECK-LABEL: func.func @mmt4d_bf16_static_inner_tiles(
+// CHECK-SAME:    %[[LHS:[a-zA-Z0-9]+]]
+// CHECK-SAME:    %[[RHS:[a-zA-Z0-9]+]]
+// CHECK-SAME:    %[[ACC:[a-zA-Z0-9]+]]
+// CHECK-DAG:     %[[LHS_VEC:.+]] = vector.transfer_read %[[LHS]]{{.+}} : tensor<1x1x8x1xbf16>, vector<1x1x8x1xbf16>
+// CHECK-DAG:     %[[RHS_VEC:.+]] = vector.transfer_read %[[RHS]]{{.+}} : tensor<1x1x8x1xbf16>, vector<1x1x8x1xbf16>
+// CHECK-DAG:     %[[ACC_VEC:.+]] = vector.transfer_read %[[ACC]]{{.+}} : tensor<1x1x8x8xf32>, vector<1x1x8x8xf32>
+// CHECK-NOT:     arith.extf
+// CHECK:         %[[RES:.+]] = vector.contract {{.+}} %[[LHS_VEC]], %[[RHS_VEC]], %[[ACC_VEC]] : vector<1x1x8x1xbf16>, vector<1x1x8x1xbf16> into vector<1x1x8x8xf32>
+// CHECK:         vector.transfer_write %[[RES]], %[[ACC]]
+
+// -----
+
+// The scalable inner tile is a full tile of 8 * vscale; the masks of the
+// transfers fold away.
+
+#aarch64_sve = #hal.executable.target<"llvm-cpu", "embedded-elf-arm_64", {cpu_features = "+sve", target_triple = "aarch64-none-elf", vscale_range = [1, 16]}>
+#config = #iree_cpu.lowering_config<vector_common_parallel = [1, 1, 0, 8, [8], 0], vector_reduction = [0, 0, 1, 0, 0, 1]>
+func.func @mmt4d_bf16_scalable_inner_tiles(%lhs: tensor<1x1x8x1xbf16>, %rhs: tensor<1x1x?x1xbf16>, %acc: tensor<1x1x8x?xf32>) -> tensor<1x1x8x?xf32>
+    attributes {hal.executable.target = #aarch64_sve} {
+  %c8 = arith.constant 8 : index
+  %vscale = vector.vscale
+  %n0 = arith.muli %vscale, %c8 : index
+  %rhs_tile = tensor.extract_slice %rhs[0, 0, 0, 0] [1, 1, %n0, 1] [1, 1, 1, 1] : tensor<1x1x?x1xbf16> to tensor<1x1x?x1xbf16>
+  %acc_tile = tensor.extract_slice %acc[0, 0, 0, 0] [1, 1, 8, %n0] [1, 1, 1, 1] : tensor<1x1x8x?xf32> to tensor<1x1x8x?xf32>
+  %0 = linalg.mmt4d {lowering_config = #config} ins(%lhs, %rhs_tile : tensor<1x1x8x1xbf16>, tensor<1x1x?x1xbf16>) outs(%acc_tile : tensor<1x1x8x?xf32>) -> tensor<1x1x8x?xf32>
+  return %0 : tensor<1x1x8x?xf32>
+}
+// CHECK-LABEL: func.func @mmt4d_bf16_scalable_inner_tiles(
+// CHECK-SAME:    %[[LHS:[a-zA-Z0-9]+]]
+// CHECK-DAG:     %[[C0:.+]] = arith.constant 0 : index
+// CHECK-DAG:     %[[RHS_TILE:.+]] = tensor.extract_slice %{{.+}} : tensor<1x1x?x1xbf16> to tensor<1x1x?x1xbf16>
+// CHECK-DAG:     %[[ACC_TILE:.+]] = tensor.extract_slice %{{.+}} : tensor<1x1x8x?xf32> to tensor<1x1x8x?xf32>
+// CHECK-NOT:     vector.create_mask
+// CHECK-NOT:     vector.mask
+// CHECK-DAG:     %[[LHS_VEC:.+]] = vector.transfer_read %[[LHS]][%[[C0]], %[[C0]], %[[C0]], %[[C0]]], %{{[^ ,]+}} {in_bounds = [true, true, true, true]} : tensor<1x1x8x1xbf16>, vector<1x1x8x1xbf16>
+// CHECK-DAG:     %[[RHS_VEC:.+]] = vector.transfer_read %[[RHS_TILE]][%[[C0]], %[[C0]], %[[C0]], %[[C0]]], %{{[^ ,]+}} {in_bounds = [true, true, true, true]} : tensor<1x1x?x1xbf16>, vector<1x1x[8]x1xbf16>
+// CHECK-DAG:     %[[ACC_VEC:.+]] = vector.transfer_read %[[ACC_TILE]][%[[C0]], %[[C0]], %[[C0]], %[[C0]]], %{{[^ ,]+}} {in_bounds = [true, true, true, true]} : tensor<1x1x8x?xf32>, vector<1x1x8x[8]xf32>
+// CHECK-NOT:     arith.extf
+// CHECK-NOT:     vector.mask
+// CHECK:         %[[RES:.+]] = vector.contract {{.+}} %[[LHS_VEC]], %[[RHS_VEC]], %[[ACC_VEC]] : vector<1x1x8x1xbf16>, vector<1x1x[8]x1xbf16> into vector<1x1x8x[8]xf32>
+// CHECK:         vector.transfer_write %[[RES]], %[[ACC_TILE]][%[[C0]], %[[C0]], %[[C0]], %[[C0]]] {in_bounds = [true, true, true, true]} : vector<1x1x8x[8]xf32>, tensor<1x1x8x?xf32>
+// CHECK-NOT:     vector.create_mask
+// CHECK-NOT:     vector.mask
+
+// -----
+
+#aarch64_sve = #hal.executable.target<"llvm-cpu", "embedded-elf-arm_64", {cpu_features = "+sve", target_triple = "aarch64-none-elf", vscale_range = [1, 16]}>
+#config = #iree_cpu.lowering_config<vector_common_parallel = [1, 1, 0, 8, [8], 0], vector_reduction = [0, 0, 1, 0, 0, 8]>
+func.func @mmt4d_i8_scalable_inner_tiles(%lhs: tensor<1x1x8x8xi8>, %rhs: tensor<1x1x?x8xi8>, %acc: tensor<1x1x8x?xi32>) -> tensor<1x1x8x?xi32>
+    attributes {hal.executable.target = #aarch64_sve} {
+  %c8 = arith.constant 8 : index
+  %vscale = vector.vscale
+  %n0 = arith.muli %vscale, %c8 : index
+  %rhs_tile = tensor.extract_slice %rhs[0, 0, 0, 0] [1, 1, %n0, 8] [1, 1, 1, 1] : tensor<1x1x?x8xi8> to tensor<1x1x?x8xi8>
+  %acc_tile = tensor.extract_slice %acc[0, 0, 0, 0] [1, 1, 8, %n0] [1, 1, 1, 1] : tensor<1x1x8x?xi32> to tensor<1x1x8x?xi32>
+  %0 = linalg.mmt4d {lowering_config = #config} ins(%lhs, %rhs_tile : tensor<1x1x8x8xi8>, tensor<1x1x?x8xi8>) outs(%acc_tile : tensor<1x1x8x?xi32>) -> tensor<1x1x8x?xi32>
+  return %0 : tensor<1x1x8x?xi32>
+}
+// CHECK-LABEL: func.func @mmt4d_i8_scalable_inner_tiles(
+// CHECK-SAME:    %[[LHS:[a-zA-Z0-9]+]]
+// CHECK-DAG:     %[[C0:.+]] = arith.constant 0 : index
+// CHECK-DAG:     %[[RHS_TILE:.+]] = tensor.extract_slice %{{.+}} : tensor<1x1x?x8xi8> to tensor<1x1x?x8xi8>
+// CHECK-DAG:     %[[ACC_TILE:.+]] = tensor.extract_slice %{{.+}} : tensor<1x1x8x?xi32> to tensor<1x1x8x?xi32>
+// CHECK-NOT:     vector.create_mask
+// CHECK-NOT:     vector.mask
+// CHECK-DAG:     %[[LHS_VEC:.+]] = vector.transfer_read %[[LHS]][%[[C0]], %[[C0]], %[[C0]], %[[C0]]], %{{[^ ,]+}} {in_bounds = [true, true, true, true]} : tensor<1x1x8x8xi8>, vector<1x1x8x8xi8>
+// CHECK-DAG:     %[[RHS_VEC:.+]] = vector.transfer_read %[[RHS_TILE]][%[[C0]], %[[C0]], %[[C0]], %[[C0]]], %{{[^ ,]+}} {in_bounds = [true, true, true, true]} : tensor<1x1x?x8xi8>, vector<1x1x[8]x8xi8>
+// CHECK-DAG:     %[[ACC_VEC:.+]] = vector.transfer_read %[[ACC_TILE]][%[[C0]], %[[C0]], %[[C0]], %[[C0]]], %{{[^ ,]+}} {in_bounds = [true, true, true, true]} : tensor<1x1x8x?xi32>, vector<1x1x8x[8]xi32>
+// CHECK-NOT:     arith.extsi
+// CHECK-NOT:     vector.mask
+// CHECK:         %[[RES:.+]] = vector.contract {{.+}} %[[LHS_VEC]], %[[RHS_VEC]], %[[ACC_VEC]] : vector<1x1x8x8xi8>, vector<1x1x[8]x8xi8> into vector<1x1x8x[8]xi32>
+// CHECK:         vector.transfer_write %[[RES]], %[[ACC_TILE]][%[[C0]], %[[C0]], %[[C0]], %[[C0]]] {in_bounds = [true, true, true, true]} : vector<1x1x8x[8]xi32>, tensor<1x1x8x?xi32>
+// CHECK-NOT:     vector.create_mask
+// CHECK-NOT:     vector.mask
+
+// -----
+
+#aarch64_sve = #hal.executable.target<"llvm-cpu", "embedded-elf-arm_64", {cpu_features = "+sve", target_triple = "aarch64-none-elf", vscale_range = [1, 16]}>
+#config = #iree_cpu.lowering_config<vector_common_parallel = [1, 1, 1, 0, 8, [8], 0], vector_reduction = [0, 0, 0, 1, 0, 0, 8]>
+func.func @batch_mmt4d_i8_scalable_inner_tiles(%lhs: tensor<1x1x1x8x8xi8>, %rhs: tensor<1x1x1x?x8xi8>, %acc: tensor<1x1x1x8x?xi32>) -> tensor<1x1x1x8x?xi32>
+    attributes {hal.executable.target = #aarch64_sve} {
+  %c8 = arith.constant 8 : index
+  %vscale = vector.vscale
+  %n0 = arith.muli %vscale, %c8 : index
+  %rhs_tile = tensor.extract_slice %rhs[0, 0, 0, 0, 0] [1, 1, 1, %n0, 8] [1, 1, 1, 1, 1] : tensor<1x1x1x?x8xi8> to tensor<1x1x1x?x8xi8>
+  %acc_tile = tensor.extract_slice %acc[0, 0, 0, 0, 0] [1, 1, 1, 8, %n0] [1, 1, 1, 1, 1] : tensor<1x1x1x8x?xi32> to tensor<1x1x1x8x?xi32>
+  %0 = linalg.batch_mmt4d {lowering_config = #config} ins(%lhs, %rhs_tile : tensor<1x1x1x8x8xi8>, tensor<1x1x1x?x8xi8>) outs(%acc_tile : tensor<1x1x1x8x?xi32>) -> tensor<1x1x1x8x?xi32>
+  return %0 : tensor<1x1x1x8x?xi32>
+}
+// CHECK-LABEL: func.func @batch_mmt4d_i8_scalable_inner_tiles(
+// CHECK-SAME:    %[[LHS:[a-zA-Z0-9]+]]
+// CHECK-DAG:     %[[C0:.+]] = arith.constant 0 : index
+// CHECK-DAG:     %[[RHS_TILE:.+]] = tensor.extract_slice %{{.+}} : tensor<1x1x1x?x8xi8> to tensor<1x1x1x?x8xi8>
+// CHECK-DAG:     %[[ACC_TILE:.+]] = tensor.extract_slice %{{.+}} : tensor<1x1x1x8x?xi32> to tensor<1x1x1x8x?xi32>
+// CHECK-NOT:     vector.create_mask
+// CHECK-NOT:     vector.mask
+// CHECK-DAG:     %[[LHS_VEC:.+]] = vector.transfer_read %[[LHS]][%[[C0]], %[[C0]], %[[C0]], %[[C0]], %[[C0]]], %{{[^ ,]+}} {in_bounds = [true, true, true, true, true]} : tensor<1x1x1x8x8xi8>, vector<1x1x1x8x8xi8>
+// CHECK-DAG:     %[[RHS_VEC:.+]] = vector.transfer_read %[[RHS_TILE]][%[[C0]], %[[C0]], %[[C0]], %[[C0]], %[[C0]]], %{{[^ ,]+}} {in_bounds = [true, true, true, true, true]} : tensor<1x1x1x?x8xi8>, vector<1x1x1x[8]x8xi8>
+// CHECK-DAG:     %[[ACC_VEC:.+]] = vector.transfer_read %[[ACC_TILE]][%[[C0]], %[[C0]], %[[C0]], %[[C0]], %[[C0]]], %{{[^ ,]+}} {in_bounds = [true, true, true, true, true]} : tensor<1x1x1x8x?xi32>, vector<1x1x1x8x[8]xi32>
+// CHECK-NOT:     arith.extsi
+// CHECK-NOT:     vector.mask
+// CHECK:         %[[RES:.+]] = vector.contract {{.+}} %[[LHS_VEC]], %[[RHS_VEC]], %[[ACC_VEC]] : vector<1x1x1x8x8xi8>, vector<1x1x1x[8]x8xi8> into vector<1x1x1x8x[8]xi32>
+// CHECK:         vector.transfer_write %[[RES]], %[[ACC_TILE]][%[[C0]], %[[C0]], %[[C0]], %[[C0]], %[[C0]]] {in_bounds = [true, true, true, true, true]} : vector<1x1x1x8x[8]xi32>, tensor<1x1x1x8x?xi32>
+// CHECK-NOT:     vector.create_mask
+// CHECK-NOT:     vector.mask
+
+// -----
+
+// A clipped widening tile: an outer reduction (K1) tile of 4 for K1 = 53 leaves
+// a partial last tile. The two K1-dependent input reads stay bounds-safe: they
+// are masked and padded with zero.
+
+#riscv = #hal.executable.target<"llvm-cpu", "embedded-elf-riscv_64", {cpu_features = "+v", target_triple = "riscv64-none-elf", vscale_range = [4, 16]}>
+#config = #iree_cpu.lowering_config<vector_common_parallel = [1, 1, 0, 7, [8], 0], vector_reduction = [0, 0, 4, 0, 0, 1]>
+func.func @mmt4d_i8_partial_outer_reduction_tile(%lhs: tensor<1x53x7x1xi8>, %rhs: tensor<1x53x?x1xi8>, %acc: tensor<1x1x7x?xi32>) -> tensor<1x1x7x?xi32>
+    attributes {hal.executable.target = #riscv} {
+  %c0 = arith.constant 0 : index
+  %c4 = arith.constant 4 : index
+  %c8 = arith.constant 8 : index
+  %c53 = arith.constant 53 : index
+  %vscale = vector.vscale
+  %n0 = arith.muli %vscale, %c8 : index
+  %acc_tile = tensor.extract_slice %acc[0, 0, 0, 0] [1, 1, 7, %n0] [1, 1, 1, 1] : tensor<1x1x7x?xi32> to tensor<1x1x7x?xi32>
+  %0 = scf.for %iv = %c0 to %c53 step %c4 iter_args(%arg = %acc_tile) -> (tensor<1x1x7x?xi32>) {
+    %size = affine.min affine_map<(d0) -> (-d0 + 53, 4)>(%iv)
+    %lhs_tile = tensor.extract_slice %lhs[0, %iv, 0, 0] [1, %size, 7, 1] [1, 1, 1, 1] : tensor<1x53x7x1xi8> to tensor<1x?x7x1xi8>
+    %rhs_tile = tensor.extract_slice %rhs[0, %iv, 0, 0] [1, %size, %n0, 1] [1, 1, 1, 1] : tensor<1x53x?x1xi8> to tensor<1x?x?x1xi8>
+    %1 = linalg.mmt4d {lowering_config = #config} ins(%lhs_tile, %rhs_tile : tensor<1x?x7x1xi8>, tensor<1x?x?x1xi8>) outs(%arg : tensor<1x1x7x?xi32>) -> tensor<1x1x7x?xi32>
+    scf.yield %1 : tensor<1x1x7x?xi32>
+  }
+  return %0 : tensor<1x1x7x?xi32>
+}
+// CHECK-LABEL: func.func @mmt4d_i8_partial_outer_reduction_tile(
+// CHECK-DAG:     %[[ZERO:.+]] = arith.constant 0 : i8
+// CHECK:         scf.for %[[IV:.+]] = %{{.+}} to %{{.+}} step %{{.+}} iter_args
+// CHECK:           %[[SIZE:.+]] = affine.min #{{.+}}(%[[IV]])
+// CHECK:           %[[LHS_TILE:.+]] = tensor.extract_slice {{.+}} to tensor<1x?x7x1xi8>
+// CHECK:           %[[RHS_TILE:.+]] = tensor.extract_slice {{.+}} to tensor<1x?x?x1xi8>
+// CHECK:           %[[LHS_MASK:.+]] = vector.create_mask %{{.+}}, %[[SIZE]], %{{.+}}, %{{.+}} : vector<1x4x7x1xi1>
+// CHECK:           %[[LHS_VEC:.+]] = vector.transfer_read %[[LHS_TILE]]{{\[}}%{{.+}}], %[[ZERO]], %[[LHS_MASK]] {in_bounds = [true, true, true, true]} : tensor<1x?x7x1xi8>, vector<1x4x7x1xi8>
+// CHECK:           %[[RHS_MASK:.+]] = vector.create_mask %{{.+}}, %[[SIZE]], %{{.+}}, %{{.+}} : vector<1x4x[8]x1xi1>
+// CHECK:           %[[RHS_VEC:.+]] = vector.transfer_read %[[RHS_TILE]]{{\[}}%{{.+}}], %[[ZERO]], %[[RHS_MASK]] {in_bounds = [true, true, true, true]} : tensor<1x?x?x1xi8>, vector<1x4x[8]x1xi8>
+// CHECK-NOT:     arith.extsi
+// CHECK:           vector.contract {{.+}} %[[LHS_VEC]], %[[RHS_VEC]], %{{.+}} : vector<1x4x7x1xi8>, vector<1x4x[8]x1xi8> into vector<1x1x7x[8]xi32>
+
+// -----
+
+// Negative test: the body truncates the inputs (f32 x f32 -> f16), which a
+// vector.contract on the input types cannot express. The arith.truncf ops are
+// kept.
+
+#config = #iree_cpu.lowering_config<vector_common_parallel = [1, 1, 0, 8, 8, 0], vector_reduction = [0, 0, 1, 0, 0, 1]>
+func.func @mmt4d_f32_f16_acc_keeps_truncf(%lhs: tensor<1x1x8x1xf32>, %rhs: tensor<1x1x8x1xf32>, %acc: tensor<1x1x8x8xf16>) -> tensor<1x1x8x8xf16> {
+  %0 = linalg.mmt4d {lowering_config = #config} ins(%lhs, %rhs : tensor<1x1x8x1xf32>, tensor<1x1x8x1xf32>) outs(%acc : tensor<1x1x8x8xf16>) -> tensor<1x1x8x8xf16>
+  return %0 : tensor<1x1x8x8xf16>
+}
+// CHECK-LABEL: func.func @mmt4d_f32_f16_acc_keeps_truncf(
+// CHECK-SAME:    %[[LHS:[a-zA-Z0-9]+]]
+// CHECK-SAME:    %[[RHS:[a-zA-Z0-9]+]]
+// CHECK-DAG:     %[[LHS_VEC:.+]] = vector.transfer_read %[[LHS]]{{.+}} : tensor<1x1x8x1xf32>, vector<1x1x8x1xf32>
+// CHECK-DAG:     %[[RHS_VEC:.+]] = vector.transfer_read %[[RHS]]{{.+}} : tensor<1x1x8x1xf32>, vector<1x1x8x1xf32>
+// CHECK-DAG:     %[[LHS_TRUNC:.+]] = arith.truncf %[[LHS_VEC]] : vector<1x1x8x1xf32> to vector<1x1x8x1xf16>
+// CHECK-DAG:     %[[RHS_TRUNC:.+]] = arith.truncf %[[RHS_VEC]] : vector<1x1x8x1xf32> to vector<1x1x8x1xf16>
+// CHECK:         vector.contract {{.+}} %[[LHS_TRUNC]], %[[RHS_TRUNC]], %{{.+}} : vector<1x1x8x1xf16>, vector<1x1x8x1xf16> into vector<1x1x8x8xf16>
+
+// -----
+
+// Negative test: an outer reduction (K1) vector size of 3 and an inner (K0) one
+// of 2 give two non-unit reduction dims, which the LLVMCPU lowering of a
+// contraction with different input and accumulator types does not handle. The
+// operands are extended explicitly.
+
+#config = #iree_cpu.lowering_config<vector_common_parallel = [1, 1, 0, 8, 8, 0], vector_reduction = [0, 0, 3, 0, 0, 2]>
+func.func @mmt4d_i8_two_non_unit_reductions(%lhs: tensor<1x3x8x2xi8>, %rhs: tensor<1x3x8x2xi8>, %acc: tensor<1x1x8x8xi32>) -> tensor<1x1x8x8xi32> {
+  %0 = linalg.mmt4d {lowering_config = #config} ins(%lhs, %rhs : tensor<1x3x8x2xi8>, tensor<1x3x8x2xi8>) outs(%acc : tensor<1x1x8x8xi32>) -> tensor<1x1x8x8xi32>
+  return %0 : tensor<1x1x8x8xi32>
+}
+// CHECK-LABEL: func.func @mmt4d_i8_two_non_unit_reductions(
+// CHECK-SAME:    %[[LHS:[a-zA-Z0-9]+]]
+// CHECK-SAME:    %[[RHS:[a-zA-Z0-9]+]]
+// CHECK-DAG:     %[[LHS_VEC:.+]] = vector.transfer_read %[[LHS]]{{.+}} : tensor<1x3x8x2xi8>, vector<1x3x8x2xi8>
+// CHECK-DAG:     %[[RHS_VEC:.+]] = vector.transfer_read %[[RHS]]{{.+}} : tensor<1x3x8x2xi8>, vector<1x3x8x2xi8>
+// CHECK-DAG:     %[[LHS_EXT:.+]] = arith.extsi %[[LHS_VEC]] : vector<1x3x8x2xi8> to vector<1x3x8x2xi32>
+// CHECK-DAG:     %[[RHS_EXT:.+]] = arith.extsi %[[RHS_VEC]] : vector<1x3x8x2xi8> to vector<1x3x8x2xi32>
+// CHECK:         vector.contract {{.+}} %[[LHS_EXT]], %[[RHS_EXT]], %{{.+}} : vector<1x3x8x2xi32>, vector<1x3x8x2xi32> into vector<1x1x8x8xi32>
+
+// -----
+
+// Negative test: LHS and RHS element types differ (i8 x i4), so the operands
+// are extended to the accumulator type before the contraction.
+
+#aarch64_sve = #hal.executable.target<"llvm-cpu", "embedded-elf-arm_64", {cpu_features = "+sve", target_triple = "aarch64-none-elf", vscale_range = [1, 16]}>
+#config = #iree_cpu.lowering_config<vector_common_parallel = [1, 1, 0, 8, [8], 0], vector_reduction = [0, 0, 1, 0, 0, 8]>
+func.func @mmt4d_i8_i4_scalable_inner_tiles(%lhs: tensor<1x1x8x8xi8>, %rhs: tensor<1x1x?x8xi4>, %acc: tensor<1x1x8x?xi32>) -> tensor<1x1x8x?xi32>
+    attributes {hal.executable.target = #aarch64_sve} {
+  %c8 = arith.constant 8 : index
+  %vscale = vector.vscale
+  %n0 = arith.muli %vscale, %c8 : index
+  %rhs_tile = tensor.extract_slice %rhs[0, 0, 0, 0] [1, 1, %n0, 8] [1, 1, 1, 1] : tensor<1x1x?x8xi4> to tensor<1x1x?x8xi4>
+  %acc_tile = tensor.extract_slice %acc[0, 0, 0, 0] [1, 1, 8, %n0] [1, 1, 1, 1] : tensor<1x1x8x?xi32> to tensor<1x1x8x?xi32>
+  %0 = linalg.mmt4d {lowering_config = #config} ins(%lhs, %rhs_tile : tensor<1x1x8x8xi8>, tensor<1x1x?x8xi4>) outs(%acc_tile : tensor<1x1x8x?xi32>) -> tensor<1x1x8x?xi32>
+  return %0 : tensor<1x1x8x?xi32>
+}
+// CHECK-LABEL: func.func @mmt4d_i8_i4_scalable_inner_tiles(
+// CHECK:         %[[LHS_VEC:.+]] = vector.transfer_read {{.+}} : tensor<1x1x8x8xi8>, vector<1x1x8x8xi8>
+// CHECK:         %[[RHS_VEC:.+]] = vector.transfer_read {{.+}} : tensor<1x1x?x8xi4>, vector<1x1x[8]x8xi4>
+// CHECK:         %[[ACC_VEC:.+]] = vector.transfer_read {{.+}} : tensor<1x1x8x?xi32>, vector<1x1x8x[8]xi32>
+// CHECK:         %[[LHS_EXT:.+]] = arith.extsi %[[LHS_VEC]] : vector<1x1x8x8xi8> to vector<1x1x8x8xi32>
+// CHECK:         %[[RHS_EXT:.+]] = arith.extsi %[[RHS_VEC]] : vector<1x1x[8]x8xi4> to vector<1x1x[8]x8xi32>
+// CHECK:         %[[RES:.+]] = vector.contract {{.+}} %[[LHS_EXT]], %[[RHS_EXT]], %[[ACC_VEC]] : vector<1x1x8x8xi32>, vector<1x1x[8]x8xi32> into vector<1x1x8x[8]xi32>
+// CHECK:         vector.transfer_write %[[RES]]

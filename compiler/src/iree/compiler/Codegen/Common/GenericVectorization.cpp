@@ -347,6 +347,72 @@ static bool dynamicLoopSizesMatchVectorSizes(linalg::LinalgOp linalgOp,
   return true;
 }
 
+/// Returns true if the body of `linalgOp` converts the input block argument
+/// `blockArg` to `accType` with a widening extension that a `vector.contract`
+/// on the input type performs implicitly: `arith.extf` for floats, and
+/// `arith.extsi` for integers (`vector.contract` sign-extends integer
+/// operands).
+static bool isImplicitContractExtension(BlockArgument blockArg, Type accType) {
+  if (!blockArg.hasOneUse()) {
+    return false;
+  }
+  Operation *user = *blockArg.getUsers().begin();
+  if (!isa<arith::ExtFOp, arith::ExtSIOp>(user)) {
+    return false;
+  }
+  return user->getResult(0).getType() == accType;
+}
+
+/// Returns true if the (batch_)mmt4d `linalgOp` can be vectorized directly to a
+/// `vector.contract` on its input element types (e.g. bf16 x bf16 -> f32 or
+/// i8 x i8 -> i32), i.e. without materializing the operand extensions of its
+/// body. The contraction then stays on the input types, and lowering patterns
+/// can map it to target instructions that consume them directly (e.g. Arm
+/// i8mm/bf16 MMLA, or the opt-in AArch64 vector contract custom kernels). When
+/// a target has no such instruction, the vector lowering introduces the
+/// extensions. Requirements:
+///   - LHS and RHS have the same element type: the `vector.contract` verifier
+///     requires it. Mixed inputs (e.g. i8 x i4) keep the explicit extensions
+///     of the default path, which give both operands the accumulator type.
+///   - The body widens both inputs to the accumulator type with
+///     `arith.extf`/`arith.extsi`, the extension a `vector.contract` performs
+///     implicitly. Other conversions (e.g. `arith.truncf` for an f32 x f32 ->
+///     f16 op, or `arith.sitofp`) must stay explicit, and ops whose inputs
+///     already have the accumulator type have no extension to drop.
+///   - At most one reduction loop has a vector size other than 1. LLVMCPU
+///     lowers a contraction with different input and accumulator types only in
+///     its matmat/matvec forms, which have a single reduction dim.
+static bool canVectorizeToWideningContraction(linalg::LinalgOp linalgOp,
+                                              ArrayRef<int64_t> vectorSizes) {
+  Type lhsElemType =
+      getElementTypeOrSelf(linalgOp.getDpsInputOperand(0)->get());
+  Type rhsElemType =
+      getElementTypeOrSelf(linalgOp.getDpsInputOperand(1)->get());
+  Type accElemType = getElementTypeOrSelf(linalgOp.getDpsInitOperand(0)->get());
+  if (lhsElemType != rhsElemType || lhsElemType == accElemType) {
+    return false;
+  }
+  Block *body = linalgOp.getBlock();
+  if (!isImplicitContractExtension(body->getArgument(0), accElemType) ||
+      !isImplicitContractExtension(body->getArgument(1), accElemType)) {
+    return false;
+  }
+  if (!vectorSizes.empty() && vectorSizes.size() != linalgOp.getNumLoops()) {
+    return false;
+  }
+  SmallVector<int64_t> loopSizes = vectorSizes.empty()
+                                       ? linalgOp.getStaticLoopRanges()
+                                       : llvm::to_vector(vectorSizes);
+  int64_t numNonUnitReductions = 0;
+  for (auto [size, iteratorType] :
+       llvm::zip_equal(loopSizes, linalgOp.getIteratorTypesArray())) {
+    if (linalg::isReductionIterator(iteratorType) && size != 1) {
+      ++numNonUnitReductions;
+    }
+  }
+  return numNonUnitReductions <= 1;
+}
+
 /// Returns the options that the linalg vectorization model
 /// (`LinalgStructuredOpVectorizationModel` in VectorizableOpInterface.cpp)
 /// consumes for `op`: some it forwards to upstream `linalg::vectorize()`,
@@ -363,6 +429,10 @@ getLinalgVectorizeOptions(Operation *op, ArrayRef<int64_t> vectorSizes,
     options.push_back(
         b.getNamedAttr("vectorizeToTransferGather", b.getBoolAttr(true)));
   }
+  if (!isa<linalg::Mmt4DOp, linalg::BatchMmt4DOp>(op)) {
+    return b.getDictionaryAttr(options);
+  }
+  auto linalgOp = cast<linalg::LinalgOp>(op);
   // Data-tiled (batch_)mmt4d ops normally do not need masks: packing pads the
   // inner dims to the inner tile sizes, the LLVMCPU lowering config sets the
   // inner vector sizes equal to the inner tiles (see getMmt4dLoweringConfig
@@ -372,11 +442,19 @@ getLinalgVectorizeOptions(Operation *op, ArrayRef<int64_t> vectorSizes,
   // only made when this is proven for every dynamic dim: a tuned config can
   // still leave a partial tile (e.g. an outer reduction tile of 4 with one
   // remaining K tile), which needs masks.
-  if (isa<linalg::Mmt4DOp, linalg::BatchMmt4DOp>(op) &&
-      dynamicLoopSizesMatchVectorSizes(cast<linalg::LinalgOp>(op), vectorSizes,
+  if (dynamicLoopSizesMatchVectorSizes(linalgOp, vectorSizes,
                                        scalableVecDims)) {
     options.push_back(
         b.getNamedAttr(kAssumeDynamicDimsMatchVecSizes, b.getBoolAttr(true)));
+  }
+  // Vectorize to a `vector.contract` on the input types when possible (see
+  // canVectorizeToWideningContraction). This is independent of the masking
+  // decision above: this path masks the reads and the write unless their
+  // sizes are static and equal to the vector sizes (masks that are provably
+  // all-true are folded at the end of this pass).
+  if (canVectorizeToWideningContraction(linalgOp, vectorSizes)) {
+    options.push_back(
+        b.getNamedAttr("createNamedContraction", b.getBoolAttr(true)));
   }
   return b.getDictionaryAttr(options);
 }

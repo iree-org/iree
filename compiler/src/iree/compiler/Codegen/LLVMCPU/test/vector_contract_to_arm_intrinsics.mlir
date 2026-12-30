@@ -102,6 +102,37 @@ func.func @vector_i8i8i32matmul(
 
 // -----
 
+// The contraction can also take the i8 operands directly (vector.contract
+// sign-extends them), as vectorizing a data-tiled linalg.mmt4d produces.
+// CHECK-LABEL: @vector_i8i8i32matmul_direct_i8_operands(
+// CHECK-SAME:          %[[LHS:[^:[:space:]]+]]
+// CHECK-SAME:          %[[RHS:[^:[:space:]]+]]
+// CHECK-NOT:       vector.contract
+// CHECK-DAG:       vector.extract_strided_slice %[[LHS]] offsets = [0, 0]
+// CHECK-DAG:       vector.extract_strided_slice %[[LHS]] offsets = [4, 0]
+// CHECK-DAG:       vector.extract_strided_slice %[[RHS]] offsets = [0, 0]
+// CHECK-DAG:       vector.extract_strided_slice %[[RHS]] offsets = [4, 0]
+// CHECK-COUNT-16:  arm_neon.2d.sdot
+// CHECK-NOT:       vector.contract
+// CHECK:           return
+func.func @vector_i8i8i32matmul_direct_i8_operands(
+    %lhs: vector<8x4xi8>,
+    %rhs: vector<8x4xi8>,
+    %acc: vector<8x8xi32>) -> vector<8x8xi32> attributes {
+  hal.executable.target = #hal.executable.target<"xyz", "xyz", {target_triple="aarch64-xyz-xyz", cpu_features="+dotprod", prefer_intrinsics_over_asm=true}>
+} {
+  %res = vector.contract {
+      indexing_maps = [
+          affine_map<(d0, d1, d2) -> (d0, d2)>,
+          affine_map<(d0, d1, d2) -> (d1, d2)>,
+          affine_map<(d0, d1, d2) -> (d0, d1)>
+      ], iterator_types = ["parallel", "parallel", "reduction"], kind = #vector.kind<add>
+  } %lhs, %rhs, %acc : vector<8x4xi8>, vector<8x4xi8> into vector<8x8xi32>
+  return %res : vector<8x8xi32>
+}
+
+// -----
+
 // CHECK-LABEL: @vector_f32f32f32matmul(
 func.func @vector_f32f32f32matmul(
     %lhs: vector<8x4xf32>,

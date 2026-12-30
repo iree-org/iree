@@ -287,6 +287,9 @@ def LLVMCPUVirtualVectorLoweringPass :
     Option<"enableArmI8mm", "enable-arm-i8mm", "bool",
       /*default=*/ "false",
       "Enables arm i8mm lowering patterns">,
+    Option<"enableArmBf16", "enable-arm-bf16", "bool",
+      /*default=*/ "false",
+      "Enables arm bf16 lowering patterns (bfmmla)">,
     Option<"skipIntermediateRoundings", "skip-intermediate-roundings", "bool",
       /*default=*/ "true",
       "Allow skipping intermediate roundings, e.g. in f16 arithmetic "
