@@ -87,6 +87,7 @@ iree_cc_library(
   DEPS
     iree::async
     iree::base
+    iree::hal
     iree::hal::local::executable_library
   PUBLIC
 )
