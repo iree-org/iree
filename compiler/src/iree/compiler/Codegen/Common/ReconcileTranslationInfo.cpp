@@ -241,7 +241,8 @@ collapseForAllOpDimensions(RewriterBase &rewriter, scf::ForallOp forallOp,
             collapsedAttrs);
     applyPermutationToVector(nIters, invertPermutation);
     // The loop bound still uses the original zero, so the body never runs.
-    // Use 1 in the basis because affine.delinearize_index requires positive sizes.
+    // Use 1 in the basis because affine.delinearize_index requires positive
+    // sizes.
     SmallVector<OpFoldResult> basis =
         llvm::map_to_vector(nIters, [&](OpFoldResult dim) {
           return getConstantIntValue(dim) == 0 ? one : dim;
