@@ -11,6 +11,7 @@
 
 #include "iree/base/api.h"
 #include "iree/testing/gtest.h"
+#include "iree/testing/status_matchers.h"
 #include "iree/vm/instance.h"
 #include "iree/vm/module.h"
 
@@ -86,6 +87,154 @@ TEST_F(VMBufferTest, InitializedBufferDestroyNotifiesAllocator) {
   // The destroy path passes the non-NULL buffer handle so wrapper allocators
   // are notified even when the buffer data is empty.
   ASSERT_EQ(freed_ptr, &storage.buffer);
+}
+
+// Wraps |data| in a mutable host buffer.
+template <size_t N>
+static iree_vm_buffer_t WrapData(uint32_t (&data)[N]) {
+  iree_vm_buffer_t buffer;
+  iree_vm_buffer_initialize(
+      IREE_VM_BUFFER_ACCESS_MUTABLE | IREE_VM_BUFFER_ACCESS_ORIGIN_HOST,
+      iree_make_byte_span(data, sizeof(data)), iree_allocator_null(), &buffer);
+  return buffer;
+}
+
+static iree_status_t CheckRO(const iree_vm_buffer_t* buffer,
+                             iree_host_size_t element_offset,
+                             iree_host_size_t element_length) {
+  const uint32_t* ptr = NULL;
+  iree_vm_buffer_check_ro(buffer, element_offset, element_length, uint32_t,
+                          ptr);
+  EXPECT_EQ(ptr, (const uint32_t*)buffer->data.data + element_offset);
+  return iree_ok_status();
+}
+
+static iree_status_t CheckRW(const iree_vm_buffer_t* buffer,
+                             iree_host_size_t element_offset,
+                             iree_host_size_t element_length) {
+  uint32_t* ptr = NULL;
+  iree_vm_buffer_check_rw(buffer, element_offset, element_length, uint32_t,
+                          ptr);
+  EXPECT_EQ(ptr, (uint32_t*)buffer->data.data + element_offset);
+  return iree_ok_status();
+}
+
+TEST_F(VMBufferTest, CreateLengthWrapsAround) {
+  iree_vm_buffer_t* buffer = NULL;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_OUT_OF_RANGE,
+      iree_vm_buffer_create(IREE_VM_BUFFER_ACCESS_MUTABLE, IREE_HOST_SIZE_MAX,
+                            /*alignment=*/1, iree_allocator_system(), &buffer));
+}
+
+TEST_F(VMBufferTest, MapBounds) {
+  uint32_t data[] = {0, 1, 2, 3};
+  iree_vm_buffer_t buffer = WrapData(data);
+  iree_const_byte_span_t span = iree_const_byte_span_empty();
+
+  IREE_EXPECT_OK(iree_vm_buffer_map_ro(&buffer, 0, 16, 1, &span));
+  IREE_EXPECT_OK(iree_vm_buffer_map_ro(&buffer, 15, 1, 1, &span));
+  EXPECT_EQ(span.data, buffer.data.data + 15);
+  EXPECT_EQ(span.data_length, 1);
+  IREE_EXPECT_OK(iree_vm_buffer_map_ro(&buffer, 16, 0, 1, &span));
+  EXPECT_EQ(span.data_length, 0);
+  // Unaligned ranges are rounded toward zero before the check.
+  IREE_EXPECT_OK(iree_vm_buffer_map_ro(&buffer, 9, 11, 8, &span));
+  EXPECT_EQ(span.data, buffer.data.data + 8);
+  EXPECT_EQ(span.data_length, 8);
+
+  const struct {
+    iree_host_size_t offset;
+    iree_host_size_t length;
+    iree_host_size_t alignment;
+  } out_of_range[] = {
+      {17, 0, 1},
+      {16, 1, 1},
+      {0, 17, 1},
+      {1, IREE_HOST_SIZE_MAX, 1},
+      {IREE_HOST_SIZE_MAX, 1, 1},
+      {IREE_HOST_SIZE_MAX, IREE_HOST_SIZE_MAX, 1},
+      {8, IREE_HOST_SIZE_MAX, 8},
+  };
+  for (const auto& range : out_of_range) {
+    IREE_EXPECT_STATUS_IS(
+        IREE_STATUS_OUT_OF_RANGE,
+        iree_vm_buffer_map_ro(&buffer, range.offset, range.length,
+                              range.alignment, &span));
+  }
+}
+
+TEST_F(VMBufferTest, ByteRangeWrapsAround) {
+  uint32_t data[] = {0, 1, 2, 3};
+  iree_vm_buffer_t buffer = WrapData(data);
+  const iree_host_size_t offset = IREE_HOST_SIZE_MAX;
+
+  iree_vm_buffer_t* clone = NULL;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_OUT_OF_RANGE,
+      iree_vm_buffer_clone(IREE_VM_BUFFER_ACCESS_MUTABLE, &buffer, offset, 1,
+                           /*alignment=*/1, iree_allocator_system(), &clone));
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_OUT_OF_RANGE,
+      iree_vm_buffer_copy_bytes(&buffer, offset, &buffer, 0, 1));
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_OUT_OF_RANGE,
+      iree_vm_buffer_copy_bytes(&buffer, 0, &buffer, offset, 1));
+  bool is_equal = false;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_OUT_OF_RANGE,
+      iree_vm_buffer_compare_bytes(&buffer, 0, &buffer, offset, 1, &is_equal));
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_OUT_OF_RANGE,
+                        iree_vm_buffer_fill_bytes(&buffer, offset, 1, 0xFF));
+  int64_t hash = 0;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_OUT_OF_RANGE,
+                        iree_vm_buffer_hash(&buffer, offset, 1, &hash));
+}
+
+TEST_F(VMBufferTest, ElementRangeBounds) {
+  uint32_t data[] = {0, 1, 2, 3};
+  iree_vm_buffer_t buffer = WrapData(data);
+  uint32_t value = 0;
+
+  IREE_EXPECT_OK(CheckRO(&buffer, 3, 1));
+  IREE_EXPECT_OK(CheckRW(&buffer, 3, 1));
+  IREE_EXPECT_OK(CheckRO(&buffer, 4, 0));
+  IREE_EXPECT_OK(CheckRW(&buffer, 4, 0));
+  IREE_EXPECT_OK(iree_vm_buffer_read_elements(&buffer, 3, &value, 1, 4));
+  EXPECT_EQ(value, 3);
+  IREE_EXPECT_OK(iree_vm_buffer_write_elements(&value, &buffer, 2, 1, 4));
+  EXPECT_EQ(data[2], 3);
+  IREE_EXPECT_OK(iree_vm_buffer_fill_elements(&buffer, 4, 0, 4, &value));
+
+  // The smallest element count whose size in bytes wraps around to zero.
+  const iree_host_size_t wrap_count = IREE_HOST_SIZE_MAX / 4 + 1;
+  const struct {
+    iree_host_size_t offset;
+    iree_host_size_t length;
+  } out_of_range[] = {
+      {4, 1},
+      {5, 0},
+      {wrap_count, 1},
+      {0, wrap_count},
+      {wrap_count - 1, 1},
+      {IREE_HOST_SIZE_MAX, 1},
+      {1, IREE_HOST_SIZE_MAX},
+  };
+  for (const auto& range : out_of_range) {
+    IREE_EXPECT_STATUS_IS(IREE_STATUS_OUT_OF_RANGE,
+                          CheckRO(&buffer, range.offset, range.length));
+    IREE_EXPECT_STATUS_IS(IREE_STATUS_OUT_OF_RANGE,
+                          CheckRW(&buffer, range.offset, range.length));
+    IREE_EXPECT_STATUS_IS(IREE_STATUS_OUT_OF_RANGE,
+                          iree_vm_buffer_fill_elements(
+                              &buffer, range.offset, range.length, 4, &value));
+    IREE_EXPECT_STATUS_IS(IREE_STATUS_OUT_OF_RANGE,
+                          iree_vm_buffer_read_elements(
+                              &buffer, range.offset, &value, range.length, 4));
+    IREE_EXPECT_STATUS_IS(IREE_STATUS_OUT_OF_RANGE,
+                          iree_vm_buffer_write_elements(
+                              &value, &buffer, range.offset, range.length, 4));
+  }
 }
 
 typedef struct test_module_t {

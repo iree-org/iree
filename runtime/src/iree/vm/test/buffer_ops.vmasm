@@ -115,6 +115,16 @@ vm.func @test_alloc_empty() -> () {
   vm.fail %i0, "!null"
 }
 
+vm.export @fail_alloc_length_wraps
+vm.func @fail_alloc_length_wraps() -> () {
+^bb0:
+  %i0:1 = vm.const.i64 -1  // 0xFFFFFFFFFFFFFFFF
+  %i2 = vm.const.i32 16  // 0x00000010
+  %r0 = vm.buffer.alloc %i0:1, %i2
+  vm.discard.refs %r0
+  vm.return
+}
+
 vm.export @test_clone
 vm.func @test_clone() -> () {
 ^bb0:
@@ -206,6 +216,18 @@ vm.func @fail_clone_out_of_range() -> () {
 ^bb2:
   vm.discard.refs %r0
   vm.fail %i0, "!null"
+}
+
+vm.export @fail_clone_offset_wraps
+vm.func @fail_clone_offset_wraps() -> () {
+^bb0:
+  %i0:1 = vm.const.i64 -1  // 0xFFFFFFFFFFFFFFFF
+  %i2:3 = vm.const.i64 1  // 0x0000000000000001
+  %i4 = vm.const.i32 16  // 0x00000010
+  %r0 = vm.const.ref.rodata 0  // 12b
+  %r1 = vm.buffer.clone %r0, %i0:1, %i2:3, %i4
+  vm.discard.refs %r0, %r1
+  vm.return
 }
 
 vm.export @test_copy_full
@@ -365,6 +387,20 @@ vm.func @fail_copy_out_of_range_target_length() -> () {
 ^bb2:
   vm.discard.refs %r0, %r1
   vm.fail %i0, "!null"
+}
+
+vm.export @fail_copy_source_offset_wraps
+vm.func @fail_copy_source_offset_wraps() -> () {
+^bb0:
+  %i0:1 = vm.const.i64 -1  // 0xFFFFFFFFFFFFFFFF
+  %i2:3 = vm.const.i64 1  // 0x0000000000000001
+  %i4:5 = vm.const.i64.zero
+  %i6 = vm.const.i32 16  // 0x00000010
+  %r0 = vm.const.ref.rodata 0  // 12b
+  %r1 = vm.buffer.alloc %i2:3, %i6
+  vm.buffer.copy %r0, %i0:1, %r1, %i4:5, %i2:3
+  vm.discard.refs %r0, %r1
+  vm.return
 }
 
 vm.export @test_fill_f32
@@ -535,6 +571,19 @@ vm.func @fail_fill_i16_rodata() -> () {
   %i4:5 = vm.const.i64.zero
   %r0 = vm.const.ref.rodata 0  // 12b
   vm.buffer.fill.i16 %r0, %i4:5, %i2:3, %i0
+  vm.discard.refs %r0
+  vm.return
+}
+
+vm.export @fail_fill_i32_length_wraps
+vm.func @fail_fill_i32_length_wraps() -> () {
+^bb0:
+  %i0:1 = vm.const.i64 -1  // 0xFFFFFFFFFFFFFFFF
+  %i2:3 = vm.const.i64 1  // 0x0000000000000001
+  %i4:5 = vm.const.i64 16  // 0x0000000000000010
+  %i6 = vm.const.i32 16  // 0x00000010
+  %r0 = vm.buffer.alloc %i4:5, %i6
+  vm.buffer.fill.i32 %r0, %i2:3, %i0:1, %i6
   vm.discard.refs %r0
   vm.return
 }
@@ -799,6 +848,16 @@ vm.func @test_load_i32() -> () {
   vm.fail %i0, "0"
 }
 
+vm.export @fail_load_i32_offset_wraps
+vm.func @fail_load_i32_offset_wraps() -> () {
+^bb0:
+  %i0:1 = vm.const.i64 -1  // 0xFFFFFFFFFFFFFFFF
+  %r0 = vm.const.ref.rodata 11  // 20b
+  %i0 = vm.buffer.load.i32 %r0, %i0:1
+  vm.discard.refs %r0
+  vm.return
+}
+
 vm.export @test_store_i8
 vm.func @test_store_i8() -> () {
 ^bb0:
@@ -899,6 +958,18 @@ vm.func @test_store_i32() -> () {
   vm.return
 ^bb2:
   vm.fail %i0, "source and target match"
+}
+
+vm.export @fail_store_i32_offset_wraps
+vm.func @fail_store_i32_offset_wraps() -> () {
+^bb0:
+  %i0:1 = vm.const.i64 -1  // 0xFFFFFFFFFFFFFFFF
+  %i2:3 = vm.const.i64 16  // 0x0000000000000010
+  %i4 = vm.const.i32 16  // 0x00000010
+  %r0 = vm.buffer.alloc %i2:3, %i4
+  vm.buffer.store.i32 %i4, %r0, %i0:1
+  vm.discard.refs %r0
+  vm.return
 }
 
 vm.export @test_hash
