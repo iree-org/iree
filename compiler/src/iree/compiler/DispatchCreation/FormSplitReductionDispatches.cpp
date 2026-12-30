@@ -51,6 +51,56 @@ static SmallVector<unsigned> getReductionDims(TilingInterface op) {
   return dims;
 }
 
+// The outer-parallel split of a scalar reduction stores one value per tile.
+static void fuseSingletonScalarMerge(RewriterBase &rewriter,
+                                     scf::ForallOp loop) {
+  if (loop.getRank() != 1 || loop.getNumResults() != 1) {
+    return;
+  }
+  Value partials = loop.getResult(0);
+  auto type = cast<RankedTensorType>(partials.getType());
+  if (type.getShape() != ArrayRef<int64_t>{1} || !partials.hasOneUse()) {
+    return;
+  }
+
+  auto merge = dyn_cast<linalg::ReduceOp>(*partials.getUsers().begin());
+  auto yields = loop.getTerminator().getYieldingOps();
+  if (!merge || merge.getInputs().size() != 1 ||
+      merge.getInputs().front() != partials ||
+      merge.getDimensions() != ArrayRef<int64_t>{0} ||
+      !llvm::hasSingleElement(yields)) {
+    return;
+  }
+  auto insert = dyn_cast<tensor::ParallelInsertSliceOp>(&*yields.begin());
+  if (!insert || insert.getSourceType().getRank() != 0) {
+    return;
+  }
+
+  OpBuilder::InsertionGuard guard(rewriter);
+  Location loc = merge.getLoc();
+  rewriter.setInsertionPoint(loop.getTerminator());
+  Value partial = tensor::ExtractOp::create(rewriter, loc, insert.getSource(),
+                                            ValueRange{});
+  Value init = tensor::ExtractOp::create(
+      rewriter, loc, merge.getInits().front(), ValueRange{});
+
+  // Use the original combiner and init to preserve the order of the reduction.
+  Block &combiner = merge.getCombiner().front();
+  auto yield = cast<linalg::YieldOp>(combiner.getTerminator());
+  rewriter.inlineBlockBefore(&combiner, loop.getTerminator(), {partial, init});
+  Value combined = yield.getOperand(0);
+  rewriter.eraseOp(yield);
+  Value scalar = tensor::FromElementsOp::create(
+      rewriter, loc, insert.getSourceType(), ValueRange{combined});
+  rewriter.modifyOpInPlace(insert,
+                           [&] { insert.getSourceMutable().assign(scalar); });
+
+  rewriter.setInsertionPoint(merge);
+  rewriter.replaceOpWithNewOp<tensor::CollapseShapeOp>(
+      merge, merge->getResult(0).getType(), partials,
+      ArrayRef<ReassociationIndices>{});
+}
+
 static FailureOr<IREE::Flow::DispatchRegionOp>
 tileOpAndWrapInDispatch(RewriterBase &rewriter, TilingInterface op,
                         ArrayRef<OpFoldResult> splitSize, bool fusePad) {
@@ -133,6 +183,9 @@ tileOpAndWrapInDispatch(RewriterBase &rewriter, TilingInterface op,
 
   // Wrap loop in `flow.dispatch.region`.
   LoopLikeOpInterface loop = result->loops[0];
+  if (isa<linalg::LinalgOp>(op.getOperation())) {
+    fuseSingletonScalarMerge(rewriter, cast<scf::ForallOp>(loop.getOperation()));
+  }
   FailureOr<IREE::Flow::DispatchRegionOp> maybeRegionOp =
       IREE::Flow::wrapOpInDispatchRegion(rewriter, loop);
   if (failed(maybeRegionOp)) {
