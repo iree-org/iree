@@ -19,10 +19,19 @@ iree_cc_library(
   SRCS
     "allocator.c"
     "allocator.h"
+    "buf_flags.h"
+    "buffer.c"
+    "buffer.h"
     "device.c"
     "device.h"
     "driver.c"
     "driver.h"
+    "executable.c"
+    "executable.h"
+    "executable_cache.c"
+    "executable_cache.h"
+    "mem_alloc.c"
+    "mem_alloc.h"
     "rpc_types.c"
     "rpc_types.h"
     "utils.c"
@@ -31,6 +40,7 @@ iree_cc_library(
     hexagon_sdk::fastrpc_headers
     iree::async
     iree::base
+    iree::base::threading
     iree::hal
     iree::hal::drivers::hexagon::interface::hexagon_dsp
   PUBLIC

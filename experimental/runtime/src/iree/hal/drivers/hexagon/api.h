@@ -23,6 +23,10 @@ extern "C" {
 // Hexagon DSP domain ID as defined by the Hexagon SDK (e.g. CDSP_DOMAIN_ID).
 typedef int iree_hal_hexagon_domain_id_t;
 
+// Default of iree_hal_hexagon_device_options_t::dsp_residency_budget_mib, just
+// below the ~3.5-3.75 GiB the DSP can map at once.
+#define IREE_HAL_HEXAGON_DEFAULT_DSP_RESIDENCY_BUDGET_MIB 3584
+
 // Parameters configuring an iree_hal_hexagon_device_t.
 // Must be initialized with iree_hal_hexagon_device_options_initialize prior to
 // use.
@@ -31,6 +35,16 @@ typedef struct iree_hal_hexagon_device_options_t {
   int verbose;
   // Prints notifications about DSP process domain status changes to stderr.
   int dsp_status_notify;
+  // Maximum MiB of buffers the DSP keeps mapped at once. The DSP maps buffers
+  // when commands use them and unmaps unused ones to stay below it (see
+  // MEMORY_MODEL.md). Must be > 0.
+  uint32_t dsp_residency_budget_mib;
+  // Keeps the temporary shared library file of each executable until the
+  // executable is destroyed. By default, the file is deleted as soon as the DSP
+  // has loaded it, so no files are left behind if the process does not exit
+  // cleanly. Keeping it helps tools that read symbols from the file, such as
+  // debuggers and profilers.
+  int keep_executable_files;
 } iree_hal_hexagon_device_options_t;
 
 // Initializes |out_options| to default values.

@@ -7,11 +7,22 @@
 // FastRPC interface between the Hexagon HAL driver on the host (stub) and the
 // device library running on the DSP (skel). qaic generates hexagon_dsp_open()
 // and hexagon_dsp_close() for the remote_handle64 session; the DSP side
-// implements them in dsp/device.c.
+// implements them and the methods below in dsp/.
 
 #include "AEEStdDef.idl"
 #include "remote.idl"
 
-const string IDL_VERSION = "0.1.0";
+const string IDL_VERSION = "0.2.0";
 
-interface hexagon_dsp : remote_handle64 {};
+interface hexagon_dsp : remote_handle64 {
+  // Executables (dsp/executable.c). |name| is the path of the shared library.
+  long executable_load(in string name, rout long long executable_handle);
+  long executable_close(in long long executable_handle);
+  long executable_lookup_function(in long long executable_handle,
+                                  in string name,
+                                  rout long long function_handle);
+
+  // Buffers (dsp/device.c, dsp/buffer.c). See MEMORY_MODEL.md.
+  long set_residency_budget(in long long budget_bytes);
+  long buffer_forget(in long fd, rout long in_use);
+};

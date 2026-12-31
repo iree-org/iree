@@ -16,3 +16,5 @@
                  "FastRPC type mismatch, fix type in rpc_types.h")
 
 IREE_HAL_HEXAGON_ASSERT_TYPES_EQ(remote_handle64, rpc_session_handle_t);
+IREE_HAL_HEXAGON_ASSERT_TYPES_EQ(int64, rpc_executable_handle_t);
+IREE_HAL_HEXAGON_ASSERT_TYPES_EQ(int64, rpc_function_handle_t);

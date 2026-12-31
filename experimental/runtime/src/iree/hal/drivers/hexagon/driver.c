@@ -165,6 +165,15 @@ static iree_status_t iree_hal_hexagon_device_options_parse(
                                            IREE_SV("dsp_status_notify"))) {
       IREE_RETURN_IF_ERROR(iree_hal_hexagon_parse_bool_from_string(
           param->value, &options->dsp_status_notify));
+    } else if (iree_string_view_equal_case(
+                   param->key, IREE_SV("dsp_residency_budget_mib"))) {
+      if (!iree_string_view_atoi_uint32(param->value,
+                                        &options->dsp_residency_budget_mib)) {
+        return iree_make_status(
+            IREE_STATUS_INVALID_ARGUMENT,
+            "invalid dsp_residency_budget_mib '%.*s', expected a number",
+            (int)param->value.size, param->value.data);
+      }
     } else {
       return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                               "unknown hexagon device parameter '%.*s'",

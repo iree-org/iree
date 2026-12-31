@@ -18,7 +18,15 @@ iree_hexagon_dsp_library(
   ARCH
     v79
   SRCS
+    "buffer.c"
+    "cache_state.c"
+    "cache_state.h"
     "device.c"
+    "device.h"
+    "executable.c"
+    "residency.c"
+    "residency.h"
+    "rt/executable_library.h"
 )
 
 ### BAZEL_TO_CMAKE_PRESERVES_ALL_CONTENT_BELOW_THIS_LINE ###

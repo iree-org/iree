@@ -3,10 +3,17 @@
 **Experimental.** A HAL driver running programs on the Hexagon DSP of Qualcomm
 Snapdragon SoCs from an Android aarch64 host via FastRPC.
 
-Status: the driver lists the DSP domains of the device and creates devices,
-which opens a FastRPC session with the DSP. Buffers, executables, command
-buffers, and queue operations are not implemented yet and fail with
-`UNIMPLEMENTED`.
+Status:
+
+- Devices: the driver lists the DSP domains of the device and creates devices,
+  which opens a FastRPC session with the DSP.
+- Buffers: allocated in RPCmem, which the host and the DSP share. The DSP maps
+  them on demand. See [MEMORY_MODEL.md](MEMORY_MODEL.md).
+- Executables: shared libraries built by the
+  [Hexagon compiler target](../../../../../../compiler/plugins/target/Hexagon/README.md)
+  (format `embedded-elf-hexagon`) are loaded on the DSP.
+- Command buffers, semaphores, events and queue operations are not implemented
+  yet and fail with `UNIMPLEMENTED`.
 
 ## Directory structure
 
@@ -15,6 +22,7 @@ buffers, and queue operations are not implemented yet and fail with
 - `interface/`: FastRPC interface definition (`hexagon_dsp.idl`). The Hexagon
   SDK `qaic` compiler generates the host stub and the DSP skeleton from it.
 - `dsp/`: DSP side, built as `libhexagon_dsp_skel.so` for Hexagon v79.
+- `cts/`: HAL conformance tests, run on the device.
 
 ## Prerequisites
 
@@ -100,12 +108,21 @@ Devices are selected by domain name (`hexagon://CDSP`) or domain ID
 | --- | --- |
 | `verbose=1` | Prints diagnostics such as the FastRPC session URI to stderr. |
 | `dsp_status_notify=1` | Prints DSP protection domain status changes to stderr. |
+| `dsp_residency_budget_mib=N` | Maximum MiB of buffers the DSP keeps mapped at once (default 3584). See [MEMORY_MODEL.md](MEMORY_MODEL.md). |
 
 Example: `--device="hexagon://CDSP?verbose=1&dsp_status_notify=1"`.
 
-## Manual verification
+To load an executable, the host writes its shared library to
+`$TMPDIR/iree-hexagon-XXXXXX.so` (`/tmp` if `TMPDIR` is not set), and the DSP
+loads it from there. The file is deleted as soon as the DSP has loaded it, so
+no files are left behind if the process is killed. With
+`--hexagon_keep_executable_files`, the file is kept until the executable is
+destroyed, for tools that read symbols from it, such as debuggers and
+profilers.
 
-There are no automated tests yet. On a device:
+## Verification
+
+There are no tests running in CI yet. On a device:
 
 1. Listing devices:
 
@@ -115,34 +132,40 @@ There are no automated tests yet. On a device:
 
     Expected output: `hexagon://CDSP`.
 
-2. Opening a device: `--list_devices` does not create devices. The tools only
-   create devices for modules that import the `hal` module, so compile a small
-   module for any target on the host:
-
-    ```mlir
-    func.func @main(%arg0: tensor<4xf32>) -> tensor<4xf32> {
-      %0 = arith.addf %arg0, %arg0 : tensor<4xf32>
-      return %0 : tensor<4xf32>
-    }
-    ```
+2. Buffers: the HAL conformance tests for allocators and buffer mapping. Build
+   them with Bazel (target
+   `//experimental/runtime/src/iree/hal/drivers/hexagon/cts:buffer_tests_bin`,
+   output `buffer_tests_bin`) or CMake (target
+   `iree_hal_drivers_hexagon_cts_buffer_tests`, output `buffer_tests`). The
+   tests create devices, so deploy them next to `iree-run-module`:
 
     ```shell
-    iree-compile --iree-hal-target-device=local \
-      --iree-hal-local-target-device-backends=vmvx add.mlir -o add.vmfb
-    adb push add.vmfb /data/local/tmp/iree/
-    adb shell 'cd /data/local/tmp/iree && bin/iree-run-module \
-      --device="hexagon://CDSP?verbose=1&dsp_status_notify=1" \
-      --module=add.vmfb --function=main --input=4xf32=1,2,3,4'
+    adb push buffer_tests /data/local/tmp/iree/bin/
+    adb shell 'cd /data/local/tmp/iree && bin/buffer_tests'
     ```
 
-    Expected output: the device opens the session, the DSP library is loaded
-    (`adb logcat` shows `libhexagon_dsp_skel.so` being opened), and the run
-    then fails as executables are not implemented yet:
+    Expected output: all tests pass, apart from the import tests, which are
+    skipped. `core_tests` also runs; the tests of features that are not
+    implemented yet are skipped as expected failures.
+
+3. Executables: compile the `write_42` dispatch with a Hexagon-enabled
+   compiler as described in the
+   [compiler target README](../../../../../../compiler/plugins/target/Hexagon/README.md#compile-a-handwritten-dispatch),
+   then run it:
+
+    ```shell
+    adb push write42.vmfb /data/local/tmp/iree/
+    adb shell 'cd /data/local/tmp/iree && bin/iree-run-module \
+      --device=hexagon --module=write42.vmfb --function=run'
+    ```
+
+    Module initialization loads the executable on the DSP. The `run`
+    function then creates a fence, which fails as semaphores are not
+    implemented yet:
 
     ```text
-    hexagon: opening DSP session 'file:////data/local/tmp/iree/bin/../lib/hexagon/libhexagon_dsp_skel.so?hexagon_dsp_skel_handle_invoke&_modver=1.0&_idlver=0.1.0&_dom=cdsp'
-    hexagon: DSP CDSP status: PD is up
-    hexagon: DSP CDSP status: PD closed
-    hexagon: closed DSP session (result 0x0)
-    .../hexagon/device.c:...: UNIMPLEMENTED; hexagon executables not implemented; creating VM context; creating run context
+    .../hexagon/device.c:...: UNIMPLEMENTED; hexagon semaphores not implemented; while invoking native function hal.fence.create; ...
     ```
+
+    If loading the executable fails, the error says `loading the executable
+    on the DSP failed` instead, and `adb logcat` shows the reason.
