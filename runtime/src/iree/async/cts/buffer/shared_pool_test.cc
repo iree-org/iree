@@ -323,8 +323,15 @@ TEST_P(SharedBufferPoolTest, OpenValidatesBufferSizeMismatch) {
                                       /*buffer_size=*/512, kBufferCount,
                                       iree_allocator_system(), &slab));
   iree_async_region_t* region = nullptr;
-  IREE_ASSERT_OK(iree_async_proactor_register_slab(
-      proactor_, slab, IREE_ASYNC_BUFFER_ACCESS_FLAG_WRITE, &region));
+  iree::Status register_status = iree_async_proactor_register_slab(
+      proactor_, slab, IREE_ASYNC_BUFFER_ACCESS_FLAG_WRITE, &region);
+  if (register_status.code() == iree::StatusCode::kUnavailable) {
+    iree_async_slab_release(slab);
+    iree_shm_close(&opener_shm);
+    TeardownSide(&creator);
+    GTEST_SKIP() << register_status.ToString();
+  }
+  IREE_ASSERT_OK(register_status);
 
   // open_shared should detect the buffer_size mismatch (header says 4096,
   // region says 512).

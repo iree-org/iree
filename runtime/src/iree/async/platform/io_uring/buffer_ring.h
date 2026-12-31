@@ -120,8 +120,8 @@ iree_io_uring_buffer_ring_options_default(void) {
 // available.
 //
 // Returns IREE_STATUS_INVALID_ARGUMENT if buffer_count is not a power of 2.
-// Returns IREE_STATUS_UNAVAILABLE if PBUF_RING is not supported (kernel
-// < 5.19).
+// Returns IREE_STATUS_UNAVAILABLE if the kernel rejects a valid PBUF_RING
+// registration with EINVAL (kernel < 5.19 or a defective kernel).
 iree_status_t iree_io_uring_buffer_ring_allocate(
     int ring_fd, iree_io_uring_buffer_ring_options_t options,
     iree_allocator_t allocator, iree_io_uring_buffer_ring_t** out_ring);

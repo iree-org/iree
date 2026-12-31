@@ -1111,6 +1111,8 @@ static inline void iree_async_proactor_unregister_buffer(
 //   IREE_STATUS_OK: Slab registered successfully.
 //   IREE_STATUS_ALREADY_EXISTS: READ slab already registered (io_uring).
 //   IREE_STATUS_RESOURCE_EXHAUSTED: Too many slabs registered.
+//   IREE_STATUS_UNAVAILABLE: WRITE slab, and the kernel does not accept
+//     provided buffer rings (io_uring).
 static inline iree_status_t iree_async_proactor_register_slab(
     iree_async_proactor_t* proactor, iree_async_slab_t* slab,
     iree_async_buffer_access_flags_t access_flags,
