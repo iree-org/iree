@@ -2257,22 +2257,36 @@ private:
     return {result};
   }
 
-  // Returns the required alignment for a type (4 or 8 bytes).
-  size_t getTypeAlignment(Type type) const {
-    // 64-bit types and refs require 8-byte alignment.
+  // Returns the alignment of a type that can need more than 4 bytes, as a C
+  // expression for the compiler of the generated code, or nothing for the
+  // 4-byte types. The runtime reads the argument and result buffers as the
+  // structs of vm/shims.h, which are not packed, so each value must sit where
+  // the target's C compiler puts a struct member of its type: 8 bytes for an
+  // i64 on 64-bit hosts, but 4 on 32-bit x86 (SysV) and other 32-bit targets.
+  // A fixed 8 would build a 16-byte buffer for an {i32, i64} struct of 12
+  // bytes there, and the runtime shim would reject the call with
+  // "argument/result signature mismatch".
+  //
+  // i64 and f64 use the runtime's IREE_VM_ABI_ALIGNOF_I64 / _F64
+  // (iree/vm/module.h), the alignment that the runtime's own callers use and
+  // that a target can set. A ref uses iree_alignof(iree_vm_ref_t), as the
+  // runtime does: a struct of pointers has the same alignment as a member.
+  std::optional<std::string> getTypeAlignment(Type type) const {
     if (auto intType = dyn_cast<IntegerType>(type)) {
-      return intType.getWidth() > 32 ? 8 : 4;
+      if (intType.getWidth() > 32) {
+        return std::string("IREE_VM_ABI_ALIGNOF_I64");
+      }
+      return std::nullopt;
     }
     if (isa<Float64Type>(type)) {
-      return 8;
+      return std::string("IREE_VM_ABI_ALIGNOF_F64");
     }
     if (auto opaqueType = dyn_cast<emitc::OpaqueType>(type)) {
-      // iree_vm_ref_t contains pointers, so needs 8-byte alignment.
       if (opaqueType.getValue() == "iree_vm_ref_t") {
-        return 8;
+        return std::string("iree_alignof(iree_vm_ref_t)");
       }
     }
-    return 4;
+    return std::nullopt;
   }
 
   MaybeZeroValue buildSizeExpression(ArrayRef<Type> types, OpBuilder &builder,
@@ -2288,17 +2302,19 @@ private:
                                   /*value=*/emitc::OpaqueAttr::get(ctx, "0"))
             .getResult();
     bool isZero = true;
-    size_t maxAlignment = 4;
+    // The distinct alignment expressions of the members, for the trailing
+    // padding below.
+    SmallVector<std::string> alignments;
     for (Type type : types) {
       Type valueType = typeConverter.convertTypeAsNonPointer(type);
 
-      // Align before adding this element if it requires 8-byte alignment.
-      size_t alignment = getTypeAlignment(valueType);
-      if (alignment > maxAlignment) {
-        maxAlignment = alignment;
-      }
-      if (alignment > 4) {
-        result = emitc_builders::alignTo(builder, loc, result, alignment);
+      // Align before an element whose type can need more than 4 bytes, to the
+      // alignment of that type on the target.
+      if (std::optional<std::string> alignment = getTypeAlignment(valueType)) {
+        result = emitc_builders::alignTo(builder, loc, result, *alignment);
+        if (!llvm::is_contained(alignments, *alignment)) {
+          alignments.push_back(*alignment);
+        }
       }
 
       Value size =
@@ -2314,8 +2330,13 @@ private:
 
     // Add trailing padding to match struct size (sizeof(struct) is always a
     // multiple of its alignment).
-    if (maxAlignment > 4 && !isZero) {
-      result = emitc_builders::alignTo(builder, loc, result, maxAlignment);
+    // The struct alignment is the largest member alignment. Alignments are
+    // powers of two, so aligning to each member alignment in turn aligns to
+    // the largest one, without knowing which one that is on the target.
+    if (!isZero) {
+      for (const std::string &alignment : alignments) {
+        result = emitc_builders::alignTo(builder, loc, result, alignment);
+      }
     }
 
     return MaybeZeroValue{result, isZero};
@@ -2446,11 +2467,11 @@ private:
       Type argType = arg.getType();
       assert(!isa<IREE::VM::RefType>(argType));
 
-      // Align pointer before accessing types that require 8-byte alignment.
       Type valueType = typeConverter.convertTypeAsNonPointer(argType);
-      size_t alignment = getTypeAlignment(valueType);
-      if (alignment > 4) {
-        uint8Ptr = emitc_builders::alignPtr(builder, loc, uint8Ptr, alignment);
+      // Align the pointer to the alignment of the type on the target, as in
+      // buildSizeExpression.
+      if (std::optional<std::string> alignment = getTypeAlignment(valueType)) {
+        uint8Ptr = emitc_builders::alignPtr(builder, loc, uint8Ptr, *alignment);
       }
 
       if (argType == emitc::PointerType::get(
@@ -2543,9 +2564,10 @@ private:
       // Get the value type and compute alignment (must match packArgumentBuffer
       // exactly to ensure we're releasing the correct locations).
       Type valueType = typeConverter.convertTypeAsNonPointer(inputType);
-      size_t alignment = getTypeAlignment(valueType);
-      if (alignment > 4) {
-        uint8Ptr = emitc_builders::alignPtr(builder, loc, uint8Ptr, alignment);
+      // Align the pointer to the alignment of the type on the target, as in
+      // buildSizeExpression.
+      if (std::optional<std::string> alignment = getTypeAlignment(valueType)) {
+        uint8Ptr = emitc_builders::alignPtr(builder, loc, uint8Ptr, *alignment);
       }
 
       // Release refs. If the callee took ownership and zeroed the ref,
@@ -2616,10 +2638,10 @@ private:
         valueType = cast<emitc::PointerType>(argType).getPointee();
       }
 
-      // Align pointer before accessing types that require 8-byte alignment.
-      size_t alignment = getTypeAlignment(valueType);
-      if (alignment > 4) {
-        uint8Ptr = emitc_builders::alignPtr(builder, loc, uint8Ptr, alignment);
+      // Align the pointer to the alignment of the type on the target, as in
+      // buildSizeExpression.
+      if (std::optional<std::string> alignment = getTypeAlignment(valueType)) {
+        uint8Ptr = emitc_builders::alignPtr(builder, loc, uint8Ptr, *alignment);
       }
 
       if (argType == emitc::PointerType::get(
