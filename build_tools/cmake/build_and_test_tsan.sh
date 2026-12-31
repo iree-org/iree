@@ -28,6 +28,11 @@ IREE_ROCM_TEST_TARGET_CHIP="${IREE_ROCM_TEST_TARGET_CHIP:-}"
 
 source build_tools/cmake/setup_build.sh
 
+echo "::group::Host kernel"
+uname -a
+echo "vm.mmap_rnd_bits=$(cat /proc/sys/vm/mmap_rnd_bits 2>/dev/null || echo unknown)"
+echo "::endgroup::"
+
 CMAKE_ARGS=(
   "-G" "Ninja"
   "-DPython3_EXECUTABLE=${IREE_PYTHON3_EXECUTABLE}"
@@ -85,7 +90,8 @@ export IREE_HIP_DISABLE=1
 export IREE_EXTRA_COMMA_SEPARATED_CTEST_LABELS_TO_EXCLUDE=notsan
 
 # Run all tests, once.
-build_tools/cmake/ctest_all.sh "${BUILD_DIR}"
+tests_status=0
+build_tools/cmake/ctest_all.sh "${BUILD_DIR}" || tests_status=$?
 
 # Re-run many times certain tests that are cheap and prone to nondeterministic
 # failure (typically, IREE runtime tests exercising multi-threading features).
@@ -95,4 +101,6 @@ export IREE_CTEST_TESTS_REGEX="(^iree/base/|^iree/task/)"
 export IREE_CTEST_REPEAT_UNTIL_FAIL_COUNT=32
 export IREE_EXTRA_NEWLINE_SEPARATED_CTEST_TESTS_TO_EXCLUDE="${IREE_EXTRA_NEWLINE_SEPARATED_CTEST_TESTS_TO_EXCLUDE:-}
 .*_benchmark_test"
-build_tools/cmake/ctest_all.sh "${BUILD_DIR}"
+build_tools/cmake/ctest_all.sh "${BUILD_DIR}" || tests_status=$?
+
+exit "${tests_status}"
