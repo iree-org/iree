@@ -822,3 +822,91 @@ func.func @input_only_loop(%input: tensor<8x5xf32>, %filter: tensor<16x4xf32>,
 //       CHECK:   linalg.generic
 //  CHECK-SAME:       ins(%[[INPUT]], %{{.+}} : tensor<8x5xf32>, tensor<16x4xf32>)
 //   CHECK-NOT:   linalg.generic
+
+// -----
+
+// A dynamic input batch must not make a statically typed result reshape
+// carry a dynamic output size.
+func.func @dynamic_input_static_output(%input: tensor<?x10x10x4xf32>, %filter: tensor<3x3x4x16xf32>,
+                                      %init: tensor<1x8x8x16xf32>) -> tensor<1x8x8x16xf32> {
+  %0 = linalg.conv_2d_nhwc_hwcf {dilations = dense<1> : tensor<2xi64>, strides = dense<1> : tensor<2xi64>}
+      ins(%input, %filter : tensor<?x10x10x4xf32>, tensor<3x3x4x16xf32>)
+      outs(%init : tensor<1x8x8x16xf32>) -> tensor<1x8x8x16xf32>
+  return %0 : tensor<1x8x8x16xf32>
+}
+// CHECK-LABEL: func.func @dynamic_input_static_output(
+//       CHECK:   tensor.collapse_shape {{.+}} into tensor<64x16xf32>
+//       CHECK:   %[[CONTRACTION:.+]] = linalg.generic
+//  CHECK-SAME:       ins({{.+}} : tensor<?x36xf32>, tensor<36x16xf32>)
+//  CHECK-SAME:       outs({{.+}} : tensor<64x16xf32>)
+//       CHECK:   %[[RESULT:.+]] = tensor.expand_shape %[[CONTRACTION]] {{\[}}[0, 1, 2], [3]] output_shape [1, 8, 8, 16] : tensor<64x16xf32> into tensor<1x8x8x16xf32>
+//       CHECK:   return %[[RESULT]] : tensor<1x8x8x16xf32>
+
+// -----
+
+// Static input information must not replace a dynamic destination extent.
+func.func @static_input_dynamic_output(%input: tensor<1x10x10x4xf32>, %filter: tensor<3x3x4x16xf32>,
+                                      %init: tensor<?x8x8x16xf32>) -> tensor<?x8x8x16xf32> {
+  %0 = linalg.conv_2d_nhwc_hwcf {dilations = dense<1> : tensor<2xi64>, strides = dense<1> : tensor<2xi64>}
+      ins(%input, %filter : tensor<1x10x10x4xf32>, tensor<3x3x4x16xf32>)
+      outs(%init : tensor<?x8x8x16xf32>) -> tensor<?x8x8x16xf32>
+  return %0 : tensor<?x8x8x16xf32>
+}
+// CHECK-LABEL: func.func @static_input_dynamic_output(
+//  CHECK-SAME:     %[[INPUT:[a-zA-Z0-9_]+]]: tensor<1x10x10x4xf32>
+//  CHECK-SAME:     %[[FILTER:[a-zA-Z0-9_]+]]: tensor<3x3x4x16xf32>
+//  CHECK-SAME:     %[[INIT:[a-zA-Z0-9_]+]]: tensor<?x8x8x16xf32>
+//       CHECK:   tensor.collapse_shape %[[INIT]] {{\[}}[0, 1, 2], [3]] : tensor<?x8x8x16xf32> into tensor<?x16xf32>
+//       CHECK:   %[[CONTRACTION:.+]] = linalg.generic
+//  CHECK-SAME:       ins({{.+}} : tensor<64x36xf32>, tensor<36x16xf32>)
+//  CHECK-SAME:       outs({{.+}} : tensor<?x16xf32>)
+//       CHECK:   %[[BATCH:.+]] = tensor.dim %[[INIT]], %c0
+//       CHECK:   %[[RESULT:.+]] = tensor.expand_shape %[[CONTRACTION]] {{\[}}[0, 1, 2], [3]] output_shape [%[[BATCH]], 8, 8, 16] : tensor<?x16xf32> into tensor<?x8x8x16xf32>
+//       CHECK:   return %[[RESULT]] : tensor<?x8x8x16xf32>
+
+// -----
+
+// Fully dynamic results use all four extents of their original destination.
+func.func @dynamic_output(%input: tensor<?x?x?x?xf32>, %filter: tensor<?x?x?x?xf32>,
+                          %init: tensor<?x?x?x?xf32>) -> tensor<?x?x?x?xf32> {
+  %0 = linalg.conv_2d_nhwc_hwcf {dilations = dense<1> : tensor<2xi64>, strides = dense<1> : tensor<2xi64>}
+      ins(%input, %filter : tensor<?x?x?x?xf32>, tensor<?x?x?x?xf32>)
+      outs(%init : tensor<?x?x?x?xf32>) -> tensor<?x?x?x?xf32>
+  return %0 : tensor<?x?x?x?xf32>
+}
+// CHECK-LABEL: func.func @dynamic_output(
+//  CHECK-SAME:     %[[INPUT:[a-zA-Z0-9_]+]]: tensor<?x?x?x?xf32>
+//  CHECK-SAME:     %[[FILTER:[a-zA-Z0-9_]+]]: tensor<?x?x?x?xf32>
+//  CHECK-SAME:     %[[INIT:[a-zA-Z0-9_]+]]: tensor<?x?x?x?xf32>
+//       CHECK:   tensor.collapse_shape %[[INIT]] {{\[}}[0, 1, 2], [3]]
+//       CHECK:   %[[CONTRACTION:.+]] = linalg.generic
+//  CHECK-SAME:       ins({{.+}} : tensor<?x?xf32>, tensor<?x?xf32>)
+//  CHECK-SAME:       outs({{.+}} : tensor<?x?xf32>)
+//   CHECK-DAG:   %[[BATCH:.+]] = tensor.dim %[[INIT]], %c0
+//   CHECK-DAG:   %[[HEIGHT:.+]] = tensor.dim %[[INIT]], %c1
+//   CHECK-DAG:   %[[WIDTH:.+]] = tensor.dim %[[INIT]], %c2
+//   CHECK-DAG:   %[[CHANNELS:.+]] = tensor.dim %[[INIT]], %c3
+//       CHECK:   %[[RESULT:.+]] = tensor.expand_shape %[[CONTRACTION]] {{\[}}[0, 1, 2], [3]] output_shape [%[[BATCH]], %[[HEIGHT]], %[[WIDTH]], %[[CHANNELS]]] : tensor<?x?xf32> into tensor<?x?x?x?xf32>
+//       CHECK:   return %[[RESULT]] : tensor<?x?x?x?xf32>
+
+// -----
+
+// Integer convolutions keep their extension and accumulation payload.
+func.func @integer_dynamic_input_static_output(%input: tensor<?x10x10x4xi8>, %filter: tensor<3x3x4x16xi8>,
+                                              %init: tensor<1x8x8x16xi32>) -> tensor<1x8x8x16xi32> {
+  %0 = linalg.conv_2d_nhwc_hwcf {dilations = dense<1> : tensor<2xi64>, strides = dense<1> : tensor<2xi64>}
+      ins(%input, %filter : tensor<?x10x10x4xi8>, tensor<3x3x4x16xi8>)
+      outs(%init : tensor<1x8x8x16xi32>) -> tensor<1x8x8x16xi32>
+  return %0 : tensor<1x8x8x16xi32>
+}
+// CHECK-LABEL: func.func @integer_dynamic_input_static_output(
+//       CHECK:   tensor.collapse_shape {{.+}} into tensor<64x16xi32>
+//       CHECK:   %[[CONTRACTION:.+]] = linalg.generic
+//  CHECK-SAME:       ins({{.+}} : tensor<?x36xi8>, tensor<36x16xi8>)
+//  CHECK-SAME:       outs({{.+}} : tensor<64x16xi32>)
+//       CHECK:     arith.extsi {{.+}} : i8 to i32
+//       CHECK:     arith.extsi {{.+}} : i8 to i32
+//       CHECK:     arith.muli
+//       CHECK:     arith.addi
+//       CHECK:   %[[RESULT:.+]] = tensor.expand_shape %[[CONTRACTION]] {{\[}}[0, 1, 2], [3]] output_shape [1, 8, 8, 16] : tensor<64x16xi32> into tensor<1x8x8x16xi32>
+//       CHECK:   return %[[RESULT]] : tensor<1x8x8x16xi32>

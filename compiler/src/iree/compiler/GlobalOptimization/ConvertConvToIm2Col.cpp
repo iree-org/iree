@@ -373,6 +373,21 @@ struct ConvertConvToIm2Col final : OpInterfaceRewritePattern<linalg::LinalgOp> {
         linalg::collapseOpIterationDims(contractionOp, collapsibleLoops,
                                         rewriter);
     assert(succeeded(collapsed) && "collapsible groups are not contiguous");
+    // Shared loop bounds can have different static information than the init.
+    // Restore each result using its own destination shape instead.
+    for (auto [result, init] :
+         llvm::zip_equal(collapsed->results, contractionOp.getDpsInits())) {
+      auto expandOp = result.getDefiningOp<tensor::ExpandShapeOp>();
+      if (!expandOp) {
+        continue;
+      }
+      rewriter.setInsertionPoint(expandOp);
+      SmallVector<OpFoldResult> shape =
+          tensor::getMixedSizes(rewriter, expandOp.getLoc(), init);
+      result = rewriter.replaceOpWithNewOp<tensor::ExpandShapeOp>(
+          expandOp, expandOp.getType(), expandOp.getSrc(),
+          expandOp.getReassociationIndices(), shape);
+    }
     rewriter.replaceOp(contractionOp, collapsed->results);
     return success();
   }
