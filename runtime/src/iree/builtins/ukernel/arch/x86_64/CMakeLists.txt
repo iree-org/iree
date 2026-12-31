@@ -286,6 +286,8 @@ endif()
 # tested via compilation. We include the intrinsics used by the kernels whose
 # presence indicates availability of all required intrinsics (vs testing each).
 
+include(CheckCSourceCompiles)
+
 if(IREE_UK_TRY_X86_64_AVX2_FMA)
   check_cxx_compiler_flag(
     "${IREE_UK_COPTS_X86_64_AVX2_FMA}"
