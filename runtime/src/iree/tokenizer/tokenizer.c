@@ -209,6 +209,13 @@ struct iree_tokenizer_encode_state_t {
   // treat NEED_MORE from speculative checks as NO_MATCH (no more input coming,
   // so a partial prefix can never become a complete special token).
   bool in_finalize_mode;
+
+  // True while the segmenter finalizes the first |segmenter_finalize_length|
+  // bytes of its view, at a pre-norm special token or at the end of the input.
+  // pump() calls finalize() on these bytes instead of process() until the
+  // segmenter has nothing pending, then restarts the segmenter.
+  bool segmenter_finalizing;
+  iree_host_size_t segmenter_finalize_length;
 };
 
 // Internal decode state structure.
@@ -1335,6 +1342,8 @@ static void iree_tokenizer_encode_state_reset_internal(
   state->pending_special_token = -1;
   state->first_consumed_by_special_token = false;
   state->in_finalize_mode = false;
+  state->segmenter_finalizing = false;
+  state->segmenter_finalize_length = 0;
   state->has_partial_segment = false;
 }
 
@@ -2327,6 +2336,27 @@ static void iree_tokenizer_strip_trailing_whitespace_segments(
   }
 }
 
+// Calls the segmenter's finalize() on |text|, the bytes that
+// state->segmenter_finalizing covers. Once the segmenter has nothing pending,
+// consumes |text| and restarts the segmenter for the text that follows.
+static iree_status_t iree_tokenizer_encode_state_finalize_segmenter(
+    iree_tokenizer_encode_state_t* state, iree_string_view_t text,
+    iree_tokenizer_segment_output_t output, iree_host_size_t* out_consumed,
+    iree_host_size_t* out_segment_count) {
+  *out_consumed = 0;
+  IREE_RETURN_IF_ERROR(iree_tokenizer_segmenter_state_finalize(
+      state->segmenter_state, text, output, out_segment_count));
+  if (iree_tokenizer_segmenter_state_has_pending(state->segmenter_state)) {
+    return iree_ok_status();
+  }
+  *out_consumed = text.size;
+  state->segmenter_finalizing = false;
+  state->segmenter_finalize_length = 0;
+  return iree_tokenizer_segmenter_state_initialize(
+      state->tokenizer->segmenter, (void*)state->segmenter_state,
+      &state->segmenter_state);
+}
+
 // Internal helper: run one iteration of the encode pipeline.
 // Sets |out_made_progress| to true if data moved through the pipeline.
 static iree_status_t iree_tokenizer_encode_state_pump(
@@ -2544,6 +2574,11 @@ static iree_status_t iree_tokenizer_encode_state_pump(
   if (post_norm_segment_limit < normalized_text.size) {
     normalized_text.size = post_norm_segment_limit;
   }
+  if (state->segmenter_finalizing) {
+    normalized_text = iree_tokenizer_ring_get_segment_view(state);
+    normalized_text.size =
+        iree_min(normalized_text.size, state->segmenter_finalize_length);
+  }
   if (!state->has_partial_segment &&
       state->segment_count < tokenizer->segment_batch_size &&
       normalized_text.size > 0) {
@@ -2554,7 +2589,11 @@ static iree_status_t iree_tokenizer_encode_state_pump(
 
     iree_host_size_t bytes_consumed = 0;
     iree_host_size_t segments_produced = 0;
-    if (state->segmenter_state) {
+    if (state->segmenter_finalizing) {
+      IREE_RETURN_IF_ERROR(iree_tokenizer_encode_state_finalize_segmenter(
+          state, normalized_text, segment_output, &bytes_consumed,
+          &segments_produced));
+    } else if (state->segmenter_state) {
       IREE_RETURN_IF_ERROR(iree_tokenizer_segmenter_state_process(
           state->segmenter_state, normalized_text, segment_output,
           &bytes_consumed, &segments_produced));
@@ -2620,15 +2659,17 @@ static iree_status_t iree_tokenizer_encode_state_pump(
 
     // Handle pending special token deadlock: when a special token is waiting
     // to be emitted but the segmenter didn't produce segments (waiting for
-    // word boundary), create a synthetic segment for all ring content. The
-    // special token itself acts as a word boundary.
+    // word boundary), finalize the segmenter on all ring content. The special
+    // token ends that text, and the text after it starts a new segmenter run.
     if (bytes_consumed == 0 && segments_produced == 0 &&
         state->pending_special_token >= 0 && normalized_text.size > 0 &&
-        segment_output.capacity > 0) {
-      segment_output.values[0].start = 0;
-      segment_output.values[0].end = normalized_text.size;
-      bytes_consumed = normalized_text.size;
-      segments_produced = 1;
+        segment_output.capacity > 0 && state->segmenter_state &&
+        !state->segmenter_finalizing) {
+      state->segmenter_finalizing = true;
+      state->segmenter_finalize_length = normalized_text.size;
+      IREE_RETURN_IF_ERROR(iree_tokenizer_encode_state_finalize_segmenter(
+          state, normalized_text, segment_output, &bytes_consumed,
+          &segments_produced));
     }
 
     // Capture segmenter_view_start before mutation for offset adjustment.
@@ -3307,19 +3348,27 @@ static iree_status_t iree_tokenizer_encode_state_finalize_internal(
     // Finalize segmenter - force final segment boundary for any remaining
     // ring data that pump() couldn't segment (segmenter was waiting for more
     // input to determine the boundary).
-    if (state->segmenter_state &&
+    if (state->segmenter_state && !state->segmenter_finalizing) {
+      state->segmenter_finalizing = true;
+      state->segmenter_finalize_length =
+          iree_tokenizer_ring_get_segment_view(state).size;
+    }
+    if (state->segmenter_finalizing &&
         state->segment_count < state->tokenizer->segment_batch_size) {
       iree_string_view_t remaining_input =
           iree_tokenizer_ring_get_segment_view(state);
+      remaining_input.size =
+          iree_min(remaining_input.size, state->segmenter_finalize_length);
 
       iree_tokenizer_segment_output_t segment_output = {
           .capacity =
               state->tokenizer->segment_batch_size - state->segment_count,
           .values = &state->segments[state->segment_count],
       };
+      iree_host_size_t bytes_consumed = 0;
       iree_host_size_t segments_produced = 0;
-      IREE_RETURN_IF_ERROR(iree_tokenizer_segmenter_state_finalize(
-          state->segmenter_state, remaining_input, segment_output,
+      IREE_RETURN_IF_ERROR(iree_tokenizer_encode_state_finalize_segmenter(
+          state, remaining_input, segment_output, &bytes_consumed,
           &segments_produced));
 
       // Capture segmenter_view_start before mutation for offset adjustment.
@@ -3332,10 +3381,7 @@ static iree_status_t iree_tokenizer_encode_state_finalize_internal(
                     state->segments[state->segment_count + i].end);
       }
       state->segment_count += segments_produced;
-
-      if (!iree_tokenizer_segmenter_state_has_pending(state->segmenter_state)) {
-        state->segmenter_view_start = state->write_position;
-      }
+      state->segmenter_view_start += bytes_consumed;
     }
 
     // Phase 2: Drain to process the final segments and emit pending tokens.

@@ -97,7 +97,8 @@ class SequenceSegmenterTest : public ::testing::Test {
   // Creates a Split segmenter from a regex pattern.
   ScopedSegmenter CreateSplit(const char* pattern,
                               iree_tokenizer_regex_split_behavior_t behavior =
-                                  IREE_TOKENIZER_UTIL_REGEX_SPLIT_ISOLATED) {
+                                  IREE_TOKENIZER_UTIL_REGEX_SPLIT_ISOLATED,
+                              bool invert = false) {
     iree_tokenizer_regex_compile_error_t error = {0};
     iree_tokenizer_regex_dfa_t dfa;
     uint8_t* dfa_storage = nullptr;
@@ -112,8 +113,7 @@ class SequenceSegmenterTest : public ::testing::Test {
 
     iree_tokenizer_segmenter_t* raw = nullptr;
     status = iree_tokenizer_segmenter_split_allocate(
-        dfa, dfa_storage, behavior, /*invert=*/false, iree_allocator_system(),
-        &raw);
+        dfa, dfa_storage, behavior, invert, iree_allocator_system(), &raw);
     if (!iree_status_is_ok(status)) {
       iree_allocator_free(iree_allocator_system(), dfa_storage);
       iree_status_ignore(status);
@@ -121,6 +121,60 @@ class SequenceSegmenterTest : public ::testing::Test {
     }
     // Ownership of dfa_storage transferred to segmenter.
     return ScopedSegmenter(raw);
+  }
+
+  // Processes |input| in one call, then finalizes with the unconsumed bytes in
+  // a separate allocation, as a ring buffer view can be ({NULL, 0} when
+  // empty). Returns the text of all segments.
+  static std::vector<std::string> ProcessThenFinalizeFromCopy(
+      iree_tokenizer_segmenter_t* segmenter, iree_string_view_t input) {
+    ScopedSegmenterState state(segmenter);
+    iree_tokenizer_segment_t segments[32];
+    iree_host_size_t consumed = 0;
+    iree_host_size_t segment_count = 0;
+    std::vector<std::string> result;
+    iree_status_code_t code =
+        iree_status_consume_code(iree_tokenizer_segmenter_state_process(
+            state.get(), input,
+            iree_tokenizer_make_segment_output(segments, 32), &consumed,
+            &segment_count));
+    EXPECT_EQ(code, IREE_STATUS_OK);
+    if (code != IREE_STATUS_OK) return result;
+    for (iree_host_size_t i = 0; i < segment_count; ++i) {
+      result.emplace_back(input.data + segments[i].start,
+                          segments[i].end - segments[i].start);
+    }
+
+    std::vector<char> remaining(input.data + consumed, input.data + input.size);
+    iree_string_view_t remaining_view =
+        remaining.empty()
+            ? iree_string_view_empty()
+            : iree_make_string_view(remaining.data(), remaining.size());
+    code = iree_status_consume_code(iree_tokenizer_segmenter_state_finalize(
+        state.get(), remaining_view,
+        iree_tokenizer_make_segment_output(segments, 32), &segment_count));
+    EXPECT_EQ(code, IREE_STATUS_OK);
+    if (code != IREE_STATUS_OK) return result;
+    for (iree_host_size_t i = 0; i < segment_count; ++i) {
+      result.emplace_back(remaining.data() + segments[i].start,
+                          segments[i].end - segments[i].start);
+    }
+    return result;
+  }
+
+  // Checks |segmenter| on each (text, expected segments) case with the
+  // finalize() input in a separate allocation and in streaming chunks.
+  static void TestSplitFirstChild(
+      iree_tokenizer_segmenter_t* segmenter,
+      const std::vector<std::pair<const char*, std::vector<std::string>>>&
+          cases) {
+    for (const auto& [text, expected] : cases) {
+      SCOPED_TRACE(text);
+      iree_string_view_t input = iree_make_cstring_view(text);
+      EXPECT_EQ(ProcessThenFinalizeFromCopy(segmenter, input), expected);
+      TestWithAllChunkSizes(segmenter, input, expected,
+                            /*expect_pending_after_process=*/true);
+    }
   }
 };
 
@@ -1080,6 +1134,64 @@ TEST_F(SequenceSegmenterTest, VerifySegmentOffsetsWithLeadingWhitespace) {
   EXPECT_EQ(finalize_actual, M("C"))
       << "Finalize segment offset mismatch: start=" << segments[0].start
       << ", end=" << segments[0].end;
+}
+
+//===----------------------------------------------------------------------===//
+// Split First Child Holding Scanned Bytes
+//===----------------------------------------------------------------------===//
+// A Split first child keeps scanned bytes for a later segment: a pending
+// delimiter (MERGED_WITH_NEXT, CONTIGUOUS) or a trailing gap (ISOLATED with
+// invert). Its segments must stay within the input passed to it, also when
+// finalize() gets the unconsumed bytes in a separate allocation.
+//
+// HuggingFace ground truth (tokenizers 0.23):
+//   Sequence([Split(Regex(pattern), behavior, invert),
+//             Punctuation("isolated")]).pre_tokenize_str(text)
+
+TEST_F(SequenceSegmenterTest, SplitMergedWithNextFirstChild) {
+  std::vector<ScopedSegmenter> children;
+  children.push_back(
+      CreateSplit("\\s+", IREE_TOKENIZER_UTIL_REGEX_SPLIT_MERGED_WITH_NEXT));
+  children.push_back(
+      CreatePunctuation(IREE_TOKENIZER_UTIL_REGEX_SPLIT_ISOLATED));
+  auto segmenter = CreateSequence(std::move(children));
+  ASSERT_NE(segmenter.get(), nullptr);
+  TestSplitFirstChild(segmenter.get(), {
+                                           {" a", {" a"}},
+                                           {" .", {" ", "."}},
+                                           {"x. y", {"x", ".", " y"}},
+                                           {"a b  c ", {"a", " b", "  c", " "}},
+                                       });
+}
+
+TEST_F(SequenceSegmenterTest, SplitContiguousFirstChild) {
+  std::vector<ScopedSegmenter> children;
+  children.push_back(
+      CreateSplit(",", IREE_TOKENIZER_UTIL_REGEX_SPLIT_CONTIGUOUS));
+  children.push_back(
+      CreatePunctuation(IREE_TOKENIZER_UTIL_REGEX_SPLIT_ISOLATED));
+  auto segmenter = CreateSequence(std::move(children));
+  ASSERT_NE(segmenter.get(), nullptr);
+  TestSplitFirstChild(segmenter.get(), {
+                                           {"a,,b", {"a", ",", ",", "b"}},
+                                           {"a,b,c", {"a", ",", "b", ",", "c"}},
+                                           {",,x.y", {",", ",", "x", ".", "y"}},
+                                       });
+}
+
+TEST_F(SequenceSegmenterTest, SplitIsolatedInvertFirstChild) {
+  std::vector<ScopedSegmenter> children;
+  children.push_back(CreateSplit("a", IREE_TOKENIZER_UTIL_REGEX_SPLIT_ISOLATED,
+                                 /*invert=*/true));
+  children.push_back(
+      CreatePunctuation(IREE_TOKENIZER_UTIL_REGEX_SPLIT_ISOLATED));
+  auto segmenter = CreateSequence(std::move(children));
+  ASSERT_NE(segmenter.get(), nullptr);
+  TestSplitFirstChild(segmenter.get(), {
+                                           {"ab", {"a", "b"}},
+                                           {"xaby", {"x", "a", "by"}},
+                                           {"aab b", {"a", "a", "b b"}},
+                                       });
 }
 
 }  // namespace
