@@ -576,3 +576,112 @@ util.func @assume_int_doesnt_throw_away_zeros(%arg0: index, %arg1: index) -> ind
   %2 = arith.select %1, %c1, %c2 : index
   util.return %2 : index
 }
+
+// -----
+
+// Multi-function module verifying per-isolated-op scoping (with inert globals
+// and external declarations), early bailout on functions without integer ops,
+// lazy divisibility analysis, and lattice preservation across chained rewrites.
+// CHECK-LABEL: util.global private @inert_global
+util.global private @inert_global = 42 : i32
+
+// CHECK-LABEL: util.func private @external_decl
+util.func private @external_decl(index) -> index
+
+// CHECK-LABEL: @no_int_ops
+// CHECK-NEXT: %[[ADD:.+]] = arith.addf %arg0, %arg0 : f32
+// CHECK-NEXT: util.return %[[ADD]]
+util.func @no_int_ops(%arg0: f32) -> f32 {
+  %0 = arith.addf %arg0, %arg0 : f32
+  util.return %0 : f32
+}
+
+// CHECK-LABEL: @no_rem_ops
+// CHECK-DAG: %[[TRUE:.+]] = arith.constant true
+// CHECK-DAG: %[[DIV:.+]] = arith.divui
+// CHECK: util.return %[[DIV]], %[[TRUE]]
+util.func @no_rem_ops(%arg0: index) -> (index, i1) {
+  %c4 = arith.constant 4 : index
+  %c100 = arith.constant 100 : index
+  %0 = util.assume.int %arg0<umin = 0, umax = 64> : index
+  %1 = arith.divsi %0, %c4 : index
+  %2 = arith.cmpi ult, %1, %c100 : index
+  util.return %1, %2 : index, i1
+}
+
+// CHECK-LABEL: @multi_hop_signed_chain
+// CHECK-NOT: arith.remsi
+// CHECK-NOT: arith.divsi
+// CHECK-NOT: arith.select
+// CHECK: %[[REM:.+]] = arith.remui
+// CHECK: %[[DIV:.+]] = arith.divui %[[REM]]
+// CHECK: util.return %[[DIV]]
+util.func @multi_hop_signed_chain(%arg0: index) -> index {
+  %c0 = arith.constant 0 : index
+  %c16 = arith.constant 16 : index
+  %c64 = arith.constant 64 : index
+  %0 = util.assume.int %arg0<umin = 0, umax = 255> : index
+  %r = arith.remsi %0, %c64 : index
+  %cmp = arith.cmpi slt, %r, %c0 : index
+  %fix = arith.addi %r, %c64 : index
+  %sel = arith.select %cmp, %fix, %r : index
+  %d = arith.divsi %sel, %c16 : index
+  util.return %d : index
+}
+
+// CHECK-LABEL: @rem_divisibility_chain
+// CHECK: %[[ZERO:.+]] = arith.constant 0 : index
+// CHECK: util.return %[[ZERO]]
+util.func @rem_divisibility_chain(%arg0: index) -> index {
+  %c16 = arith.constant 16 : index
+  %0 = util.assume.int %arg0<umin = 0, umax = 1024, udiv = 32> : index
+  %1 = arith.remsi %0, %c16 : index
+  util.return %1 : index
+}
+
+// -----
+
+// Verify that materializing a constant condition feeding scf.if triggers a
+// solver re-solve so downstream range-based folding still converges.
+// CHECK-LABEL: @scf_if_constant_condition_resolve
+// CHECK: %[[TRUE:.+]] = arith.constant true
+// CHECK-NOT: arith.cmpi
+// CHECK: util.return %[[TRUE]]
+util.func @scf_if_constant_condition_resolve(%arg0: index) -> i1 {
+  %c5 = arith.constant 5 : index
+  %c10 = arith.constant 10 : index
+  %c20 = arith.constant 20 : index
+  %c50 = arith.constant 50 : index
+  %0 = util.assume.int %arg0<umin = 0, umax = 4> : index
+  %cond = arith.cmpi ult, %0, %c10 : index
+  %res = scf.if %cond -> (index) {
+    scf.yield %c5 : index
+  } else {
+    scf.yield %c50 : index
+  }
+  %cmp = arith.cmpi ult, %res, %c20 : index
+  util.return %cmp : i1
+}
+
+// -----
+
+// Verify that module-level invocation preserves interprocedural propagation
+// when a module contains an internal call to a private callable.
+// CHECK-LABEL: util.func private @ip_callee
+// CHECK: %[[TRUE:.+]] = arith.constant true
+// CHECK-NOT: arith.cmpi
+// CHECK: util.return %[[TRUE]]
+util.func private @ip_callee(%x: index) -> i1 {
+  %c10 = arith.constant 10 : index
+  %cmp = arith.cmpi ult, %x, %c10 : index
+  util.return %cmp : i1
+}
+
+// CHECK-LABEL: @ip_caller
+// CHECK: %[[TRUE:.+]] = arith.constant true
+// CHECK: util.return %[[TRUE]]
+util.func public @ip_caller() -> i1 {
+  %c5 = arith.constant 5 : index
+  %r = util.call @ip_callee(%c5) : (index) -> i1
+  util.return %r : i1
+}

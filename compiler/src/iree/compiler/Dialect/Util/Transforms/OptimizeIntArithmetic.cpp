@@ -23,6 +23,10 @@
 #include "mlir/Dialect/Vector/IR/VectorOps.h"
 #include "mlir/IR/Matchers.h"
 #include "mlir/IR/PatternMatch.h"
+#include "mlir/IR/Threading.h"
+#include "mlir/Interfaces/CallInterfaces.h"
+#include "mlir/Interfaces/ControlFlowInterfaces.h"
+#include "mlir/Interfaces/FunctionInterfaces.h"
 #include "mlir/Pass/Pass.h"
 #include "mlir/Pass/PassRegistry.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
@@ -51,6 +55,25 @@ namespace {
 // 64bit semantics.
 static constexpr uint64_t SAFE_INDEX_UNSIGNED_MAX_VALUE =
     std::numeric_limits<uint32_t>::max();
+
+/// Copies inferred integer range and divisibility lattice states from `oldVal`
+/// to `newVal` when both values represent the same numerical value.
+static void copyDataFlowStates(DataFlowSolver &solver, Value oldVal,
+                               Value newVal) {
+  if (ConstantIntRanges::getStorageBitwidth(oldVal.getType()) ==
+      ConstantIntRanges::getStorageBitwidth(newVal.getType())) {
+    if (auto *oldRange = solver.lookupState<IntegerValueRangeLattice>(oldVal);
+        oldRange && !oldRange->getValue().isUninitialized()) {
+      (void)solver.getOrCreateState<IntegerValueRangeLattice>(newVal)->join(
+          *oldRange);
+    }
+  }
+  if (auto *oldDiv = solver.lookupState<IntegerDivisibilityLattice>(oldVal);
+      oldDiv && !oldDiv->getValue().isUninitialized()) {
+    (void)solver.getOrCreateState<IntegerDivisibilityLattice>(newVal)->join(
+        *oldDiv);
+  }
+}
 
 //===----------------------------------------------------------------------===//
 // Signed -> Unsigned patterns
@@ -97,7 +120,7 @@ template <typename Signed, typename Unsigned>
 struct ConvertOpToUnsigned : OpRewritePattern<Signed> {
   ConvertOpToUnsigned(MLIRContext *context, DataFlowSolver &solver,
                       bool indexIsI64)
-      : OpRewritePattern<Signed>(context), solver(solver),
+      : OpRewritePattern<Signed>(context, /*benefit=*/2), solver(solver),
         indexIsI64(indexIsI64) {}
 
   LogicalResult matchAndRewrite(Signed op,
@@ -109,7 +132,12 @@ struct ConvertOpToUnsigned : OpRewritePattern<Signed> {
                          op->getOperands(), op->getResultTypes(),
                          op->getDiscardableAttrDictionary().getValue());
     state.propertiesAttr = op->getPropertiesAsAttribute();
-    rewriter.replaceOp(op, rewriter.create(state));
+    Operation *newOp = rewriter.create(state);
+    for (auto [oldRes, newRes] :
+         llvm::zip_equal(op->getResults(), newOp->getResults())) {
+      copyDataFlowStates(solver, oldRes, newRes);
+    }
+    rewriter.replaceOp(op, newOp);
     return success();
   }
 
@@ -185,6 +213,25 @@ struct ConvertUnsignedI64IndexCastProducerToIndex
       return failure();
     }
 
+    // Save lattice states from origIndexOp's result before modifying producer
+    // in place (which erases producer's states via the listener).
+    std::optional<IntegerValueRange> savedRange;
+    if (auto *oldRange =
+            solver.lookupState<IntegerValueRangeLattice>(origIndexOp.getOut());
+        oldRange && !oldRange->getValue().isUninitialized()) {
+      savedRange = oldRange->getValue();
+    }
+    std::optional<IntegerDivisibility> savedDiv;
+    if (auto *oldDiv = solver.lookupState<IntegerDivisibilityLattice>(
+            origIndexOp.getOut());
+        oldDiv && !oldDiv->getValue().isUninitialized()) {
+      savedDiv = oldDiv->getValue();
+    }
+
+    // Erase producer's old i64 lattice states before changing its type in
+    // place.
+    solver.eraseState(producerResult);
+
     // Make modifications.
     rewriter.modifyOpInPlace(producer, [&]() {
       rewriter.setInsertionPoint(producer);
@@ -192,14 +239,26 @@ struct ConvertUnsignedI64IndexCastProducerToIndex
         if (operand.get().getType() != inType) {
           continue;
         }
+        Value oldOperand = operand.get();
         Value newOperand = arith::IndexCastUIOp::create(
-            rewriter, producer->getLoc(), outType, operand.get());
+            rewriter, producer->getLoc(), outType, oldOperand);
+        copyDataFlowStates(solver, oldOperand, newOperand);
         operand.set(newOperand);
       }
       producer->getResult(0).setType(outType);
     });
-    origIndexOp.getOut().replaceAllUsesWith(producer->getResult(0));
-    rewriter.eraseOp(origIndexOp);
+    Value newProducerResult = producer->getResult(0);
+    if (savedRange) {
+      (void)solver
+          .getOrCreateState<IntegerValueRangeLattice>(newProducerResult)
+          ->join(*savedRange);
+    }
+    if (savedDiv) {
+      (void)solver
+          .getOrCreateState<IntegerDivisibilityLattice>(newProducerResult)
+          ->join(*savedDiv);
+    }
+    rewriter.replaceOp(origIndexOp, newProducerResult);
 
     return success();
   }
@@ -262,11 +321,7 @@ struct RemoveIndexCastForAssumeOfI32 : OpRewritePattern<Util::AssumeIntOp> {
                                               oldRes.getType(), newRes);
       }
       // Preserve assumption state.
-      auto *oldState = solver.lookupState<IntegerValueRangeLattice>(oldRes);
-      if (oldState) {
-        (void)solver.getOrCreateState<IntegerValueRangeLattice>(newRes)->join(
-            *oldState);
-      }
+      copyDataFlowStates(solver, oldRes, newRes);
     }
     rewriter.replaceOp(op, replacements);
     return success();
@@ -284,7 +339,8 @@ struct RemoveIndexCastForAssumeOfI32 : OpRewritePattern<Util::AssumeIntOp> {
 //===----------------------------------------------------------------------===//
 
 struct NarrowVectorBroadcast : OpRewritePattern<vector::BroadcastOp> {
-  using OpRewritePattern::OpRewritePattern;
+  NarrowVectorBroadcast(MLIRContext *context, DataFlowSolver *solver = nullptr)
+      : OpRewritePattern(context), solver(solver) {}
 
   LogicalResult matchAndRewrite(vector::BroadcastOp op,
                                 PatternRewriter &rewriter) const override {
@@ -324,9 +380,14 @@ struct NarrowVectorBroadcast : OpRewritePattern<vector::BroadcastOp> {
                              rewriter, loc, resultType, narrowBcast);
                        });
 
+    if (solver) {
+      copyDataFlowStates(*solver, op.getResult(), result);
+    }
     rewriter.replaceOp(op, result);
     return success();
   }
+
+  DataFlowSolver *solver;
 };
 
 //===----------------------------------------------------------------------===//
@@ -382,8 +443,7 @@ struct NarrowSCFForIvToI32 : OpRewritePattern<scf::ForOp> {
       } else {
         castBackOp = arith::ExtUIOp::create(rewriter, iv.getLoc(), srcType, iv);
       }
-      (void)solver.getOrCreateState<IntegerValueRangeLattice>(castBackOp)
-          ->join(*ivState);
+      copyDataFlowStates(solver, iv, castBackOp);
       rewriter.replaceAllUsesExcept(iv, castBackOp, castBackOp.getDefiningOp());
     }
     solver.eraseState(iv);
@@ -439,8 +499,18 @@ struct RemUIDivisibilityByConstant : OpRewritePattern<arith::RemUIOp> {
         return rewriter.notifyMatchFailure(op, "rhs does not divide lhs");
       }
 
-      rewriter.replaceOpWithNewOp<arith::ConstantOp>(
-          op, rewriter.getZeroAttr(op.getResult().getType()));
+      auto zeroOp = arith::ConstantOp::create(
+          rewriter, op.getLoc(),
+          rewriter.getZeroAttr(op.getResult().getType()));
+      unsigned width =
+          ConstantIntRanges::getStorageBitwidth(op.getResult().getType());
+      if (width > 0) {
+        (void)solver.getOrCreateState<IntegerValueRangeLattice>(zeroOp)->join(
+            ConstantIntRanges::constant(APInt::getZero(width)));
+      }
+      (void)solver.getOrCreateState<IntegerDivisibilityLattice>(zeroOp)->join(
+          ConstantIntDivisibility(/*udiv=*/0, /*sdiv=*/0));
+      rewriter.replaceOp(op, zeroOp);
       return success();
     }
 
@@ -481,7 +551,8 @@ void expandAffineOps(Operation *rootOp) {
 //===----------------------------------------------------------------------===//
 
 struct ElideTruncOfIndexCast : OpRewritePattern<arith::TruncIOp> {
-  using Base::Base;
+  ElideTruncOfIndexCast(MLIRContext *context, DataFlowSolver *solver = nullptr)
+      : OpRewritePattern(context), solver(solver) {}
 
   LogicalResult matchAndRewrite(arith::TruncIOp truncOp,
                                 PatternRewriter &rewriter) const override {
@@ -492,10 +563,17 @@ struct ElideTruncOfIndexCast : OpRewritePattern<arith::TruncIOp> {
     if (!isa<arith::IndexCastOp, arith::IndexCastUIOp>(producer)) {
       return failure();
     }
-    rewriter.replaceOpWithNewOp<arith::IndexCastUIOp>(
-        truncOp, truncOp.getResult().getType(), producer->getOperand(0));
+    Value newVal = arith::IndexCastUIOp::create(rewriter, truncOp.getLoc(),
+                                                truncOp.getResult().getType(),
+                                                producer->getOperand(0));
+    if (solver) {
+      copyDataFlowStates(*solver, truncOp.getResult(), newVal);
+    }
+    rewriter.replaceOp(truncOp, newVal);
     return success();
   }
+
+  DataFlowSolver *solver;
 };
 
 //===----------------------------------------------------------------------===//
@@ -504,9 +582,15 @@ struct ElideTruncOfIndexCast : OpRewritePattern<arith::TruncIOp> {
 
 class DataFlowListener : public RewriterBase::Listener {
 public:
-  DataFlowListener(DataFlowSolver &s) : s(s) {}
+  DataFlowListener(DataFlowSolver &s, bool checkDivisibility)
+      : s(s), checkDivisibility(checkDivisibility) {}
+
+  void reset() { needsResolve = false; }
+  bool shouldResolve() const { return needsResolve; }
 
 protected:
+  using RewriterBase::Listener::notifyOperationReplaced;
+
   void notifyOperationErased(Operation *op) override {
     s.eraseState(s.getProgramPointAfter(op));
     for (Value res : op->getResults()) {
@@ -515,32 +599,230 @@ protected:
   }
 
   void notifyOperationModified(Operation *op) override {
-    s.eraseState(s.getProgramPointAfter(op));
-    for (Value res : op->getResults()) {
-      s.eraseState(res);
+    // Re-solve when control-flow ops are updated (e.g. a materialized constant
+    // condition on scf.if/cf.cond_br or an in-place scf.for IV narrowing),
+    // without erasing lattice states on ordinary arithmetic users.
+    if (isa<BranchOpInterface, RegionBranchOpInterface>(op)) {
+      needsResolve = true;
+    }
+  }
+
+  void notifyBlockErased(Block *block) override {
+    s.eraseState(s.getProgramPointBefore(block));
+    for (BlockArgument arg : block->getArguments()) {
+      s.eraseState(arg);
+    }
+    needsResolve = true;
+  }
+
+  void notifyOperationReplaced(Operation *op, ValueRange replacement) override {
+    if (op->getNumResults() != replacement.size()) {
+      needsResolve = true;
+      return;
+    }
+    for (auto [oldRes, newRes] :
+         llvm::zip_equal(op->getResults(), replacement)) {
+      if (!newRes || !getElementTypeOrSelf(oldRes.getType()).isIntOrIndex()) {
+        continue;
+      }
+      if (oldRes.getType() != newRes.getType()) {
+        needsResolve = true;
+        continue;
+      }
+      auto rangesEqual = [](const IntegerValueRangeLattice *a,
+                            const IntegerValueRangeLattice *b) {
+        bool aUninit = !a || a->getValue().isUninitialized();
+        bool bUninit = !b || b->getValue().isUninitialized();
+        if (aUninit && bUninit) {
+          return true;
+        }
+        if (aUninit != bUninit) {
+          return false;
+        }
+        return a->getValue() == b->getValue();
+      };
+      if (!rangesEqual(s.lookupState<IntegerValueRangeLattice>(oldRes),
+                       s.lookupState<IntegerValueRangeLattice>(newRes))) {
+        needsResolve = true;
+      }
+      if (checkDivisibility) {
+        auto divsEqual = [](const IntegerDivisibilityLattice *a,
+                            const IntegerDivisibilityLattice *b) {
+          bool aUninit = !a || a->getValue().isUninitialized();
+          bool bUninit = !b || b->getValue().isUninitialized();
+          if (aUninit && bUninit) {
+            return true;
+          }
+          if (aUninit != bUninit) {
+            return false;
+          }
+          return a->getValue() == b->getValue();
+        };
+        if (!divsEqual(s.lookupState<IntegerDivisibilityLattice>(oldRes),
+                       s.lookupState<IntegerDivisibilityLattice>(newRes))) {
+          needsResolve = true;
+        }
+      }
     }
   }
 
   DataFlowSolver &s;
+  bool checkDivisibility;
+  bool needsResolve = false;
 };
+
+/// Collects nested `IsolatedFromAbove` units (e.g. functions) when `rootOp` is
+/// a container like `builtin.module` containing only inert declarations and
+/// isolated ops, falling back to `rootOp` itself otherwise.
+static void collectIsolatedUnits(Operation *rootOp,
+                                 SmallVectorImpl<Operation *> &units) {
+  if (isa<FunctionOpInterface>(rootOp) || rootOp->getNumRegions() == 0) {
+    units.push_back(rootOp);
+    return;
+  }
+
+  SmallVector<Operation *> childIsolated;
+  bool hasNonInertDirectOp = false;
+  for (Region &region : rootOp->getRegions()) {
+    for (Block &block : region) {
+      for (Operation &child : block) {
+        if (child.hasTrait<OpTrait::IsIsolatedFromAbove>()) {
+          if (child.getNumRegions() > 0) {
+            bool hasBody = llvm::any_of(child.getRegions(),
+                                        [](Region &r) { return !r.empty(); });
+            if (hasBody) {
+              childIsolated.push_back(&child);
+            }
+          }
+        } else if (child.getNumRegions() > 0 || child.getNumOperands() > 0 ||
+                   child.getNumResults() > 0) {
+          hasNonInertDirectOp = true;
+          break;
+        }
+      }
+      if (hasNonInertDirectOp) {
+        break;
+      }
+    }
+    if (hasNonInertDirectOp) {
+      break;
+    }
+  }
+
+  if (hasNonInertDirectOp || childIsolated.empty()) {
+    units.push_back(rootOp);
+    return;
+  }
+
+  // Preserve interprocedural DataFlowSolver propagation when a symbol table
+  // contains an internal call to a private defined callable.
+  if (rootOp->hasTrait<OpTrait::SymbolTable>()) {
+    llvm::SmallDenseSet<StringAttr> privateDefinedCallables;
+    for (Operation *child : childIsolated) {
+      auto sym = dyn_cast<SymbolOpInterface>(child);
+      auto callable = dyn_cast<CallableOpInterface>(child);
+      if (sym && callable && sym.isPrivate()) {
+        Region *body = callable.getCallableRegion();
+        if (body && !body->empty()) {
+          privateDefinedCallables.insert(sym.getNameAttr());
+        }
+      }
+    }
+    if (!privateDefinedCallables.empty()) {
+      bool hasInternalPrivateCall = false;
+      for (Operation *child : childIsolated) {
+        child->walk([&](CallOpInterface callOp) {
+          if (auto symRef = dyn_cast_if_present<SymbolRefAttr>(
+                  callOp.getCallableForCallee())) {
+            if (privateDefinedCallables.contains(symRef.getRootReference())) {
+              hasInternalPrivateCall = true;
+              return WalkResult::interrupt();
+            }
+          }
+          return WalkResult::advance();
+        });
+        if (hasInternalPrivateCall) {
+          break;
+        }
+      }
+      if (hasInternalPrivateCall) {
+        units.push_back(rootOp);
+        return;
+      }
+    }
+  }
+
+  for (Operation *child : childIsolated) {
+    collectIsolatedUnits(child, units);
+  }
+}
 
 class OptimizeIntArithmeticPass
     : public impl::OptimizeIntArithmeticPassBase<OptimizeIntArithmeticPass> {
   using Base::Base;
 
-  void runOnOperation() override {
-    Operation *op = getOperation();
-    MLIRContext *ctx = op->getContext();
+  LogicalResult
+  runOnIsolatedOp(Operation *unitOp,
+                  const FrozenRewritePatternSet &structuralPatterns,
+                  ArrayRef<RegisteredOperationName> arithOps) {
+    MLIRContext *ctx = unitOp->getContext();
 
-    expandAffineOps(op);
+    expandAffineOps(unitOp);
+
+    // Pre-loop structural canonicalization so purely structural cleanups do not
+    // force unnecessary DataFlowSolver iterations. Disable region
+    // simplification here so CFG blocks are not merged before DeadCodeAnalysis
+    // can fold constant branch conditions.
+    GreedyRewriteConfig preStructuralConfig;
+    preStructuralConfig.setUseTopDownTraversal().setRegionSimplificationLevel(
+        GreedySimplifyRegionLevel::Disabled);
+    if (failed(applyPatternsGreedily(unitOp, structuralPatterns,
+                                     preStructuralConfig))) {
+      emitError(unitOp->getLoc())
+          << "int arithmetic pre-pass canonicalization failed to converge";
+      return failure();
+    }
+
+    // Single pass scan to determine whether dataflow analysis is needed and
+    // whether IntegerDivisibilityAnalysis has any consumers.
+    bool hasOptimizableIntOp = false;
+    bool needsDivisibility = false;
+    Dialect *arithDialect = ctx->getLoadedDialect<arith::ArithDialect>();
+    unitOp->walk([&](Operation *nested) {
+      if (nested == unitOp) {
+        return;
+      }
+      if (isa<arith::RemUIOp, arith::RemSIOp>(nested)) {
+        needsDivisibility = true;
+        hasOptimizableIntOp = true;
+        return;
+      }
+      if (nested->getDialect() == arithDialect ||
+          isa<Util::AssumeIntOp, scf::ForOp>(nested)) {
+        hasOptimizableIntOp = true;
+        return;
+      }
+      for (Type resType : nested->getResultTypes()) {
+        if (getElementTypeOrSelf(resType).isIntOrIndex()) {
+          hasOptimizableIntOp = true;
+          return;
+        }
+      }
+    });
+
+    if (!hasOptimizableIntOp) {
+      return success();
+    }
 
     DataFlowSolver solver;
     // Needed to make the dead code analysis not be too conservative.
     solver.load<SparseConstantPropagation>();
     solver.load<DeadCodeAnalysis>();
     solver.load<IntegerRangeAnalysis>();
-    solver.load<IntegerDivisibilityAnalysis>();
-    DataFlowListener listener(solver);
+    if (needsDivisibility) {
+      solver.load<IntegerDivisibilityAnalysis>();
+    }
+    DataFlowListener listener(solver, needsDivisibility);
     RewritePatternSet patterns(ctx);
 
     // Populate upstream arith patterns.
@@ -550,19 +832,16 @@ class OptimizeIntArithmeticPass
       arith::populateIntRangeNarrowingPatterns(patterns, solver, {32});
       patterns.add<NarrowSCFForIvToI32, RemoveIndexCastForAssumeOfI32>(ctx,
                                                                        solver);
-      patterns.add<NarrowVectorBroadcast>(ctx);
+      patterns.add<NarrowVectorBroadcast>(ctx, &solver);
     }
 
     // Populate canonicalization patterns.
-    auto arithDialect = ctx->getOrLoadDialect<arith::ArithDialect>();
-    for (const RegisteredOperationName &name : ctx->getRegisteredOperations()) {
-      if (&name.getDialect() == arithDialect) {
-        name.getCanonicalizationPatterns(patterns, ctx);
-      }
+    for (const RegisteredOperationName &name : arithOps) {
+      name.getCanonicalizationPatterns(patterns, ctx);
     }
 
     // General optimization patterns.
-    patterns.add<ElideTruncOfIndexCast>(ctx);
+    patterns.add<ElideTruncOfIndexCast>(ctx, &solver);
 
     // Populate unsigned conversion patterns.
     patterns.add<ConvertUnsignedI64IndexCastProducerToIndex,
@@ -576,40 +855,92 @@ class OptimizeIntArithmeticPass
                  ConvertOpToUnsigned<arith::ExtSIOp, arith::ExtUIOp>>(
         ctx, solver, indexIsI64);
 
-    // Populate divisibility patterns.
-    patterns.add<RemUIDivisibilityByConstant>(ctx, solver);
+    // Populate divisibility patterns only when divisibility analysis is loaded.
+    if (needsDivisibility) {
+      patterns.add<RemUIDivisibilityByConstant>(ctx, solver);
+    }
 
     GreedyRewriteConfig config;
     // Results in fewer recursive data flow flushes/cycles on modification.
-    config.setUseTopDownTraversal().setListener(&listener);
+    // Disable region simplification while the DataFlowSolver is live so
+    // dead-arg/block elimination cannot free and reuse block argument addresses
+    // (see https://github.com/iree-org/iree/issues/20636).
+    config.setUseTopDownTraversal()
+        .setRegionSimplificationLevel(GreedySimplifyRegionLevel::Disabled)
+        .setListener(&listener);
 
     FrozenRewritePatternSet frozenPatterns(std::move(patterns));
+    bool anyDataflowChange = false;
     for (int i = 0;; ++i) {
       LLVM_DEBUG(dbgs() << "  * Starting iteration: " << i << "\n");
-      // NOTE(jtuyls): Erasing all data flow solver states here should be safe.
-      // Manually updating and invalidating appropriate states in the
-      // inserted patterns might speed up the transformation, but this
-      // currently results in occasional crashes. See
-      // https://github.com/iree-org/iree/issues/20636.
       solver.eraseAllStates();
-      if (failed(solver.initializeAndRun(op))) {
-        emitError(op->getLoc()) << "failed to perform int range analysis";
-        return signalPassFailure();
+      if (failed(solver.initializeAndRun(unitOp))) {
+        emitError(unitOp->getLoc()) << "failed to perform int range analysis";
+        return failure();
       }
 
       LLVM_DEBUG(
           dbgs() << "  * Finished Running Solver -- Applying Patterns\n");
+      listener.reset();
       bool changed = false;
-      if (failed(applyPatternsGreedily(op, frozenPatterns, config, &changed))) {
-        emitError(op->getLoc())
+      if (failed(applyPatternsGreedily(unitOp, frozenPatterns, config,
+                                       &changed))) {
+        emitError(unitOp->getLoc())
             << "int arithmetic optimization failed to converge on iteration "
             << i;
-        return signalPassFailure();
+        return failure();
       }
 
-      if (!changed) {
+      anyDataflowChange |= changed;
+      if (!changed || !listener.shouldResolve()) {
         break;
       }
+    }
+
+    // Final lightweight structural cleanup (with region simplification enabled)
+    // when dataflow rewrites modified the IR.
+    if (anyDataflowChange) {
+      GreedyRewriteConfig postStructuralConfig;
+      postStructuralConfig.setUseTopDownTraversal();
+      if (failed(applyPatternsGreedily(unitOp, structuralPatterns,
+                                       postStructuralConfig))) {
+        emitError(unitOp->getLoc())
+            << "int arithmetic post-pass canonicalization failed to converge";
+        return failure();
+      }
+    }
+
+    return success();
+  }
+
+  void runOnOperation() override {
+    Operation *op = getOperation();
+    MLIRContext *ctx = op->getContext();
+
+    SmallVector<RegisteredOperationName> arithOps;
+    auto arithDialect = ctx->getOrLoadDialect<arith::ArithDialect>();
+    for (const RegisteredOperationName &name : ctx->getRegisteredOperations()) {
+      if (&name.getDialect() == arithDialect) {
+        arithOps.push_back(name);
+      }
+    }
+
+    RewritePatternSet structuralPatternSet(ctx);
+    for (const RegisteredOperationName &name : arithOps) {
+      name.getCanonicalizationPatterns(structuralPatternSet, ctx);
+    }
+    structuralPatternSet.add<ElideTruncOfIndexCast>(ctx);
+    if (narrowToI32) {
+      structuralPatternSet.add<NarrowVectorBroadcast>(ctx);
+    }
+    FrozenRewritePatternSet structuralPatterns(std::move(structuralPatternSet));
+
+    SmallVector<Operation *> units;
+    collectIsolatedUnits(op, units);
+    if (failed(mlir::failableParallelForEach(ctx, units, [&](Operation *unit) {
+          return runOnIsolatedOp(unit, structuralPatterns, arithOps);
+        }))) {
+      return signalPassFailure();
     }
   }
 };
