@@ -113,8 +113,8 @@ TEST_P(QueueHostCallTest, NonBlockingFlag) {
   struct state_t {
     std::atomic<int> did_call;
     std::atomic<bool> received_semaphores;
-    SemaphoreList sideband_semaphore_list;
-  } state = {0, false, {device_, {0}, {1}}};
+    std::atomic<bool> callback_done;
+  } state = {0, false, false};
   auto call = iree_hal_make_host_call(
       +[](void* user_data, const uint64_t args[4],
           iree_hal_host_call_context_t* context) {
@@ -123,9 +123,7 @@ TEST_P(QueueHostCallTest, NonBlockingFlag) {
         ++state->did_call;
         state->received_semaphores =
             !iree_hal_semaphore_list_is_empty(context->signal_semaphore_list);
-        IREE_EXPECT_OK(
-            iree_hal_semaphore_list_signal(state->sideband_semaphore_list,
-                                           /*frontier=*/NULL));
+        state->callback_done.store(true, std::memory_order_release);
         return iree_ok_status();
       },
       &state);
@@ -144,9 +142,9 @@ TEST_P(QueueHostCallTest, NonBlockingFlag) {
   IREE_EXPECT_OK(iree_hal_semaphore_list_wait(signal_semaphore_list,
                                               iree_infinite_timeout(),
                                               IREE_ASYNC_WAIT_FLAG_NONE));
-  IREE_EXPECT_OK(iree_hal_semaphore_list_wait(state.sideband_semaphore_list,
-                                              iree_infinite_timeout(),
-                                              IREE_ASYNC_WAIT_FLAG_NONE));
+  while (!state.callback_done.load(std::memory_order_acquire)) {
+    std::this_thread::yield();
+  }
 
   EXPECT_EQ(state.did_call, 1);
   EXPECT_FALSE(state.received_semaphores)
@@ -170,6 +168,7 @@ TEST_P(QueueHostCallTest, AsyncCallback) {
     std::shared_future<void> may_signal_future;
     std::atomic<bool> thread_started{false};
     std::atomic<bool> thread_completed{false};
+    std::atomic<bool> callback_done{false};
   } state;
   state.may_signal_future = state.may_signal.get_future().share();
   auto call = iree_hal_make_host_call(
@@ -194,6 +193,7 @@ TEST_P(QueueHostCallTest, AsyncCallback) {
           state->signal_thread.store(signal_thread, std::memory_order_release);
           state->may_signal.set_value();
         }
+        state->callback_done.store(true, std::memory_order_release);
 
         // Notify that we are an asynchronous operation.
         return iree_status_from_code(IREE_STATUS_DEFERRED);
@@ -224,6 +224,9 @@ TEST_P(QueueHostCallTest, AsyncCallback) {
   signal_thread->join();
   delete signal_thread;
   EXPECT_TRUE(state.thread_completed);
+  while (!state.callback_done.load(std::memory_order_acquire)) {
+    std::this_thread::yield();
+  }
 }
 
 // Tests that a callback returning an error signals semaphores with error state.
