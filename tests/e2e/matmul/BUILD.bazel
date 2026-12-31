@@ -7,22 +7,44 @@
 # End-to-end matrix multiplication tests.
 
 load("@rules_python//python:defs.bzl", "py_binary")
+load("//build_tools/bazel:build_defs.oss.bzl", "iree_cmake_extra_content")
 load("//build_tools/bazel:iree_e2e_generated_runner_test.bzl", "iree_generated_e2e_runner_test")
+load("//build_tools/bazel:iree_py_test.bzl", "iree_py_test")
 
 package(
     features = ["layering_check"],
     licenses = ["notice"],  # Apache 2.0
 )
 
+GENERATOR_SRCS = [
+    "common.py",
+    "compilation_info.py",
+    "generate_code.py",
+    "generate_code_mx.py",
+]
+
 py_binary(
     name = "generate_e2e_matmul_tests",
-    srcs = [
-        "common.py",
-        "compilation_info.py",
-        "generate_code.py",
-        "generate_code_mx.py",
-        "generate_e2e_matmul_tests.py",
-    ],
+    srcs = GENERATOR_SRCS + ["generate_e2e_matmul_tests.py"],
+)
+
+iree_py_test(
+    name = "generate_code_test",
+    srcs = GENERATOR_SRCS + ["generate_code_test.py"],
+)
+
+iree_cmake_extra_content(
+    content = """
+iree_local_py_test(
+  NAME
+    generate_code_test
+  SRC
+    "generate_code_test.py"
+  SCRIPT
+  PACKAGE_DIRS
+    "${PROJECT_SOURCE_DIR}"
+)
+""",
 )
 
 ###########################################################################
