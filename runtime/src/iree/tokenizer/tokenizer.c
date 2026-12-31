@@ -741,7 +741,7 @@ static iree_status_t iree_tokenizer_build_pre_decoded(
       }
     }
 
-    if (byte_token_count > 0 && byte_token_count <= 256) {
+    if (byte_token_count > 0) {
       // Verify the range fits in our 256-bit bitmap.
       int32_t range_span = byte_token_last_id - byte_token_first_id + 1;
       if (range_span > 256) {
@@ -765,7 +765,7 @@ static iree_status_t iree_tokenizer_build_pre_decoded(
           byte_token_bitmap[bit_index / 8] |= (1u << (bit_index % 8));
         }
       }
-    } else if (byte_token_count == 0) {
+    } else {
       // No byte tokens found despite ByteFallback capability — the decoder
       // will still function correctly, it just has nothing to accumulate.
       // Treat as fully stateless since there are no byte tokens to handle.
