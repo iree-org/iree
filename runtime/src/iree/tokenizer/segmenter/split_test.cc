@@ -802,6 +802,54 @@ TEST(SplitSegmenterTest, InvertRemovedAllMatchingInput) {
 }
 
 //===----------------------------------------------------------------------===//
+// Inverted Merge Behaviors
+//===----------------------------------------------------------------------===//
+// With invert, the gaps are the delimiters and the matches are the content.
+//
+// HuggingFace ground truth (tokenizers 0.23):
+//   Split("a", behavior, invert=True).pre_tokenize_str(text)
+
+// MERGED_WITH_NEXT merges each gap into the next match.
+TEST(SplitSegmenterTest, InvertMergedWithNext) {
+  ScopedSplitSegmenter segmenter(
+      "a", IREE_TOKENIZER_UTIL_REGEX_SPLIT_MERGED_WITH_NEXT, /*invert=*/true);
+  IREE_ASSERT_OK(segmenter.status());
+  TestWithAllChunkSizes(segmenter.get(), IREE_SVL("xaya"), {"xa", "ya"},
+                        /*expect_pending_after_process=*/false);
+  TestWithAllChunkSizes(segmenter.get(), IREE_SVL("xaay"), {"xa", "a", "y"},
+                        /*expect_pending_after_process=*/false);
+  TestWithAllChunkSizes(segmenter.get(), IREE_SVL("aaxa"), {"a", "a", "xa"},
+                        /*expect_pending_after_process=*/false);
+}
+
+// MERGED_WITH_PREVIOUS merges each gap into the previous match.
+TEST(SplitSegmenterTest, InvertMergedWithPrevious) {
+  ScopedSplitSegmenter segmenter(
+      "a", IREE_TOKENIZER_UTIL_REGEX_SPLIT_MERGED_WITH_PREVIOUS,
+      /*invert=*/true);
+  IREE_ASSERT_OK(segmenter.status());
+  TestWithAllChunkSizes(segmenter.get(), IREE_SVL("xaya"), {"x", "ay", "a"},
+                        /*expect_pending_after_process=*/true);
+  TestWithAllChunkSizes(segmenter.get(), IREE_SVL("xaay"), {"x", "a", "ay"},
+                        /*expect_pending_after_process=*/true);
+  TestWithAllChunkSizes(segmenter.get(), IREE_SVL("aaxa"), {"a", "ax", "a"},
+                        /*expect_pending_after_process=*/true);
+}
+
+// CONTIGUOUS merges adjacent matches.
+TEST(SplitSegmenterTest, InvertContiguous) {
+  ScopedSplitSegmenter segmenter(
+      "a", IREE_TOKENIZER_UTIL_REGEX_SPLIT_CONTIGUOUS, /*invert=*/true);
+  IREE_ASSERT_OK(segmenter.status());
+  TestWithAllChunkSizes(segmenter.get(), IREE_SVL("xaya"), {"x", "a", "y", "a"},
+                        /*expect_pending_after_process=*/true);
+  TestWithAllChunkSizes(segmenter.get(), IREE_SVL("xaay"), {"x", "aa", "y"},
+                        /*expect_pending_after_process=*/true);
+  TestWithAllChunkSizes(segmenter.get(), IREE_SVL("aaxa"), {"aa", "x", "a"},
+                        /*expect_pending_after_process=*/true);
+}
+
+//===----------------------------------------------------------------------===//
 // INLINE CALLBACK: Contiguous Adjacent Matches
 //===----------------------------------------------------------------------===//
 
@@ -849,13 +897,13 @@ TEST(SplitSegmenterTest, ConsecutiveMatchesContiguousCapacityOne) {
 // that absolute position reconstruction matches HuggingFace's single-pass
 // pre_tokenize_str() output.
 
-// MERGED_WITH_NEXT: verify finalize() produces unsigned-wraparound offsets
-// when the pending match is before chunk_base.
+// MERGED_WITH_NEXT: process() does not consume the pending match. finalize()
+// gets it back with the trailing bytes and emits offsets relative to them.
 //
 // HuggingFace ground truth:
 //   Split(",", behavior="merged_with_next").pre_tokenize_str("a,b")
 //   → [("a", (0, 1)), (",b", (1, 3))]
-TEST(SplitSegmenterTest, StreamingOffsets_MergedWithNextWraparound) {
+TEST(SplitSegmenterTest, StreamingOffsets_MergedWithNextPendingUnconsumed) {
   ScopedSplitSegmenter segmenter(
       ",", IREE_TOKENIZER_UTIL_REGEX_SPLIT_MERGED_WITH_NEXT);
   IREE_ASSERT_OK(segmenter.status());
@@ -866,43 +914,38 @@ TEST(SplitSegmenterTest, StreamingOffsets_MergedWithNextWraparound) {
   iree_host_size_t segment_count = 0;
 
   // Process "a,b" (3 bytes).
-  // MERGED_WITH_NEXT: emit gap "a" [0,1), pending "," [1,2). Consume all
-  // (has_pending=true).
+  // MERGED_WITH_NEXT: emit gap "a" [0,1), pending "," [1,2). Consume up to the
+  // pending match.
   IREE_ASSERT_OK(iree_tokenizer_segmenter_state_process(
       state.get(), iree_make_cstring_view("a,b"),
       iree_tokenizer_make_segment_output(segments, 8), &consumed,
       &segment_count));
 
-  EXPECT_EQ(consumed, 3u);
+  EXPECT_EQ(consumed, 1u);
   ASSERT_EQ(segment_count, 1u);
   EXPECT_EQ(segments[0].start, 0u);  // "a" at [0,1)
   EXPECT_EQ(segments[0].end, 1u);
   EXPECT_TRUE(iree_tokenizer_segmenter_state_has_pending(state.get()));
 
-  // Finalize with empty remaining_input.
+  // Finalize with the unconsumed ",b".
   // Pending "," merged with trailing "b" → ",b" at absolute [1,3).
-  // chunk_base=3, so relative offsets wrap unsigned.
-  iree_host_size_t position = consumed;
   iree_host_size_t finalize_count = 0;
   IREE_ASSERT_OK(iree_tokenizer_segmenter_state_finalize(
-      state.get(), iree_string_view_empty(),
+      state.get(), iree_make_cstring_view(",b"),
       iree_tokenizer_make_segment_output(segments, 8), &finalize_count));
 
   ASSERT_EQ(finalize_count, 1u);
-  // Verify absolute reconstruction matches HF: (",b", (1, 3)).
-  size_t abs_start = position + segments[0].start;
-  size_t abs_end = position + segments[0].end;
-  EXPECT_EQ(abs_start, 1u);
-  EXPECT_EQ(abs_end, 3u);
+  EXPECT_EQ(consumed + segments[0].start, 1u);
+  EXPECT_EQ(consumed + segments[0].end, 3u);
 }
 
-// CONTIGUOUS: two adjacent matches extend pending. Finalize emits both pending
-// and trailing gap with unsigned-wraparound offsets.
+// CONTIGUOUS: two adjacent matches extend pending. process() does not consume
+// it. finalize() emits the pending and the trailing gap relative to its input.
 //
 // HuggingFace ground truth:
 //   Split(",", behavior="contiguous").pre_tokenize_str("a,,b")
 //   → [("a", (0, 1)), (",,", (1, 3)), ("b", (3, 4))]
-TEST(SplitSegmenterTest, StreamingOffsets_ContiguousWraparound) {
+TEST(SplitSegmenterTest, StreamingOffsets_ContiguousPendingUnconsumed) {
   ScopedSplitSegmenter segmenter(",",
                                  IREE_TOKENIZER_UTIL_REGEX_SPLIT_CONTIGUOUS);
   IREE_ASSERT_OK(segmenter.status());
@@ -914,36 +957,34 @@ TEST(SplitSegmenterTest, StreamingOffsets_ContiguousWraparound) {
 
   // Process "a,,b" (4 bytes).
   // CONTIGUOUS: emit gap "a" [0,1), extend pending to [1,3) for ",,".
-  // Consume all (has_pending=true).
+  // Consume up to the pending matches.
   IREE_ASSERT_OK(iree_tokenizer_segmenter_state_process(
       state.get(), iree_make_cstring_view("a,,b"),
       iree_tokenizer_make_segment_output(segments, 8), &consumed,
       &segment_count));
 
-  EXPECT_EQ(consumed, 4u);
+  EXPECT_EQ(consumed, 1u);
   ASSERT_EQ(segment_count, 1u);
   EXPECT_EQ(segments[0].start, 0u);  // "a" at [0,1)
   EXPECT_EQ(segments[0].end, 1u);
   EXPECT_TRUE(iree_tokenizer_segmenter_state_has_pending(state.get()));
 
-  // Finalize: pending ",," at [1,3) and trailing "b" at [3,4).
-  // Both wrap unsigned since chunk_base=4.
-  iree_host_size_t position = consumed;
+  // Finalize with the unconsumed ",,b": pending ",," at absolute [1,3) and
+  // trailing "b" at [3,4).
   iree_host_size_t finalize_count = 0;
   IREE_ASSERT_OK(iree_tokenizer_segmenter_state_finalize(
-      state.get(), iree_string_view_empty(),
+      state.get(), iree_make_cstring_view(",,b"),
       iree_tokenizer_make_segment_output(segments, 8), &finalize_count));
 
   ASSERT_EQ(finalize_count, 2u);
-  // Verify absolute reconstruction matches HF: (",,", (1, 3)), ("b", (3, 4)).
-  EXPECT_EQ(position + segments[0].start, 1u);
-  EXPECT_EQ(position + segments[0].end, 3u);
-  EXPECT_EQ(position + segments[1].start, 3u);
-  EXPECT_EQ(position + segments[1].end, 4u);
+  EXPECT_EQ(consumed + segments[0].start, 1u);
+  EXPECT_EQ(consumed + segments[0].end, 3u);
+  EXPECT_EQ(consumed + segments[1].start, 3u);
+  EXPECT_EQ(consumed + segments[1].end, 4u);
 }
 
-// MERGED_WITH_NEXT: 2-chunk streaming. Pending crosses chunk boundaries with
-// unsigned wraparound on the second emission.
+// MERGED_WITH_NEXT: 2-chunk streaming. The pending match stays unconsumed, so
+// the second chunk starts with it again.
 //
 // Each chunk must contain a non-matching byte after any match to trigger
 // the DFA's NO_TRANSITION callback (greedy matching defers emission until
@@ -963,25 +1004,24 @@ TEST(SplitSegmenterTest, StreamingOffsets_CrossChunkMergedWithNext) {
   iree_host_size_t segment_count = 0;
 
   // Chunk 1: "a,b" (3 bytes). 'b' confirms the comma match via NO_TRANSITION.
-  // Emits gap "a" [0,1), sets pending=[1,2).
+  // Emits gap "a" [0,1), sets pending=[1,2), consumes "a".
   IREE_ASSERT_OK(iree_tokenizer_segmenter_state_process(
       state.get(), iree_make_cstring_view("a,b"),
       iree_tokenizer_make_segment_output(segments, 8), &consumed,
       &segment_count));
 
-  EXPECT_EQ(consumed, 3u);
+  EXPECT_EQ(consumed, 1u);
   ASSERT_EQ(segment_count, 1u);
   EXPECT_EQ(segments[0].start, 0u);
   EXPECT_EQ(segments[0].end, 1u);
   EXPECT_TRUE(iree_tokenizer_segmenter_state_has_pending(state.get()));
 
-  // Chunk 2: ",c" (2 bytes, position=3).
-  // 'c' confirms the comma match. The new match flushes old pending merged
-  // with the gap: ",b" at absolute [1,3). New pending=[3,4).
-  // Relative to chunk_base=3: start=1-3 wraps unsigned.
+  // Chunk 2: unconsumed ",b" plus new ",c" (position=1).
+  // 'c' confirms the second comma match. The new match flushes old pending
+  // merged with the gap: ",b" at absolute [1,3). New pending=[3,4).
   iree_host_size_t position_chunk2 = consumed;
   IREE_ASSERT_OK(iree_tokenizer_segmenter_state_process(
-      state.get(), iree_make_cstring_view(",c"),
+      state.get(), iree_make_cstring_view(",b,c"),
       iree_tokenizer_make_segment_output(segments, 8), &consumed,
       &segment_count));
 
@@ -992,17 +1032,59 @@ TEST(SplitSegmenterTest, StreamingOffsets_CrossChunkMergedWithNext) {
   EXPECT_EQ(position_chunk2 + segments[0].end, 3u);
   EXPECT_TRUE(iree_tokenizer_segmenter_state_has_pending(state.get()));
 
-  // Finalize: pending "," merged with trailing "c" → ",c" at absolute [3,5).
+  // Finalize with the unconsumed ",c": pending "," merged with trailing "c" →
+  // ",c" at absolute [3,5).
   iree_host_size_t position_finalize = position_chunk2 + consumed;
   iree_host_size_t finalize_count = 0;
   IREE_ASSERT_OK(iree_tokenizer_segmenter_state_finalize(
-      state.get(), iree_string_view_empty(),
+      state.get(), iree_make_cstring_view(",c"),
       iree_tokenizer_make_segment_output(segments, 8), &finalize_count));
 
   ASSERT_EQ(finalize_count, 1u);
   // Verify absolute reconstruction matches HF: (",c", (3, 5)).
   EXPECT_EQ(position_finalize + segments[0].start, 3u);
   EXPECT_EQ(position_finalize + segments[0].end, 5u);
+}
+
+// ISOLATED with invert: process() does not consume the trailing gap.
+// finalize() gets it back and emits it relative to its input.
+//
+// HuggingFace ground truth:
+//   Split("a", behavior="isolated", invert=True).pre_tokenize_str("xaby")
+//   → [("x", (0, 1)), ("a", (1, 2)), ("by", (2, 4))]
+TEST(SplitSegmenterTest, StreamingOffsets_IsolatedInvertTrailingUnconsumed) {
+  ScopedSplitSegmenter segmenter("a", IREE_TOKENIZER_UTIL_REGEX_SPLIT_ISOLATED,
+                                 /*invert=*/true);
+  IREE_ASSERT_OK(segmenter.status());
+  testing::ScopedSegmenterState state(segmenter.get());
+
+  iree_tokenizer_segment_t segments[8];
+  iree_host_size_t consumed = 0;
+  iree_host_size_t segment_count = 0;
+
+  // Process "xaby": emit "x" [0,1) and "a" [1,2), consume up to the gap "by".
+  IREE_ASSERT_OK(iree_tokenizer_segmenter_state_process(
+      state.get(), iree_make_cstring_view("xaby"),
+      iree_tokenizer_make_segment_output(segments, 8), &consumed,
+      &segment_count));
+
+  EXPECT_EQ(consumed, 2u);
+  ASSERT_EQ(segment_count, 2u);
+  EXPECT_EQ(segments[0].start, 0u);
+  EXPECT_EQ(segments[0].end, 1u);
+  EXPECT_EQ(segments[1].start, 1u);
+  EXPECT_EQ(segments[1].end, 2u);
+  EXPECT_TRUE(iree_tokenizer_segmenter_state_has_pending(state.get()));
+
+  // Finalize with the unconsumed "by" at absolute [2,4).
+  iree_host_size_t finalize_count = 0;
+  IREE_ASSERT_OK(iree_tokenizer_segmenter_state_finalize(
+      state.get(), iree_make_cstring_view("by"),
+      iree_tokenizer_make_segment_output(segments, 8), &finalize_count));
+
+  ASSERT_EQ(finalize_count, 1u);
+  EXPECT_EQ(consumed + segments[0].start, 2u);
+  EXPECT_EQ(consumed + segments[0].end, 4u);
 }
 
 // CONTIGUOUS: flush() emits segments with absolute offsets and resets state.
@@ -1022,13 +1104,13 @@ TEST(SplitSegmenterTest, StreamingOffsets_FlushAbsolute) {
   iree_host_size_t consumed = 0;
   iree_host_size_t segment_count = 0;
 
-  // Process "a,,b" — emit gap, accumulate pending.
+  // Process "a,,b" — emit gap, accumulate pending, consume up to it.
   IREE_ASSERT_OK(iree_tokenizer_segmenter_state_process(
       state.get(), iree_make_cstring_view("a,,b"),
       iree_tokenizer_make_segment_output(segments, 8), &consumed,
       &segment_count));
 
-  EXPECT_EQ(consumed, 4u);
+  EXPECT_EQ(consumed, 1u);
   ASSERT_EQ(segment_count, 1u);
   EXPECT_EQ(segments[0].start, 0u);
   EXPECT_EQ(segments[0].end, 1u);
@@ -1070,13 +1152,13 @@ TEST(SplitSegmenterTest, StreamingOffsets_FlushPartialCapacity) {
   iree_host_size_t consumed = 0;
   iree_host_size_t segment_count = 0;
 
-  // Process "a,,b" — emit gap "a", accumulate pending ",,".
+  // Process "a,,b" — emit gap "a", accumulate pending ",,", consume "a".
   IREE_ASSERT_OK(iree_tokenizer_segmenter_state_process(
       state.get(), iree_make_cstring_view("a,,b"),
       iree_tokenizer_make_segment_output(segments, 8), &consumed,
       &segment_count));
 
-  EXPECT_EQ(consumed, 4u);
+  EXPECT_EQ(consumed, 1u);
   ASSERT_EQ(segment_count, 1u);
   EXPECT_TRUE(iree_tokenizer_segmenter_state_has_pending(state.get()));
 
@@ -1571,6 +1653,36 @@ TEST(SplitLiteralTest, InvertIsolated) {
   // "XabY" with inverted ISOLATED -> ["X", "ab", "Y"]
   // Note: has_pending=true because trailing gap "Y" is emitted in finalize.
   TestWithAllChunkSizes(segmenter.get(), IREE_SVL("XabY"), {"X", "ab", "Y"},
+                        /*expect_pending_after_process=*/true);
+}
+
+TEST(SplitLiteralTest, InvertMergeBehaviors) {
+  // With invert, the gaps are the delimiters and the matches are the content.
+  //
+  // HuggingFace ground truth (tokenizers 0.23):
+  //   Split("a", behavior, invert=True).pre_tokenize_str("xaay")
+  //   merged_with_next     → ["xa", "a", "y"]
+  //   merged_with_previous → ["x", "a", "ay"]
+  //   contiguous           → ["x", "aa", "y"]
+  ScopedSplitLiteralSegmenter merged_with_next(
+      "a", IREE_TOKENIZER_UTIL_REGEX_SPLIT_MERGED_WITH_NEXT, /*invert=*/true);
+  IREE_ASSERT_OK(merged_with_next.status());
+  TestWithAllChunkSizes(merged_with_next.get(), IREE_SVL("xaay"),
+                        {"xa", "a", "y"},
+                        /*expect_pending_after_process=*/false);
+
+  ScopedSplitLiteralSegmenter merged_with_previous(
+      "a", IREE_TOKENIZER_UTIL_REGEX_SPLIT_MERGED_WITH_PREVIOUS,
+      /*invert=*/true);
+  IREE_ASSERT_OK(merged_with_previous.status());
+  TestWithAllChunkSizes(merged_with_previous.get(), IREE_SVL("xaay"),
+                        {"x", "a", "ay"},
+                        /*expect_pending_after_process=*/true);
+
+  ScopedSplitLiteralSegmenter contiguous(
+      "a", IREE_TOKENIZER_UTIL_REGEX_SPLIT_CONTIGUOUS, /*invert=*/true);
+  IREE_ASSERT_OK(contiguous.status());
+  TestWithAllChunkSizes(contiguous.get(), IREE_SVL("xaay"), {"x", "aa", "y"},
                         /*expect_pending_after_process=*/true);
 }
 
