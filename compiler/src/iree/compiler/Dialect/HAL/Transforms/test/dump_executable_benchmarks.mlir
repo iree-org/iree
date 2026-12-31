@@ -281,3 +281,69 @@ util.func public @main(%resource_a_arg: !stream.resource<transient>, %resource_b
   } => !stream.timepoint
   util.return %tp_a, %tp_b : !stream.timepoint, !stream.timepoint
 }
+
+// -----
+
+// Tests that dialect resources referenced by a benchmarked executable are
+// dumped with the benchmark, so it can be compiled on its own.
+
+#executable_target_embedded_elf_x86_64 = #hal.executable.target<"llvm-cpu", "embedded-elf-x86_64">
+util.global private @device = #hal.device.target<"local", [
+  #executable_target_embedded_elf_x86_64
+]> : !hal.device
+
+#pipeline_layout = #hal.pipeline.layout<bindings = [
+  #hal.pipeline.binding<storage_buffer>
+]>
+
+// CHECK: hal.executable private @ex_resource
+// CHECK: arith.constant dense_resource<bench_resource_i32> : tensor<4xi32>
+// CHECK: util.func public @ex_resource_embedded_elf_x86_64_dispatch_16
+// CHECK: {-#
+// CHECK-NEXT:   dialect_resources: {
+// CHECK-NEXT:     builtin: {
+// CHECK-NEXT:       bench_resource_i32: "0x0400000001000000020000000300000004000000"
+// CHECK-NEXT:     }
+// CHECK-NEXT:   }
+// CHECK-NEXT: #-}
+// The module printed by iree-opt after the dump:
+// CHECK: util.func public @main
+hal.executable private @ex_resource {
+  hal.executable.variant public @embedded_elf_x86_64 target(#executable_target_embedded_elf_x86_64) {
+    hal.executable.export public @dispatch ordinal(0) layout(#pipeline_layout) count(%device: !hal.device, %arg0: index) -> (index, index, index) {
+      %x, %y, %z = iree_tensor_ext.dispatch.workgroup_count_from_slice(%arg0)
+      hal.return %x, %y, %z : index, index, index
+    } attributes {
+      translation_info = #iree_codegen.translation_info<pipeline = #iree_cpu.pipeline<Default>>
+    }
+    builtin.module {
+      func.func @dispatch() -> tensor<4xi32> {
+        %cst = arith.constant dense_resource<bench_resource_i32> : tensor<4xi32>
+        func.return %cst : tensor<4xi32>
+      }
+    }
+  }
+}
+
+util.func public @main() -> !stream.timepoint attributes {
+  stream.affinity = #hal.device.affinity<@device>
+} {
+  %c0 = arith.constant 0 : index
+  %c16 = arith.constant 16 : index
+  %result, %result_timepoint = stream.resource.alloca uninitialized : !stream.resource<transient>{%c16} => !stream.timepoint
+  %0 = stream.cmd.execute await(%result_timepoint) => with(%result as %result_capture: !stream.resource<transient>{%c16}) {
+    stream.cmd.dispatch @ex_resource::@embedded_elf_x86_64::@dispatch[%c16] {
+      wo %result_capture[%c0 for %c16] : !stream.resource<transient>{%c16}
+    }
+  } => !stream.timepoint
+  %1 = stream.resource.dealloca await(%0) => %result : !stream.resource<transient>{%c16} => !stream.timepoint
+  util.return %1 : !stream.timepoint
+}
+
+{-#
+  dialect_resources: {
+    builtin: {
+      bench_resource_i32: "0x0400000001000000020000000300000004000000"
+    }
+  }
+#-}

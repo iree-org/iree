@@ -13,6 +13,7 @@
 #include "iree/compiler/Dialect/HAL/Transforms/Passes.h"
 #include "iree/compiler/Dialect/Stream/IR/StreamOps.h"
 #include "iree/compiler/Dialect/Util/IR/UtilDialect.h"
+#include "iree/compiler/Utils/AsmResourceUtils.h"
 #include "iree/compiler/Utils/IntegerSet.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/Path.h"
@@ -460,8 +461,12 @@ static void dumpModuleToStream(mlir::ModuleOp moduleOp, StringRef fileName,
                                llvm::raw_ostream &os) {
   OpPrintingFlags flags;
   flags.useLocalScope(); // could use global scope, but IR gets messy fast
-  moduleOp.print(os, flags);
+  AsmState state(moduleOp, flags);
+  moduleOp.print(os, state);
   os << "\n"; // newline at end of file
+  // Local scope leaves out the file-level dialect_resources section; append
+  // the resources the benchmark references so it compiles on its own.
+  appendReferencedDialectResources(moduleOp, state, os);
 }
 
 //===----------------------------------------------------------------------===//

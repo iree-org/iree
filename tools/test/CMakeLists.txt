@@ -22,6 +22,7 @@ iree_lit_test_suite(
     "compile_to_resources.mlir"
     "executable_benchmarks.mlir"
     "executable_configurations.mlir"
+    "executable_dumps_resources.mlir"
     "executable_sources.mlir"
     "iree-benchmark-executable.mlir"
     "iree-benchmark-module-dispatch-statistics.mlir"

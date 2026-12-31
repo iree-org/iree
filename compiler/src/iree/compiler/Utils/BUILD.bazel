@@ -37,6 +37,7 @@ exports_files(["OptionUtils.h"])
 iree_compiler_cc_library(
     name = "Utils",
     srcs = [
+        "AsmResourceUtils.cpp",
         "ConversionUtils.cpp",
         "EncodingUtils.cpp",
         "EquivalenceUtils.cpp",
@@ -52,6 +53,7 @@ iree_compiler_cc_library(
         "TracingUtils.cpp",
     ],
     hdrs = [
+        "AsmResourceUtils.h",
         "ConversionUtils.h",
         "EmbeddedDataDirectory.h",
         "EncodingUtils.h",
