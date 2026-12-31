@@ -22,7 +22,9 @@ static void addContractFMF(Operation *op) {
   LLVM::FastmathFlags contract = LLVM::FastmathFlags::contract;
   TypeSwitch<Operation *>(op)
       .Case<LLVM::FMulOp, LLVM::FAddOp, LLVM::FSubOp, LLVM::FNegOp>(
-          [&](auto llvmOp) { llvmOp.setFastmathFlags(contract); });
+          [&](auto llvmOp) {
+            llvmOp.setFastmathFlags(llvmOp.getFastmathFlags() | contract);
+          });
 }
 
 namespace {
