@@ -82,6 +82,7 @@ iree_cc_library(
     MLIRTosaDialect
     MLIRTransformUtils
     MLIRTransforms
+    MLIRUBDialect
     iree::compiler::Codegen::Dialect::Codegen::IR::IREECodegenDialect
     iree::compiler::Codegen::Utils
     iree::compiler::Dialect::Encoding::IR
