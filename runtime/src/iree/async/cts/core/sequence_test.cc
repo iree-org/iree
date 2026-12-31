@@ -389,7 +389,8 @@ TEST_P(SequenceTest, LinkedEventWaitNop) {
   // Signal the event.
   IREE_ASSERT_OK(iree_async_event_set(event));
 
-  PollUntil(/*min_completions=*/2, /*total_budget=*/iree_make_duration_ms(500));
+  PollUntilCondition([&tracker] { return tracker.order.size() >= 2; },
+                     "event wait and linked NOP completions");
 
   ASSERT_EQ(tracker.order.size(), 2u);
   // Event wait must complete before the NOP.
