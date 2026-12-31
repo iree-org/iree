@@ -189,6 +189,37 @@ util.func public @inplace_fill_imported_buffer(%buffer_view: !util.buffer) -> !u
 
 // -----
 
+// Tests an in-place fill on an imported buffer without `consume`. The import
+// borrows caller-owned storage, so MaterializeCopyOnWritePass must insert a
+// clone and ElideAsyncCopiesPass must preserve it: the fill goes into the copy.
+
+// CHECK-LABEL: @borrowed_import_fill_keeps_copy
+// CHECK-SAME: (%[[BUFFER_VIEW:.+]]: !util.buffer) -> !util.buffer
+util.func public @borrowed_import_fill_keeps_copy(%buffer_view: !util.buffer) -> !util.buffer {
+  %c0 = arith.constant 0 : index
+  %c64 = arith.constant 64 : index
+  %c123_i32 = arith.constant 123 : i32
+
+  // Import user buffer without `consume`: the caller keeps ownership.
+  // CHECK: %[[SIZE:.+]] = stream.tensor.sizeof
+  // CHECK: %[[BUFFER:.+]] = stream.tensor.import %[[BUFFER_VIEW]] : !util.buffer -> tensor<256xf32> in !stream.resource<external>{%[[SIZE]]}
+  %size = stream.tensor.sizeof tensor<256xf32> : index
+  %buffer = stream.tensor.import %buffer_view : !util.buffer -> tensor<256xf32> in !stream.resource<external>{%size}
+
+  // Fill a copy, not the caller's buffer.
+  // CHECK: %[[CLONE:.+]] = stream.async.clone %[[BUFFER]]
+  // CHECK: %[[FILL:.+]] = stream.async.fill %c123_i32, %[[CLONE]][%c0 to %c64 for %c64] : i32 -> %[[CLONE]] as !stream.resource<external>{%[[SIZE]]}
+  %fill = stream.async.fill %c123_i32, %buffer[%c0 to %c64 for %c64] : i32 -> %buffer as !stream.resource<external>{%size}
+
+  // CHECK: %[[EXPORTED:.+]] = stream.tensor.export %[[FILL]]
+  %exported = stream.tensor.export %fill : tensor<256xf32> in !stream.resource<external>{%size} -> !util.buffer
+
+  // CHECK: util.return %[[EXPORTED]]
+  util.return %exported : !util.buffer
+}
+
+// -----
+
 // Tests SCF loop with in-place mutations on imported buffer.
 
 stream.executable private @ex_mutate {
