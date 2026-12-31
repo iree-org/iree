@@ -88,6 +88,23 @@ struct iree_hal_local_profile_recorder_t {
   // Ring of command-buffer region event records.
   iree_hal_profile_event_ring_t command_region_event_ring;
 
+  // Ring of producer-owned counter sample records. Each slot holds an
+  // iree_hal_profile_counter_sample_record_t followed by up to
+  // |counters.max_value_count| uint64_t values.
+  iree_hal_profile_event_ring_t counter_sample_ring;
+
+  // Producer counter sets declared at session begin.
+  struct {
+    // Number of counter sets; counter_set_id i + 1 refers to set index i.
+    iree_host_size_t set_count;
+
+    // Sample value count of each counter set, indexed by counter_set_id - 1.
+    uint32_t* set_value_counts;
+
+    // Largest entry in |set_value_counts|.
+    uint32_t max_value_count;
+  } counters;
+
   // Metadata ids already emitted to the session sink.
   struct {
     // Executable ids whose metadata was emitted.
@@ -150,7 +167,9 @@ iree_hal_local_profile_recorder_resolve_profiling_options(
         IREE_HAL_DEVICE_PROFILING_DATA_EXECUTABLE_METADATA;
   }
   if (iree_hal_device_profiling_options_requests_data(
-          &resolved_options, IREE_HAL_DEVICE_PROFILING_DATA_DISPATCH_EVENTS)) {
+          &resolved_options,
+          IREE_HAL_DEVICE_PROFILING_DATA_DISPATCH_EVENTS |
+              IREE_HAL_DEVICE_PROFILING_DATA_COUNTER_SAMPLES)) {
     resolved_options.data_families |=
         IREE_HAL_DEVICE_PROFILING_DATA_EXECUTABLE_METADATA;
   }
@@ -258,10 +277,17 @@ static iree_status_t iree_hal_local_profile_recorder_validate_profiling_options(
             IREE_HAL_DEVICE_PROFILING_DATA_DISPATCH_EVENTS) &&
         iree_all_bits_set(recorder_options->producer_data_families,
                           IREE_HAL_DEVICE_PROFILING_DATA_DISPATCH_EVENTS);
+    // Producer-owned counter samples are attributed to producer-owned
+    // dispatches, so the producer applies the same filter to both.
+    const iree_hal_device_profiling_data_families_t
+        producer_counter_data_families =
+            recorder_options->producer_data_families &
+            IREE_HAL_DEVICE_PROFILING_DATA_COUNTER_SAMPLES;
     const iree_hal_device_profiling_data_families_t unfilterable_data_families =
         profiling_options->data_families &
         ~(IREE_HAL_DEVICE_PROFILING_DATA_DISPATCH_EVENTS |
-          IREE_HAL_DEVICE_PROFILING_DATA_EXECUTABLE_METADATA);
+          IREE_HAL_DEVICE_PROFILING_DATA_EXECUTABLE_METADATA |
+          producer_counter_data_families);
     if (!dispatch_filter_owned_by_producer ||
         unfilterable_data_families != IREE_HAL_DEVICE_PROFILING_DATA_NONE) {
       return iree_make_status(
@@ -270,13 +296,79 @@ static iree_status_t iree_hal_local_profile_recorder_validate_profiling_options(
           "events and no unfilterable local data families");
     }
   }
-  if (profiling_options->counter_set_count != 0 ||
-      profiling_options->counter_sets) {
+  // Counter set selections are deferred to the producer.
+  return iree_ok_status();
+}
+
+static iree_status_t iree_hal_local_profile_recorder_validate_counter_sets(
+    const iree_hal_local_profile_recorder_options_t* recorder_options) {
+  if (recorder_options->counter_set_count == 0 ||
+      !recorder_options->counter_sets) {
     return iree_make_status(
-        IREE_STATUS_UNIMPLEMENTED,
-        "local profiling does not support counter set selections");
+        IREE_STATUS_INVALID_ARGUMENT,
+        "local profiling counter samples require producer counter sets");
+  }
+  for (iree_host_size_t i = 0; i < recorder_options->counter_set_count; ++i) {
+    const iree_hal_local_profile_counter_set_info_t* counter_set =
+        &recorder_options->counter_sets[i];
+    if (iree_string_view_is_empty(counter_set->name) ||
+        counter_set->counter_count == 0 || !counter_set->counters ||
+        counter_set->physical_device_ordinal == UINT32_MAX) {
+      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                              "local profiling counter set %" PRIhsz
+                              " requires a name, a physical device ordinal "
+                              "and at least one counter",
+                              i);
+    }
+    if (IREE_UNLIKELY(counter_set->counter_count > UINT32_MAX)) {
+      return iree_make_status(
+          IREE_STATUS_OUT_OF_RANGE,
+          "local profiling counter set %" PRIhsz " has too many counters", i);
+    }
+    for (iree_host_size_t j = 0; j < counter_set->counter_count; ++j) {
+      const iree_hal_local_profile_counter_info_t* counter =
+          &counter_set->counters[j];
+      if (iree_string_view_is_empty(counter->name)) {
+        return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                "local profiling counter set %" PRIhsz
+                                " counter %" PRIhsz " requires a name",
+                                i, j);
+      }
+    }
   }
   return iree_ok_status();
+}
+
+// Captures the value layout of producer counter sets in |recorder|.
+// only set_value_counts and max  value counts are needed for later
+static iree_status_t iree_hal_local_profile_recorder_initialize_counters(
+    iree_hal_local_profile_recorder_t* recorder,
+    const iree_hal_local_profile_recorder_options_t* recorder_options) {
+  if (!iree_hal_local_profile_recorder_requests_data(
+          recorder, IREE_HAL_DEVICE_PROFILING_DATA_COUNTER_SAMPLES)) {
+    return iree_ok_status();
+  }
+  const iree_host_size_t set_count = recorder_options->counter_set_count;
+  IREE_RETURN_IF_ERROR(iree_allocator_malloc_array(
+      recorder->host_allocator, set_count,
+      sizeof(*recorder->counters.set_value_counts),
+      (void**)&recorder->counters.set_value_counts));
+  recorder->counters.set_count = set_count;
+  for (iree_host_size_t i = 0; i < set_count; ++i) {
+    const uint32_t value_count =
+        (uint32_t)recorder_options->counter_sets[i].counter_count;
+    recorder->counters.set_value_counts[i] = value_count;
+    recorder->counters.max_value_count =
+        iree_max(recorder->counters.max_value_count, value_count);
+  }
+  return iree_ok_status();
+}
+
+static iree_host_size_t iree_hal_local_profile_recorder_counter_sample_stride(
+    const iree_hal_local_profile_recorder_t* recorder) {
+  return sizeof(iree_hal_profile_counter_sample_record_t) +
+         (iree_host_size_t)recorder->counters.max_value_count *
+             sizeof(uint64_t);
 }
 
 static iree_status_t iree_hal_local_profile_recorder_normalize_capacity(
@@ -302,6 +394,7 @@ static iree_status_t iree_hal_local_profile_recorder_allocate_events(
   iree_host_size_t host_execution_event_capacity = 0;
   iree_host_size_t memory_event_capacity = 0;
   iree_host_size_t command_region_event_capacity = 0;
+  iree_host_size_t counter_sample_capacity = 0;
   if (iree_hal_local_profile_recorder_requests_data(
           recorder, IREE_HAL_DEVICE_PROFILING_DATA_DISPATCH_EVENTS)) {
     IREE_RETURN_IF_ERROR(iree_hal_local_profile_recorder_normalize_capacity(
@@ -335,6 +428,13 @@ static iree_status_t iree_hal_local_profile_recorder_allocate_events(
         recorder_options->command_region_event_capacity,
         &command_region_event_capacity));
   }
+  if (iree_hal_local_profile_recorder_requests_data(
+          recorder, IREE_HAL_DEVICE_PROFILING_DATA_COUNTER_SAMPLES)) {
+    IREE_RETURN_IF_ERROR(iree_hal_local_profile_recorder_normalize_capacity(
+        recorder_options->counter_sample_capacity, &counter_sample_capacity));
+  }
+  const iree_host_size_t counter_sample_stride =
+      iree_hal_local_profile_recorder_counter_sample_stride(recorder);
 
   iree_host_size_t dispatch_events_offset = 0;
   iree_host_size_t queue_events_offset = 0;
@@ -342,6 +442,7 @@ static iree_status_t iree_hal_local_profile_recorder_allocate_events(
   iree_host_size_t host_execution_events_offset = 0;
   iree_host_size_t memory_events_offset = 0;
   iree_host_size_t command_region_events_offset = 0;
+  iree_host_size_t counter_samples_offset = 0;
   iree_host_size_t total_size = 0;
   IREE_RETURN_IF_ERROR(IREE_STRUCT_LAYOUT(
       0, &total_size,
@@ -369,7 +470,11 @@ static iree_status_t iree_hal_local_profile_recorder_allocate_events(
           command_region_event_capacity,
           iree_hal_profile_command_region_event_t,
           iree_alignof(iree_hal_profile_command_region_event_t),
-          &command_region_events_offset)));
+          &command_region_events_offset),
+      IREE_STRUCT_ARRAY_FIELD_ALIGNED(
+          counter_sample_capacity, counter_sample_stride, uint8_t,
+          iree_alignof(iree_hal_profile_counter_sample_record_t),
+          &counter_samples_offset)));
   if (total_size == 0) return iree_ok_status();
 
   void* event_storage = NULL;
@@ -414,6 +519,11 @@ static iree_status_t iree_hal_local_profile_recorder_allocate_events(
         sizeof(iree_hal_profile_command_region_event_t),
         command_region_event_capacity, &recorder->command_region_event_ring);
   }
+  if (counter_sample_capacity != 0) {
+    iree_hal_profile_event_ring_initialize(
+        (uint8_t*)event_storage + counter_samples_offset, counter_sample_stride,
+        counter_sample_capacity, &recorder->counter_sample_ring);
+  }
   return iree_ok_status();
 }
 
@@ -442,11 +552,24 @@ iree_hal_local_profile_recorder_metadata(
   return metadata;
 }
 
+// Writes |byte_length| bytes of packed records as one chunk. Writes nothing
+// when |byte_length| is zero.
+static iree_status_t iree_hal_local_profile_recorder_write_bytes(
+    iree_hal_local_profile_recorder_t* recorder,
+    iree_string_view_t content_type, const void* data,
+    iree_host_size_t byte_length) {
+  if (byte_length == 0) return iree_ok_status();
+  iree_hal_profile_chunk_metadata_t metadata =
+      iree_hal_local_profile_recorder_metadata(recorder, content_type);
+  iree_const_byte_span_t iovec = iree_make_const_byte_span(data, byte_length);
+  return iree_hal_profile_sink_write(recorder->options.sink, &metadata, 1,
+                                     &iovec);
+}
+
 static iree_status_t iree_hal_local_profile_recorder_write_records(
     iree_hal_local_profile_recorder_t* recorder,
     iree_string_view_t content_type, const void* records,
     iree_host_size_t record_count, iree_host_size_t record_size) {
-  if (record_count == 0) return iree_ok_status();
   iree_host_size_t byte_length = 0;
   if (IREE_UNLIKELY(!iree_host_size_checked_mul(record_count, record_size,
                                                 &byte_length))) {
@@ -455,12 +578,168 @@ static iree_status_t iree_hal_local_profile_recorder_write_records(
                             " records",
                             record_count);
   }
-  iree_hal_profile_chunk_metadata_t metadata =
-      iree_hal_local_profile_recorder_metadata(recorder, content_type);
-  iree_const_byte_span_t iovec =
-      iree_make_const_byte_span(records, byte_length);
-  return iree_hal_profile_sink_write(recorder->options.sink, &metadata, 1,
-                                     &iovec);
+  return iree_hal_local_profile_recorder_write_bytes(recorder, content_type,
+                                                     records, byte_length);
+}
+
+static iree_status_t iree_hal_local_profile_counter_set_record_size(
+    const iree_hal_local_profile_counter_set_info_t* counter_set,
+    iree_host_size_t* out_record_size) {
+  return IREE_STRUCT_LAYOUT(
+      0, out_record_size,
+      IREE_STRUCT_FIELD(1, iree_hal_profile_counter_set_record_t, NULL),
+      IREE_STRUCT_FIELD(counter_set->name.size, char, NULL));
+}
+
+static iree_status_t iree_hal_local_profile_counter_record_size(
+    const iree_hal_local_profile_counter_info_t* counter,
+    iree_host_size_t* out_record_size) {
+  return IREE_STRUCT_LAYOUT(
+      0, out_record_size,
+      IREE_STRUCT_FIELD(1, iree_hal_profile_counter_record_t, NULL),
+      IREE_STRUCT_FIELD(counter->block_name.size, char, NULL),
+      IREE_STRUCT_FIELD(counter->name.size, char, NULL),
+      IREE_STRUCT_FIELD(counter->description.size, char, NULL));
+}
+
+// Computes the byte sizes of the packed COUNTER_SETS and COUNTERS chunks.
+static iree_status_t iree_hal_local_profile_counter_metadata_size(
+    const iree_hal_local_profile_recorder_options_t* recorder_options,
+    iree_host_size_t* out_counter_set_size,
+    iree_host_size_t* out_counter_size) {
+  iree_host_size_t counter_set_size = 0;
+  iree_host_size_t counter_size = 0;
+  for (iree_host_size_t i = 0; i < recorder_options->counter_set_count; ++i) {
+    const iree_hal_local_profile_counter_set_info_t* counter_set =
+        &recorder_options->counter_sets[i];
+    iree_host_size_t record_size = 0;
+    IREE_RETURN_IF_ERROR(iree_hal_local_profile_counter_set_record_size(
+        counter_set, &record_size));
+    if (IREE_UNLIKELY(record_size > UINT32_MAX ||
+                      !iree_host_size_checked_add(counter_set_size, record_size,
+                                                  &counter_set_size))) {
+      return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                              "local profiling counter set metadata overflow");
+    }
+    for (iree_host_size_t j = 0; j < counter_set->counter_count; ++j) {
+      IREE_RETURN_IF_ERROR(iree_hal_local_profile_counter_record_size(
+          &counter_set->counters[j], &record_size));
+      if (IREE_UNLIKELY(record_size > UINT32_MAX ||
+                        !iree_host_size_checked_add(counter_size, record_size,
+                                                    &counter_size))) {
+        return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                                "local profiling counter metadata overflow");
+      }
+    }
+  }
+  *out_counter_set_size = counter_set_size;
+  *out_counter_size = counter_size;
+  return iree_ok_status();
+}
+
+static uint8_t* iree_hal_local_profile_append_string(uint8_t* target,
+                                                     iree_string_view_t value) {
+  if (value.size) memcpy(target, value.data, value.size);
+  return target + value.size;
+}
+
+// Packs the COUNTER_SETS and COUNTER records for |counter_set_index|.
+static iree_status_t iree_hal_local_profile_pack_counter_set_metadata(
+    const iree_hal_local_profile_counter_set_info_t* counter_set,
+    iree_host_size_t counter_set_index, uint8_t** inout_counter_set_ptr,
+    uint8_t** inout_counter_ptr) {
+  const uint64_t counter_set_id = (uint64_t)counter_set_index + 1;
+  const uint32_t counter_count = (uint32_t)counter_set->counter_count;
+
+  iree_host_size_t record_size = 0;
+  IREE_RETURN_IF_ERROR(iree_hal_local_profile_counter_set_record_size(
+      counter_set, &record_size));
+  iree_hal_profile_counter_set_record_t set_record =
+      iree_hal_profile_counter_set_record_default();
+  set_record.record_length = (uint32_t)record_size;
+  set_record.counter_set_id = counter_set_id;
+  set_record.physical_device_ordinal = counter_set->physical_device_ordinal;
+  set_record.counter_count = counter_count;
+  set_record.sample_value_count = counter_count;
+  set_record.name_length = (uint32_t)counter_set->name.size;
+  uint8_t* counter_set_ptr = *inout_counter_set_ptr;
+  memcpy(counter_set_ptr, &set_record, sizeof(set_record));
+  iree_hal_local_profile_append_string(counter_set_ptr + sizeof(set_record),
+                                       counter_set->name);
+  *inout_counter_set_ptr = counter_set_ptr + record_size;
+
+  for (uint32_t i = 0; i < counter_count; ++i) {
+    const iree_hal_local_profile_counter_info_t* counter =
+        &counter_set->counters[i];
+    IREE_RETURN_IF_ERROR(
+        iree_hal_local_profile_counter_record_size(counter, &record_size));
+    iree_hal_profile_counter_record_t record =
+        iree_hal_profile_counter_record_default();
+    record.record_length = (uint32_t)record_size;
+    record.flags = counter->flags;
+    record.unit = counter->unit;
+    record.physical_device_ordinal = counter_set->physical_device_ordinal;
+    record.counter_set_id = counter_set_id;
+    record.counter_ordinal = i;
+    record.sample_value_offset = i;
+    record.sample_value_count = 1;
+    record.block_name_length = (uint32_t)counter->block_name.size;
+    record.name_length = (uint32_t)counter->name.size;
+    record.description_length = (uint32_t)counter->description.size;
+    uint8_t* counter_ptr = *inout_counter_ptr;
+    memcpy(counter_ptr, &record, sizeof(record));
+    uint8_t* string_ptr = counter_ptr + sizeof(record);
+    string_ptr =
+        iree_hal_local_profile_append_string(string_ptr, counter->block_name);
+    string_ptr =
+        iree_hal_local_profile_append_string(string_ptr, counter->name);
+    iree_hal_local_profile_append_string(string_ptr, counter->description);
+    *inout_counter_ptr = counter_ptr + record_size;
+  }
+  return iree_ok_status();
+}
+
+static iree_status_t iree_hal_local_profile_recorder_write_counter_metadata(
+    iree_hal_local_profile_recorder_t* recorder,
+    const iree_hal_local_profile_recorder_options_t* recorder_options) {
+  if (!iree_hal_local_profile_recorder_requests_data(
+          recorder, IREE_HAL_DEVICE_PROFILING_DATA_COUNTER_SAMPLES)) {
+    return iree_ok_status();
+  }
+  iree_host_size_t counter_set_size = 0;
+  iree_host_size_t counter_size = 0;
+  IREE_RETURN_IF_ERROR(iree_hal_local_profile_counter_metadata_size(
+      recorder_options, &counter_set_size, &counter_size));
+  iree_host_size_t total_size = 0;
+  if (IREE_UNLIKELY(!iree_host_size_checked_add(counter_set_size, counter_size,
+                                                &total_size))) {
+    return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                            "local profiling counter metadata overflow");
+  }
+  uint8_t* storage = NULL;
+  IREE_RETURN_IF_ERROR(iree_allocator_malloc(recorder->host_allocator,
+                                             total_size, (void**)&storage));
+  uint8_t* counter_set_ptr = storage;
+  uint8_t* counter_ptr = storage + counter_set_size;
+  iree_status_t status = iree_ok_status();
+  for (iree_host_size_t i = 0;
+       i < recorder_options->counter_set_count && iree_status_is_ok(status);
+       ++i) {
+    status = iree_hal_local_profile_pack_counter_set_metadata(
+        &recorder_options->counter_sets[i], i, &counter_set_ptr, &counter_ptr);
+  }
+  if (iree_status_is_ok(status)) {
+    status = iree_hal_local_profile_recorder_write_bytes(
+        recorder, IREE_HAL_PROFILE_CONTENT_TYPE_COUNTER_SETS, storage,
+        counter_set_size);
+  }
+  if (iree_status_is_ok(status)) {
+    status = iree_hal_local_profile_recorder_write_bytes(
+        recorder, IREE_HAL_PROFILE_CONTENT_TYPE_COUNTERS,
+        storage + counter_set_size, counter_size);
+  }
+  iree_allocator_free(recorder->host_allocator, storage);
+  return status;
 }
 
 static iree_status_t iree_hal_local_profile_recorder_write_metadata(
@@ -470,10 +749,12 @@ static iree_status_t iree_hal_local_profile_recorder_write_metadata(
       recorder, IREE_HAL_PROFILE_CONTENT_TYPE_DEVICES,
       recorder_options->device_records, recorder_options->device_record_count,
       sizeof(*recorder_options->device_records)));
-  return iree_hal_local_profile_recorder_write_records(
+  IREE_RETURN_IF_ERROR(iree_hal_local_profile_recorder_write_records(
       recorder, IREE_HAL_PROFILE_CONTENT_TYPE_QUEUES,
       recorder_options->queue_records, recorder_options->queue_record_count,
-      sizeof(*recorder_options->queue_records));
+      sizeof(*recorder_options->queue_records)));
+  return iree_hal_local_profile_recorder_write_counter_metadata(
+      recorder, recorder_options);
 }
 
 iree_status_t iree_hal_local_profile_recorder_create(
@@ -505,6 +786,11 @@ iree_status_t iree_hal_local_profile_recorder_create(
           recorder_options, &resolved_options));
   IREE_RETURN_IF_ERROR(
       iree_hal_local_profile_recorder_validate_records(recorder_options));
+  if (iree_hal_device_profiling_options_requests_counter_samples(
+          &resolved_options)) {
+    IREE_RETURN_IF_ERROR(iree_hal_local_profile_recorder_validate_counter_sets(
+        recorder_options));
+  }
 
   iree_hal_local_profile_recorder_t* recorder = NULL;
   IREE_RETURN_IF_ERROR(iree_allocator_malloc(host_allocator, sizeof(*recorder),
@@ -522,6 +808,10 @@ iree_status_t iree_hal_local_profile_recorder_create(
     status = iree_hal_device_profiling_options_clone(
         &resolved_options, host_allocator, &recorder->options,
         &recorder->options_storage);
+  }
+  if (iree_status_is_ok(status)) {
+    status = iree_hal_local_profile_recorder_initialize_counters(
+        recorder, recorder_options);
   }
   if (iree_status_is_ok(status)) {
     status = iree_hal_local_profile_recorder_allocate_events(recorder,
@@ -564,6 +854,7 @@ void iree_hal_local_profile_recorder_destroy(
               "active local profile recorders must be ended before destroy");
   iree_allocator_t host_allocator = recorder->host_allocator;
   iree_allocator_free(host_allocator, recorder->event_storage);
+  iree_allocator_free(host_allocator, recorder->counters.set_value_counts);
   iree_allocator_free(host_allocator, recorder->emitted.executables.ids);
   iree_allocator_free(host_allocator, recorder->emitted.command_buffers.ids);
   iree_hal_device_profiling_options_storage_free(recorder->options_storage,
@@ -1023,6 +1314,96 @@ iree_status_t iree_hal_local_profile_recorder_append_dispatch_event(
   record->event.start_tick = event_info->start_tick;
   record->event.end_tick = event_info->end_tick;
   if (out_event_id) *out_event_id = event_id;
+  iree_slim_mutex_unlock(&recorder->mutex);
+  return iree_ok_status();
+}
+
+static iree_status_t iree_hal_local_profile_counter_sample_info_validate(
+    const iree_hal_local_profile_recorder_t* recorder,
+    const iree_hal_local_profile_counter_sample_info_t* sample_info) {
+  const uint64_t counter_set_id = sample_info->counter_set_id;
+  if (IREE_UNLIKELY(counter_set_id == 0 ||
+                    counter_set_id > recorder->counters.set_count)) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "local profiling counter sample references "
+                            "unknown counter set %" PRIu64,
+                            counter_set_id);
+  }
+  const uint32_t expected_value_count =
+      recorder->counters.set_value_counts[counter_set_id - 1];
+  if (IREE_UNLIKELY(sample_info->value_count != expected_value_count ||
+                    !sample_info->values)) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "local profiling counter sample for counter set "
+                            "%" PRIu64 " requires %" PRIu32
+                            " values but has %" PRIhsz,
+                            counter_set_id, expected_value_count,
+                            sample_info->values ? sample_info->value_count : 0);
+  }
+  return iree_ok_status();
+}
+
+iree_status_t iree_hal_local_profile_recorder_append_counter_sample(
+    iree_hal_local_profile_recorder_t* recorder,
+    const iree_hal_local_profile_counter_sample_info_t* sample_info) {
+  IREE_ASSERT_ARGUMENT(sample_info);
+  if (!iree_hal_local_profile_recorder_is_enabled(
+          recorder, IREE_HAL_DEVICE_PROFILING_DATA_COUNTER_SAMPLES)) {
+    return iree_ok_status();
+  }
+  IREE_RETURN_IF_ERROR(iree_hal_local_profile_counter_sample_info_validate(
+      recorder, sample_info));
+
+  iree_hal_profile_event_ring_t* ring = &recorder->counter_sample_ring;
+  uint64_t sample_position = 0;
+  uint64_t sample_id = 0;
+  while (true) {
+    iree_slim_mutex_lock(&recorder->mutex);
+    const iree_host_size_t available_capacity =
+        iree_hal_profile_event_ring_available_capacity(ring);
+    if (available_capacity != 0) {
+      const bool appended = iree_hal_profile_event_ring_try_append(
+          ring, &sample_position, &sample_id);
+      IREE_ASSERT(appended);
+      if (IREE_LIKELY(appended)) break;
+    }
+    const bool ring_is_enabled = ring->records && ring->capacity != 0;
+    iree_slim_mutex_unlock(&recorder->mutex);
+    if (IREE_UNLIKELY(!ring_is_enabled)) {
+      return iree_make_status(
+          IREE_STATUS_FAILED_PRECONDITION,
+          "local profiling counter sample ring is unavailable");
+    }
+    IREE_RETURN_IF_ERROR(iree_hal_local_profile_recorder_flush(recorder));
+  }
+
+  const uint32_t value_count = (uint32_t)sample_info->value_count;
+  uint8_t* slot =
+      (uint8_t*)iree_hal_profile_event_ring_record_at(ring, sample_position);
+  iree_hal_profile_counter_sample_record_t record =
+      iree_hal_profile_counter_sample_record_default();
+  record.record_length =
+      (uint32_t)(sizeof(record) +
+                 (iree_host_size_t)value_count * sizeof(uint64_t));
+  record.flags = sample_info->flags;
+  record.scope = sample_info->scope_kind;
+  record.sample_id = sample_id;
+  record.counter_set_id = sample_info->counter_set_id;
+  record.dispatch_event_id = sample_info->dispatch_event_id;
+  record.submission_id = sample_info->submission_id;
+  record.command_buffer_id = sample_info->command_buffer_id;
+  record.executable_id = sample_info->executable_id;
+  record.stream_id = sample_info->scope.stream_id;
+  record.start_tick = sample_info->start_tick;
+  record.end_tick = sample_info->end_tick;
+  record.command_index = sample_info->command_index;
+  record.function_ordinal = sample_info->function_ordinal;
+  record.physical_device_ordinal = sample_info->scope.physical_device_ordinal;
+  record.queue_ordinal = sample_info->scope.queue_ordinal;
+  record.sample_value_count = value_count;
+  memcpy(slot, &record, sizeof(record));
+  memcpy(slot + sizeof(record), sample_info->values,
+         (iree_host_size_t)value_count * sizeof(uint64_t));
   iree_slim_mutex_unlock(&recorder->mutex);
   return iree_ok_status();
 }
@@ -1615,12 +1996,77 @@ iree_hal_local_profile_recorder_write_queue_device_event_ring(
   return status;
 }
 
+// Packs the fixed-stride ring slots in |snapshot| into variable-length counter
+// sample records and writes them as one chunk.
+static iree_status_t iree_hal_local_profile_recorder_write_counter_sample_ring(
+    iree_hal_local_profile_recorder_t* recorder,
+    iree_hal_profile_event_ring_t* ring) {
+  iree_hal_profile_event_ring_snapshot_t snapshot;
+  iree_slim_mutex_lock(&recorder->mutex);
+  iree_status_t status = iree_hal_profile_event_ring_snapshot(ring, &snapshot);
+  iree_slim_mutex_unlock(&recorder->mutex);
+  IREE_RETURN_IF_ERROR(status);
+
+  if (snapshot.record_count == 0 && snapshot.dropped_record_count == 0) {
+    return iree_ok_status();
+  }
+
+  // Slots are fixed-stride; packed records are never larger than a slot.
+  iree_host_size_t storage_capacity = 0;
+  for (iree_host_size_t i = 0; i < snapshot.record_span_count; ++i) {
+    storage_capacity += snapshot.record_spans[i].data_length;
+  }
+  uint8_t* storage = NULL;
+  if (storage_capacity != 0) {
+    IREE_RETURN_IF_ERROR(iree_allocator_malloc(
+        recorder->host_allocator, storage_capacity, (void**)&storage));
+  }
+  iree_host_size_t storage_size = 0;
+  for (iree_host_size_t i = 0; i < snapshot.record_span_count; ++i) {
+    const iree_const_byte_span_t span = snapshot.record_spans[i];
+    IREE_ASSERT(span.data_length % ring->record_size == 0);
+    for (iree_host_size_t offset = 0; offset < span.data_length;
+         offset += ring->record_size) {
+      const iree_hal_profile_counter_sample_record_t* record =
+          (const iree_hal_profile_counter_sample_record_t*)(span.data + offset);
+      memcpy(storage + storage_size, record, record->record_length);
+      storage_size += record->record_length;
+    }
+  }
+
+  iree_hal_profile_chunk_metadata_t metadata =
+      iree_hal_local_profile_recorder_metadata(
+          recorder, IREE_HAL_PROFILE_CONTENT_TYPE_COUNTER_SAMPLES);
+  if (snapshot.dropped_record_count != 0) {
+    metadata.flags |= IREE_HAL_PROFILE_CHUNK_FLAG_TRUNCATED;
+    metadata.dropped_record_count = snapshot.dropped_record_count;
+  }
+  iree_const_byte_span_t iovec =
+      iree_make_const_byte_span(storage, storage_size);
+  status = iree_hal_profile_sink_write(recorder->options.sink, &metadata,
+                                       storage_size != 0 ? 1 : 0,
+                                       storage_size != 0 ? &iovec : NULL);
+  iree_allocator_free(recorder->host_allocator, storage);
+  if (iree_status_is_ok(status)) {
+    iree_slim_mutex_lock(&recorder->mutex);
+    iree_hal_profile_event_ring_commit_snapshot(ring, &snapshot);
+    iree_slim_mutex_unlock(&recorder->mutex);
+  }
+  return status;
+}
+
 static iree_status_t iree_hal_local_profile_recorder_flush_records(
     iree_hal_local_profile_recorder_t* recorder) {
   iree_slim_mutex_lock(&recorder->flush_mutex);
   iree_status_t status =
       iree_hal_local_profile_recorder_write_dispatch_event_ring(
           recorder, &recorder->dispatch_event_ring);
+  if (iree_status_is_ok(status)) {
+    // Written after dispatch events so samples follow the events they
+    // reference.
+    status = iree_hal_local_profile_recorder_write_counter_sample_ring(
+        recorder, &recorder->counter_sample_ring);
+  }
   if (iree_status_is_ok(status)) {
     status = iree_hal_local_profile_recorder_write_event_ring(
         recorder, IREE_HAL_PROFILE_CONTENT_TYPE_QUEUE_EVENTS,

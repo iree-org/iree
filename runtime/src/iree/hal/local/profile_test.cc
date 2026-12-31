@@ -7,6 +7,7 @@
 #include "iree/hal/local/profile.h"
 
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -85,6 +86,27 @@ struct RecordingProfileSink {
 
   // Memory event records copied from data chunks.
   std::vector<iree_hal_profile_memory_event_t> memory_events;
+
+  // Counter set records copied from metadata chunks.
+  std::vector<iree_hal_profile_counter_set_record_t> counter_set_records;
+
+  // Counter set names copied from trailing packed record data.
+  std::vector<std::string> counter_set_names;
+
+  // Counter records copied from metadata chunks.
+  std::vector<iree_hal_profile_counter_record_t> counter_records;
+
+  // Counter "block/name/description" strings from trailing packed data.
+  std::vector<std::string> counter_strings;
+
+  // Counter sample records copied from data chunks.
+  std::vector<iree_hal_profile_counter_sample_record_t> counter_samples;
+
+  // Counter sample values copied from trailing packed record data.
+  std::vector<std::vector<uint64_t>> counter_sample_values;
+
+  // Number of counter sample chunks written.
+  int counter_sample_chunk_count = 0;
 
   // Dropped queue event records reported by truncated chunks.
   uint64_t dropped_queue_event_count = 0;
@@ -173,6 +195,32 @@ static iree_status_t CopyExecutableFunctionProfileRecords(
         reinterpret_cast<const char*>(iovec.data + offset + sizeof(*record)),
         record->name_length);
     offset += record->record_length;
+  }
+  return iree_ok_status();
+}
+
+// Iterates variable-length records of type T in |iovec|, calling
+// |fn(record, trailing_data, trailing_length)| for each.
+template <typename T, typename Fn>
+static iree_status_t ForEachPackedProfileRecord(iree_const_byte_span_t iovec,
+                                                Fn fn) {
+  iree_host_size_t offset = 0;
+  while (offset < iovec.data_length) {
+    const iree_host_size_t remaining_length = iovec.data_length - offset;
+    if (remaining_length < sizeof(T)) {
+      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                              "truncated packed profile record");
+    }
+    T record;
+    memcpy(&record, iovec.data + offset, sizeof(record));
+    if (record.record_length < sizeof(record) ||
+        record.record_length > remaining_length) {
+      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                              "invalid packed profile record length");
+    }
+    IREE_RETURN_IF_ERROR(fn(record, iovec.data + offset + sizeof(record),
+                            record.record_length - sizeof(record)));
+    offset += record.record_length;
   }
   return iree_ok_status();
 }
@@ -286,6 +334,83 @@ static iree_status_t RecordingProfileSinkWrite(
     for (iree_host_size_t i = 0; i < iovec_count; ++i) {
       IREE_RETURN_IF_ERROR(
           CopyProfileRecords(iovecs[i], &test_sink->host_execution_events));
+    }
+    return iree_ok_status();
+  }
+  if (iree_string_view_equal(metadata->content_type,
+                             IREE_HAL_PROFILE_CONTENT_TYPE_COUNTER_SETS)) {
+    for (iree_host_size_t i = 0; i < iovec_count; ++i) {
+      IREE_RETURN_IF_ERROR(
+          ForEachPackedProfileRecord<iree_hal_profile_counter_set_record_t>(
+              iovecs[i],
+              [&](const iree_hal_profile_counter_set_record_t& record,
+                  const uint8_t* trailing, iree_host_size_t trailing_length) {
+                if (record.name_length > trailing_length) {
+                  return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                          "invalid counter set name length");
+                }
+                test_sink->counter_set_records.push_back(record);
+                test_sink->counter_set_names.emplace_back(
+                    reinterpret_cast<const char*>(trailing),
+                    record.name_length);
+                return iree_ok_status();
+              }));
+    }
+    return iree_ok_status();
+  }
+  if (iree_string_view_equal(metadata->content_type,
+                             IREE_HAL_PROFILE_CONTENT_TYPE_COUNTERS)) {
+    for (iree_host_size_t i = 0; i < iovec_count; ++i) {
+      IREE_RETURN_IF_ERROR(
+          ForEachPackedProfileRecord<iree_hal_profile_counter_record_t>(
+              iovecs[i],
+              [&](const iree_hal_profile_counter_record_t& record,
+                  const uint8_t* trailing, iree_host_size_t trailing_length) {
+                const iree_host_size_t string_length =
+                    (iree_host_size_t)record.block_name_length +
+                    record.name_length + record.description_length;
+                if (string_length > trailing_length) {
+                  return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                          "invalid counter string lengths");
+                }
+                const char* chars = reinterpret_cast<const char*>(trailing);
+                std::string block(chars, record.block_name_length);
+                std::string name(chars + record.block_name_length,
+                                 record.name_length);
+                std::string description(
+                    chars + record.block_name_length + record.name_length,
+                    record.description_length);
+                test_sink->counter_records.push_back(record);
+                test_sink->counter_strings.push_back(block + "/" + name + "/" +
+                                                     description);
+                return iree_ok_status();
+              }));
+    }
+    return iree_ok_status();
+  }
+  if (iree_string_view_equal(metadata->content_type,
+                             IREE_HAL_PROFILE_CONTENT_TYPE_COUNTER_SAMPLES)) {
+    ++test_sink->counter_sample_chunk_count;
+    for (iree_host_size_t i = 0; i < iovec_count; ++i) {
+      IREE_RETURN_IF_ERROR(
+          ForEachPackedProfileRecord<iree_hal_profile_counter_sample_record_t>(
+              iovecs[i],
+              [&](const iree_hal_profile_counter_sample_record_t& record,
+                  const uint8_t* trailing, iree_host_size_t trailing_length) {
+                if ((iree_host_size_t)record.sample_value_count *
+                        sizeof(uint64_t) !=
+                    trailing_length) {
+                  return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                          "invalid counter sample value count");
+                }
+                std::vector<uint64_t> values(record.sample_value_count);
+                if (!values.empty()) {
+                  memcpy(values.data(), trailing, trailing_length);
+                }
+                test_sink->counter_samples.push_back(record);
+                test_sink->counter_sample_values.push_back(std::move(values));
+                return iree_ok_status();
+              }));
     }
     return iree_ok_status();
   }
@@ -1041,6 +1166,302 @@ TEST_F(LocalProfileRecorderTest, EndFailurePropagates) {
   IREE_EXPECT_STATUS_IS(IREE_STATUS_UNAVAILABLE,
                         iree_hal_local_profile_recorder_end(recorder_));
   EXPECT_EQ(1, sink_.end_count);
+}
+
+class LocalProfileRecorderCounterTest : public LocalProfileRecorderTest {
+ protected:
+  void SetUp() override {
+    LocalProfileRecorderTest::SetUp();
+    primary_counters_[0] =
+        MakeCounter(IREE_HAL_PROFILE_COUNTER_UNIT_CYCLES, IREE_SV("memory"),
+                    IREE_SV("stall_cycles"), IREE_SV("Cycles spent stalled"));
+    primary_counters_[1] =
+        MakeCounter(IREE_HAL_PROFILE_COUNTER_UNIT_CYCLES, IREE_SV("compute"),
+                    IREE_SV("busy_cycles"), iree_string_view_empty());
+    primary_counters_[2] = MakeCounter(
+        IREE_HAL_PROFILE_COUNTER_UNIT_BYTES, iree_string_view_empty(),
+        IREE_SV("bytes_moved"), iree_string_view_empty());
+    other_counter_ = MakeCounter(IREE_HAL_PROFILE_COUNTER_UNIT_COUNT,
+                                 iree_string_view_empty(), IREE_SV("events"),
+                                 iree_string_view_empty());
+    counter_sets_[0].name = IREE_SV("test.primary");
+    counter_sets_[0].physical_device_ordinal = 0;
+    counter_sets_[0].counter_count = IREE_ARRAYSIZE(primary_counters_);
+    counter_sets_[0].counters = primary_counters_;
+    counter_sets_[1].name = IREE_SV("test.other");
+    counter_sets_[1].physical_device_ordinal = 0;
+    counter_sets_[1].counter_count = 1;
+    counter_sets_[1].counters = &other_counter_;
+    recorder_options_.producer_data_families =
+        IREE_HAL_DEVICE_PROFILING_DATA_DISPATCH_EVENTS |
+        IREE_HAL_DEVICE_PROFILING_DATA_COUNTER_SAMPLES;
+    recorder_options_.counter_set_count = IREE_ARRAYSIZE(counter_sets_);
+    recorder_options_.counter_sets = counter_sets_;
+    recorder_options_.counter_sample_capacity = 4;
+  }
+
+  static iree_hal_local_profile_counter_info_t MakeCounter(
+      iree_hal_profile_counter_unit_t unit, iree_string_view_t block_name,
+      iree_string_view_t name, iree_string_view_t description) {
+    iree_hal_local_profile_counter_info_t counter = {};
+    counter.flags = IREE_HAL_PROFILE_COUNTER_FLAG_RAW;
+    counter.unit = unit;
+    counter.block_name = block_name;
+    counter.name = name;
+    counter.description = description;
+    return counter;
+  }
+
+  iree_status_t CreateWithCounters() {
+    return Create(IREE_HAL_DEVICE_PROFILING_DATA_DISPATCH_EVENTS |
+                  IREE_HAL_DEVICE_PROFILING_DATA_COUNTER_SAMPLES);
+  }
+
+  // Appends a valid dispatch event and returns its event id.
+  uint64_t AppendDispatch(uint64_t submission_id) {
+    iree_hal_local_profile_dispatch_event_info_t event_info =
+        iree_hal_local_profile_dispatch_event_info_default();
+    event_info.scope = QueueScope();
+    event_info.submission_id = submission_id;
+    event_info.executable_id = 9;
+    event_info.function_ordinal = 11;
+    event_info.workgroup_size[0] = 4;
+    event_info.start_tick = 1000;
+    event_info.end_tick = 1200;
+    uint64_t event_id = 0;
+    IREE_EXPECT_OK(iree_hal_local_profile_recorder_append_dispatch_event(
+        recorder_, &event_info, &event_id));
+    return event_id;
+  }
+
+  // Returns an unappended set-1 sample linked to |dispatch_event_id|.
+  iree_hal_local_profile_counter_sample_info_t MakeDispatchSample(
+      uint64_t dispatch_event_id, const uint64_t* values,
+      iree_host_size_t value_count) {
+    iree_hal_local_profile_counter_sample_info_t sample_info =
+        iree_hal_local_profile_counter_sample_info_default();
+    sample_info.flags = IREE_HAL_PROFILE_COUNTER_SAMPLE_FLAG_DISPATCH_EVENT |
+                        IREE_HAL_PROFILE_COUNTER_SAMPLE_FLAG_DEVICE_TICK_RANGE;
+    sample_info.scope_kind = IREE_HAL_PROFILE_COUNTER_SAMPLE_SCOPE_DISPATCH;
+    sample_info.scope = QueueScope();
+    sample_info.counter_set_id = 1;
+    sample_info.dispatch_event_id = dispatch_event_id;
+    sample_info.executable_id = 9;
+    sample_info.function_ordinal = 11;
+    sample_info.start_tick = 1000;
+    sample_info.end_tick = 1200;
+    sample_info.value_count = value_count;
+    sample_info.values = values;
+    return sample_info;
+  }
+
+  iree_hal_local_profile_counter_info_t primary_counters_[3];
+  iree_hal_local_profile_counter_info_t other_counter_;
+  iree_hal_local_profile_counter_set_info_t counter_sets_[2] = {};
+};
+
+// Session begin writes COUNTER_SETS and COUNTERS records for the declared sets.
+TEST_F(LocalProfileRecorderCounterTest, BeginWritesCounterMetadata) {
+  IREE_EXPECT_OK(CreateWithCounters());
+
+  ASSERT_EQ(2u, sink_.counter_set_records.size());
+  EXPECT_EQ(1u, sink_.counter_set_records[0].counter_set_id);
+  EXPECT_EQ(3u, sink_.counter_set_records[0].counter_count);
+  EXPECT_EQ(3u, sink_.counter_set_records[0].sample_value_count);
+  EXPECT_EQ(0u, sink_.counter_set_records[0].physical_device_ordinal);
+  EXPECT_EQ("test.primary", sink_.counter_set_names[0]);
+  EXPECT_EQ(2u, sink_.counter_set_records[1].counter_set_id);
+  EXPECT_EQ(1u, sink_.counter_set_records[1].counter_count);
+  EXPECT_EQ(1u, sink_.counter_set_records[1].sample_value_count);
+  EXPECT_EQ("test.other", sink_.counter_set_names[1]);
+
+  ASSERT_EQ(4u, sink_.counter_records.size());
+  for (uint32_t i = 0; i < 3; ++i) {
+    EXPECT_EQ(1u, sink_.counter_records[i].counter_set_id);
+    EXPECT_EQ(i, sink_.counter_records[i].counter_ordinal);
+    EXPECT_EQ(i, sink_.counter_records[i].sample_value_offset);
+    EXPECT_EQ(1u, sink_.counter_records[i].sample_value_count);
+    EXPECT_EQ(IREE_HAL_PROFILE_COUNTER_FLAG_RAW,
+              sink_.counter_records[i].flags);
+  }
+  EXPECT_EQ(IREE_HAL_PROFILE_COUNTER_UNIT_CYCLES,
+            sink_.counter_records[0].unit);
+  EXPECT_EQ(IREE_HAL_PROFILE_COUNTER_UNIT_BYTES, sink_.counter_records[2].unit);
+  EXPECT_EQ("memory/stall_cycles/Cycles spent stalled",
+            sink_.counter_strings[0]);
+  EXPECT_EQ("compute/busy_cycles/", sink_.counter_strings[1]);
+  EXPECT_EQ("/bytes_moved/", sink_.counter_strings[2]);
+  EXPECT_EQ(2u, sink_.counter_records[3].counter_set_id);
+  EXPECT_EQ(0u, sink_.counter_records[3].counter_ordinal);
+  EXPECT_EQ("/events/", sink_.counter_strings[3]);
+}
+
+// Samples are flushed as packed records in one chunk, even across queues.
+TEST_F(LocalProfileRecorderCounterTest, AppendsDispatchCounterSamples) {
+  // Second queue to show samples from different queues share one chunk.
+  iree_hal_profile_queue_record_t queue_records[2] = {MakeQueueRecord(0),
+                                                      MakeQueueRecord(1)};
+  device_record_ = MakeDeviceRecord(2);
+  recorder_options_.queue_record_count = 2;
+  recorder_options_.queue_records = queue_records;
+  IREE_EXPECT_OK(CreateWithCounters());
+
+  const uint64_t event_id = AppendDispatch(7);
+  ASSERT_NE(0u, event_id);
+  const uint64_t primary_values[3] = {100, 200, 4096};
+  iree_hal_local_profile_counter_sample_info_t sample_info = MakeDispatchSample(
+      event_id, primary_values, IREE_ARRAYSIZE(primary_values));
+  sample_info.submission_id = 7;
+  IREE_EXPECT_OK(iree_hal_local_profile_recorder_append_counter_sample(
+      recorder_, &sample_info));
+
+  const uint64_t other_value = 5;
+  iree_hal_local_profile_counter_sample_info_t other_info =
+      iree_hal_local_profile_counter_sample_info_default();
+  other_info.flags = IREE_HAL_PROFILE_COUNTER_SAMPLE_FLAG_DEVICE_TICK_RANGE;
+  other_info.scope_kind =
+      IREE_HAL_PROFILE_COUNTER_SAMPLE_SCOPE_DEVICE_TIME_RANGE;
+  other_info.scope = QueueScope();
+  other_info.scope.queue_ordinal = 1;
+  other_info.scope.stream_id = 2;
+  other_info.counter_set_id = 2;
+  other_info.start_tick = 2000;
+  other_info.end_tick = 3000;
+  other_info.value_count = 1;
+  other_info.values = &other_value;
+  IREE_EXPECT_OK(iree_hal_local_profile_recorder_append_counter_sample(
+      recorder_, &other_info));
+
+  IREE_EXPECT_OK(iree_hal_local_profile_recorder_flush(recorder_));
+  ASSERT_EQ(1u, sink_.dispatch_events.size());
+  EXPECT_EQ(1, sink_.counter_sample_chunk_count);
+  ASSERT_EQ(2u, sink_.counter_samples.size());
+
+  const iree_hal_profile_counter_sample_record_t& first =
+      sink_.counter_samples[0];
+  EXPECT_EQ(sizeof(first) + 3 * sizeof(uint64_t), first.record_length);
+  EXPECT_NE(0u, first.sample_id);
+  EXPECT_EQ(1u, first.counter_set_id);
+  EXPECT_EQ(event_id, first.dispatch_event_id);
+  EXPECT_EQ(sink_.dispatch_events[0].event_id, first.dispatch_event_id);
+  EXPECT_EQ(IREE_HAL_PROFILE_COUNTER_SAMPLE_SCOPE_DISPATCH, first.scope);
+  EXPECT_EQ(7u, first.submission_id);
+  EXPECT_EQ(9u, first.executable_id);
+  EXPECT_EQ(11u, first.function_ordinal);
+  EXPECT_EQ(0u, first.queue_ordinal);
+  EXPECT_EQ(1u, first.stream_id);
+  EXPECT_EQ(1000u, first.start_tick);
+  EXPECT_EQ(1200u, first.end_tick);
+  EXPECT_EQ(3u, first.sample_value_count);
+  EXPECT_EQ((std::vector<uint64_t>{100, 200, 4096}),
+            sink_.counter_sample_values[0]);
+
+  const iree_hal_profile_counter_sample_record_t& second =
+      sink_.counter_samples[1];
+  EXPECT_EQ(sizeof(second) + sizeof(uint64_t), second.record_length);
+  EXPECT_NE(0u, second.sample_id);
+  EXPECT_NE(first.sample_id, second.sample_id);
+  EXPECT_EQ(2u, second.counter_set_id);
+  EXPECT_EQ(0u, second.dispatch_event_id);
+  EXPECT_EQ(1u, second.queue_ordinal);
+  EXPECT_EQ(2u, second.stream_id);
+  EXPECT_EQ((std::vector<uint64_t>{5}), sink_.counter_sample_values[1]);
+}
+
+// A full sample ring flushes before appending instead of dropping samples.
+TEST_F(LocalProfileRecorderCounterTest, FullCounterSampleRingAutoFlushes) {
+  recorder_options_.counter_sample_capacity = 1;
+  IREE_EXPECT_OK(CreateWithCounters());
+
+  const uint64_t event_id = AppendDispatch(7);
+  const uint64_t values[3] = {1, 2, 3};
+  iree_hal_local_profile_counter_sample_info_t sample_info =
+      MakeDispatchSample(event_id, values, IREE_ARRAYSIZE(values));
+  for (int i = 0; i < 3; ++i) {
+    IREE_EXPECT_OK(iree_hal_local_profile_recorder_append_counter_sample(
+        recorder_, &sample_info));
+  }
+  IREE_EXPECT_OK(iree_hal_local_profile_recorder_flush(recorder_));
+  ASSERT_EQ(3u, sink_.counter_samples.size());
+  EXPECT_EQ(1u, sink_.counter_samples[0].sample_id);
+  EXPECT_EQ(2u, sink_.counter_samples[1].sample_id);
+  EXPECT_EQ(3u, sink_.counter_samples[2].sample_id);
+  EXPECT_EQ(3, sink_.counter_sample_chunk_count);
+}
+
+// Samples with an unknown set id or a wrong value count are rejected.
+TEST_F(LocalProfileRecorderCounterTest, RejectsInvalidSamples) {
+  IREE_EXPECT_OK(CreateWithCounters());
+  const uint64_t event_id = AppendDispatch(7);
+  const uint64_t values[3] = {1, 2, 3};
+
+  iree_hal_local_profile_counter_sample_info_t wrong_count =
+      MakeDispatchSample(event_id, values, 2);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        iree_hal_local_profile_recorder_append_counter_sample(
+                            recorder_, &wrong_count));
+
+  iree_hal_local_profile_counter_sample_info_t unknown_set =
+      MakeDispatchSample(event_id, values, 3);
+  unknown_set.counter_set_id = 3;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        iree_hal_local_profile_recorder_append_counter_sample(
+                            recorder_, &unknown_set));
+
+  IREE_EXPECT_OK(iree_hal_local_profile_recorder_flush(recorder_));
+  EXPECT_TRUE(sink_.counter_samples.empty());
+}
+
+// Counter samples require the producer to own the COUNTER_SAMPLES family.
+TEST_F(LocalProfileRecorderCounterTest, RejectsCountersWithoutProducerFamily) {
+  recorder_options_.producer_data_families =
+      IREE_HAL_DEVICE_PROFILING_DATA_DISPATCH_EVENTS;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_UNIMPLEMENTED, CreateWithCounters());
+}
+
+// Requesting counter samples requires at least one declared counter set.
+TEST_F(LocalProfileRecorderCounterTest, RejectsCountersWithoutCounterSets) {
+  recorder_options_.counter_set_count = 0;
+  recorder_options_.counter_sets = nullptr;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, CreateWithCounters());
+}
+
+// A declared counter set must contain at least one counter.
+TEST_F(LocalProfileRecorderCounterTest, RejectsEmptyCounterSet) {
+  counter_sets_[1].counter_count = 0;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, CreateWithCounters());
+}
+
+// Counter selections in the profiling options are ignored by the recorder.
+TEST_F(LocalProfileRecorderCounterTest, LeavesCounterSelectionsToProducer) {
+  const iree_string_view_t requested_names[] = {IREE_SV("not_a_counter")};
+  iree_hal_profile_counter_set_selection_t selection = {};
+  selection.name = IREE_SV("requested");
+  selection.counter_name_count = IREE_ARRAYSIZE(requested_names);
+  selection.counter_names = requested_names;
+  iree_hal_device_profiling_options_t options =
+      MakeProfilingOptions(IREE_HAL_DEVICE_PROFILING_DATA_DISPATCH_EVENTS |
+                           IREE_HAL_DEVICE_PROFILING_DATA_COUNTER_SAMPLES);
+  options.counter_set_count = 1;
+  options.counter_sets = &selection;
+  IREE_EXPECT_OK(iree_hal_local_profile_recorder_create(
+      &recorder_options_, &options, iree_allocator_system(), &recorder_));
+  // The recorder emits the producer's counter sets, not the selection.
+  ASSERT_EQ(2u, sink_.counter_set_records.size());
+  EXPECT_EQ("test.primary", sink_.counter_set_names[0]);
+}
+
+// Without a counter request no metadata is written and appends are no-ops.
+TEST_F(LocalProfileRecorderCounterTest, CounterSetsIgnoredWhenNotRequested) {
+  IREE_EXPECT_OK(Create(IREE_HAL_DEVICE_PROFILING_DATA_DISPATCH_EVENTS));
+  EXPECT_TRUE(sink_.counter_set_records.empty());
+  const uint64_t values[3] = {1, 2, 3};
+  iree_hal_local_profile_counter_sample_info_t sample_info =
+      MakeDispatchSample(AppendDispatch(7), values, 3);
+  IREE_EXPECT_OK(iree_hal_local_profile_recorder_append_counter_sample(
+      recorder_, &sample_info));
+  IREE_EXPECT_OK(iree_hal_local_profile_recorder_flush(recorder_));
+  EXPECT_TRUE(sink_.counter_samples.empty());
 }
 
 }  // namespace
