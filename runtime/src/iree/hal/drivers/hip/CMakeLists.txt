@@ -62,6 +62,7 @@ iree_cc_library(
     iree::base::threading::thread
     iree::hal
     iree::hal::drivers::hip::util::hip_util
+    iree::hal::local::profile
     iree::hal::utils::collective_batch
     iree::hal::utils::deferred_command_buffer
     iree::hal::utils::executable_debug_info

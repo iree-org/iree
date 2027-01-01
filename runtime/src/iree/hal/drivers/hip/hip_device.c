@@ -32,6 +32,7 @@
 #include "iree/hal/drivers/hip/rccl_dynamic_symbols.h"
 #include "iree/hal/drivers/hip/status_util.h"
 #include "iree/hal/drivers/hip/stream_command_buffer.h"
+#include "iree/hal/local/profile.h"
 #include "iree/hal/utils/deferred_command_buffer.h"
 #include "iree/hal/utils/file_registry.h"
 #include "iree/hal/utils/file_transfer.h"
@@ -110,6 +111,14 @@ typedef struct iree_hal_hip_device_t {
 
   iree_hal_hip_cleanup_thread_t* buffer_free_thread;
 
+  // Lifecycle calls may write to a blocking sink. Queue submissions only
+  // acquire profile_record_mutex, and never call the sink.
+  iree_slim_mutex_t profile_control_mutex;
+  iree_slim_mutex_t profile_record_mutex;
+  iree_atomic_int64_t active_profile_session;
+  int64_t next_profile_session;
+  iree_hal_local_profile_recorder_t* profile_recorder;
+
   iree_host_size_t device_count;
 
   iree_hal_hip_per_device_info_t devices[];
@@ -119,6 +128,9 @@ static iree_hal_hip_device_t* iree_hal_hip_device_cast(
     iree_hal_device_t* base_value);
 
 static const iree_hal_device_vtable_t iree_hal_hip_device_vtable;
+
+static iree_status_t iree_hal_hip_device_profiling_end(
+    iree_hal_device_t* base_device);
 
 static iree_status_t iree_hal_hip_device_create_command_buffer_internal(
     iree_hal_device_t* base_device, iree_hal_command_buffer_mode_t mode,
@@ -521,6 +533,10 @@ iree_status_t iree_hal_hip_device_create(
       z0, iree_allocator_malloc(host_allocator, total_device_size,
                                 (void**)&device));
   memset(device, 0, total_device_size);
+  iree_slim_mutex_initialize(&device->profile_control_mutex);
+  iree_slim_mutex_initialize(&device->profile_record_mutex);
+  iree_atomic_store(&device->active_profile_session, 0,
+                    iree_memory_order_relaxed);
   iree_hal_resource_initialize(&iree_hal_hip_device_vtable, &device->resource);
   device->device_count = device_count;
   device->host_allocator = host_allocator;
@@ -685,6 +701,10 @@ static void iree_hal_hip_device_destroy(iree_hal_device_t* base_device) {
   // Release the proactor pool after all resources that use the proactor
   // (semaphores, etc.) have been destroyed.
   iree_async_proactor_pool_release(device->proactor_pool);
+
+  iree_status_ignore(iree_hal_hip_device_profiling_end(base_device));
+  iree_slim_mutex_deinitialize(&device->profile_record_mutex);
+  iree_slim_mutex_deinitialize(&device->profile_control_mutex);
 
   // Finally, destroy the device.
   iree_hal_driver_release(device->driver);
@@ -1778,6 +1798,35 @@ static iree_status_t iree_hal_hip_device_make_buffer_callback_data(
 //       is ignored.
 // TODO: implement proper semaphores in HIP to ensure ordering and avoid
 //       the barrier here.
+static uint32_t iree_hal_hip_profile_count(iree_host_size_t count) {
+  return count > UINT32_MAX ? UINT32_MAX : (uint32_t)count;
+}
+
+static void iree_hal_hip_device_record_queue_event(
+    iree_hal_hip_device_t* device, int64_t session,
+    iree_hal_profile_queue_event_type_t type, iree_host_size_t wait_count,
+    iree_host_size_t signal_count, iree_device_size_t payload_length) {
+  if (!session) return;
+  iree_slim_mutex_lock(&device->profile_record_mutex);
+  if (session == iree_atomic_load(&device->active_profile_session,
+                                  iree_memory_order_relaxed)) {
+    iree_hal_local_profile_queue_event_info_t event = {
+        .type = type,
+        .wait_count = iree_hal_hip_profile_count(wait_count),
+        .signal_count = iree_hal_hip_profile_count(signal_count),
+        .payload_length = payload_length,
+    };
+    if (wait_count) {
+      event.flags = IREE_HAL_PROFILE_QUEUE_EVENT_FLAG_SOFTWARE_DEFERRED;
+      event.dependency_strategy =
+          IREE_HAL_PROFILE_QUEUE_DEPENDENCY_STRATEGY_SOFTWARE_DEFER;
+    }
+    iree_hal_local_profile_recorder_append_queue_event(device->profile_recorder,
+                                                       &event, NULL);
+  }
+  iree_slim_mutex_unlock(&device->profile_record_mutex);
+}
+
 static iree_status_t iree_hal_hip_device_queue_alloca(
     iree_hal_device_t* base_device, iree_hal_queue_affinity_t queue_affinity,
     const iree_hal_semaphore_list_t wait_semaphore_list,
@@ -1790,6 +1839,8 @@ static iree_status_t iree_hal_hip_device_queue_alloca(
   *out_buffer = NULL;
 
   iree_hal_hip_device_t* device = iree_hal_hip_device_cast(base_device);
+  const int64_t profile_session = iree_atomic_load(
+      &device->active_profile_session, iree_memory_order_acquire);
   if (IREE_UNLIKELY(pool != NULL)) {
     IREE_TRACE_ZONE_END(z0);
     return iree_make_status(IREE_STATUS_UNIMPLEMENTED,
@@ -1870,6 +1921,12 @@ static iree_status_t iree_hal_hip_device_queue_alloca(
       iree_hal_resource_release(external_stream_data);
     }
 
+    if (iree_status_is_ok(status)) {
+      iree_hal_hip_device_record_queue_event(
+          device, profile_session,
+          IREE_HAL_PROFILE_QUEUE_EVENT_TYPE_ALLOCA,
+          wait_semaphore_list.count, signal_semaphore_list.count, allocation_size);
+    }
     IREE_TRACE_ZONE_END(z0);
     return status;
   }
@@ -1894,6 +1951,12 @@ static iree_status_t iree_hal_hip_device_queue_alloca(
     iree_hal_semaphore_list_fail(signal_semaphore_list,
                                  iree_status_clone(status));
   }
+  if (iree_status_is_ok(status)) {
+    iree_hal_hip_device_record_queue_event(
+        device, profile_session,
+        IREE_HAL_PROFILE_QUEUE_EVENT_TYPE_ALLOCA,
+        wait_semaphore_list.count, signal_semaphore_list.count, allocation_size);
+  }
   IREE_TRACE_ZONE_END(z0);
   return status;
 }
@@ -1910,6 +1973,8 @@ static iree_status_t iree_hal_hip_device_queue_dealloca(
   IREE_TRACE_ZONE_BEGIN(z0);
 
   iree_hal_hip_device_t* device = iree_hal_hip_device_cast(base_device);
+  const int64_t profile_session = iree_atomic_load(
+      &device->active_profile_session, iree_memory_order_acquire);
   IREE_RETURN_AND_END_ZONE_IF_ERROR(
       z0, iree_hal_hip_device_select_queue_affinity(device, queue_affinity,
                                                     &queue_affinity));
@@ -1964,6 +2029,12 @@ static iree_status_t iree_hal_hip_device_queue_dealloca(
       iree_hal_resource_release(external_stream_data);
     }
 
+    if (iree_status_is_ok(status)) {
+      iree_hal_hip_device_record_queue_event(
+          device, profile_session,
+          IREE_HAL_PROFILE_QUEUE_EVENT_TYPE_DEALLOCA,
+          wait_semaphore_list.count, signal_semaphore_list.count, 0);
+    }
     IREE_TRACE_ZONE_END(z0);
     return status;
   }
@@ -1992,6 +2063,12 @@ static iree_status_t iree_hal_hip_device_queue_dealloca(
                                  iree_status_clone(status));
   }
 
+  if (iree_status_is_ok(status)) {
+    iree_hal_hip_device_record_queue_event(
+        device, profile_session,
+        IREE_HAL_PROFILE_QUEUE_EVENT_TYPE_DEALLOCA,
+        wait_semaphore_list.count, signal_semaphore_list.count, 0);
+  }
   IREE_TRACE_ZONE_END(z0);
   return status;
 }
@@ -2392,6 +2469,8 @@ static iree_status_t iree_hal_hip_device_queue_read(
   IREE_TRACE_ZONE_BEGIN(z0);
 
   iree_hal_hip_device_t* device = iree_hal_hip_device_cast(base_device);
+  const int64_t profile_session = iree_atomic_load(
+      &device->active_profile_session, iree_memory_order_acquire);
   IREE_RETURN_AND_END_ZONE_IF_ERROR(
       z0, iree_hal_hip_device_select_queue_affinity(device, queue_affinity,
                                                     &queue_affinity));
@@ -2443,6 +2522,12 @@ static iree_status_t iree_hal_hip_device_queue_read(
     iree_hal_resource_release(external_stream_data);
   }
 
+  if (iree_status_is_ok(status)) {
+    iree_hal_hip_device_record_queue_event(
+        device, profile_session,
+        IREE_HAL_PROFILE_QUEUE_EVENT_TYPE_READ,
+        wait_semaphore_list.count, signal_semaphore_list.count, length);
+  }
   IREE_TRACE_ZONE_END(z0);
   return status;
 }
@@ -2456,6 +2541,10 @@ static iree_status_t iree_hal_hip_device_queue_write(
     iree_device_size_t length, iree_hal_write_flags_t flags) {
   IREE_TRACE_ZONE_BEGIN(z0);
 
+  iree_hal_hip_device_t* device = iree_hal_hip_device_cast(base_device);
+  const int64_t profile_session = iree_atomic_load(
+      &device->active_profile_session, iree_memory_order_acquire);
+
   iree_hal_file_transfer_options_t options = {
       .chunk_count = IREE_HAL_FILE_TRANSFER_CHUNK_COUNT_DEFAULT,
       .chunk_size = IREE_HAL_FILE_TRANSFER_CHUNK_SIZE_DEFAULT,
@@ -2465,6 +2554,11 @@ static iree_status_t iree_hal_hip_device_queue_write(
               base_device, queue_affinity, wait_semaphore_list,
               signal_semaphore_list, source_buffer, source_offset, target_file,
               target_offset, length, flags, options));
+
+  iree_hal_hip_device_record_queue_event(
+      device, profile_session,
+      IREE_HAL_PROFILE_QUEUE_EVENT_TYPE_WRITE,
+      wait_semaphore_list.count, signal_semaphore_list.count, length);
 
   for (iree_host_size_t i = 0; i < signal_semaphore_list.count; ++i) {
     iree_hal_hip_semaphore_for_exported_timepoints(
@@ -2754,6 +2848,24 @@ static iree_status_t iree_hal_hip_device_make_callback_data(
   return status;
 }
 
+static iree_status_t iree_hal_hip_device_queue_host_call(
+    iree_hal_device_t* base_device, iree_hal_queue_affinity_t queue_affinity,
+    const iree_hal_semaphore_list_t wait_semaphore_list,
+    const iree_hal_semaphore_list_t signal_semaphore_list,
+    iree_hal_host_call_t call, const uint64_t args[4],
+    iree_hal_host_call_flags_t flags) {
+  iree_hal_hip_device_t* device = iree_hal_hip_device_cast(base_device);
+  const int64_t profile_session = iree_atomic_load(
+      &device->active_profile_session, iree_memory_order_acquire);
+  IREE_RETURN_IF_ERROR(iree_hal_device_queue_emulated_host_call(
+      base_device, queue_affinity, wait_semaphore_list, signal_semaphore_list,
+      call, args, flags));
+  iree_hal_hip_device_record_queue_event(
+      device, profile_session, IREE_HAL_PROFILE_QUEUE_EVENT_TYPE_HOST_CALL,
+      wait_semaphore_list.count, signal_semaphore_list.count, 0);
+  return iree_ok_status();
+}
+
 static iree_status_t iree_hal_hip_device_queue_execute(
     iree_hal_device_t* base_device, iree_hal_queue_affinity_t queue_affinity,
     const iree_hal_semaphore_list_t wait_semaphore_list,
@@ -2770,6 +2882,8 @@ static iree_status_t iree_hal_hip_device_queue_execute(
                                                     &queue_affinity));
   const int device_ordinal =
       iree_hal_queue_affinity_find_first_set(queue_affinity);
+  const int64_t profile_session = iree_atomic_load(
+      &device->active_profile_session, iree_memory_order_acquire);
 
   iree_hal_hip_device_semaphore_submit_callback_data_t* callback_data = NULL;
   iree_status_t status = iree_ok_status();
@@ -2821,6 +2935,13 @@ static iree_status_t iree_hal_hip_device_queue_execute(
     iree_hal_resource_release(external_stream_data);
   }
 
+  if (iree_status_is_ok(status)) {
+    iree_hal_hip_device_record_queue_event(
+        device, profile_session,
+        command_buffer ? IREE_HAL_PROFILE_QUEUE_EVENT_TYPE_EXECUTE
+                         : IREE_HAL_PROFILE_QUEUE_EVENT_TYPE_BARRIER,
+        wait_semaphore_list.count, signal_semaphore_list.count, 0);
+  }
   IREE_TRACE_ZONE_END(z0);
   return status;
 }
@@ -2833,22 +2954,82 @@ static iree_status_t iree_hal_hip_device_queue_flush(
 static iree_status_t iree_hal_hip_device_profiling_begin(
     iree_hal_device_t* base_device,
     const iree_hal_device_profiling_options_t* options) {
-  (void)base_device;
-  (void)options;
-  return iree_make_status(IREE_STATUS_UNIMPLEMENTED,
-                          "HIP HAL-native profiling is not implemented");
+  iree_hal_hip_device_t* device = iree_hal_hip_device_cast(base_device);
+  if (device->device_count != 1 || device->uses_external_stream ||
+      options->data_families != IREE_HAL_DEVICE_PROFILING_DATA_QUEUE_EVENTS ||
+      options->flags || options->counter_set_count ||
+      !iree_hal_profile_capture_filter_is_default(&options->capture_filter)) {
+    return iree_make_status(
+        IREE_STATUS_UNIMPLEMENTED,
+        "HIP profiling supports queue-events on one managed device");
+  }
+
+  iree_slim_mutex_lock(&device->profile_control_mutex);
+  if (device->profile_recorder) {
+    iree_slim_mutex_unlock(&device->profile_control_mutex);
+    return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
+                            "cannot nest HIP profiling sessions");
+  }
+
+  iree_hal_profile_device_record_t device_record =
+      iree_hal_profile_device_record_default();
+  device_record.physical_device_ordinal = 0;
+  device_record.queue_count = 1;
+  iree_hal_profile_queue_record_t queue_record =
+      iree_hal_profile_queue_record_default();
+  queue_record.physical_device_ordinal = 0;
+  queue_record.queue_ordinal = 0;
+  queue_record.stream_id = 0;
+  const iree_hal_local_profile_recorder_options_t recorder_options = {
+      .name = device->identifier,
+      .session_id = (uint64_t)++device->next_profile_session,
+      .device_record_count = 1,
+      .device_records = &device_record,
+      .queue_record_count = 1,
+      .queue_records = &queue_record,
+  };
+  iree_hal_local_profile_recorder_t* recorder = NULL;
+  iree_status_t status = iree_hal_local_profile_recorder_create(
+      &recorder_options, options, device->host_allocator,
+      &recorder);
+  if (iree_status_is_ok(status) && recorder) {
+    iree_slim_mutex_lock(&device->profile_record_mutex);
+    device->profile_recorder = recorder;
+    iree_atomic_store(&device->active_profile_session,
+                      device->next_profile_session, iree_memory_order_release);
+    iree_slim_mutex_unlock(&device->profile_record_mutex);
+  }
+  iree_slim_mutex_unlock(&device->profile_control_mutex);
+  return status;
 }
 
 static iree_status_t iree_hal_hip_device_profiling_flush(
     iree_hal_device_t* base_device) {
-  // This backend does not buffer HAL-native profiling data.
-  return iree_ok_status();
+  iree_hal_hip_device_t* device = iree_hal_hip_device_cast(base_device);
+  iree_slim_mutex_lock(&device->profile_control_mutex);
+  iree_status_t status =
+      iree_hal_local_profile_recorder_flush(device->profile_recorder);
+  iree_slim_mutex_unlock(&device->profile_control_mutex);
+  return status;
 }
 
 static iree_status_t iree_hal_hip_device_profiling_end(
     iree_hal_device_t* base_device) {
-  // This backend does not hold HAL-native profiling session resources.
-  return iree_ok_status();
+  iree_hal_hip_device_t* device = iree_hal_hip_device_cast(base_device);
+  iree_slim_mutex_lock(&device->profile_control_mutex);
+  iree_slim_mutex_lock(&device->profile_record_mutex);
+  iree_atomic_store(&device->active_profile_session, 0,
+                    iree_memory_order_release);
+  iree_hal_local_profile_recorder_t* recorder = device->profile_recorder;
+  device->profile_recorder = NULL;
+  iree_slim_mutex_unlock(&device->profile_record_mutex);
+  iree_status_t status = iree_ok_status();
+  if (recorder) {
+    status = iree_hal_local_profile_recorder_end(recorder);
+    iree_hal_local_profile_recorder_destroy(recorder);
+  }
+  iree_slim_mutex_unlock(&device->profile_control_mutex);
+  return status;
 }
 
 static iree_status_t iree_hal_hip_device_external_capture_begin(
@@ -2896,7 +3077,7 @@ static const iree_hal_device_vtable_t iree_hal_hip_device_vtable = {
     .queue_copy = iree_hal_device_queue_emulated_copy,
     .queue_read = iree_hal_hip_device_queue_read,
     .queue_write = iree_hal_hip_device_queue_write,
-    .queue_host_call = iree_hal_device_queue_emulated_host_call,
+    .queue_host_call = iree_hal_hip_device_queue_host_call,
     .queue_dispatch = iree_hal_device_queue_emulated_dispatch,
     .queue_execute = iree_hal_hip_device_queue_execute,
     .queue_flush = iree_hal_hip_device_queue_flush,
