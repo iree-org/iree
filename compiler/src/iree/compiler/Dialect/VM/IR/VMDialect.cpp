@@ -195,8 +195,10 @@ Type VMDialect::parseType(DialectAsmParser &parser) const {
           << parser.getFullSymbolSpec() << "'";
       return Type();
     }
-    return IREE::VM::RefType::getChecked(
-        IREE::VM::ListType::getChecked(elementType, loc), loc);
+    if (auto listType = IREE::VM::ListType::getChecked(elementType, loc)) {
+      return IREE::VM::RefType::getChecked(listType, loc);
+    }
+    return Type();
   } else if (spec.consume_front("ref")) {
     if (!spec.consume_front("<") || !spec.consume_back(">")) {
       parser.emitError(parser.getCurrentLocation())

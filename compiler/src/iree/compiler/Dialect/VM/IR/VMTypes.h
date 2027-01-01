@@ -59,8 +59,9 @@ public:
                              Type elementType);
 
   /// Verifies construction of a type with the given object.
-  static LogicalResult verify(function_ref<InFlightDiagnostic()> emitError,
-                              Type elementType) {
+  static LogicalResult
+  verifyInvariants(function_ref<InFlightDiagnostic()> emitError,
+                   Type elementType) {
     if (!isCompatible(elementType)) {
       return emitError() << "invalid element type for a list: " << elementType;
     }
@@ -100,8 +101,9 @@ public:
                             Type objectType);
 
   /// Verifies construction of a type with the given object.
-  static LogicalResult verify(function_ref<InFlightDiagnostic()> emitError,
-                              Type objectType) {
+  static LogicalResult
+  verifyInvariants(function_ref<InFlightDiagnostic()> emitError,
+                   Type objectType) {
     if (!isCompatible(objectType)) {
       return emitError() << "invalid object type for a ref: " << objectType;
     }

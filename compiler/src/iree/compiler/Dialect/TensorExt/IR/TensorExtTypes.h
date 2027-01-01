@@ -61,10 +61,10 @@ public:
   /// Returns the allowed operations the tensor.
   TensorAccess getAccess() const;
 
-  /// Returns the bounded type.
+  /// Returns the bound type.
   Type getBoundType() const;
 
-  /// Return the element type of the bounded type.
+  /// Return the element type of the bound type.
   Type getBoundElementType() const;
 
   /// If an element type is an integer or a float, return its width. Otherwise,
@@ -109,8 +109,9 @@ public:
   unsigned getDynamicDimIndex(unsigned index) const;
 
   /// Verify the construction of a tensor type.
-  static LogicalResult verify(function_ref<InFlightDiagnostic()> emitError,
-                              uint32_t access, Type boundType);
+  static LogicalResult
+  verifyInvariants(function_ref<InFlightDiagnostic()> emitError,
+                   uint32_t access, Type boundType);
 
   /// Returns true of the given type can be used as an element of a vector type.
   /// In particular, vectors can consist of integer or float primitives.
