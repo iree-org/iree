@@ -42,6 +42,9 @@ struct GPUMatmulShapeType {
   Type aScaleType;
   Type bScaleType;
 
+  // True when the contraction interprets its i8 inputs as unsigned values.
+  bool unsignedInputs = false;
+
   std::optional<GemmSizeKind> gemmSize;
 
   // Number of horizontally fused operations.
@@ -236,7 +239,8 @@ int64_t calculateTotalSharedMemoryUsedInBytes(const GPUMMASchedule &schedule,
 LogicalResult canTargetIntrinsic(const GPUMatmulShapeType &problem,
                                  const GPUMatmulShapeType &intrinsic,
                                  int64_t preferredSubgroupSize,
-                                 bool canUpcastAcc, bool mustBeAligned);
+                                 bool canUpcastAcc, bool mustBeAligned,
+                                 bool supportsUnsignedInputs = false);
 
 } // namespace mlir::iree_compiler
 

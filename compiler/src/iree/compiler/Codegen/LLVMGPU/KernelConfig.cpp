@@ -1009,7 +1009,9 @@ static LogicalResult setAttentionIntrinsicBasedVectorDistributionConfig(
           bool colMajor) -> IREE::Codegen::InnerTileDescAttrInterface {
     if (auto mma = dyn_cast<IREE::GPU::MMAAttr>(mmaKind)) {
       return IREE::GPU::MMAAttr::get(context, mma.getIntrinsic(),
-                                     /*colMajor=*/colMajor);
+                                     /*colMajor=*/colMajor,
+                                     /*unsignedA=*/mma.getUnsignedA(),
+                                     /*unsignedB=*/mma.getUnsignedB());
     }
     if (auto vmma = dyn_cast<IREE::GPU::VirtualMMAAttr>(mmaKind)) {
       return IREE::GPU::VirtualMMAAttr::get(context, vmma.getIntrinsic(),

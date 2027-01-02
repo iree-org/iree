@@ -289,12 +289,19 @@ static FailureOr<GPUMMASchedule> fitScheduleInSharedMemory(
 LogicalResult canTargetIntrinsic(const GPUMatmulShapeType &problem,
                                  const GPUMatmulShapeType &intrinsic,
                                  int64_t preferredSubgroupSize,
-                                 bool canUpcastAcc, bool mustBeAligned) {
+                                 bool canUpcastAcc, bool mustBeAligned,
+                                 bool supportsUnsignedInputs) {
   assert(intrinsic.mSizes.size() == 1 && intrinsic.nSizes.size() == 1 &&
          intrinsic.kSizes.size() <= 2 &&
          "expected intrinsic to have a single M, N, and K <= 2 dimensions");
   if (problem.aType != intrinsic.aType || problem.bType != intrinsic.bType) {
     return failure(); // Cannot use this intrinsic for mismatched types
+  }
+  if (problem.unsignedInputs) {
+    if (!problem.aType.isInteger(8) || !problem.bType.isInteger(8) ||
+        !supportsUnsignedInputs) {
+      return failure();
+    }
   }
   if (problem.cType != intrinsic.cType) {
     bool isFpCase =
@@ -981,8 +988,13 @@ FailureOr<GPUMMASchedule> deduceMMASchedule(
     if (isBlockIntrinsic && !allowBlockIntrinsics) {
       continue;
     }
+    bool supportsUnsignedInputs = false;
+    if (auto mma = dyn_cast<IREE::GPU::MMAAttr>(intrinsic.mmaKind)) {
+      supportsUnsignedInputs = mma.supportsUnsignedI8();
+    }
     if (failed(canTargetIntrinsic(problem, intrinsic, subgroupSize,
-                                  canUpcastAcc, mustBeAligned))) {
+                                  canUpcastAcc, mustBeAligned,
+                                  supportsUnsignedInputs))) {
       continue;
     }
 
