@@ -8,13 +8,19 @@
 //
 // These tests focus on the O(n) backtracking path, specifically:
 // - Pair validation: verifying token pairs are legally adjacent
-// - Suffix blocking: deferring tokens for better suffix merges
+// - Suffix blocking: not taking a token whose end merges elsewhere first
 // - Bitfield/state management: lazy reset optimization
+// - Agreement with a direct implementation of BPE
 //
 // The tests use small, controlled vocabularies to exercise specific code paths
 // that would be hard to reach with real tokenizer configurations.
 
+#include <algorithm>
+#include <map>
+#include <ostream>
+#include <random>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "iree/base/api.h"
@@ -1012,6 +1018,195 @@ TEST_F(BpeBacktrackTest, PairValidation_CrossesMergeBoundary) {
   // Result: [ab, c]
   TestEncode(model(), "abc", {3, 2}, false);
 }
+
+TEST_F(BpeBacktrackTest, PairValidation_MissedMergeInsideLeftToken) {
+  // Reduced from "العربية" in the Qwen3 vocabulary. cd+ce has a lower rank than
+  // ab+cd, so "abcd" cannot be followed by "ce" even though no merge joins the
+  // two.
+  ScopedVocabBuilder builder;
+  builder.AddToken(0, "a");
+  builder.AddToken(1, "b");
+  builder.AddToken(2, "c");
+  builder.AddToken(3, "d");
+  builder.AddToken(4, "e");
+  builder.AddToken(5, "f");
+  builder.AddToken(6, "g");
+  builder.AddToken(7, "ab");
+  builder.AddToken(8, "ce");
+  builder.AddToken(9, "ag");
+  builder.AddToken(10, "cf");
+  builder.AddToken(11, "cd");
+  builder.AddToken(12, "cfag");
+  builder.AddToken(13, "cecf");
+  builder.AddToken(14, "cdce");
+  builder.AddToken(15, "abcd");
+  builder.AddMerge(0, 1);   // a + b (rank 0)
+  builder.AddMerge(2, 4);   // c + e (rank 1)
+  builder.AddMerge(0, 6);   // a + g (rank 2)
+  builder.AddMerge(2, 5);   // c + f (rank 3)
+  builder.AddMerge(2, 3);   // c + d (rank 4)
+  builder.AddMerge(10, 9);  // cf + ag (rank 5)
+  builder.AddMerge(8, 10);  // ce + cf (rank 6)
+  builder.AddMerge(11, 8);  // cd + ce (rank 7)
+  builder.AddMerge(7, 11);  // ab + cd (rank 8)
+
+  CreateModel(builder);
+
+  TestEncode(model(), "abcdcecfag", {7, 14, 12}, false);
+}
+
+TEST_F(BpeBacktrackTest, PairValidation_LookaheadMergeNeverForms) {
+  // Reduced from "Confirmer" in the Qwen3 vocabulary. b+cde has a lower rank
+  // than a+b, but "cde" never forms because e merges with "fd" first.
+  ScopedVocabBuilder builder;
+  builder.AddToken(0, "a");
+  builder.AddToken(1, "b");
+  builder.AddToken(2, "c");
+  builder.AddToken(3, "d");
+  builder.AddToken(4, "e");
+  builder.AddToken(5, "f");
+  builder.AddToken(6, "fd");
+  builder.AddToken(7, "cd");
+  builder.AddToken(8, "efd");
+  builder.AddToken(9, "cde");
+  builder.AddToken(10, "bcde");
+  builder.AddToken(11, "ab");
+  builder.AddMerge(5, 3);  // f + d (rank 0)
+  builder.AddMerge(2, 3);  // c + d (rank 1)
+  builder.AddMerge(4, 6);  // e + fd (rank 2)
+  builder.AddMerge(7, 4);  // cd + e (rank 3)
+  builder.AddMerge(1, 9);  // b + cde (rank 4)
+  builder.AddMerge(0, 1);  // a + b (rank 5)
+
+  CreateModel(builder);
+
+  TestEncode(model(), "abcdefd", {11, 7, 8}, false);
+}
+
+//===----------------------------------------------------------------------===//
+// Comparison With Reference BPE
+//===----------------------------------------------------------------------===//
+
+// Applies the lowest ranked merge, leftmost first, until none is left.
+std::vector<std::string> ReferenceBpe(
+    std::vector<std::string> pieces,
+    const std::map<std::pair<std::string, std::string>, size_t>& ranks) {
+  while (true) {
+    size_t best_rank = SIZE_MAX;
+    size_t best_index = 0;
+    for (size_t i = 0; i + 1 < pieces.size(); ++i) {
+      auto it = ranks.find({pieces[i], pieces[i + 1]});
+      if (it != ranks.end() && it->second < best_rank) {
+        best_rank = it->second;
+        best_index = i;
+      }
+    }
+    if (best_rank == SIZE_MAX) return pieces;
+    pieces[best_index] += pieces[best_index + 1];
+    pieces.erase(pieces.begin() + best_index + 1);
+  }
+}
+
+struct ReferenceBpeParams {
+  const char* name;
+  const char* suffix;
+  bool shuffle_merges;
+};
+
+class BpeReferenceTest : public ::testing::TestWithParam<ReferenceBpeParams> {};
+
+TEST_P(BpeReferenceTest, GeneratedVocabularies) {
+  const std::string suffix = GetParam().suffix;
+  for (uint32_t seed = 0; seed < 300; ++seed) {
+    SCOPED_TRACE(seed);
+    std::minstd_rand random(seed + 1);
+    auto pick = [&](size_t count) { return random() % count; };
+
+    // Grow a vocabulary by merging random pairs of existing tokens.
+    std::vector<std::string> tokens = {"a", "b", "c"};
+    if (!suffix.empty()) {
+      for (const char* base : {"a", "b", "c"}) tokens.push_back(base + suffix);
+    }
+    std::vector<std::pair<std::string, std::string>> merges;
+    const size_t merge_count = 5 + pick(30);
+    for (int attempt = 0; attempt < 400 && merges.size() < merge_count;
+         ++attempt) {
+      std::pair<std::string, std::string> merge = {tokens[pick(tokens.size())],
+                                                   tokens[pick(tokens.size())]};
+      const std::string text = merge.first + merge.second;
+      if (text.size() > 8 + suffix.size()) continue;
+      if (!suffix.empty() && merge.first.back() == '>') continue;
+      if (std::find(merges.begin(), merges.end(), merge) != merges.end()) {
+        continue;
+      }
+      merges.push_back(merge);
+      if (std::find(tokens.begin(), tokens.end(), text) == tokens.end()) {
+        tokens.push_back(text);
+      }
+    }
+    if (GetParam().shuffle_merges) {
+      for (size_t i = merges.size(); i > 1; --i) {
+        std::swap(merges[i - 1], merges[pick(i)]);
+      }
+    }
+
+    ScopedVocabBuilder builder;
+    std::map<std::string, int32_t> ids;
+    for (size_t i = 0; i < tokens.size(); ++i) {
+      ids[tokens[i]] = (int32_t)i;
+      builder.AddToken((int32_t)i, tokens[i].c_str());
+    }
+    std::map<std::pair<std::string, std::string>, size_t> ranks;
+    for (size_t i = 0; i < merges.size(); ++i) {
+      ranks[merges[i]] = i;
+      builder.AddMerge(ids[merges[i].first], ids[merges[i].second]);
+    }
+    ScopedVocab vocab(builder.Build());
+    iree_tokenizer_model_t* raw_model = nullptr;
+    IREE_ASSERT_OK(iree_tokenizer_bpe_model_allocate(
+        vocab.get(), IREE_TOKENIZER_BPE_FLAG_NONE, iree_allocator_system(),
+        &raw_model));
+    ScopedModel model(raw_model);
+    if (!suffix.empty()) {
+      IREE_ASSERT_OK(iree_tokenizer_bpe_model_set_end_of_word_suffix(
+          model.get(), iree_make_string_view(suffix.data(), suffix.size())));
+    }
+
+    for (int i = 0; i < 100; ++i) {
+      std::string text;
+      std::vector<std::string> pieces;
+      const size_t length = 1 + pick(16);
+      for (size_t j = 0; j < length; ++j) {
+        text += "abc"[pick(3)];
+        pieces.push_back(text.substr(j));
+      }
+      pieces.back() += suffix;
+      std::vector<iree_tokenizer_token_id_t> expected;
+      for (const std::string& piece : ReferenceBpe(pieces, ranks)) {
+        expected.push_back(ids[piece]);
+      }
+      EXPECT_EQ(EncodeAndFinalize(model.get(), text,
+                                  /*expect_pending_after_encode=*/false),
+                expected)
+          << "text: " << text;
+    }
+  }
+}
+
+// Prints the name instead of the raw bytes of the parameter.
+void PrintTo(const ReferenceBpeParams& params, std::ostream* os) {
+  *os << params.name;
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Vocabularies, BpeReferenceTest,
+    ::testing::Values(ReferenceBpeParams{"Ordered", "", false},
+                      ReferenceBpeParams{"Shuffled", "", true},
+                      ReferenceBpeParams{"OrderedSuffix", "</w>", false},
+                      ReferenceBpeParams{"ShuffledSuffix", "</w>", true}),
+    [](const ::testing::TestParamInfo<ReferenceBpeParams>& info) {
+      return std::string(info.param.name);
+    });
 
 }  // namespace
 }  // namespace iree::tokenizer

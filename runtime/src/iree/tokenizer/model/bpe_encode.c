@@ -106,43 +106,8 @@ static iree_status_t iree_tokenizer_bpe_encode_segment(
       // Word cache is checked inline in bpe_state_encode before calling this
       // function, so cache hits never reach here. No need to re-check.
 
-      // Suffix-aware whole-segment match: when end_of_word_suffix is set,
-      // check if segment + suffix matches exactly as a vocabulary token.
-      // This is NOT gated on BPE reachability because the suffix is appended
-      // by tokenizer config, not by BPE merging — the match is a direct
-      // vocabulary lookup of (segment bytes || suffix bytes), independent of
-      // merge ordering.
-      // Example: CLIP's "hello" segment matches "hello</w>" token.
-      //
-      // SKIP when IGNORE_MERGES: HuggingFace's ignore_merges does longest-match
-      // vocab lookup on the BARE segment (without suffix). Suffix-aware lookup
-      // would incorrectly find "hello</w>" when HuggingFace finds "hello".
       const bool ignore_merges = iree_all_bits_set(
           model->flags, IREE_TOKENIZER_BPE_FLAG_IGNORE_MERGES);
-      if (model->end_of_word_suffix_length > 0 && !ignore_merges) {
-        iree_string_view_t suffix = iree_make_string_view(
-            model->end_of_word_suffix, model->end_of_word_suffix_length);
-        int32_t suffixed_token_id = -1;
-        iree_host_size_t suffixed_match_length = 0;
-        iree_tokenizer_bpe_trie_longest_match_with_suffix(
-            model, segment, suffix, &suffixed_token_id, &suffixed_match_length);
-
-        if (suffixed_token_id >= 0 &&
-            suffixed_match_length == segment.size + suffix.size) {
-          if (!iree_tokenizer_bpe_emit_and_track(
-                  state, &cursor, suffixed_token_id, 0,
-                  (uint32_t)original_segment_size)) {
-            state->fast_path_pending_token_id = suffixed_token_id;
-            state->phase = IREE_TOKENIZER_BPE_PHASE_FAST_PATH_PENDING;
-            *out_token_count = 0;
-            return iree_ok_status();
-          }
-          *out_token_count =
-              iree_tokenizer_bpe_output_cursor_count(&cursor, out_tokens);
-          *out_segment_complete = true;
-          return iree_ok_status();
-        }
-      }
 
       // Fast path: check if entire segment matches a single reachable token.
       // A vocabulary token is "reachable" if BPE applied to its constituent
@@ -163,7 +128,7 @@ static iree_status_t iree_tokenizer_bpe_encode_segment(
 
         // For IGNORE_MERGES, always use bare segment lookup since HuggingFace
         // does longest-match without suffix. For normal mode with suffix,
-        // the suffix-aware block above already handled it.
+        // match the segment together with its suffix.
         if (model->end_of_word_suffix_length > 0 && !ignore_merges) {
           iree_string_view_t suffix = iree_make_string_view(
               model->end_of_word_suffix, model->end_of_word_suffix_length);
@@ -202,12 +167,6 @@ static iree_status_t iree_tokenizer_bpe_encode_segment(
         iree_tokenizer_bpe_backtrack_encode(
             model, state, (const uint8_t*)segment.data, segment.size,
             model->end_of_word_suffix, model->end_of_word_suffix_length);
-        // For models with end_of_word_suffix, apply suffix-aware
-        // post-processing: replace last token with its suffixed version,
-        // then recursively merge with previous tokens while merges exist.
-        if (model->end_of_word_suffix_length > 0) {
-          iree_tokenizer_bpe_apply_suffix_to_backtrack(model, state, segment);
-        }
         state->phase = IREE_TOKENIZER_BPE_PHASE_BACKTRACK_EMIT;
         // Fall through to BACKTRACK_EMIT handler below.
       } else {
@@ -229,12 +188,10 @@ static iree_status_t iree_tokenizer_bpe_encode_segment(
     iree_tokenizer_bpe_backtrack_entry_t* stack =
         iree_tokenizer_bpe_state_backtrack_stack(state, model);
     while (state->backtrack.emit_index < state->backtrack.stack_count) {
-      uint32_t start_byte = iree_tokenizer_bpe_backtrack_entry_start_byte(
-          &stack[state->backtrack.emit_index]);
+      uint32_t start_byte = stack[state->backtrack.emit_index].start_byte;
       uint32_t end_byte =
           (state->backtrack.emit_index + 1 < state->backtrack.stack_count)
-              ? iree_tokenizer_bpe_backtrack_entry_start_byte(
-                    &stack[state->backtrack.emit_index + 1])
+              ? stack[state->backtrack.emit_index + 1].start_byte
               : (uint32_t)segment.size;
       if (!iree_tokenizer_bpe_emit_and_track(
               state, &cursor, stack[state->backtrack.emit_index].token_id,

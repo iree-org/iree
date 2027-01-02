@@ -5338,8 +5338,9 @@ TEST_F(BPEFlagsEncodeTest, EndOfWordSuffixWithMerges) {
   vocab_builder.AddToken(4, "he");
   vocab_builder.AddToken(5, "lo</w>");
   vocab_builder.AddToken(6, "helo</w>");
+  vocab_builder.AddToken(7, "o</w>");
   vocab_builder.AddMerge(0, 1);  // h + e -> he (rank 0)
-  vocab_builder.AddMerge(2, 3);  // l + o -> lo</w> with suffix (rank 1)
+  vocab_builder.AddMerge(2, 7);  // l + o</w> -> lo</w> (rank 1)
   vocab_builder.AddMerge(4, 5);  // he + lo</w> -> helo</w> (rank 2)
   ScopedVocab vocab = vocab_builder.Build();
 

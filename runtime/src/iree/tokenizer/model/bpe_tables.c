@@ -14,190 +14,184 @@
 #include "iree/tokenizer/vocab/vocab_trie.h"
 
 //===----------------------------------------------------------------------===//
-// BPE Backtracking: First Token Reachability
+// BPE Backtracking: Pair Validation
 //===----------------------------------------------------------------------===//
 
-// Returns the rightmost leaf (base) token of the split tree rooted at token.
-// For a base token (split_table[token] = {token, token}), returns itself.
-// Used to find the boundary token when checking for blocking merges.
-uint32_t iree_tokenizer_bpe_rightmost_base_token(
-    const iree_tokenizer_bpe_model_t* model, uint32_t token) {
-  const iree_tokenizer_bpe_split_entry_t* split_table =
-      model->backtrack_tables.split_table;
-  while (split_table[token].right_id != token) {
-    token = split_table[token].right_id;
-  }
-  return token;
-}
-
-// Returns the leftmost leaf (base) token of the split tree rooted at token.
-static uint32_t iree_tokenizer_bpe_leftmost_base_token(
-    const iree_tokenizer_bpe_model_t* model, uint32_t token) {
-  const iree_tokenizer_bpe_split_entry_t* split_table =
-      model->backtrack_tables.split_table;
-  while (split_table[token].left_id != token) {
-    token = split_table[token].left_id;
-  }
-  return token;
-}
-
-// Returns the effective_rank when the rightmost boundary base token is first
-// consumed by a merge within the subtree rooted at |token|.
+// BPE is deterministic, so a token that BPE can form has exactly one merge
+// history. The history of a pair is the two token histories interleaved, for
+// as long as nothing merges across the boundary. This walks that interleaving
+// backward from |left| and |right|. At each step it checks whether the two
+// tokens touching the boundary would have merged before the next merge of the
+// history. Because the interleaving does not depend on the tokens around the
+// pair, a sequence of reachable tokens is the BPE encoding of its text exactly
+// when every adjacent pair passes.
 //
-// This walks down the right spine of the split tree until it finds where the
-// rightmost base token is first merged with its left sibling. This rank is
-// when the boundary token becomes unavailable for external merges.
-//
-// Example: For Ġfib = merge(Ġf, ib) where ib = merge(i, b):
-//   - Rightmost base token is 'b'
-//   - 'b' is consumed when 'ib' forms (not when 'Ġfib' forms)
-//   - Returns effective_rank[ib] = 428
-uint32_t iree_tokenizer_bpe_right_boundary_consumed_rank(
-    const iree_tokenizer_bpe_model_t* model, uint32_t token) {
+// Merges are undone in decreasing formation_rank. Equal ranks are the same
+// merge at two positions, and BPE applies the leftmost one first, so |right| is
+// undone first.
+bool iree_tokenizer_bpe_is_boundary_stable(
+    const iree_tokenizer_bpe_model_t* model, uint32_t left, uint32_t right,
+    uint32_t limit) {
   const iree_tokenizer_bpe_split_entry_t* split_table =
       model->backtrack_tables.split_table;
   const uint32_t* effective_rank = model->backtrack_tables.effective_rank;
-
-  // Walk down the right spine until we find where the rightmost base token
-  // is consumed (i.e., where the right child is a base token).
-  while (split_table[token].left_id != token) {
-    uint32_t right = split_table[token].right_id;
-    if (split_table[right].left_id == right) {
-      // Right child is a base token - it's consumed at this token's merge.
-      return effective_rank[token];
+  const uint32_t* formation_rank = model->backtrack_tables.formation_rank;
+  while (true) {
+    // The rank must come from this merge and not from the token it produces:
+    // several merges can produce the same token.
+    iree_tokenizer_merge_hash_result_t merge =
+        iree_tokenizer_vocab_merge_hash_lookup(model->merge_hash, (int32_t)left,
+                                               (int32_t)right);
+    if (iree_tokenizer_merge_hash_result_is_valid(merge) &&
+        merge.rank + 1 < limit) {
+      return false;
     }
-    // Recurse into right subtree.
-    token = right;
+
+    const bool left_is_base = split_table[left].left_id == left;
+    const bool right_is_base = split_table[right].left_id == right;
+    if (left_is_base && right_is_base) return true;
+
+    // The limit is the highest rank BPE reaches while the tokens now touching
+    // the boundary wait to be merged. That is the rank of the undone merge,
+    // unless that merge was itself waiting for a higher ranked one.
+    if (!left_is_base &&
+        (right_is_base || formation_rank[left] > formation_rank[right])) {
+      const uint32_t inner = split_table[left].right_id;
+      limit = formation_rank[inner] < formation_rank[left]
+                  ? formation_rank[left]
+                  : effective_rank[left];
+      left = inner;
+    } else {
+      const uint32_t inner = split_table[right].left_id;
+      const uint32_t outer = split_table[right].right_id;
+      // A merge across the boundary is left of the undone merge and wins ties.
+      limit = (formation_rank[inner] < formation_rank[right] ||
+                       formation_rank[outer] == formation_rank[right]
+                   ? formation_rank[right]
+                   : effective_rank[right]) +
+              1;
+      right = inner;
+    }
   }
-  // Token is a base token itself - it's never consumed within a subtree.
-  return UINT32_MAX;
 }
 
-// Returns the effective_rank when the leftmost boundary base token is first
-// consumed by a merge within the subtree rooted at |token|.
-//
-// Symmetric to right_boundary_consumed_rank, but walks the left spine.
-static uint32_t iree_tokenizer_bpe_left_boundary_consumed_rank(
-    const iree_tokenizer_bpe_model_t* model, uint32_t token) {
-  const iree_tokenizer_bpe_split_entry_t* split_table =
-      model->backtrack_tables.split_table;
-  const uint32_t* effective_rank = model->backtrack_tables.effective_rank;
-
-  // Walk down the left spine until we find where the leftmost base token
-  // is consumed (i.e., where the left child is a base token).
-  while (split_table[token].left_id != token) {
-    uint32_t left = split_table[token].left_id;
-    if (split_table[left].left_id == left) {
-      // Left child is a base token - it's consumed at this token's merge.
-      return effective_rank[token];
-    }
-    // Recurse into left subtree.
-    token = left;
-  }
-  // Token is a base token itself - it's never consumed within a subtree.
-  return UINT32_MAX;
-}
-
-// Checks if a token is reachable from its input bytes via proper BPE merge
-// ordering. A token is NOT reachable if a lower-rank merge would fire at an
-// internal split boundary, blocking the token's merge path.
-//
-// Example: "hello" with merges "h e"(0), "l l"(1), "he l"(9), "ll o"(10),
-// "hel lo"(13). Token "hello" splits into [hel, lo]. At the boundary between
-// "hel" and "lo", the base tokens are 'l' and 'l'. Merge "l l" at rank 1 would
-// fire before "hel lo" at rank 13, blocking the path to "hello".
-//
-// This check is only needed for first tokens (no predecessor to validate
-// against). Non-first tokens are validated via is_valid_token_pair.
-//
-// Complexity: O(merge_tree_depth) per call, bounded by max_token_length.
 bool iree_tokenizer_bpe_is_first_token_reachable(
     const iree_tokenizer_bpe_model_t* model, uint32_t token) {
-  // Use the precomputed token_reachable bitmap. This bitmap was built during
-  // model compilation using fixed-point iteration through ALL merges, so it
-  // correctly handles tokens that have multiple decomposition paths (marking
-  // them reachable if ANY decomposition is reachable).
   return iree_any_bit_set(model->backtrack_tables.token_reachable[token / 64],
                           1ull << (token % 64));
 }
 
-// Checks if a specific decomposition (left + right) of a token is reachable.
-// This is separate from is_first_token_reachable to allow checking alternative
-// decompositions when a token has multiple merges producing it.
-bool iree_tokenizer_bpe_is_decomposition_reachable(
-    const iree_tokenizer_bpe_model_t* model, uint32_t left, uint32_t right,
-    uint32_t token) {
-  const uint32_t* effective_rank = model->backtrack_tables.effective_rank;
-
-  // Check for blocking merge at the split boundary.
-  //
-  // A blocking merge at the L|R boundary can only fire if BOTH boundary base
-  // tokens are still available as separate tokens. Each boundary token becomes
-  // unavailable when it's first consumed by an internal merge within its
-  // respective subtree.
-  //
-  // Example: "hello" = merge(hel, lo). At the hel|lo boundary, the base tokens
-  // are 'l' (from hel = merge(he, l)) and 'l' (from lo = merge(l, o)).
-  // The left 'l' is consumed at hel's rank (9). The right 'l' is consumed at
-  // lo's rank (2). Merge "l l" at rank 1 fires before either 'l' is consumed,
-  // so it blocks.
-  //
-  // Counter-example: "Ġfibonacci" = merge(Ġfib, onacci). Boundary tokens are
-  // 'b' (rightmost of Ġfib) and 'o' (leftmost of onacci). Merge "b o" exists
-  // at rank 3282. But 'o' is consumed at rank 6 (by "on" merge within onacci),
-  // and 'b' is consumed at rank 427 (by "ib" merge within Ġfib). Since
-  // 3282 > min(6, 427) = 6, the "b o" merge cannot fire (o is already consumed
-  // by the time rank 3282 is evaluated).
-  uint32_t left_boundary = iree_tokenizer_bpe_rightmost_base_token(model, left);
-  uint32_t right_boundary =
-      iree_tokenizer_bpe_leftmost_base_token(model, right);
-
-  iree_tokenizer_merge_hash_result_t boundary_merge =
-      iree_tokenizer_vocab_merge_hash_lookup(
-          model->merge_hash, (int32_t)left_boundary, (int32_t)right_boundary);
-  if (boundary_merge.result_id >= 0 &&
-      (uint32_t)boundary_merge.result_id != token) {
-    // There's a different merge at this boundary. It blocks only if it fires
-    // before EITHER boundary token is consumed by internal merges.
-    uint32_t boundary_rank = effective_rank[(uint32_t)boundary_merge.result_id];
-    uint32_t left_boundary_consumed =
-        iree_tokenizer_bpe_right_boundary_consumed_rank(model, left);
-    uint32_t right_boundary_consumed =
-        iree_tokenizer_bpe_left_boundary_consumed_rank(model, right);
-    uint32_t min_boundary_consumed =
-        left_boundary_consumed < right_boundary_consumed
-            ? left_boundary_consumed
-            : right_boundary_consumed;
-    if (boundary_rank < min_boundary_consumed) {
-      return false;  // Blocking merge fires before either boundary is consumed.
-    }
-  }
-
-  // Check left and right subtrees using precomputed reachability. The bitmap
-  // was built considering all possible decompositions, so a token marked
-  // reachable has at least one valid BPE path to form it.
-  bool left_reachable =
-      iree_tokenizer_bpe_is_first_token_reachable(model, left);
-  bool right_reachable =
-      iree_tokenizer_bpe_is_first_token_reachable(model, right);
-  return left_reachable && right_reachable;
+static void iree_tokenizer_bpe_set_token_reachable(
+    iree_tokenizer_bpe_model_t* model, uint32_t token) {
+  model->backtrack_tables.token_reachable[token / 64] |= 1ull << (token % 64);
 }
 
 //===----------------------------------------------------------------------===//
 // BPE Backtracking: Table Construction
 //===----------------------------------------------------------------------===//
 
-// Builds the split_table (inverse merge table) and effective_rank table.
+// Returns the number of UTF-8 codepoints in |text|.
+static iree_host_size_t iree_tokenizer_bpe_codepoint_count(
+    iree_string_view_t text) {
+  iree_host_size_t count = 0;
+  for (iree_host_size_t i = 0; i < text.size; ++i) {
+    if (((uint8_t)text.data[i] & 0xC0) != 0x80) ++count;
+  }
+  return count;
+}
+
+void iree_tokenizer_bpe_compute_reachability(
+    iree_tokenizer_bpe_model_t* model) {
+  IREE_TRACE_ZONE_BEGIN(z0);
+  const iree_tokenizer_vocab_t* vocab = model->vocab;
+  const iree_tokenizer_bpe_backtrack_tables_t* tables =
+      &model->backtrack_tables;
+  const iree_string_view_t suffix = iree_make_string_view(
+      model->end_of_word_suffix, model->end_of_word_suffix_length);
+  memset(tables->token_reachable, 0,
+         iree_host_size_ceil_div(model->vocab_capacity, 64) * sizeof(uint64_t));
+
+  // BPE starts from single codepoints. The last one carries the suffix.
+  for (iree_host_size_t i = 0; i < model->vocab_capacity; ++i) {
+    tables->split_table[i].left_id = (uint32_t)i;
+    tables->split_table[i].right_id = (uint32_t)i;
+    tables->formation_rank[i] = 0;
+    iree_string_view_t text =
+        iree_tokenizer_vocab_token_text(vocab, (int32_t)i);
+    if (suffix.size > 0 && text.size > suffix.size) {
+      iree_string_view_consume_suffix(&text, suffix);
+    }
+    if (iree_tokenizer_bpe_codepoint_count(text) <= 1) {
+      iree_tokenizer_bpe_set_token_reachable(model, (uint32_t)i);
+    }
+  }
+
+  // Find the merge that forms each remaining token. A merge qualifies if both
+  // inputs are reachable and nothing merges across their boundary first. At
+  // most one merge per token does. Merges can be listed before the merges they
+  // need, so repeat until nothing changes.
+  const iree_host_size_t merge_count = iree_tokenizer_vocab_merge_count(vocab);
+  bool changed = true;
+  while (changed) {
+    changed = false;
+    for (iree_host_size_t rank = 0; rank < merge_count; ++rank) {
+      const iree_tokenizer_merge_t merge =
+          iree_tokenizer_vocab_merge(vocab, rank);
+      const uint32_t left = (uint32_t)merge.left_id;
+      const uint32_t right = (uint32_t)merge.right_id;
+      const iree_tokenizer_merge_hash_result_t result =
+          iree_tokenizer_vocab_merge_hash_lookup(model->merge_hash,
+                                                 merge.left_id, merge.right_id);
+      if (!iree_tokenizer_merge_hash_result_is_valid(result) ||
+          (iree_host_size_t)result.result_id >= model->vocab_capacity) {
+        continue;
+      }
+      const uint32_t token = (uint32_t)result.result_id;
+      if (iree_tokenizer_bpe_is_first_token_reachable(model, token) ||
+          !iree_tokenizer_bpe_is_first_token_reachable(model, left) ||
+          !iree_tokenizer_bpe_is_first_token_reachable(model, right)) {
+        continue;
+      }
+      const uint32_t effective_rank = result.rank + 1;
+      if (!iree_tokenizer_bpe_is_boundary_stable(model, left, right,
+                                                 effective_rank)) {
+        continue;
+      }
+      tables->split_table[token].left_id = left;
+      tables->split_table[token].right_id = right;
+      tables->effective_rank[token] = effective_rank;
+      tables->formation_rank[token] =
+          iree_max(effective_rank, iree_max(tables->formation_rank[left],
+                                            tables->formation_rank[right]));
+      iree_tokenizer_bpe_set_token_reachable(model, token);
+      changed = true;
+    }
+  }
+
+  // Longer tokens that are matchable but that no merge produces are accepted as
+  // is. This is done last because BPE cannot build other tokens from them. They
+  // have an effective rank of 1, like the result of the first merge.
+  int32_t first_merge_result = -1;
+  if (merge_count > 0) {
+    const iree_tokenizer_merge_t merge = iree_tokenizer_vocab_merge(vocab, 0);
+    first_merge_result = iree_tokenizer_vocab_merge_hash_lookup(
+                             model->merge_hash, merge.left_id, merge.right_id)
+                             .result_id;
+  }
+  for (iree_host_size_t i = 0; i < model->vocab_capacity; ++i) {
+    if (tables->effective_rank[i] == 1 && (int32_t)i != first_merge_result) {
+      iree_tokenizer_bpe_set_token_reachable(model, (uint32_t)i);
+    }
+  }
+  IREE_TRACE_ZONE_END(z0);
+}
+
+// Allocates the backtracking tables and fills them in.
 //
-// For each merge in rank order, concatenates left+right token text to find
-// the result token ID. The split_table records which two tokens were merged
-// to produce each result. The effective_rank records the merge creation order.
-//
-// Non-participant tokens (added tokens, unused) get split_table = (self, self)
-// and effective_rank = 0. Merged tokens get effective_rank = merge_rank + 1
-// (1-indexed). Multi-byte base tokens that participate in merges as left/right
-// components (but are never produced by a merge) get effective_rank = 1 to
-// mark them as matchable by the backtracking algorithm.
+// effective_rank is 0 for tokens that take no part in merges (added tokens,
+// unused) and 1 + the merge rank for merged tokens. Multi-byte tokens that are
+// merge inputs but never merge results get 1 to mark them as matchable by the
+// backtracking algorithm.
 iree_status_t iree_tokenizer_bpe_build_backtrack_tables(
     iree_tokenizer_bpe_model_t* model) {
   IREE_TRACE_ZONE_BEGIN(z0);
@@ -212,6 +206,7 @@ iree_status_t iree_tokenizer_bpe_build_backtrack_tables(
   iree_host_size_t split_table_offset = 0;
   iree_host_size_t next_prefix_offset = 0;
   iree_host_size_t effective_rank_offset = 0;
+  iree_host_size_t formation_rank_offset = 0;
   iree_host_size_t token_reachable_offset = 0;
   IREE_RETURN_AND_END_ZONE_IF_ERROR(
       z0,
@@ -221,8 +216,10 @@ iree_status_t iree_tokenizer_bpe_build_backtrack_tables(
                             &split_table_offset),
           IREE_STRUCT_FIELD(vocab_capacity, uint32_t, &next_prefix_offset),
           IREE_STRUCT_FIELD(vocab_capacity, uint32_t, &effective_rank_offset),
-          IREE_STRUCT_FIELD(reachable_words, uint64_t,
-                            &token_reachable_offset)));
+          IREE_STRUCT_FIELD(vocab_capacity, uint32_t, &formation_rank_offset),
+          IREE_STRUCT_FIELD_ALIGNED(reachable_words, uint64_t,
+                                    iree_alignof(uint64_t),
+                                    &token_reachable_offset)));
 
   IREE_RETURN_AND_END_ZONE_IF_ERROR(
       z0, iree_allocator_malloc(model->allocator, slab_size,
@@ -235,6 +232,8 @@ iree_status_t iree_tokenizer_bpe_build_backtrack_tables(
       (uint32_t*)(slab + next_prefix_offset);
   model->backtrack_tables.effective_rank =
       (uint32_t*)(slab + effective_rank_offset);
+  model->backtrack_tables.formation_rank =
+      (uint32_t*)(slab + formation_rank_offset);
   model->backtrack_tables.token_reachable =
       (uint64_t*)(slab + token_reachable_offset);
 
@@ -243,12 +242,12 @@ iree_status_t iree_tokenizer_bpe_build_backtrack_tables(
     model->backtrack_tables.split_table[i].left_id = (uint32_t)i;
     model->backtrack_tables.split_table[i].right_id = (uint32_t)i;
     model->backtrack_tables.effective_rank[i] = 0;
+    model->backtrack_tables.formation_rank[i] = 0;
     model->backtrack_tables.next_prefix_match[i] = UINT32_MAX;
   }
 
-  // Walk merges in rank order to populate split_table and effective_rank.
-  // Only the first merge producing a given result_id wins (it's the canonical
-  // decomposition used during pair validation).
+  // Mark merge results as matchable. compute_reachability replaces the rank
+  // with that of the merge that actually forms the token.
   for (iree_host_size_t rank = 0; rank < merge_count; ++rank) {
     iree_tokenizer_merge_t merge = iree_tokenizer_vocab_merge(vocab, rank);
 
@@ -263,7 +262,7 @@ iree_status_t iree_tokenizer_bpe_build_backtrack_tables(
 
     // The trie may store a different token_id for the same text when duplicate
     // tokens exist (the vocab hash returns the first ID, the trie the last).
-    // We must set effective_rank on both so that is_valid_token_pair (which
+    // We must set effective_rank on both so that is_boundary_stable (which
     // uses the merge_hash's result_id) and backtrack_longest_match (which uses
     // the trie's token_id) both see the correct rank.
     //
@@ -290,8 +289,6 @@ iree_status_t iree_tokenizer_bpe_build_backtrack_tables(
 
     // First merge producing this result wins (set on vocab_lookup ID).
     if (model->backtrack_tables.effective_rank[result_id] == 0) {
-      model->backtrack_tables.split_table[result_id].left_id = merge.left_id;
-      model->backtrack_tables.split_table[result_id].right_id = merge.right_id;
       model->backtrack_tables.effective_rank[result_id] = (uint32_t)(rank + 1);
     }
 
@@ -300,10 +297,6 @@ iree_status_t iree_tokenizer_bpe_build_backtrack_tables(
         (iree_host_size_t)trie_result_id < vocab_capacity &&
         trie_result_id != result_id &&
         model->backtrack_tables.effective_rank[trie_result_id] == 0) {
-      model->backtrack_tables.split_table[trie_result_id].left_id =
-          merge.left_id;
-      model->backtrack_tables.split_table[trie_result_id].right_id =
-          merge.right_id;
       model->backtrack_tables.effective_rank[trie_result_id] =
           (uint32_t)(rank + 1);
     }
@@ -320,7 +313,7 @@ iree_status_t iree_tokenizer_bpe_build_backtrack_tables(
   // effective_rank > 0. Without this pass, these base tokens would be rejected
   // by the trie and decomposed into byte-fallback tokens, which is incorrect.
   //
-  // Setting effective_rank = 1 is safe for is_valid_token_pair because that
+  // Setting effective_rank = 1 is safe for is_boundary_stable because that
   // function detects base tokens via the split_table self-reference check
   // (split_table[id] == {id, id}), not via effective_rank.
   for (iree_host_size_t rank = 0; rank < merge_count; ++rank) {
@@ -418,136 +411,7 @@ iree_status_t iree_tokenizer_bpe_build_backtrack_tables(
     }
   }
 
-  // Precompute token reachability to avoid recursive calls during encode.
-  // A token is "reachable" if it can appear as the first token in a valid BPE
-  // encoding (no blocking merges prevent its formation).
-  //
-  // We use a fixed-point iteration approach:
-  // 1. Initialize: single-codepoint base tokens are always reachable
-  // 2. Iterate: for each merge where left and right are both reachable AND
-  //    the boundary is not blocked, mark the result as reachable
-  // 3. Repeat until no new tokens become reachable
-  //
-  // This handles tokens with multiple merge paths correctly: a token is
-  // reachable if ANY of its decomposition paths has both components reachable
-  // and no blocking boundary merge.
-  memset(model->backtrack_tables.token_reachable, 0,
-         reachable_words * sizeof(uint64_t));
-
-  // Initialize: mark single-codepoint base tokens as reachable.
-  for (iree_host_size_t token_id = 0; token_id < vocab_capacity; ++token_id) {
-    // Base tokens have split_table[id] == {id, id}.
-    if (model->backtrack_tables.split_table[token_id].left_id == token_id) {
-      iree_string_view_t token_text =
-          iree_tokenizer_vocab_token_text(vocab, (int32_t)token_id);
-      // Count codepoints in UTF-8 text.
-      iree_host_size_t codepoint_count = 0;
-      for (iree_host_size_t i = 0; i < token_text.size; ++i) {
-        uint8_t byte = (uint8_t)token_text.data[i];
-        if ((byte & 0xC0) != 0x80) {
-          codepoint_count++;
-        }
-      }
-      if (codepoint_count <= 1) {
-        model->backtrack_tables.token_reachable[token_id / 64] |=
-            1ull << (token_id % 64);
-      }
-    }
-  }
-
-  // Iterate until fixed point: propagate reachability through merges.
-  bool changed = true;
-  while (changed) {
-    changed = false;
-    for (iree_host_size_t rank = 0; rank < merge_count; ++rank) {
-      iree_tokenizer_merge_t merge = iree_tokenizer_vocab_merge(vocab, rank);
-
-      // Get result_id directly from merge_hash instead of concatenating
-      // strings.
-      iree_tokenizer_merge_hash_result_t merge_result =
-          iree_tokenizer_vocab_merge_hash_lookup(model->merge_hash,
-                                                 merge.left_id, merge.right_id);
-      int32_t result_id = merge_result.result_id;
-      if (result_id < 0 || (iree_host_size_t)result_id >= vocab_capacity) {
-        continue;
-      }
-
-      // Skip if this token is already marked as reachable.
-      if (iree_any_bit_set(
-              model->backtrack_tables.token_reachable[(uint32_t)result_id / 64],
-              1ull << ((uint32_t)result_id % 64))) {
-        continue;
-      }
-
-      // Check if both left and right components are reachable.
-      bool left_reachable = iree_any_bit_set(
-          model->backtrack_tables.token_reachable[(uint32_t)merge.left_id / 64],
-          1ull << ((uint32_t)merge.left_id % 64));
-      bool right_reachable =
-          iree_any_bit_set(model->backtrack_tables
-                               .token_reachable[(uint32_t)merge.right_id / 64],
-                           1ull << ((uint32_t)merge.right_id % 64));
-      if (!left_reachable || !right_reachable) {
-        continue;
-      }
-
-      // Check for blocking merge at the boundary.
-      uint32_t left_boundary =
-          iree_tokenizer_bpe_rightmost_base_token(model, merge.left_id);
-      uint32_t right_boundary =
-          iree_tokenizer_bpe_leftmost_base_token(model, merge.right_id);
-
-      iree_tokenizer_merge_hash_result_t boundary_merge =
-          iree_tokenizer_vocab_merge_hash_lookup(model->merge_hash,
-                                                 (int32_t)left_boundary,
-                                                 (int32_t)right_boundary);
-      if (boundary_merge.result_id >= 0 &&
-          (uint32_t)boundary_merge.result_id != (uint32_t)result_id) {
-        // There's a different merge at this boundary. It blocks only if it
-        // fires before EITHER boundary token is consumed by internal merges.
-        uint32_t boundary_rank =
-            model->backtrack_tables
-                .effective_rank[(uint32_t)boundary_merge.result_id];
-        uint32_t left_boundary_consumed =
-            iree_tokenizer_bpe_right_boundary_consumed_rank(model,
-                                                            merge.left_id);
-        uint32_t right_boundary_consumed =
-            iree_tokenizer_bpe_left_boundary_consumed_rank(model,
-                                                           merge.right_id);
-        uint32_t min_boundary_consumed =
-            left_boundary_consumed < right_boundary_consumed
-                ? left_boundary_consumed
-                : right_boundary_consumed;
-        if (boundary_rank < min_boundary_consumed) {
-          continue;  // Blocking merge fires first.
-        }
-      }
-
-      // This decomposition is reachable!
-      model->backtrack_tables.token_reachable[(uint32_t)result_id / 64] |=
-          1ull << ((uint32_t)result_id % 64);
-      changed = true;
-
-      // Update split_table to record this reachable decomposition. The initial
-      // split_table records the first (lowest-rank) merge for each token, but
-      // that merge path may be unreachable due to blocking boundary merges. For
-      // example, "cali" has first merge (ca, li) blocked by a+l→al at the
-      // boundary, but is reachable via (c, ali) at a higher rank. Storing the
-      // first REACHABLE merge ensures that suffix_blocked correctly walks the
-      // token's actual BPE merge tree when collecting suffixes.
-      //
-      // This is safe within the fixed-point loop because:
-      // - We only update when a token first becomes reachable (never again).
-      // - The rightmost/leftmost base tokens are invariant to decomposition
-      //   (they depend on the character sequence, not the merge tree).
-      // - The boundary consumed ranks become more accurate, reflecting the
-      //   actual BPE merge path rather than an unreachable one.
-      model->backtrack_tables.split_table[(uint32_t)result_id].left_id =
-          (uint32_t)merge.left_id;
-      model->backtrack_tables.split_table[(uint32_t)result_id].right_id =
-          (uint32_t)merge.right_id;
-    }
-  }
+  iree_tokenizer_bpe_compute_reachability(model);
 
   IREE_TRACE_ZONE_END(z0);
   return iree_ok_status();

@@ -46,50 +46,10 @@ typedef struct iree_tokenizer_bpe_split_entry_t {
 } iree_tokenizer_bpe_split_entry_t;
 
 // Backtracking stack entry: token ID and the byte position where it starts.
-// Bit-packed backtrack entry to maintain 8-byte size while supporting large
-// vocabs. start_byte is bounded by max_backtrack_segment_bytes (<=4095), so
-// we use 12 bits for it and 20 bits for deferred_merge_rank (supports 1M
-// tokens, covering all realistic vocabularies).
-#define IREE_TOKENIZER_BPE_BACKTRACK_START_BYTE_BITS 12
-#define IREE_TOKENIZER_BPE_BACKTRACK_START_BYTE_MASK \
-  ((1u << IREE_TOKENIZER_BPE_BACKTRACK_START_BYTE_BITS) - 1)
-#define IREE_TOKENIZER_BPE_BACKTRACK_DEFERRED_RANK_BITS 20
-#define IREE_TOKENIZER_BPE_BACKTRACK_DEFERRED_RANK_MAX \
-  ((1u << IREE_TOKENIZER_BPE_BACKTRACK_DEFERRED_RANK_BITS) - 1)
-
 typedef struct iree_tokenizer_bpe_backtrack_entry_t {
   int32_t token_id;
-  // Packed field: lower 12 bits = start_byte, upper 20 bits = deferred_rank.
-  // The deferred_merge_rank is the effective_rank that was active when this
-  // token was pushed. It tells pair validation at the next position which
-  // merges were intentionally deferred due to suffix blocking.
-  uint32_t start_byte_and_deferred_rank;
+  uint32_t start_byte;
 } iree_tokenizer_bpe_backtrack_entry_t;
-
-static inline uint32_t iree_tokenizer_bpe_backtrack_entry_start_byte(
-    const iree_tokenizer_bpe_backtrack_entry_t* entry) {
-  return entry->start_byte_and_deferred_rank &
-         IREE_TOKENIZER_BPE_BACKTRACK_START_BYTE_MASK;
-}
-
-static inline uint32_t iree_tokenizer_bpe_backtrack_entry_deferred_rank(
-    const iree_tokenizer_bpe_backtrack_entry_t* entry) {
-  return entry->start_byte_and_deferred_rank >>
-         IREE_TOKENIZER_BPE_BACKTRACK_START_BYTE_BITS;
-}
-
-static inline void iree_tokenizer_bpe_backtrack_entry_set(
-    iree_tokenizer_bpe_backtrack_entry_t* entry, int32_t token_id,
-    uint32_t start_byte, uint32_t deferred_rank) {
-  entry->token_id = token_id;
-  // Cap deferred_rank at 20-bit max (supports vocabs up to 1M tokens).
-  if (deferred_rank > IREE_TOKENIZER_BPE_BACKTRACK_DEFERRED_RANK_MAX) {
-    deferred_rank = IREE_TOKENIZER_BPE_BACKTRACK_DEFERRED_RANK_MAX;
-  }
-  entry->start_byte_and_deferred_rank =
-      (start_byte & IREE_TOKENIZER_BPE_BACKTRACK_START_BYTE_MASK) |
-      (deferred_rank << IREE_TOKENIZER_BPE_BACKTRACK_START_BYTE_BITS);
-}
 
 //===----------------------------------------------------------------------===//
 // Backtrack Tables (Model-Side)
@@ -101,11 +61,18 @@ static inline void iree_tokenizer_bpe_backtrack_entry_set(
 typedef struct iree_tokenizer_bpe_backtrack_tables_t {
   // Single allocation for all tables below.
   void* slab;
-  iree_tokenizer_bpe_split_entry_t* split_table;  // Inverse merge table.
+  // The one merge that forms each token when BPE runs on the token's own text.
+  // Base tokens and tokens BPE cannot form are not split.
+  iree_tokenizer_bpe_split_entry_t* split_table;
   // Longest proper prefix token, or UINT32_MAX.
   uint32_t* next_prefix_match;
-  uint32_t* effective_rank;   // 0 = non-participant, >0 = BPE-reachable.
-  uint64_t* token_reachable;  // Precomputed reachability bits.
+  // 0 = non-participant, otherwise 1 + rank of the merge in split_table.
+  uint32_t* effective_rank;
+  // Largest effective_rank in the token's merge tree. Differs from
+  // effective_rank only when a merge has a lower rank than a merge it needs.
+  uint32_t* formation_rank;
+  // Bit set if BPE on the token's own text produces the token.
+  uint64_t* token_reachable;
 } iree_tokenizer_bpe_backtrack_tables_t;
 
 //===----------------------------------------------------------------------===//
@@ -204,8 +171,7 @@ typedef struct iree_tokenizer_bpe_model_t {
   iree_host_size_t cache_offset;
 
   // Pair validation cache capacity and offset.
-  // Memoizes valid (true) pair validation results to avoid repeated
-  // recursive decomposition in the backtracking algorithm.
+  // Memoizes pair validation results in the backtracking algorithm.
   iree_host_size_t pair_cache_capacity;
   iree_host_size_t pair_cache_offset;
 } iree_tokenizer_bpe_model_t;
@@ -297,10 +263,6 @@ typedef struct iree_tokenizer_bpe_state_t {
 //===----------------------------------------------------------------------===//
 
 // Direct-mapped cache for pair validation results.
-// Only "true" (valid) results are cached. When a pair is known valid, it
-// remains valid regardless of deferred_merge_rank (relaxation only makes
-// more pairs valid). "False" results depend on deferred_merge_rank and
-// cannot be safely cached.
 //
 // Default capacity for the pair validation cache. Must be a power of 2.
 // 4096 entries × 8 bytes = 32 KB, which fits in L1 cache on most CPUs.
@@ -316,10 +278,6 @@ typedef struct iree_tokenizer_bpe_pair_cache_entry_t {
   // Bit 31 of token2: 1 = pair is valid (TRUE), 0 = pair is invalid (FALSE).
   // Token IDs are bounded by vocab_capacity (always < 2^31), so bit 31 is
   // available for use as a flag without aliasing real token IDs.
-  // Cache stores both TRUE and FALSE results (when deferred_merge_rank == 0).
-  // Cached TRUE is valid for any deferred_merge_rank (monotonic relaxation).
-  // Cached FALSE is only valid when deferred_merge_rank == 0; when nonzero,
-  // a cached FALSE must be re-validated because deferral may change the result.
 } iree_tokenizer_bpe_pair_cache_entry_t;
 
 // Bit flag stored in token2 to indicate a valid (TRUE) pair cache result.
@@ -688,27 +646,22 @@ iree_tokenizer_bpe_backtrack_longest_match(
 iree_status_t iree_tokenizer_bpe_build_backtrack_tables(
     iree_tokenizer_bpe_model_t* model);
 
+// Finds the merge that forms each token and which tokens BPE can form at all.
+// Must run again if the end-of-word suffix changes.
+void iree_tokenizer_bpe_compute_reachability(iree_tokenizer_bpe_model_t* model);
+
 // Checks if a token is reachable from its input bytes via BPE merge ordering.
 // Uses the precomputed token_reachable bitmap from model load.
 bool iree_tokenizer_bpe_is_first_token_reachable(
     const iree_tokenizer_bpe_model_t* model, uint32_t token);
 
-// Checks if a specific decomposition (left + right) of a token is reachable.
-// Used by pair validation during backtracking.
-bool iree_tokenizer_bpe_is_decomposition_reachable(
+// Returns true if BPE on the concatenated text of two reachable tokens does not
+// merge across their boundary before reaching a merge with effective rank
+// |limit|. With UINT32_MAX this means the two tokens can be adjacent in a BPE
+// encoding.
+bool iree_tokenizer_bpe_is_boundary_stable(
     const iree_tokenizer_bpe_model_t* model, uint32_t left, uint32_t right,
-    uint32_t token);
-
-// Returns the rightmost leaf (base) token of the split tree rooted at token.
-// For a base token (split_table[token] = {token, token}), returns itself.
-uint32_t iree_tokenizer_bpe_rightmost_base_token(
-    const iree_tokenizer_bpe_model_t* model, uint32_t token);
-
-// Returns the effective_rank when the rightmost boundary base token is first
-// consumed by a merge within the subtree rooted at |token|.
-// For base tokens, returns UINT32_MAX (never consumed internally).
-uint32_t iree_tokenizer_bpe_right_boundary_consumed_rank(
-    const iree_tokenizer_bpe_model_t* model, uint32_t token);
+    uint32_t limit);
 
 //===----------------------------------------------------------------------===//
 // Backtracking Algorithm (bpe_backtrack.c)
@@ -778,11 +731,6 @@ void iree_tokenizer_bpe_trie_longest_match_with_suffix(
 void iree_tokenizer_bpe_trie_longest_match_byte_level(
     const iree_tokenizer_bpe_model_t* model, iree_string_view_t segment,
     int32_t* out_token_id, iree_host_size_t* out_length);
-
-// Applies end-of-word suffix to the last token in the backtrack stack.
-void iree_tokenizer_bpe_apply_suffix_to_backtrack(
-    const iree_tokenizer_bpe_model_t* model, iree_tokenizer_bpe_state_t* state,
-    iree_string_view_t segment);
 
 // Applies end-of-word suffix to the last token in the sliding window.
 void iree_tokenizer_bpe_apply_suffix_to_last_window_token(
