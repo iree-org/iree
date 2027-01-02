@@ -28,6 +28,7 @@
 #include "iree/compiler/Dialect/LinalgExt/Utils/Utils.h"
 #include "iree/compiler/Dialect/TensorExt/IR/TensorExtOps.h"
 #include "llvm/ADT/EquivalenceClasses.h"
+#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/STLForwardCompat.h"
 #include "llvm/ADT/SmallVectorExtras.h"
@@ -3889,7 +3890,9 @@ private:
 
   // Store the vector parallel tile sizes preferred by non-root operations.
   // Operation -> (global loop dimension index -> tile size)
-  llvm::SmallDenseMap<Operation *, SmallVector<int64_t>> nonRootOpVecTileSizes;
+  // Iteration order decides which op wins a dimension, so it must not depend on
+  // pointer values.
+  llvm::MapVector<Operation *, SmallVector<int64_t>> nonRootOpVecTileSizes;
 
   // Store the vector parallel scalable flags preferred by non-root operations.
   // Operation -> (global loop dimension index -> scalable flag)
@@ -4125,7 +4128,7 @@ void MultiLoweringConfigGenerator::fillTileSizesWithNonRootOps() {
   // prioritizing them helps optimize memory access patterns. In the path that
   // starts from dispatch creation path, these ops are filtered out by
   // shouldSetLoweringConfig.
-  llvm::sort(opToVecTileSize, [](auto &a, auto &b) {
+  llvm::stable_sort(opToVecTileSize, [](auto &a, auto &b) {
     return isa<linalg::PackOp>(a.first) > isa<linalg::PackOp>(b.first);
   });
   for (auto &[op, vecTileSize] : opToVecTileSize) {

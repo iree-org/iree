@@ -2101,3 +2101,49 @@ func.func @inner_tiled_avx512_1x16x1_f32_540x516x332(%lhs: tensor<270x332x2x1xf3
 //     SMALLTILE: func.func @inner_tiled_avx512_1x16x1_f32_540x516x332(
 //     SMALLTILE:   iree_codegen.inner_tiled
 // SMALLTILE-SAME:       lowering_config = #[[CONFIG]]
+
+// -----
+
+// Two packs of different widths ask for different tile sizes on the reduction
+// dimension. The pack visited last (inner_tiles = [7, 128]) decides.
+#executable_target_embedded_elf_x86_64_ = #hal.executable.target<"llvm-cpu", "embedded-elf-x86_64", {cpu = "generic", cpu_features = "+avx512f", data_layout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128", native_vector_size = 64 : index, target_triple = "x86_64-unknown-unknown-eabi-elf"}>
+func.func @two_packs_shared_reduction(%lhs: tensor<64x256xf32>, %rhs: tensor<64x256xf32>) -> (tensor<10x256x7x1xf32>, tensor<10x2x7x128xf32>) attributes {hal.executable.target = #executable_target_embedded_elf_x86_64_} {
+  %cst = arith.constant 0.000000e+00 : f32
+  %0 = tensor.empty() : tensor<64xf32>
+  %1 = tensor.empty() : tensor<64x256xf32>
+  %2 = linalg.fill ins(%cst : f32) outs(%0 : tensor<64xf32>) -> tensor<64xf32>
+  %add = linalg.generic {indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d0, d1)>], iterator_types = ["parallel", "parallel"]} ins(%lhs, %rhs : tensor<64x256xf32>, tensor<64x256xf32>) outs(%1 : tensor<64x256xf32>) {
+  ^bb0(%in: f32, %in_0: f32, %out: f32):
+    %3 = arith.addf %in, %in_0 : f32
+    linalg.yield %3 : f32
+  } -> tensor<64x256xf32>
+  %sum = linalg.generic {indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d0)>], iterator_types = ["parallel", "reduction"]} ins(%add : tensor<64x256xf32>) outs(%2 : tensor<64xf32>) {
+  ^bb0(%in: f32, %out: f32):
+    %3 = arith.addf %in, %out : f32
+    linalg.yield %3 : f32
+  } -> tensor<64xf32>
+  %sub = linalg.generic {indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d0)>, affine_map<(d0, d1) -> (d0, d1)>], iterator_types = ["parallel", "parallel"]} ins(%add, %sum : tensor<64x256xf32>, tensor<64xf32>) outs(%1 : tensor<64x256xf32>) {
+  ^bb0(%in: f32, %in_0: f32, %out: f32):
+    %3 = arith.subf %in, %in_0 : f32
+    linalg.yield %3 : f32
+  } -> tensor<64x256xf32>
+  %4 = tensor.empty() : tensor<10x256x7x1xf32>
+  %pack_narrow = linalg.pack %sub padding_value(%cst : f32) outer_dims_perm = [0, 1] inner_dims_pos = [0, 1] inner_tiles = [7, 1] into %4 : tensor<64x256xf32> -> tensor<10x256x7x1xf32>
+  %5 = tensor.empty() : tensor<10x2x7x128xf32>
+  %pack_wide = linalg.pack %add padding_value(%cst : f32) outer_dims_perm = [0, 1] inner_dims_pos = [0, 1] inner_tiles = [7, 128] into %5 : tensor<64x256xf32> -> tensor<10x2x7x128xf32>
+  return %pack_narrow, %pack_wide : tensor<10x256x7x1xf32>, tensor<10x2x7x128xf32>
+}
+//   CHECK-DAG: #[[ADD:.+]] = #iree_cpu.lowering_config<vector_common_parallel = [7, 0], vector_inner_parallel = [0, 2048], vector_reduction = [0, 16]>
+//   CHECK-DAG: #[[SUB:.+]] = #iree_cpu.lowering_config<vector_common_parallel = [7, 0], vector_inner_parallel = [0, 2048]>
+//   CHECK-DAG: #[[PACK_NARROW:.+]] = #iree_cpu.lowering_config<vector_common_parallel = [1, 0], vector_inner_parallel = [0, 2048]>
+//   CHECK-DAG: #[[PACK_WIDE:.+]] = #iree_cpu.lowering_config<vector_common_parallel = [1, 0], vector_inner_parallel = [0, 16]>
+//       CHECK: func.func @two_packs_shared_reduction(
+//       CHECK:   linalg.generic
+//  CHECK-SAME:       lowering_config = #[[ADD]]
+//       CHECK:   linalg.generic
+//       CHECK:   linalg.generic
+//  CHECK-SAME:       lowering_config = #[[SUB]]
+//       CHECK:   linalg.pack
+//  CHECK-SAME:       lowering_config = #[[PACK_NARROW]]
+//       CHECK:   linalg.pack
+//  CHECK-SAME:       lowering_config = #[[PACK_WIDE]]
