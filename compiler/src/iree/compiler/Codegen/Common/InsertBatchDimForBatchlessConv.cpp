@@ -6,6 +6,9 @@
 
 #include "iree/compiler/Codegen/Common/Passes.h"
 #include "iree/compiler/Codegen/Common/Transforms.h"
+#include "iree/compiler/Codegen/Dialect/CPU/IR/IREECPUDialect.h"
+#include "iree/compiler/Codegen/Dialect/CPU/IR/IREECPUTypes.h"
+#include "iree/compiler/Codegen/Dialect/Codegen/IR/IREECodegenAttrs.h"
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
 #include "mlir/Dialect/Linalg/IR/LinalgInterfaces.h"
 #include "mlir/Dialect/Linalg/Transforms/Transforms.h"
@@ -100,6 +103,43 @@ static AffineMap shiftAndPrependDimToMap(AffineMap oldMap, MLIRContext *ctx) {
   return AffineMap::get(oldMap.getNumDims() + 1, 0, newResults, ctx);
 }
 
+static IREE::CPU::LoweringConfigAttr
+prependBatchDimToConfig(IREE::CPU::LoweringConfigAttr config) {
+  MLIRContext *ctx = config.getContext();
+  NamedAttrList entries(config.getConfig());
+  for (int i : IREE::CPU::getTilingLevelsAsInts()) {
+    auto level = dyn_cast_or_null<IREE::Codegen::LoweringConfigTilingLevelAttr>(
+        config.getTilingLevelAttr(i));
+    if (!level || level.getSizes().empty()) {
+      continue;
+    }
+
+    // Keep the new unit batch loop untiled at every level.
+    SmallVector<int64_t> sizes = {0};
+    llvm::append_range(sizes, level.getSizes());
+
+    SmallVector<bool> scalableFlags;
+    if (!level.getScalableFlags().empty()) {
+      scalableFlags.push_back(false);
+      llvm::append_range(scalableFlags, level.getScalableFlags());
+    }
+
+    SmallVector<int64_t> interchange;
+    if (!level.getInterchange().empty()) {
+      interchange.push_back(0);
+      for (int64_t dim : level.getInterchange()) {
+        interchange.push_back(dim + 1);
+      }
+    }
+
+    StringRef name =
+        IREE::CPU::getTilingLevelName(static_cast<IREE::CPU::TilingLevel>(i));
+    entries.set(name, IREE::Codegen::LoweringConfigTilingLevelAttr::get(
+                          ctx, sizes, interchange, scalableFlags));
+  }
+  return IREE::CPU::LoweringConfigAttr::get(ctx, entries.getDictionary(ctx));
+}
+
 /// Inserts a unit batch dimension into a batchless convolution operation.
 ///
 /// Transforms:
@@ -167,6 +207,10 @@ static linalg::GenericOp insertUnitBatchDimension(RewriterBase &rewriter,
         linalg::YieldOp::create(b, nestedLoc,
                                 mapping.lookup(yield.getOperand(0)));
       });
+
+  if (auto config = getLoweringConfig<IREE::CPU::LoweringConfigAttr>(op)) {
+    setLoweringConfig(newConvOp, prependBatchDimToConfig(config));
+  }
 
   // Collapse result to remove the batch dimension we added.
   auto reassoc = buildPrependDimReassociation(outputType.getRank());
