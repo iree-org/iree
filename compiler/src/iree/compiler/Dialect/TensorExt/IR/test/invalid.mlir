@@ -438,3 +438,8 @@ util.func public @missingDynamicDims(%source : tensor<?x3x?x?xf32, #iree_tensor_
   %0 = iree_tensor_ext.linearize_ragged_dims %source : tensor<?x3x?x?xf32, #iree_tensor_ext.ragged_shape<1>> -> tensor<?x?x?xf32>
   util.return %0 : tensor<?x?x?xf32>
 }
+
+// -----
+
+// expected-error @+1 {{unhandled bound type in dispatch. Must be int, float or ranked tensor type}}
+util.func private @dispatch_tensor_invalid_bound_type(%arg0: !iree_tensor_ext.dispatch.tensor<readonly:memref<4xf32>>)

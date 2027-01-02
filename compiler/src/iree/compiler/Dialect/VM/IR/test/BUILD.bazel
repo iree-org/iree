@@ -34,6 +34,7 @@ iree_lit_test_suite(
             "debug_ops.mlir",
             "global_folding.mlir",
             "global_ops.mlir",
+            "invalid.mlir",
             "list_op_verification.mlir",
             "list_ops.mlir",
             "list_speculation.mlir",

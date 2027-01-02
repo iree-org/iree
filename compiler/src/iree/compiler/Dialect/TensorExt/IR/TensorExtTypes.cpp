@@ -137,11 +137,11 @@ bool DispatchTensorType::doesSliceSpanWholeTensor(
   return true;
 }
 
-LogicalResult
-DispatchTensorType::verify(function_ref<InFlightDiagnostic()> emitError,
-                           uint32_t access, Type boundType) {
+LogicalResult DispatchTensorType::verifyInvariants(
+    function_ref<InFlightDiagnostic()> emitError, uint32_t access,
+    Type boundType) {
   if (!boundType.isIntOrFloat() && !isa<RankedTensorType>(boundType)) {
-    return emitError() << "unhandled bounded type in dispatch. Must by int, "
+    return emitError() << "unhandled bound type in dispatch. Must be int, "
                           "float or ranked tensor type";
   }
   return success();
@@ -161,7 +161,8 @@ static T parseShapedType(AsmParser &parser) {
                     .Case("readwrite", TensorAccess::ReadWrite)
                     .Case("writeonly", TensorAccess::WriteOnly)
                     .Default(TensorAccess::ReadOnly);
-  return T::get(access, boundType);
+  return parser.getChecked<T>(parser.getContext(),
+                              static_cast<uint32_t>(access), boundType);
 }
 
 static void printShapedType(DispatchTensorType &type, AsmPrinter &p) {

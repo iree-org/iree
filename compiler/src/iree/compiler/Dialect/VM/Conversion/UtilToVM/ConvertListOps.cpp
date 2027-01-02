@@ -205,6 +205,9 @@ void populateUtilListToVMPatterns(MLIRContext *context,
         if (!elementType) {
           return std::nullopt;
         }
+        if (!IREE::VM::ListType::isCompatible(elementType)) {
+          return Type();
+        }
         return IREE::VM::RefType::get(IREE::VM::ListType::get(elementType));
       });
 
