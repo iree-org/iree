@@ -308,6 +308,39 @@ TEST_F(TLSFPoolTest, ReserveGrowsForLivePressure) {
   iree_hal_pool_release_reservation(pool_, &first_reservation, NULL);
 }
 
+// A slab that is neither the preferred slab nor a reuse candidate must still be
+// reused before the pool grows.
+TEST_F(TLSFPoolTest, ReserveReusesFreeSlabBeforeGrowing) {
+  iree_hal_pool_acquire_info_t reserve_info;
+  iree_hal_pool_acquire_result_t result;
+
+  // Commit two slabs and free both. Releases without a death frontier only
+  // update the preferred slab, so just one of the two stays reachable from it.
+  iree_hal_pool_reservation_t reservations[2];
+  for (auto& reservation : reservations) {
+    IREE_ASSERT_OK(iree_hal_pool_acquire_reservation(
+        pool_, 4096, 16, /*requester_frontier=*/NULL,
+        IREE_HAL_POOL_RESERVE_FLAG_NONE, &reservation, &reserve_info, &result));
+  }
+  for (auto& reservation : reservations) {
+    iree_hal_pool_release_reservation(pool_, &reservation, NULL);
+  }
+
+  for (auto& reservation : reservations) {
+    IREE_ASSERT_OK(iree_hal_pool_acquire_reservation(
+        pool_, 4096, 16, /*requester_frontier=*/NULL,
+        IREE_HAL_POOL_RESERVE_FLAG_NONE, &reservation, &reserve_info, &result));
+  }
+
+  iree_hal_pool_stats_t stats;
+  iree_hal_pool_query_stats(pool_, &stats);
+  EXPECT_EQ(stats.slab_count, 2u);
+
+  for (auto& reservation : reservations) {
+    iree_hal_pool_release_reservation(pool_, &reservation, NULL);
+  }
+}
+
 TEST(TLSFPool, ReleaseNodeReuseAvoidsRepeatedHostAllocation) {
   iree_hal_test_counting_allocator_t allocator_state = {
       /*.backing_allocator=*/iree_allocator_system(),
