@@ -1026,4 +1026,66 @@ TEST(ExecutorProcessTest, ComputeSlotConcurrentScheduleWhileDraining) {
   iree_task_executor_release(executor);
 }
 
+// Context for a heap-allocated process that release_fn frees.
+struct FreedOnReleaseContext {
+  iree_task_process_t process;
+  std::atomic<bool> processed{false};
+  std::atomic<bool> shutdown{false};
+  // Set once the test no longer touches the process.
+  std::atomic<bool>* scheduled = nullptr;
+  std::atomic<bool>* released = nullptr;
+};
+
+static iree_status_t freed_on_release_drain(
+    iree_task_process_t* process,
+    const iree_task_worker_context_t* worker_context,
+    iree_task_process_drain_result_t* result) {
+  (void)worker_context;
+  auto* context = reinterpret_cast<FreedOnReleaseContext*>(process->user_data);
+  result->did_work = !context->processed.exchange(true);
+  // Warm retention adds exit paths that read the process.
+  result->keep_warm = true;
+  result->completed = context->shutdown.load(std::memory_order_acquire);
+  return iree_ok_status();
+}
+
+static void freed_on_release(iree_task_process_t* process) {
+  auto* context = reinterpret_cast<FreedOnReleaseContext*>(process->user_data);
+  std::atomic<bool>* released = context->released;
+  while (!context->scheduled->load(std::memory_order_acquire)) {
+    std::this_thread::yield();
+  }
+  delete context;
+  released->store(true, std::memory_order_release);
+}
+
+TEST(ExecutorProcessTest, ComputeSlotFreeOnRelease) {
+  // Completes each process while workers are still leaving the compute slot
+  // for it, and frees it in release_fn. A worker that reads the process after
+  // that is a use-after-free, which ASan reports.
+  iree_task_executor_t* executor = CreateExecutor(8);
+
+  static constexpr int kProcesses = 100000;
+  for (int i = 0; i < kProcesses; ++i) {
+    std::atomic<bool> scheduled{false};
+    std::atomic<bool> released{false};
+    auto* context = new FreedOnReleaseContext();
+    context->scheduled = &scheduled;
+    context->released = &released;
+    iree_task_process_initialize(freed_on_release_drain, /*suspend_count=*/0,
+                                 /*wake_budget=*/8, &context->process);
+    context->process.release_fn = freed_on_release;
+    context->process.user_data = context;
+
+    iree_task_executor_schedule_process(executor, &context->process);
+    ASSERT_TRUE(SpinUntil([&] { return context->processed.load(); }));
+    context->shutdown.store(true, std::memory_order_release);
+    iree_task_executor_schedule_process(executor, &context->process);
+    scheduled.store(true, std::memory_order_release);
+    ASSERT_TRUE(SpinUntil([&] { return released.load(); }));
+  }
+
+  iree_task_executor_release(executor);
+}
+
 }  // namespace

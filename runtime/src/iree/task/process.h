@@ -286,6 +286,13 @@ struct iree_task_process_t {
   // while we were draining." See the worker drain loop in worker.c.
   iree_atomic_int32_t needs_drain;
 
+  // Workers that may still read the process without holding an active drainer
+  // or warm retainer claim. A terminal release waits for this to reach zero
+  // before it runs release_fn, which may free the process. Per process and not
+  // per compute slot: an idle process can be placed in another slot while the
+  // worker that released it is still reading it.
+  iree_atomic_int32_t exit_readers;
+
   // Set by drainers that need a keep_active decision to be visible to peer
   // drainers. The last compute-slot drainer consumes this before deciding to
   // release a non-terminal process.

@@ -311,6 +311,17 @@ static void iree_task_worker_eager_complete_compute_process(
   }
 }
 
+// Marks the calling worker as reading |process| beyond its drainer or warm
+// retainer claim. Must be called while such a claim is still held.
+static void iree_task_process_begin_exit_read(iree_task_process_t* process) {
+  iree_atomic_fetch_add(&process->exit_readers, 1, iree_memory_order_acq_rel);
+}
+
+// Ends an exit read. The caller must not touch |process| afterwards.
+static void iree_task_process_end_exit_read(iree_task_process_t* process) {
+  iree_atomic_fetch_sub(&process->exit_readers, 1, iree_memory_order_release);
+}
+
 // Releases a compute slot's current process ownership. Clears the slot, resets
 // the slot generation for reuse, optionally reclaims a non-terminal process if
 // new work arrived during the sleep transition, and frees drain-accessed
@@ -333,6 +344,18 @@ static void iree_task_worker_release_compute_process(
       iree_atomic_load(&slot->placement_epoch, iree_memory_order_acquire);
   process_is_terminal =
       process_is_terminal || iree_task_process_is_terminal(process);
+
+  // A terminal release frees the process in release_fn, so wait for workers
+  // that are still reading it. Drop our own count first so that we never wait
+  // on ourselves. A non-terminal release keeps it: once the process is idle it
+  // can be completed and released by others while we are still reading it.
+  if (process_is_terminal) {
+    iree_task_process_end_exit_read(process);
+    while (iree_atomic_load(&process->exit_readers,
+                            iree_memory_order_acquire) != 0) {
+      iree_processor_yield();
+    }
+  }
 
   IREE_ASSERT(iree_task_process_warm_retainer_count(process) == 0,
               "cannot release a compute slot with warm retainers");
@@ -413,6 +436,7 @@ static void iree_task_worker_release_compute_process(
   // responsible for sleeping or releasing the process.
   if (IREE_UNLIKELY(release_placement_epoch !=
                     iree_task_process_placement_epoch(process))) {
+    iree_task_process_end_exit_read(process);
     return;
   }
 
@@ -433,6 +457,7 @@ static void iree_task_worker_release_compute_process(
     // re-drain decision against that newer lifetime.
     if (IREE_UNLIKELY(release_placement_epoch !=
                       iree_task_process_placement_epoch(process))) {
+      iree_task_process_end_exit_read(process);
       return;
     }
 
@@ -466,6 +491,8 @@ static void iree_task_worker_release_compute_process(
     if (release_fn) {
       release_fn(process);
     }
+  } else {
+    iree_task_process_end_exit_read(process);
   }
 }
 
@@ -473,20 +500,29 @@ static void iree_task_worker_release_compute_process(
 // The active-drainer value must still be the exact empty generation produced by
 // the caller's drain exit; a later generation belongs to a newer slot lifetime
 // and must not be cleared by this release attempt.
+//
+// The caller must have begun an exit read of |process|; this function ends it.
 static bool iree_task_worker_try_release_compute_process(
     iree_task_worker_t* worker, iree_task_compute_slot_t* slot,
     iree_task_process_t* process, int64_t expected_empty_drainers,
     int32_t expected_placement_epoch, bool process_is_terminal) {
   int64_t current_drainers =
       iree_atomic_load(&slot->active_drainers, iree_memory_order_acquire);
-  if (current_drainers != expected_empty_drainers) return false;
-
-  if (iree_atomic_load(&slot->placement_epoch, iree_memory_order_acquire) !=
-      expected_placement_epoch) {
+  if (current_drainers != expected_empty_drainers) {
+    iree_task_process_end_exit_read(process);
     return false;
   }
 
-  if (iree_task_process_warm_retainer_count(process) != 0) return false;
+  if (iree_atomic_load(&slot->placement_epoch, iree_memory_order_acquire) !=
+      expected_placement_epoch) {
+    iree_task_process_end_exit_read(process);
+    return false;
+  }
+
+  if (iree_task_process_warm_retainer_count(process) != 0) {
+    iree_task_process_end_exit_read(process);
+    return false;
+  }
 
   int64_t expected_empty = expected_empty_drainers;
   int64_t sentinel = expected_empty_drainers | IREE_TASK_SLOT_SENTINEL;
@@ -497,6 +533,7 @@ static bool iree_task_worker_try_release_compute_process(
                                              process_is_terminal, sentinel);
     return true;
   }
+  iree_task_process_end_exit_read(process);
   return false;
 }
 
@@ -836,10 +873,14 @@ static bool iree_task_worker_drain_compute_slots(iree_task_worker_t* worker) {
     // release cycle between our fetch_sub and our CAS, the generation will have
     // incremented and our CAS fails harmlessly. This eliminates the ABA race
     // that existed with the 32-bit counter.
+    //
+    // The process is read after this worker stops being registered.
+    iree_task_process_begin_exit_read(process);
     int64_t old_drainers = iree_atomic_fetch_sub(&slot->active_drainers, 1,
                                                  iree_memory_order_acq_rel);
     int64_t release_generation = old_drainers & ~(int64_t)UINT32_MAX;
     int32_t remaining = (int32_t)old_drainers - 1;
+    bool release_slot = false;
 
     if (remaining == 0) {
       // Only the last drainer is allowed to clear needs_drain. A non-last
@@ -893,15 +934,19 @@ static bool iree_task_worker_drain_compute_slots(iree_task_worker_t* worker) {
         }
       }
 
-      if (is_terminal || !needs_drain) {
-        // Release the slot if there are no warm retainers. CAS failure means a
-        // new worker incremented active_drainers between our decrement and the
-        // CAS, or another worker already released this slot. Either way,
-        // release is handled.
-        iree_task_worker_try_release_compute_process(
-            worker, slot, process, release_generation, slot_placement_epoch,
-            is_terminal);
-      }
+      release_slot = is_terminal || !needs_drain;
+    }
+
+    if (release_slot) {
+      // Release the slot if there are no warm retainers. CAS failure means a
+      // new worker incremented active_drainers between our decrement and the
+      // CAS, or another worker already released this slot. Either way, release
+      // is handled.
+      iree_task_worker_try_release_compute_process(
+          worker, slot, process, release_generation, slot_placement_epoch,
+          is_terminal);
+    } else {
+      iree_task_process_end_exit_read(process);
     }
 
     if (entered_warm) {
@@ -938,6 +983,8 @@ static bool iree_task_worker_drain_compute_slots(iree_task_worker_t* worker) {
         iree_atomic_store(&process->needs_drain, 1, iree_memory_order_release);
       }
       if (has_warm_claim) {
+        // Dropping the last warm claim lets another worker release the slot.
+        iree_task_process_begin_exit_read(process);
         int32_t prior_warm_retainers = iree_atomic_fetch_sub(
             &process->warm_retainers, 1, iree_memory_order_acq_rel);
         IREE_ASSERT(prior_warm_retainers > 0, "warm retainer count underflow");
@@ -945,6 +992,8 @@ static bool iree_task_worker_drain_compute_slots(iree_task_worker_t* worker) {
           iree_task_worker_try_release_compute_process(
               worker, slot, process, release_generation, slot_placement_epoch,
               iree_task_process_is_terminal(process));
+        } else {
+          iree_task_process_end_exit_read(process);
         }
       }
       did_work = true;
