@@ -532,11 +532,11 @@ Translate a
 and execute a function in the compiled module:
 
 ```shell
-# iree-run-mlir <compiler flags> [input.mlir] <runtime flags>
+# iree-run-mlir [input.mlir] <runtime flags> -- <compiler flags>
 $ ./bazel-bin/tools/iree-run-mlir \
-  --iree-hal-target-device=local \
-  --iree-hal-local-target-device-backends=vmvx \
-  --print-mlir \
   ./samples/models/simple_abs.mlir \
-  --input=f32=-2
+  --input=f32=-2 \
+  -- \
+  --iree-hal-target-device=local \
+  --iree-hal-local-target-device-backends=vmvx
 ```
