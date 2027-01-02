@@ -125,7 +125,7 @@ jobs:
 
       - name: Run clang-tidy
         if: steps.tidy-diff-mode.outputs.use_cpp_linter == 'true'
-        uses: cpp-linter/cpp-linter-action@f00129419240baeb5d34e89d087f5f013514b309 # v2.24.2
+        uses: cpp-linter/cpp-linter-action@943f6047e22ce99ef0980a048f0f43cfc4236f7a # v3.0.2
         id: linter
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
