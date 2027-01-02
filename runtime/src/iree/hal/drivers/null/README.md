@@ -30,7 +30,7 @@ as a submodule can use the `iree_register_external_hal_driver` cmake function
 to do this, set the variables on the command line during cmake configure, or
 via top-level project `CMakeLists.txt` before adding the IREE subdirectory.
 
-See [runtime/src/iree/hal/drivers/CMakeLists.txt](runtime/src/iree/hal/drivers/CMakeLists.txt) for more information.
+See [runtime/src/iree/hal/drivers/CMakeLists.txt](/runtime/src/iree/hal/drivers/CMakeLists.txt) for more information.
 
 Example using the helper function:
 ```cmake

@@ -1,6 +1,6 @@
 # Dynamically loaded custom module sample
 
-This sample derives from the [basic](./samples/custom_module/basic/) sample to
+This sample derives from the [basic](../basic/) sample to
 show how to build a custom C++ module that can be dynamically loaded by the IREE
 runtime.
 

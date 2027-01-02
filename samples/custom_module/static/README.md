@@ -1,12 +1,12 @@
 # Statically-linked custom module sample for IREE tooling
 
-This sample derives from the [basic](./samples/custom_module/basic/) sample to
+This sample derives from the [basic](../basic/) sample to
 show how to build a custom C++ module that can be statically linked into the
 IREE command line tools. This is only useful for debugging/developing/profiling
 custom modules and is not intended as a deployment mechanism. Once a custom
 module has been written it can be statically linked into the user's hosting
 runtime application or library or dynamically linked and loaded as with the
-[dynamic](./samples/custom_module/dynamic/) sample.
+[dynamic](../dynamic/) sample.
 
 The custom module is implemented using a C++ module wrapper layer in
 [`module.cc`](./module.cc) and loaded by the `iree-run-module` tool
@@ -22,8 +22,8 @@ can extend IREE's base functionality. The IREE tooling (`iree-run-module`,
 deployed but it can be useful to test custom modules using them in order to
 benchmark, profile, or debug outside of user applications. This sample
 demonstrates how to take a generic custom module that's effectively identical to
-both [basic](./samples/custom_module/basic/) and
-[dynamic](./samples/custom_module/dynamic/) samples and link that into the IREE
+both [basic](../basic/) and
+[dynamic](../dynamic/) samples and link that into the IREE
 tools for those purposes. Note that this is mostly about CMake configuration and
 matching some tooling-specific function signatures and it's possible to share
 the same module code between all various modes with minor differences.
