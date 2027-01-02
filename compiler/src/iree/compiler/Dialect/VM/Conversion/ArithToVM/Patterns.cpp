@@ -12,6 +12,7 @@
 #include "iree/compiler/Dialect/VM/Conversion/TargetOptions.h"
 #include "iree/compiler/Dialect/VM/Conversion/TypeConverter.h"
 #include "iree/compiler/Dialect/VM/IR/VMOps.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/Support/MathExtras.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/IR/Attributes.h"
@@ -96,6 +97,38 @@ struct ConstantOpConversion : OpConversionPattern<arith::ConstantOp> {
   }
 };
 
+// Producers may leave different high bits in a promoted i32. Compare only the
+// original bits, extended according to the signedness of the operation.
+static Value normalizeNarrowInteger(OpBuilder &builder, Location loc,
+                                    Type sourceType, Value value,
+                                    bool isSigned) {
+  auto intType = dyn_cast<IntegerType>(sourceType);
+  if (!intType || intType.getWidth() >= 32) {
+    return value;
+  }
+  unsigned width = intType.getWidth();
+  auto i32 = builder.getI32Type();
+  if (width == 8) {
+    return isSigned
+               ? builder.createOrFold<IREE::VM::ExtI8I32SOp>(loc, i32, value)
+               : builder.createOrFold<IREE::VM::ExtI8I32UOp>(loc, i32, value);
+  }
+  if (width == 16) {
+    return isSigned
+               ? builder.createOrFold<IREE::VM::ExtI16I32SOp>(loc, i32, value)
+               : builder.createOrFold<IREE::VM::ExtI16I32UOp>(loc, i32, value);
+  }
+  if (!isSigned) {
+    auto mask =
+        builder.createOrFold<IREE::VM::ConstI32Op>(loc, (1u << width) - 1);
+    return builder.createOrFold<IREE::VM::AndI32Op>(loc, i32, value, mask);
+  }
+  auto shift = builder.createOrFold<IREE::VM::ConstI32Op>(loc, 32 - width);
+  auto shifted =
+      builder.createOrFold<IREE::VM::ShlI32Op>(loc, i32, value, shift);
+  return builder.createOrFold<IREE::VM::ShrI32SOp>(loc, i32, shifted, shift);
+}
+
 struct CmpI32OpConversion : OpConversionPattern<arith::CmpIOp> {
   using Base::Base;
   LogicalResult
@@ -105,50 +138,18 @@ struct CmpI32OpConversion : OpConversionPattern<arith::CmpIOp> {
       return failure();
     }
     auto returnType = rewriter.getIntegerType(32);
-    Value lhs = adaptor.getLhs();
-    Value rhs = adaptor.getRhs();
-    if (auto sourceType = dyn_cast<IntegerType>(srcOp.getLhs().getType());
-        sourceType && sourceType.getWidth() < 32) {
-      // Promoted narrow values may have different upper bits depending on their
-      // producer. Interpret only the original bits, with the signedness of the
-      // comparison, before comparing the i32 representations.
-      unsigned bitWidth = sourceType.getWidth();
-      auto predicate = srcOp.getPredicate();
-      bool isSigned = predicate == arith::CmpIPredicate::slt ||
-                      predicate == arith::CmpIPredicate::sle ||
-                      predicate == arith::CmpIPredicate::sgt ||
-                      predicate == arith::CmpIPredicate::sge;
-      auto loc = srcOp.getLoc();
-      auto extend = [&](Value value) -> Value {
-        if (bitWidth == 8) {
-          return isSigned ? rewriter.createOrFold<IREE::VM::ExtI8I32SOp>(
-                                loc, returnType, value)
-                          : rewriter.createOrFold<IREE::VM::ExtI8I32UOp>(
-                                loc, returnType, value);
-        }
-        if (bitWidth == 16) {
-          return isSigned ? rewriter.createOrFold<IREE::VM::ExtI16I32SOp>(
-                                loc, returnType, value)
-                          : rewriter.createOrFold<IREE::VM::ExtI16I32UOp>(
-                                loc, returnType, value);
-        }
-        if (!isSigned) {
-          auto mask = rewriter.createOrFold<IREE::VM::ConstI32Op>(
-              loc, (1u << bitWidth) - 1);
-          return rewriter.createOrFold<IREE::VM::AndI32Op>(loc, returnType,
-                                                           value, mask);
-        }
-        auto shift =
-            rewriter.createOrFold<IREE::VM::ConstI32Op>(loc, 32 - bitWidth);
-        auto shifted = rewriter.createOrFold<IREE::VM::ShlI32Op>(
-            loc, returnType, value, shift);
-        return rewriter.createOrFold<IREE::VM::ShrI32SOp>(loc, returnType,
-                                                          shifted, shift);
-      };
-      lhs = extend(lhs);
-      rhs = extend(rhs);
-    }
-    switch (srcOp.getPredicate()) {
+    auto predicate = srcOp.getPredicate();
+    bool isSigned = predicate == arith::CmpIPredicate::slt ||
+                    predicate == arith::CmpIPredicate::sle ||
+                    predicate == arith::CmpIPredicate::sgt ||
+                    predicate == arith::CmpIPredicate::sge;
+    auto sourceType = srcOp.getLhs().getType();
+    auto loc = srcOp.getLoc();
+    Value lhs = normalizeNarrowInteger(rewriter, loc, sourceType,
+                                       adaptor.getLhs(), isSigned);
+    Value rhs = normalizeNarrowInteger(rewriter, loc, sourceType,
+                                       adaptor.getRhs(), isSigned);
+    switch (predicate) {
     case arith::CmpIPredicate::eq:
       rewriter.replaceOpWithNewOp<IREE::VM::CmpEQI32Op>(srcOp, returnType, lhs,
                                                         rhs);
@@ -462,11 +463,23 @@ struct BinaryArithmeticOpConversion : OpConversionPattern<SrcOpTy> {
   matchAndRewrite(SrcOpTy srcOp, typename SrcOpTy::Adaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     switch (adaptor.getLhs().getType().getIntOrFloatBitWidth()) {
-    case 32:
-      rewriter.replaceOpWithNewOp<Dst32OpTy>(srcOp, adaptor.getLhs().getType(),
-                                             adaptor.getLhs(),
-                                             adaptor.getRhs());
+    case 32: {
+      Value lhs = adaptor.getLhs();
+      Value rhs = adaptor.getRhs();
+      constexpr bool isSignedMinMax =
+          llvm::is_one_of<SrcOpTy, arith::MinSIOp, arith::MaxSIOp>::value;
+      constexpr bool isUnsignedMinMax =
+          llvm::is_one_of<SrcOpTy, arith::MinUIOp, arith::MaxUIOp>::value;
+      if constexpr (isSignedMinMax || isUnsignedMinMax) {
+        auto sourceType = srcOp.getLhs().getType();
+        lhs = normalizeNarrowInteger(rewriter, srcOp.getLoc(), sourceType, lhs,
+                                     isSignedMinMax);
+        rhs = normalizeNarrowInteger(rewriter, srcOp.getLoc(), sourceType, rhs,
+                                     isSignedMinMax);
+      }
+      rewriter.replaceOpWithNewOp<Dst32OpTy>(srcOp, lhs.getType(), lhs, rhs);
       break;
+    }
     case 64:
       rewriter.replaceOpWithNewOp<Dst64OpTy>(srcOp, adaptor.getLhs().getType(),
                                              adaptor.getLhs(),

@@ -34,6 +34,7 @@ iree_lit_test_suite(
         "globals.mlir",
         "libm_linking.mlir",
         "narrow_integer_comparisons.mlir",
+        "narrow_integer_minmax.mlir",
         "scalar.mlir",
         "stream_reference_counting_aliased_loop_results.mlir",
         "trace_dispatch_tensors.mlir",

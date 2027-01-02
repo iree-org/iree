@@ -205,3 +205,61 @@ module {
 }
 
 }
+
+// -----
+
+module @t012_minmax {
+  // CHECK-LABEL: vm.func private @minmax_i8(
+  // CHECK-SAME: %[[A:.+]]: i32, %[[B:.+]]: i32)
+  func.func @minmax_i8(%a: i8, %b: i8) -> (i8, i8, i8, i8) {
+    // CHECK-DAG: %[[SA:.+]] = vm.ext.i8.i32.s %[[A]]
+    // CHECK-DAG: %[[SB:.+]] = vm.ext.i8.i32.s %[[B]]
+    // CHECK: vm.min.i32.s %[[SA]], %[[SB]]
+    // CHECK: vm.max.i32.s %[[SA]], %[[SB]]
+    %smin = arith.minsi %a, %b : i8
+    %smax = arith.maxsi %a, %b : i8
+    // CHECK-DAG: %[[UA:.+]] = vm.ext.i8.i32.u %[[A]]
+    // CHECK-DAG: %[[UB:.+]] = vm.ext.i8.i32.u %[[B]]
+    // CHECK: vm.min.i32.u %[[UA]], %[[UB]]
+    // CHECK: vm.max.i32.u %[[UA]], %[[UB]]
+    %umin = arith.minui %a, %b : i8
+    %umax = arith.maxui %a, %b : i8
+    return %smin, %smax, %umin, %umax : i8, i8, i8, i8
+  }
+
+  // CHECK-LABEL: vm.func private @minmax_i16(
+  // CHECK-SAME: %[[A:.+]]: i32, %[[B:.+]]: i32)
+  func.func @minmax_i16(%a: i16, %b: i16) -> (i16, i16, i16, i16) {
+    // CHECK-DAG: %[[SA:.+]] = vm.ext.i16.i32.s %[[A]]
+    // CHECK-DAG: %[[SB:.+]] = vm.ext.i16.i32.s %[[B]]
+    // CHECK: vm.min.i32.s %[[SA]], %[[SB]]
+    // CHECK: vm.max.i32.s %[[SA]], %[[SB]]
+    %smin = arith.minsi %a, %b : i16
+    %smax = arith.maxsi %a, %b : i16
+    // CHECK-DAG: %[[UA:.+]] = vm.ext.i16.i32.u %[[A]]
+    // CHECK-DAG: %[[UB:.+]] = vm.ext.i16.i32.u %[[B]]
+    // CHECK: vm.min.i32.u %[[UA]], %[[UB]]
+    // CHECK: vm.max.i32.u %[[UA]], %[[UB]]
+    %umin = arith.minui %a, %b : i16
+    %umax = arith.maxui %a, %b : i16
+    return %smin, %smax, %umin, %umax : i16, i16, i16, i16
+  }
+
+  // CHECK-LABEL: vm.func private @minmax_i4(
+  // CHECK-SAME: %[[A:.+]]: i32, %[[B:.+]]: i32)
+  func.func @minmax_i4(%a: i4, %b: i4) -> (i4, i4) {
+    // CHECK: %[[SHIFT:.+]] = vm.const.i32 28
+    // CHECK: %[[LA:.+]] = vm.shl.i32 %[[A]], %[[SHIFT]]
+    // CHECK: %[[SA:.+]] = vm.shr.i32.s %[[LA]], %[[SHIFT]]
+    // CHECK: %[[LB:.+]] = vm.shl.i32 %[[B]], %[[SHIFT]]
+    // CHECK: %[[SB:.+]] = vm.shr.i32.s %[[LB]], %[[SHIFT]]
+    // CHECK: vm.min.i32.s %[[SA]], %[[SB]]
+    %smin = arith.minsi %a, %b : i4
+    // CHECK: %[[MASK:.+]] = vm.const.i32 15
+    // CHECK: %[[UA:.+]] = vm.and.i32 %[[A]], %[[MASK]]
+    // CHECK: %[[UB:.+]] = vm.and.i32 %[[B]], %[[MASK]]
+    // CHECK: vm.max.i32.u %[[UA]], %[[UB]]
+    %umax = arith.maxui %a, %b : i4
+    return %smin, %umax : i4, i4
+  }
+}
