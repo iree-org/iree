@@ -14,6 +14,7 @@ iree_cc_library(
   NAME
     Utils
   HDRS
+    "AsmResourceUtils.h"
     "ConversionUtils.h"
     "EmbeddedDataDirectory.h"
     "EncodingUtils.h"
@@ -34,6 +35,7 @@ iree_cc_library(
     "ToolUtils.h"
     "TracingUtils.h"
   SRCS
+    "AsmResourceUtils.cpp"
     "ConversionUtils.cpp"
     "EncodingUtils.cpp"
     "EquivalenceUtils.cpp"

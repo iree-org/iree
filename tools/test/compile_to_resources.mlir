@@ -1,4 +1,11 @@
 // RUN: iree-compile --compile-to=input %s | FileCheck %s
+// RUN: iree-compile --compile-to=input --mlir-print-always-use-aliases %s | \
+// RUN:     FileCheck %s --check-prefix=ALIASES
+
+// With --mlir-print-always-use-aliases MLIR writes the resources itself; they
+// must not be appended a second time.
+// ALIASES: dialect_resources
+// ALIASES-NOT: dialect_resources
 
 // CHECK: arith.constant dense_resource<resource_i32> : tensor<4xi32>
 // CHECK: {-#

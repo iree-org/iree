@@ -47,3 +47,47 @@ hal.executable private @ex1 {
     }
   }
 }
+
+// -----
+
+// Tests that dialect resources referenced by an executable are dumped with it,
+// so the dumped source can be compiled or substituted on its own.
+
+#executable_target_embedded_elf_x86_64 = #hal.executable.target<"llvm-cpu", "embedded-elf-x86_64">
+#pipeline_layout = #hal.pipeline.layout<bindings = [
+  #hal.pipeline.binding<storage_buffer>
+]>
+
+// CHECK: hal.executable public @ex_resource
+// CHECK: arith.constant dense_resource<dump_resource_i32> : tensor<4xi32>
+// CHECK: {-#
+// CHECK-NEXT:   dialect_resources: {
+// CHECK-NEXT:     builtin: {
+// CHECK-NEXT:       dump_resource_i32: "0x0400000001000000020000000300000004000000"
+// CHECK-NEXT:     }
+// CHECK-NEXT:   }
+// CHECK-NEXT: #-}
+// The module printed by iree-opt after the dump:
+// CHECK: hal.executable private @ex_resource
+hal.executable private @ex_resource {
+  hal.executable.variant public @embedded_elf_x86_64 target(#executable_target_embedded_elf_x86_64) {
+    hal.executable.export public @dispatch ordinal(0) layout(#pipeline_layout) count(%device: !hal.device) -> (index, index, index) {
+      %c1 = arith.constant 1 : index
+      hal.return %c1, %c1, %c1 : index, index, index
+    }
+    builtin.module {
+      func.func @dispatch() -> tensor<4xi32> {
+        %cst = arith.constant dense_resource<dump_resource_i32> : tensor<4xi32>
+        func.return %cst : tensor<4xi32>
+      }
+    }
+  }
+}
+
+{-#
+  dialect_resources: {
+    builtin: {
+      dump_resource_i32: "0x0400000001000000020000000300000004000000"
+    }
+  }
+#-}

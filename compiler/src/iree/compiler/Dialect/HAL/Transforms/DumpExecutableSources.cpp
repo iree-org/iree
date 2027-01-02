@@ -10,6 +10,7 @@
 #include "iree/compiler/Dialect/HAL/IR/HALDialect.h"
 #include "iree/compiler/Dialect/HAL/IR/HALOps.h"
 #include "iree/compiler/Dialect/HAL/Transforms/Passes.h"
+#include "iree/compiler/Utils/AsmResourceUtils.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/ToolOutputFile.h"
@@ -30,6 +31,14 @@ static void dumpExecutableToStream(IREE::HAL::ExecutableOp executableOp,
   flags.useLocalScope();
   mlir::generateLocationsFromIR(os, filePath, executableOp, flags);
   os << "\n"; // newline at end of file
+
+  // The executable is printed as a nested op, which leaves out the file-level
+  // dialect_resources section. Append the resources it references (e.g.
+  // dense_resource constants) so the file can be compiled or substituted on
+  // its own.
+  AsmState state(executableOp, flags);
+  executableOp->print(llvm::nulls(), state);
+  appendReferencedDialectResources(executableOp, state, os);
 }
 
 //===----------------------------------------------------------------------===//
