@@ -841,3 +841,21 @@ util.func public @fuse_transpose_with_index_flip(%arg0: tensor<64x3x3x64xbf16>) 
 //       CHECK:       %[[EXTRACT:.+]] = tensor.extract %[[ARG0]][%[[IDX0]], %[[SUB0]], %[[SUB1]], %[[IDX1]]] : tensor<64x3x3x64xbf16>
 //       CHECK:       linalg.yield %[[EXTRACT]] : bf16
 //       CHECK:   util.return %[[RESULT]]
+
+// -----
+
+util.func public @fill_does_not_depend_on_init(%v: tensor<?x8xf32>, %a: tensor<8x8xf32>) -> (tensor<?x8xf32>, tensor<?x8xf32>) {
+  %cst = arith.constant 0.0 : f32
+  %0 = linalg.fill ins(%cst : f32) outs(%v : tensor<?x8xf32>) -> tensor<?x8xf32>
+  %1 = linalg.matmul ins(%v, %a : tensor<?x8xf32>, tensor<8x8xf32>) outs(%0 : tensor<?x8xf32>) -> tensor<?x8xf32>
+  util.return %1, %v : tensor<?x8xf32>, tensor<?x8xf32>
+}
+// CHECK-LABEL: util.func public @fill_does_not_depend_on_init
+//  CHECK-SAME:   %[[V:[A-Za-z0-9]+]]: tensor<?x8xf32>
+//  CHECK-SAME:   %[[A:[A-Za-z0-9]+]]: tensor<8x8xf32>
+//   CHECK-DAG:   %[[C0:.+]] = arith.constant 0 : index
+//       CHECK:   %[[DIM:.+]] = tensor.dim %[[V]], %[[C0]]
+//       CHECK:   %[[EMPTY:.+]] = tensor.empty(%[[DIM]]) : tensor<?x8xf32>
+//       CHECK:   %[[FILL:.+]] = linalg.fill {{.*}} outs(%[[EMPTY]] : tensor<?x8xf32>)
+//       CHECK:   %[[MATMUL:.+]] = linalg.matmul ins(%[[V]], %[[A]] : {{.*}}) outs(%[[FILL]] : tensor<?x8xf32>)
+//       CHECK:   util.return %[[MATMUL]], %[[V]]

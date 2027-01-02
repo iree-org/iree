@@ -21,6 +21,7 @@
 #include "llvm/Support/Debug.h"
 #include "mlir/Dialect/Affine/IR/AffineOps.h"
 #include "mlir/Dialect/Linalg/Transforms/Transforms.h"
+#include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 
 #define DEBUG_TYPE "iree-dispatch-creation-elementwise-op-fusion"
@@ -35,6 +36,30 @@ struct ElementwiseOpFusionPass final
     : impl::ElementwiseOpFusionPassBase<ElementwiseOpFusionPass> {
   using Base::Base;
   void runOnOperation() override;
+};
+
+/// Replaces the init of a `linalg.fill` with a `tensor.empty`. The fill does
+/// not read its init, and keeping it would tie the dispatch result to a value
+/// that another op in the dispatch may still read. The upstream elementwise
+/// fusion patterns only do this for `linalg.generic`.
+struct RemoveFillInitDependency final : OpRewritePattern<linalg::FillOp> {
+  using Base::Base;
+  LogicalResult matchAndRewrite(linalg::FillOp fillOp,
+                                PatternRewriter &rewriter) const override {
+    Value init = fillOp.output();
+    auto initType = dyn_cast<RankedTensorType>(init.getType());
+    if (!initType || init.getDefiningOp<tensor::EmptyOp>() ||
+        !IREE::Flow::isNonNullAndOutsideDispatch(fillOp)) {
+      return failure();
+    }
+    Value empty = tensor::EmptyOp::create(
+        rewriter, fillOp.getLoc(),
+        tensor::getMixedSizes(rewriter, fillOp.getLoc(), init),
+        initType.getElementType(), initType.getEncoding());
+    rewriter.modifyOpInPlace(
+        fillOp, [&]() { fillOp.getOutputsMutable().assign(empty); });
+    return success();
+  }
 };
 } // namespace
 
@@ -247,7 +272,8 @@ void ElementwiseOpFusionPass::runOnOperation() {
       };
 
   RewritePatternSet linalgFusionPatterns(context);
-  linalgFusionPatterns.insert<GatherFusionPattern>(context);
+  linalgFusionPatterns.insert<GatherFusionPattern, RemoveFillInitDependency>(
+      context);
   linalg::populateElementwiseOpsFusionPatterns(linalgFusionPatterns,
                                                fuseElementwiseOpsControlFn);
 
