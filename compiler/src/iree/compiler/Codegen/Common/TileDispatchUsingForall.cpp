@@ -212,6 +212,40 @@ static bool verifyComputeOpsAfterDistribution(FunctionOpInterface funcOp) {
 // Pass implementation.
 //===---------------------------------------------------------------------===//
 
+/// The loop inits come from the destinations of the tiled ops. When such a
+/// destination is the result of a fused producer, the loop would start from
+/// the full producer computed outside of it, or from its own result once that
+/// producer is replaced. If the loop only writes into the init, use the
+/// destination of that producer instead.
+static void
+replaceFusedProducerInits(RewriterBase &rewriter, LoopLikeOpInterface loop,
+                          const llvm::SmallDenseSet<Operation *> &fusedOps) {
+  for (auto [init, iterArg] :
+       llvm::zip_equal(loop.getInitsMutable(), loop.getRegionIterArgs())) {
+    // Tiling can leave dead slices of the init behind, ignore those.
+    bool onlyWrittenInto = llvm::all_of(iterArg.getUses(), [](OpOperand &use) {
+      auto insertOp = dyn_cast<tensor::ParallelInsertSliceOp>(use.getOwner());
+      return (insertOp && &use == &insertOp.getDestMutable()) ||
+             isOpTriviallyDead(use.getOwner());
+    });
+    if (!onlyWrittenInto) {
+      continue;
+    }
+    Value dest = init.get();
+    while (auto result = dyn_cast<OpResult>(dest)) {
+      auto dpsOp = dyn_cast<DestinationStyleOpInterface>(result.getOwner());
+      if (!dpsOp || !fusedOps.contains(dpsOp)) {
+        break;
+      }
+      dest = dpsOp.getTiedOpOperand(result)->get();
+    }
+    if (dest != init.get()) {
+      OpOperand &initOperand = init;
+      rewriter.modifyOpInPlace(loop, [&] { initOperand.set(dest); });
+    }
+  }
+}
+
 /// Returns true if any value produced by `producer` is used as an init value
 /// for the DPS `user`. Returns false if the user is not in DPS.
 static bool isUsedAsInit(Operation *producer, Operation *user) {
@@ -357,12 +391,17 @@ void TileAndDistributeToWorkgroupsUsingForallOpPass::runOnOperation() {
       funcOp.emitOpError("tile and fuse greedily failed");
       return signalPassFailure();
     }
+    for (LoopLikeOpInterface loop : tileAndFuseResult->loops) {
+      replaceFusedProducerInits(rewriter, loop, tiledAndFusedOps);
+    }
     for (auto [origValue, replacement] : tileAndFuseResult->replacements) {
       Value replacementCopy = replacement;
       rewriter.replaceUsesWithIf(origValue, replacement, [&](OpOperand &use) {
         Operation *user = use.getOwner();
+        // `properlyDominates` so that the loop's own operands are never
+        // replaced with its results.
         return !isa<tensor::DimOp>(user) &&
-               dominanceInfo.dominates(replacementCopy, user);
+               dominanceInfo.properlyDominates(replacementCopy, user);
       });
     }
     std::swap(tileAndFuseResult->loops, tilingLoops);
