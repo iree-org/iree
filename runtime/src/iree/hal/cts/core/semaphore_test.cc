@@ -8,6 +8,7 @@
 // signaling, ping-pong, timed waits with background signalers) are in
 // semaphore_thread_test.cc.
 
+#include "iree/async/semaphore.h"
 #include "iree/hal/cts/util/test_base.h"
 
 namespace iree::hal::cts {
@@ -127,6 +128,72 @@ TEST_P(SemaphoreTest, WaitUnsignaled) {
                               iree_make_deadline(IREE_TIME_INFINITE_PAST),
                               IREE_ASYNC_WAIT_FLAG_NONE));
 
+  iree_hal_semaphore_release(semaphore);
+}
+
+// Exercise HAL wait dispatch without relying on a particular driver's policy.
+TEST_P(SemaphoreTest, SingleTimepointWaitUsesDriverWait) {
+  Ref<iree_hal_semaphore_t> driver_semaphore(CreateSemaphore());
+  auto* driver_async =
+      reinterpret_cast<iree_async_semaphore_t*>(driver_semaphore.get());
+  iree_async_semaphore_t* async_semaphore = nullptr;
+  IREE_ASSERT_OK(iree_async_semaphore_create(
+      driver_async->proactor, 0, 0, iree_allocator_system(), &async_semaphore));
+  iree_hal_semaphore_vtable_t vtable = {};
+  vtable.async = *async_semaphore->vtable;
+  vtable.wait = [](iree_hal_semaphore_t*, uint64_t value,
+                   iree_timeout_t timeout,
+                   iree_async_wait_flags_t flags) -> iree_status_t {
+    EXPECT_EQ(1u, value);
+    EXPECT_EQ(IREE_TIMEOUT_RELATIVE, timeout.type);
+    EXPECT_EQ(5000000, timeout.nanos);
+    EXPECT_EQ(IREE_ASYNC_WAIT_FLAG_YIELD, flags);
+    return iree_status_from_code(IREE_STATUS_UNAVAILABLE);
+  };
+  async_semaphore->vtable = &vtable.async;
+  Ref<iree_hal_semaphore_t> semaphore(iree_hal_semaphore_cast(async_semaphore));
+  const iree_timeout_t timeout = iree_make_timeout_ms(5);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_UNAVAILABLE,
+                        iree_hal_semaphore_wait(semaphore, 1, timeout,
+                                                IREE_ASYNC_WAIT_FLAG_YIELD));
+
+  iree_hal_semaphore_t* semaphores[] = {semaphore};
+  uint64_t values[] = {1};
+  iree_hal_semaphore_list_t list = {1, semaphores, values};
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_UNAVAILABLE,
+      iree_hal_semaphore_list_wait(list, timeout, IREE_ASYNC_WAIT_FLAG_YIELD));
+
+  Ref<iree_hal_fence_t> fence;
+  IREE_ASSERT_OK(iree_hal_fence_create_at(semaphore, 1, iree_allocator_system(),
+                                          fence.out()));
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_UNAVAILABLE,
+      iree_hal_fence_wait(fence, timeout, IREE_ASYNC_WAIT_FLAG_YIELD));
+}
+
+// A single timepoint must respect the driver's host wait policy even when
+// wrapped in a fence. Inline WebGPU, for example, cannot block its event loop.
+TEST_P(SemaphoreTest, SingleTimepointFenceWait) {
+  iree_hal_semaphore_t* semaphore = CreateSemaphore();
+  iree_hal_fence_t* fence = nullptr;
+  IREE_ASSERT_OK(
+      iree_hal_fence_create_at(semaphore, 1, iree_allocator_system(), &fence));
+  const iree_timeout_t timeout = iree_make_timeout_ms(1);
+  const iree_status_code_t direct =
+      iree_status_consume_code(iree_hal_semaphore_wait(
+          semaphore, 1, timeout, IREE_ASYNC_WAIT_FLAG_NONE));
+  EXPECT_TRUE(direct == IREE_STATUS_DEADLINE_EXCEEDED ||
+              direct == IREE_STATUS_UNAVAILABLE);
+  IREE_EXPECT_STATUS_IS(
+      direct, iree_hal_fence_wait(fence, timeout, IREE_ASYNC_WAIT_FLAG_NONE));
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_DEADLINE_EXCEEDED,
+                        iree_hal_fence_wait(fence, iree_immediate_timeout(),
+                                            IREE_ASYNC_WAIT_FLAG_NONE));
+  IREE_ASSERT_OK(iree_hal_semaphore_signal(semaphore, 1, /*frontier=*/nullptr));
+  IREE_EXPECT_OK(
+      iree_hal_fence_wait(fence, timeout, IREE_ASYNC_WAIT_FLAG_NONE));
+  iree_hal_fence_release(fence);
   iree_hal_semaphore_release(semaphore);
 }
 

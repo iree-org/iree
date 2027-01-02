@@ -44,6 +44,7 @@ iree_cc_library(
   SRCS
     "semaphore_test.cc"
   DEPS
+    iree::async
     iree::hal
     iree::hal::cts::util::test_base
   TESTONLY

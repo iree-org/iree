@@ -43,6 +43,7 @@ iree_runtime_cc_library(
     testonly = True,
     srcs = ["semaphore_test.cc"],
     deps = [
+        "//runtime/src/iree/async",
         "//runtime/src/iree/hal",
         "//runtime/src/iree/hal/cts/util:test_base",
     ],
