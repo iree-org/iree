@@ -3188,3 +3188,41 @@ func.func @choose_qparams_affine_asymmetric_min_error(%input: tensor<?x32xf32>,
 //  CHECK-SAME:     ins(%[[INPUT]] : tensor<?x32xf32>)
 //  CHECK-SAME:     outs(%[[SCALE]], %[[ZP]] : tensor<?xf32>, tensor<?xi64>)
 //       CHECK:   return %[[RESULT]]#0, %[[RESULT]]#1
+
+// -----
+
+func.func @choose_qparams_affine_symmetric_no_clipping_err(
+    %input: tensor<4x16xf32>, %scale: tensor<4xf32>, %zp: tensor<4xi8>)
+    -> (tensor<4xf32>, tensor<4xi8>) {
+  %0:2 = iree_linalg_ext.choose_qparams_affine
+      <indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>,
+                        affine_map<(d0, d1) -> (d0)>,
+                        affine_map<(d0, d1) -> (d0)>],
+       mapping = symmetric_no_clipping_err, quant_min = -8, quant_max = 7, eps = 1.0e-05>
+      ins(%input : tensor<4x16xf32>)
+      outs(%scale, %zp : tensor<4xf32>, tensor<4xi8>) -> tensor<4xf32>, tensor<4xi8>
+  return %0#0, %0#1 : tensor<4xf32>, tensor<4xi8>
+}
+// CHECK-LABEL: func.func @choose_qparams_affine_symmetric_no_clipping_err(
+//       CHECK:   iree_linalg_ext.choose_qparams_affine
+//  CHECK-SAME:     mapping = symmetric_no_clipping_err
+
+// -----
+
+// A zero quant_min is allowed: the scale then comes from max_pos.
+func.func @choose_qparams_affine_symmetric_no_clipping_err_unsigned(
+    %input: tensor<4x16xf32>, %scale: tensor<4xf32>, %zp: tensor<4xi8>)
+    -> (tensor<4xf32>, tensor<4xi8>) {
+  %0:2 = iree_linalg_ext.choose_qparams_affine
+      <indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>,
+                        affine_map<(d0, d1) -> (d0)>,
+                        affine_map<(d0, d1) -> (d0)>],
+       mapping = symmetric_no_clipping_err, quant_min = 0, quant_max = 255, eps = 1.0e-05,
+       zp_unsigned>
+      ins(%input : tensor<4x16xf32>)
+      outs(%scale, %zp : tensor<4xf32>, tensor<4xi8>) -> tensor<4xf32>, tensor<4xi8>
+  return %0#0, %0#1 : tensor<4xf32>, tensor<4xi8>
+}
+// CHECK-LABEL: func.func @choose_qparams_affine_symmetric_no_clipping_err_unsigned(
+//       CHECK:   iree_linalg_ext.choose_qparams_affine
+//  CHECK-SAME:     mapping = symmetric_no_clipping_err, quant_min = 0, quant_max = 255

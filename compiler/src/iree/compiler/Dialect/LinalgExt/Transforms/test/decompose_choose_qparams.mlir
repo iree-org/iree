@@ -210,3 +210,33 @@ func.func @choose_qparams_affine_bf16(%input: tensor<4x8xbf16>,
 //       CHECK:     arith.divf %{{.+}}, %[[SCALE]] : bf16
 //       CHECK:     arith.extf %{{.+}} : bf16 to f32
 //       CHECK:     arith.fptosi %{{.+}} : bf16 to i8
+
+// -----
+
+// symmetric_no_clipping_err divides each bound by its side of the range and
+// selects the larger quotient before clamping it to eps.
+func.func @choose_qparams_affine_symmetric_no_clipping_err(
+    %input: tensor<4x8xf32>, %scale: tensor<4xf32>, %zp: tensor<4xi8>)
+    -> (tensor<4xf32>, tensor<4xi8>) {
+  %0:2 = iree_linalg_ext.choose_qparams_affine
+      <indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>,
+                        affine_map<(d0, d1) -> (d0)>,
+                        affine_map<(d0, d1) -> (d0)>],
+       mapping = symmetric_no_clipping_err, quant_min = -128, quant_max = 127, eps = 1.0e-05>
+      ins(%input : tensor<4x8xf32>)
+      outs(%scale, %zp : tensor<4xf32>, tensor<4xi8>) -> tensor<4xf32>, tensor<4xi8>
+  return %0#0, %0#1 : tensor<4xf32>, tensor<4xi8>
+}
+// CHECK-LABEL: func.func @choose_qparams_affine_symmetric_no_clipping_err(
+//       CHECK:   linalg.generic
+//       CHECK:   linalg.generic
+//       CHECK:     %[[MIN_NEG:.+]] = arith.minimumf
+//       CHECK:     %[[MAX_POS:.+]] = arith.maximumf
+//       CHECK:     %[[QMIN:.+]] = arith.constant -1.280000e+02 : f32
+//       CHECK:     %[[SMIN:.+]] = arith.divf %[[MIN_NEG]], %[[QMIN]] : f32
+//       CHECK:     %[[QMAX:.+]] = arith.constant 1.270000e+02 : f32
+//       CHECK:     %[[SMAX:.+]] = arith.divf %[[MAX_POS]], %[[QMAX]] : f32
+//       CHECK:     %[[LARGER:.+]] = arith.cmpf ogt, %[[SMIN]], %[[SMAX]] : f32
+//       CHECK:     %[[SEL:.+]] = arith.select %[[LARGER]], %[[SMIN]], %[[SMAX]] : f32
+//       CHECK:     arith.maximumf %[[SEL]], %{{.+}} : f32
+//       CHECK:     arith.fptosi %{{.+}} : f32 to i8
