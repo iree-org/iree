@@ -224,16 +224,18 @@ It is designed for testing and debugging, not production uses, and therefore
 does some additional work that usually must be explicit, like marking every
 function as exported by default and running all of them.
 
-For example, to execute the contents of
+Pass the input `.mlir` file and runtime flags before `--`, and compiler flags
+after `--`. For example, to execute the contents of
 [samples/models/simple_abs.mlir](https://github.com/iree-org/iree/blob/main/samples/models/simple_abs.mlir):
 
 ```shell
-# iree-run-mlir <compiler flags> [input.mlir] <runtime flags>
+# iree-run-mlir [input.mlir] <runtime flags> -- <compiler flags>
 $ ../iree-build/tools/iree-run-mlir \
-  --iree-hal-target-device=local \
-  --iree-hal-local-target-device-backends=vmvx \
   $PWD/samples/models/simple_abs.mlir \
-  --input=f32=-2
+  --input=f32=-2 \
+  -- \
+  --iree-hal-target-device=local \
+  --iree-hal-local-target-device-backends=vmvx
 ```
 
 ### iree-dump-module
