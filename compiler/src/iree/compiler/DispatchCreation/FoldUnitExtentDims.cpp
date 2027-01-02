@@ -20,6 +20,8 @@
 #include "iree/compiler/Dialect/Stream/IR/StreamTypes.h"
 #include "iree/compiler/Dialect/Util/Analysis/Explorer.h"
 #include "iree/compiler/DispatchCreation/Passes.h"
+#include "llvm/ADT/SetVector.h"
+#include "llvm/ADT/SmallVectorExtras.h"
 #include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/Debug.h"
 #include "mlir/Dialect/Affine/IR/AffineOps.h"
@@ -295,6 +297,154 @@ getAllowedAttentionUnitDims(AttentionOpTy attentionOp) {
   return allowedUnitDims.takeVector();
 }
 
+/// Returns whether `expr` reaches the last element of an operand dimension of
+/// `size` elements when every loop in `expr` takes its last index. The span is
+/// unknown, so the result is false, when `size` or the range of a loop in
+/// `expr` is dynamic.
+static bool spansWholeDim(AffineExpr expr, int64_t size,
+                          ArrayRef<int64_t> loopRanges) {
+  if (ShapedType::isDynamic(size)) {
+    return false;
+  }
+  MLIRContext *context = expr.getContext();
+  SmallVector<AffineExpr> lastIndexPerLoop;
+  lastIndexPerLoop.reserve(loopRanges.size());
+  for (auto [dim, range] : llvm::enumerate(loopRanges)) {
+    bool isUsed = expr.isFunctionOfDim(dim);
+    if (isUsed && ShapedType::isDynamic(range)) {
+      return false;
+    }
+    // The index of a loop that `expr` does not use cannot affect the result.
+    lastIndexPerLoop.push_back(
+        getAffineConstantExpr(isUsed ? range - 1 : 0, context));
+  }
+  auto lastIndex = dyn_cast<AffineConstantExpr>(
+      expr.replaceDimsAndSymbols(lastIndexPerLoop, {}));
+  return lastIndex && lastIndex.getValue() + 1 == size;
+}
+
+/// Returns whether `expr` is a compound index that may not visit every element
+/// of its operand dimension of `size` elements, such as the `d2 * 2 + d4` read
+/// of a floor-mode strided pooling. The folded op infers the range of a bare
+/// loop from the operand dimension, so reducing such an index to a bare loop
+/// would give that loop a larger range.
+static bool isPartialWindowIndex(AffineExpr expr, int64_t size,
+                                 ArrayRef<int64_t> loopRanges) {
+  return !isa<AffineDimExpr, AffineConstantExpr>(expr) &&
+         !spansWholeDim(expr, size, loopRanges);
+}
+
+/// Collects the partial window indices of all operands of `linalgOp`.
+static SmallVector<AffineExpr>
+collectPartialWindowIndices(linalg::LinalgOp linalgOp,
+                            ArrayRef<int64_t> loopRanges) {
+  SmallVector<AffineExpr> windowIndices;
+  for (OpOperand &operand : linalgOp->getOpOperands()) {
+    auto type = dyn_cast<ShapedType>(operand.get().getType());
+    if (!type) {
+      continue;
+    }
+    AffineMap map = linalgOp.getMatchingIndexingMap(&operand);
+    for (auto [size, expr] :
+         llvm::zip_equal(type.getShape(), map.getResults())) {
+      if (isPartialWindowIndex(expr, size, loopRanges)) {
+        windowIndices.push_back(expr);
+      }
+    }
+  }
+  return windowIndices;
+}
+
+/// Returns the loops in `dims` whose static range is one.
+static SmallVector<unsigned> getUnitDims(ArrayRef<unsigned> dims,
+                                         ArrayRef<int64_t> loopRanges) {
+  return llvm::filter_to_vector(
+      dims, [loopRanges](unsigned dim) { return loopRanges[dim] == 1; });
+}
+
+/// Returns whether replacing `droppedDims` with `0` reduces `index` to a bare
+/// loop.
+static bool reducesToBareLoop(AffineExpr index,
+                              ArrayRef<unsigned> droppedDims) {
+  MLIRContext *context = index.getContext();
+  DenseMap<AffineExpr, AffineExpr> droppedDimsToZero;
+  for (unsigned dim : droppedDims) {
+    droppedDimsToZero[getAffineDimExpr(dim, context)] =
+        getAffineConstantExpr(0, context);
+  }
+  return isa<AffineDimExpr>(index.replace(droppedDimsToZero));
+}
+
+/// Collects the loops in `droppedDims` used by any index in `windowIndices`
+/// that dropping `droppedDims` would reduce to a bare loop.
+static SmallVector<unsigned>
+collectDroppedDimsOfNarrowedWindows(ArrayRef<AffineExpr> windowIndices,
+                                    ArrayRef<unsigned> droppedDims) {
+  llvm::SetVector<unsigned> narrowedDims;
+  for (AffineExpr index : windowIndices) {
+    if (!reducesToBareLoop(index, droppedDims)) {
+      continue;
+    }
+    for (unsigned dim : droppedDims) {
+      if (index.isFunctionOfDim(dim)) {
+        narrowedDims.insert(dim);
+      }
+    }
+  }
+  return narrowedDims.takeVector();
+}
+
+/// Collects the loops in `unitDims` that must stay so that dropping the rest
+/// reduces none of `windowIndices` to a bare loop. Keeping a loop can make
+/// another window reduce to a bare loop: `d0 + d1` becomes `d0` when only `d1`
+/// drops. Each round therefore checks every window against the same dropped
+/// loops and keeps the loops of the windows that would narrow.
+static llvm::SmallDenseSet<unsigned>
+collectWindowUnitDimsToKeep(ArrayRef<AffineExpr> windowIndices,
+                            ArrayRef<unsigned> unitDims) {
+  llvm::SmallDenseSet<unsigned> keptDims;
+  // A round that keeps no new loop ends the propagation; every other round
+  // keeps at least one, so at most `unitDims.size() + 1` rounds run. If every
+  // loop is kept, nothing drops and every window stays as written.
+  for (size_t round = 0; round <= unitDims.size(); ++round) {
+    SmallVector<unsigned> droppedDims =
+        llvm::filter_to_vector(unitDims, [&keptDims](unsigned dim) {
+          return !keptDims.contains(dim);
+        });
+    SmallVector<unsigned> newlyKeptDims =
+        collectDroppedDimsOfNarrowedWindows(windowIndices, droppedDims);
+    if (newlyKeptDims.empty()) {
+      break;
+    }
+    keptDims.insert_range(newlyKeptDims);
+  }
+  return keptDims;
+}
+
+/// Computes the loops among `candidates` that the fold may drop: all of them
+/// except the unit loops that partial window indices need; see
+/// `collectWindowUnitDimsToKeep`. Non-unit candidates stay in the result: the
+/// fold ignores them, but an empty result makes it skip the op, including
+/// operand dimensions indexed by `0`.
+static SmallVector<unsigned>
+computeAllowedUnitDims(linalg::LinalgOp linalgOp,
+                       ArrayRef<unsigned> candidates) {
+  SmallVector<unsigned> allowedDims = llvm::to_vector(candidates);
+  // A projected permutation has no compound index, so nothing can narrow.
+  if (linalgOp.hasOnlyProjectedPermutations()) {
+    return allowedDims;
+  }
+  SmallVector<int64_t> loopRanges = linalgOp.getStaticLoopRanges();
+  SmallVector<AffineExpr> windowIndices =
+      collectPartialWindowIndices(linalgOp, loopRanges);
+  SmallVector<unsigned> unitDims = getUnitDims(candidates, loopRanges);
+  llvm::SmallDenseSet<unsigned> keptDims =
+      collectWindowUnitDimsToKeep(windowIndices, unitDims);
+  llvm::erase_if(allowedDims,
+                 [&keptDims](unsigned dim) { return keptDims.contains(dim); });
+  return allowedDims;
+}
+
 static linalg::ControlDropUnitDims getControlDropUnitDimsOptions() {
   linalg::ControlDropUnitDims options;
   auto defaultFn = options.controlFn;
@@ -312,6 +462,9 @@ static linalg::ControlDropUnitDims getControlDropUnitDimsOptions() {
     }
     if (isa<IREE::LinalgExt::LinalgExtOp>(op)) {
       return IREE::LinalgExt::defaultControlDropUnitDims(op);
+    }
+    if (auto linalgOp = dyn_cast<linalg::LinalgOp>(op)) {
+      return computeAllowedUnitDims(linalgOp, defaultFn(op));
     }
     return defaultFn(op);
   };
