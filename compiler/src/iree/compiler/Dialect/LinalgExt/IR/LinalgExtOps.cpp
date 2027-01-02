@@ -3126,6 +3126,62 @@ LogicalResult ChooseQParamsAffineOp::reifyResultShapes(
       .reifyResultShapes(b, reifiedReturnShapes);
 }
 
+namespace {
+
+/// Replaces the zero points of a choose_qparams_affine whose mapping sets them
+/// all to zero by a fill of zero, so that their users see a known zero. The op
+/// writes every element of its zero point init, so the fill is exact for any
+/// shape.
+struct FillZeroZeroPoints : public OpRewritePattern<ChooseQParamsAffineOp> {
+  using OpRewritePattern<ChooseQParamsAffineOp>::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(ChooseQParamsAffineOp op,
+                                PatternRewriter &rewriter) const override {
+    Value zeroPointInit = op.getZeroPoint();
+    if (!zeroPointInit) {
+      return rewriter.notifyMatchFailure(op, "already symmetric");
+    }
+    // `symmetric` gives non-empty blocks the middle of the range and empty
+    // blocks 0, so all are 0 only when the middle is 0.
+    QuantizationMapping mapping = op.getMapping();
+    bool zeroPointsAreZero = mapping == QuantizationMapping::SymmetricQmax ||
+                             (mapping == QuantizationMapping::Symmetric &&
+                              ChooseQParamsAffineOp::getSymmetricZeroPoint(
+                                  op.getQuantMin(), op.getQuantMax()) == 0);
+    if (!zeroPointsAreZero) {
+      return rewriter.notifyMatchFailure(op,
+                                         "zero points are not known to be 0");
+    }
+
+    // The copied properties keep every attribute that does not describe the
+    // zero point.
+    ChooseQParamsAffineOp::Properties properties = op.getProperties();
+    properties.setIndexingMaps(
+        rewriter.getAffineMapArrayAttr({op.getInputMap(), op.getScaleMap()}));
+    // The verifier rejects zp_unsigned without the operand it describes.
+    properties.setZpUnsigned(UnitAttr());
+    Location loc = op.getLoc();
+    auto choose = ChooseQParamsAffineOp::create(
+        rewriter, loc, TypeRange{op.getResult(0).getType()},
+        ValueRange{op.getInput(), op.getScale()}, properties,
+        op->getDiscardableAttrDictionary().getValue());
+    Value zero = arith::ConstantOp::create(
+        rewriter, loc,
+        rewriter.getZeroAttr(getElementTypeOrSelf(zeroPointInit)));
+    Value zeroPoints =
+        linalg::FillOp::create(rewriter, loc, zero, zeroPointInit).getResult(0);
+    rewriter.replaceOp(op, {choose.getResult(0), zeroPoints});
+    return success();
+  }
+};
+
+} // namespace
+
+void ChooseQParamsAffineOp::getCanonicalizationPatterns(
+    RewritePatternSet &results, MLIRContext *context) {
+  results.add<FillZeroZeroPoints>(context);
+}
+
 //===----------------------------------------------------------------------===//
 // Im2colOp
 //===----------------------------------------------------------------------===//

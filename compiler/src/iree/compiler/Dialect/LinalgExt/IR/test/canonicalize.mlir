@@ -728,6 +728,129 @@ func.func @dequantize_affine_drop_nonsplat_zeros(%q: tensor<4x2xi8>,
 
 // -----
 
+// symmetric_qmax sets every zero point to zero, so a fill of zero replaces
+// them, also for a dynamic number of tokens. zp_unsigned goes with the operand
+// it describes.
+func.func @choose_qparams_affine_fill_symmetric_qmax_zero_points(
+    %x: tensor<?x8xf32>, %s_init: tensor<?xf32>, %zp_init: tensor<?xi8>)
+    -> (tensor<?xf32>, tensor<?xi8>) {
+  %params:2 = iree_linalg_ext.choose_qparams_affine
+      <indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>,
+                        affine_map<(d0, d1) -> (d0)>,
+                        affine_map<(d0, d1) -> (d0)>],
+       mapping = symmetric_qmax, quant_min = 0, quant_max = 255,
+       eps = 1.000000e-05, zp_unsigned>
+      ins(%x : tensor<?x8xf32>)
+      outs(%s_init, %zp_init : tensor<?xf32>, tensor<?xi8>)
+      -> tensor<?xf32>, tensor<?xi8>
+  return %params#0, %params#1 : tensor<?xf32>, tensor<?xi8>
+}
+// CHECK-LABEL: func.func @choose_qparams_affine_fill_symmetric_qmax_zero_points
+//  CHECK-SAME:     %[[X:[a-zA-Z0-9_]+]]: tensor<?x8xf32>
+//  CHECK-SAME:     %[[S_INIT:[a-zA-Z0-9_]+]]: tensor<?xf32>
+//  CHECK-SAME:     %[[ZP_INIT:[a-zA-Z0-9_]+]]: tensor<?xi8>
+//   CHECK-DAG:   %[[ZERO:.+]] = arith.constant 0 : i8
+//       CHECK:   %[[SCALE:.+]] = iree_linalg_ext.choose_qparams_affine
+//  CHECK-SAME:     mapping = symmetric_qmax
+//  CHECK-SAME:     ins(%[[X]] : tensor<?x8xf32>) outs(%[[S_INIT]] : tensor<?xf32>) -> tensor<?xf32>
+//       CHECK:   %[[ZP:.+]] = linalg.fill ins(%[[ZERO]] : i8) outs(%[[ZP_INIT]] : tensor<?xi8>)
+//       CHECK:   return %[[SCALE]], %[[ZP]]
+
+// -----
+
+// The middle of [0, 255] is 128.
+func.func @choose_qparams_affine_keep_unsigned_symmetric_zero_points(
+    %x: tensor<4x8xf32>, %s_init: tensor<4xf32>, %zp_init: tensor<4xi32>)
+    -> (tensor<4xf32>, tensor<4xi32>) {
+  %params:2 = iree_linalg_ext.choose_qparams_affine
+      <indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>,
+                        affine_map<(d0, d1) -> (d0)>,
+                        affine_map<(d0, d1) -> (d0)>],
+       mapping = symmetric, quant_min = 0, quant_max = 255,
+       eps = 1.000000e-05>
+      ins(%x : tensor<4x8xf32>)
+      outs(%s_init, %zp_init : tensor<4xf32>, tensor<4xi32>)
+      -> tensor<4xf32>, tensor<4xi32>
+  return %params#0, %params#1 : tensor<4xf32>, tensor<4xi32>
+}
+// CHECK-LABEL: func.func @choose_qparams_affine_keep_unsigned_symmetric_zero_points
+//       CHECK:   outs(%{{.+}}, %{{.+}} : tensor<4xf32>, tensor<4xi32>)
+
+// -----
+
+// An asymmetric zero point depends on the values.
+func.func @choose_qparams_affine_keep_asymmetric_zero_points(
+    %x: tensor<4x8xf32>, %s_init: tensor<4xf32>, %zp_init: tensor<4xi32>)
+    -> (tensor<4xf32>, tensor<4xi32>) {
+  %params:2 = iree_linalg_ext.choose_qparams_affine
+      <indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>,
+                        affine_map<(d0, d1) -> (d0)>,
+                        affine_map<(d0, d1) -> (d0)>],
+       mapping = asymmetric, quant_min = -128, quant_max = 127,
+       eps = 1.000000e-05>
+      ins(%x : tensor<4x8xf32>)
+      outs(%s_init, %zp_init : tensor<4xf32>, tensor<4xi32>)
+      -> tensor<4xf32>, tensor<4xi32>
+  return %params#0, %params#1 : tensor<4xf32>, tensor<4xi32>
+}
+// CHECK-LABEL: func.func @choose_qparams_affine_keep_asymmetric_zero_points
+//       CHECK:   outs(%{{.+}}, %{{.+}} : tensor<4xf32>, tensor<4xi32>)
+
+// -----
+
+// symmetric sets the zero point to the middle of the range, which is zero for
+// [-128, 127].
+func.func @quantize_affine_drop_symmetric_zero_point(%x: tensor<4x8xf32>,
+    %init: tensor<4x8xi8>) -> tensor<4x8xi8> {
+  %s_init = tensor.empty() : tensor<4xf32>
+  %zp_init = tensor.empty() : tensor<4xi32>
+  %params:2 = iree_linalg_ext.choose_qparams_affine
+      <indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>,
+                        affine_map<(d0, d1) -> (d0)>,
+                        affine_map<(d0, d1) -> (d0)>],
+       mapping = symmetric, quant_min = -128, quant_max = 127,
+       eps = 1.000000e-05>
+      ins(%x : tensor<4x8xf32>)
+      outs(%s_init, %zp_init : tensor<4xf32>, tensor<4xi32>)
+      -> tensor<4xf32>, tensor<4xi32>
+  %0 = iree_linalg_ext.quantize_affine
+      <indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>,
+                        affine_map<(d0, d1) -> (d0)>,
+                        affine_map<(d0, d1) -> (d0)>,
+                        affine_map<(d0, d1) -> (d0, d1)>],
+       quant_min = -128, quant_max = 127>
+      ins(%x, %params#0, %params#1 : tensor<4x8xf32>, tensor<4xf32>, tensor<4xi32>)
+      outs(%init : tensor<4x8xi8>) -> tensor<4x8xi8>
+  return %0 : tensor<4x8xi8>
+}
+// CHECK-LABEL: func.func @quantize_affine_drop_symmetric_zero_point
+//       CHECK:   %[[SCALE:.+]] = iree_linalg_ext.choose_qparams_affine
+//  CHECK-SAME:     outs(%{{.+}} : tensor<4xf32>) -> tensor<4xf32>
+//       CHECK:   iree_linalg_ext.quantize_affine
+//  CHECK-SAME:     ins(%{{.+}}, %[[SCALE]] : tensor<4x8xf32>, tensor<4xf32>)
+
+// -----
+
+// A fill of a nonzero value keeps the operand.
+func.func @dequantize_affine_keep_nonzero_fill_zero_point(%q: tensor<4x2xi8>,
+    %s: tensor<4xf32>, %init: tensor<4x2xf32>) -> tensor<4x2xf32> {
+  %c3 = arith.constant 3 : i32
+  %empty = tensor.empty() : tensor<4xi32>
+  %zp = linalg.fill ins(%c3 : i32) outs(%empty : tensor<4xi32>) -> tensor<4xi32>
+  %0 = iree_linalg_ext.dequantize_affine
+      <indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>,
+                        affine_map<(d0, d1) -> (d0)>,
+                        affine_map<(d0, d1) -> (d0)>,
+                        affine_map<(d0, d1) -> (d0, d1)>]>
+      ins(%q, %s, %zp : tensor<4x2xi8>, tensor<4xf32>, tensor<4xi32>)
+      outs(%init : tensor<4x2xf32>) -> tensor<4x2xf32>
+  return %0 : tensor<4x2xf32>
+}
+// CHECK-LABEL: func.func @dequantize_affine_keep_nonzero_fill_zero_point
+//       CHECK:   ins(%{{.+}}, %{{.+}}, %{{.+}} :
+
+// -----
+
 func.func @quantize_affine_drop_zero_scalar_zero_point(%x: tensor<8xf32>, %s: f32,
     %init: tensor<8xi8>) -> tensor<8xi8> {
   %zp = arith.constant 0 : i64

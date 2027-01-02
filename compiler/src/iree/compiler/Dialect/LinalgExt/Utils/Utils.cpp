@@ -1661,8 +1661,13 @@ Value getReshapeSource(Value value) {
 }
 
 bool isKnownZero(Value value) {
+  Value source = getReshapeSource(value);
+  // A fill is zero when its scalar is, whatever the shape.
+  if (auto fill = source.getDefiningOp<linalg::FillOp>()) {
+    source = fill.value();
+  }
   Attribute constant;
-  if (!matchPattern(getReshapeSource(value), m_Constant(&constant))) {
+  if (!matchPattern(source, m_Constant(&constant))) {
     return false;
   }
   if (auto intAttr = dyn_cast<IntegerAttr>(constant)) {
