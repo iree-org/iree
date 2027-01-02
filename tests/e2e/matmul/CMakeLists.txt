@@ -8,6 +8,16 @@
 # To disable autogeneration for this file entirely, delete this header.        #
 ################################################################################
 
+iree_local_py_test(
+  NAME
+    generate_code_test
+  SRC
+    "generate_code_test.py"
+  SCRIPT
+  PACKAGE_DIRS
+    "${PROJECT_SOURCE_DIR}"
+)
+
 iree_add_all_subdirs()
 
 iree_generated_e2e_runner_test(

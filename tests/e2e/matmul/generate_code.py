@@ -142,12 +142,14 @@ def generate_function(
 
     if not shape.accumulate:
         literal_zero_for_acc_type = "0.0" if "f" in acc_type.value else "0"
+        rhs_n_dim = 0 if transpose_rhs else 1
         if acc_r == "?" and acc_c == "?":
+            func_definition += "  %c0 = arith.constant 0 : index\n"
+            if not transpose_rhs:
+                func_definition += "  %c1 = arith.constant 1 : index\n"
             func_definition += (
-                f"  %c0 = arith.constant 0 : index\n"
-                f"  %c1 = arith.constant 1 : index\n"
                 f"  %acc_dim0 = tensor.dim %lhs, %c0 : {lhs_tensor_type}\n"
-                f"  %acc_dim1 = tensor.dim %rhs, %c1 : {rhs_tensor_type}\n"
+                f"  %acc_dim1 = tensor.dim %rhs, %c{rhs_n_dim} : {rhs_tensor_type}\n"
                 f"  %init_acc = tensor.empty(%acc_dim0, %acc_dim1) : {acc_tensor_type}\n"
             )
         elif acc_r == "?":
@@ -158,8 +160,8 @@ def generate_function(
             )
         elif acc_c == "?":
             func_definition += (
-                f"  %c1 = arith.constant 1 : index\n"
-                f"  %acc_dim1 = tensor.dim %rhs, %c1 : {rhs_tensor_type}\n"
+                f"  %c{rhs_n_dim} = arith.constant {rhs_n_dim} : index\n"
+                f"  %acc_dim1 = tensor.dim %rhs, %c{rhs_n_dim} : {rhs_tensor_type}\n"
                 f"  %init_acc = tensor.empty(%acc_dim1) : {acc_tensor_type}\n"
             )
         else:
