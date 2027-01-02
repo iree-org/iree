@@ -373,8 +373,8 @@ void iree_task_executor_schedule_process(iree_task_executor_t* executor,
             iree_memory_order_seq_cst, iree_memory_order_seq_cst)) {
       // This fresh compute-slot lifetime consumes the activation that moved the
       // process out of IDLE. Later schedule_process calls while the process is
-      // already DRAINING publish needs_drain again and are consumed by the
-      // final-drainer release/rejoin checks.
+      // already DRAINING publish needs_drain again: drainers consume it before
+      // draining and the last drainer reads it before releasing the slot.
       iree_atomic_store(&process->needs_drain, 0, iree_memory_order_seq_cst);
       iree_task_executor_place_in_compute_slot(executor, process);
     }
@@ -424,7 +424,7 @@ void iree_task_executor_dump_wake_state(iree_task_executor_t* executor,
         iree_atomic_load(&executor->compute_slots[i].completion_claimed,
                          iree_memory_order_relaxed);
     fprintf(file,
-            "  slot[%zu]: process=%p  active_drainers=gen:%d|count:%d  "
+            "  slot[%zu]: process=%p  active_drainers=epoch:%d|count:%d  "
             "completion_claimed=%d\n",
             i, (void*)process, (int32_t)(active_drainers >> 32),
             (int32_t)active_drainers, completion_claimed);

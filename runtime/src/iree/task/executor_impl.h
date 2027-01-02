@@ -48,24 +48,28 @@ typedef struct iree_alignas(iree_hardware_destructive_interference_size)
   // persistent process was republished before the old release callback runs.
   iree_atomic_int32_t placement_epoch;
 
-  // Tagged drainer counter: {generation(32) | count(32)}.
+  // Tagged drainer counter: {epoch(32) | count(32)}.
   //
   // The low 32 bits are the active drainer count — workers between their
-  // fetch_add and fetch_sub. The high 32 bits are a monotonically increasing
-  // generation counter, incremented each time the slot is released. This
-  // prevents a generational ABA race where a worker's CAS(0→sentinel)
-  // succeeds on a different "lifetime" of the slot:
+  // fetch_add and fetch_sub. The high 32 bits are an epoch that advances each
+  // time a drainer enters the slot and each time the slot is released. A
+  // worker's CAS(epoch|0 → epoch|sentinel) therefore only succeeds if nobody
+  // entered or released the slot since the worker left it:
   //
-  //   Worker A: fetch_sub → count=0, about to CAS but preempted.
-  //   Worker B: re-enters slot, drains, releases (gen++, count reset to 0).
-  //   Worker A: CAS would match count=0 from the new generation without
-  //             the generation tag. WITH the tag, the CAS fails because
-  //             gen_old ≠ gen_new.
+  //   Worker A: drains, sees no work, leaves (count=0), decides to release and
+  //             is delayed before its CAS.
+  //   Worker B: enters, consumes needs_drain/retain_drain (or finds progress it
+  //             intends to come back for) and leaves (count=0).
+  //   Worker A: without the entry epoch the CAS succeeds and puts the process
+  //             to sleep. B's reason to keep draining only exists in B's local
+  //             state, so B returns to an empty slot and the work is stranded.
+  //             With it the CAS fails and B, the later drainer, decides.
   //
-  // fetch_add(1)/fetch_sub(1) operate on the full 64-bit value but only
-  // affect the count bits (count is always small, never overflows into
-  // generation). The sentinel (INT32_MIN in the count bits) is detected
-  // via (int32_t)prev < 0.
+  // Entering adds IREE_TASK_SLOT_ENTER (epoch+1, count+1) and leaving subtracts
+  // 1. Workers that bail out without draining subtract IREE_TASK_SLOT_ENTER so
+  // that they leave no trace: a releasing worker waits for the exact
+  // epoch|sentinel value to be restored. The sentinel (INT32_MIN in the count
+  // bits) is detected via (int32_t)prev < 0.
   iree_atomic_int64_t active_drainers;
   // Set to 1 by the first worker to claim completion (via CAS). Ensures
   // the eager completion callback (signaling, dependent activation) runs
@@ -77,9 +81,13 @@ static_assert(sizeof(iree_task_compute_slot_t) <=
                   iree_hardware_destructive_interference_size,
               "compute slots must fit within one cache line");
 
-// Generation increment for the active_drainers tagged counter.
-// Adding this to the 64-bit value increments the generation by 1.
-#define IREE_TASK_SLOT_GEN_INCREMENT ((int64_t)1 << 32)
+// Epoch increment for the active_drainers tagged counter.
+// Adding this to the 64-bit value increments the epoch by 1.
+#define IREE_TASK_SLOT_EPOCH_INCREMENT ((int64_t)1 << 32)
+
+// Added to active_drainers by a worker entering the slot: one more active
+// drainer and a new epoch.
+#define IREE_TASK_SLOT_ENTER (IREE_TASK_SLOT_EPOCH_INCREMENT + 1)
 
 // Sentinel value for the count portion of active_drainers, indicating
 // that the slot is being released. Workers that see a negative count
