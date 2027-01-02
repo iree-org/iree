@@ -2995,12 +2995,29 @@ static LogicalResult setConvRootConfig(mlir::FunctionOpInterface entryPointFn,
     }
   }
   limitVectorTileSizes(convOp, vecTileSizes);
+  auto targetAttr = IREE::HAL::ExecutableTargetAttr::lookup(entryPointFn);
+  // Keep up to four independent output vectors for wide filters. With unit
+  // stride and dilation the input window spans OW + KW - 1 elements.
+  if (peelOutputWidth && shapes[1] >= 4 * vectorSize &&
+      vecTileSizes[3] > vectorSize && targetAttr &&
+      isAArch64(targetAttr.getConfiguration()) &&
+      llvm::all_of(convOp->getOperandTypes(), [](Type type) {
+        return getElementTypeOrSelf(type).isF32();
+      })) {
+    int64_t ow =
+        getMaxVectorTileSize(distTileSizes[1], 4 * vectorSize, vectorSize);
+    int64_t kw = vecTileSizes[3];
+    int64_t inputWidth = ow + kw - 1;
+    if ((inputWidth + kw + ow) * 32 <=
+        getRegisterSpaceBitsIfKnown(targetAttr)) {
+      vecTileSizes[1] = ow;
+    }
+  }
   setAlwaysVectorizeSizes(convOp, vecTileSizes);
 
   // Set "scalable" flags.
   int64_t numTilingDims = vecTileSizes.size();
   SmallVector<bool> vecScalableFlags(numTilingDims, false);
-  auto targetAttr = IREE::HAL::ExecutableTargetAttr::lookup(entryPointFn);
   if (targetAttr && isAArch64(targetAttr.getConfiguration()) &&
       hasAnySVEFeature(targetAttr.getConfiguration()) &&
       isScalableVectorizationEnabled() &&
