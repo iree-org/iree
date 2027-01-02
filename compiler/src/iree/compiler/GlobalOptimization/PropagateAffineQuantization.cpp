@@ -134,10 +134,30 @@ struct BubblePadThroughDequantize : public OpRewritePattern<tensor::PadOp> {
   }
 };
 
+/// Returns true if `other` expands the source of `expand` the same way: with
+/// the same reassociation and result type, and with at most one dynamic size
+/// per group, which the source then determines. Under these conditions an
+/// expand_shape of a collapse_shape folds away.
+static bool isSameExpansion(tensor::ExpandShapeOp expand,
+                            tensor::ExpandShapeOp other) {
+  SmallVector<ReassociationIndices> reassociation =
+      expand.getReassociationIndices();
+  ArrayRef<int64_t> shape = expand.getResultType().getShape();
+  return other.getResultType() == expand.getResultType() &&
+         other.getReassociationIndices() == reassociation &&
+         llvm::all_of(reassociation, [&](const ReassociationIndices &group) {
+           return llvm::count_if(shape.slice(group.front(), group.size()),
+                                 ShapedType::isDynamic) < 2;
+         });
+}
+
 /// Allows a collapse_shape feeding quantize or an expand_shape consuming
-/// dequantize. Both require a single-use edge so propagation removes the
-/// collapse_shape or expand_shape from the real-valued side without adding one
-/// for another consumer. Only the quantize's value operand counts: a
+/// dequantize when propagation removes it from the real-valued side without
+/// adding one for another consumer. A collapse_shape therefore needs a single
+/// use. The dequantize is replaced by a collapse_shape of the expanded
+/// dequantize, so any other user must be an expand_shape that folds into that
+/// collapse_shape, like the ones that projections sharing an input get when
+/// they are expanded. Only the quantize's value operand counts: a
 /// collapse_shape producing a quantization parameter does not separate the
 /// quantize from its real-valued producer.
 static bool canPropagateAffineQuantizationReshape(OpOperand *operand) {
@@ -146,8 +166,12 @@ static bool canPropagateAffineQuantizationReshape(OpOperand *operand) {
            operand->get().getDefiningOp<tensor::CollapseShapeOp>() &&
            operand->get().hasOneUse();
   }
-  return isa<tensor::ExpandShapeOp>(operand->getOwner()) &&
-         operand->get().hasOneUse();
+  auto expand = dyn_cast<tensor::ExpandShapeOp>(operand->getOwner());
+  return expand &&
+         llvm::all_of(operand->get().getUsers(), [&](Operation *user) {
+           auto other = dyn_cast<tensor::ExpandShapeOp>(user);
+           return other == expand || (other && isSameExpansion(expand, other));
+         });
 }
 
 static bool isDequantizedOrCollapsedDequantized(Value value) {
